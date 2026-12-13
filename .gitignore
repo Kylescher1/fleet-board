@@ -1,0 +1,6 @@
+build/
+preview/
+tools/glue_test/hostl.log
+tools/glue_test/mods/
+mods/
+*.o

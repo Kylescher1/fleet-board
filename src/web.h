@@ -1,0 +1,41 @@
+// Fleet Board: the small web server that serves the board's page and its API, on its own thread.
+//
+//   GET  /                the page (web\index.html beside the DLL when there is one, else the copy built in)
+//   GET  /api/state       the live state (JSON); ?full=1 adds places, roads and settings
+//   GET  /api/trails      where each machine has been (JSON)
+//   GET  /api/plan        the plan as a file (places, roads, jobs, settings)
+//   POST /api/cmd         a command: {"op": "...", ...} (see Board::Command)
+//   POST /api/plan        load a plan file
+//
+// It listens on 127.0.0.1 only, unless "allow other devices" is on. Requests that change something must carry the
+// header X-Fleet-Board (a web page on another site cannot send that without asking first) and a Host that is this
+// machine or a plain IP address, so a stray web page cannot drive the fleet.
+#pragma once
+#include "board.h"
+#include <atomic>
+#include <string>
+#include <thread>
+
+namespace fb {
+struct WebConfig {
+    int port = 8787;
+    bool lan = false;                 // listen on every network card (a phone or tablet on the same network)
+    std::string pageFile;             // the page on disk (read on every request, so it can be edited live); "" = built in
+    std::string planFile;             // where the plan is kept ("" = not kept)
+    void (*log)(const char*) = nullptr;
+};
+class WebServer {
+public:
+    bool Start(Board* board, const WebConfig& cfg);   // false: the port could not be opened (the log says why)
+    void Stop();
+    ~WebServer() { Stop(); }
+    int Port() const { return port; }
+private:
+    void Loop();
+    void Handle(intptr_t sock);
+    void Say(const char* fmt, ...);
+    Board* b = nullptr; WebConfig cfg; std::thread th; std::atomic<bool> run{false}; intptr_t ls = -1; int port = 0;
+    double lastSave = 0;
+};
+const char* BuiltInPage();            // web_page.cpp (made from web/index.html by tools/embed.py)
+}  // namespace fb

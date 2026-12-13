@@ -1,0 +1,120 @@
+#include "json.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+namespace fb {
+static const Json kNull;
+const Json& Json::operator[](const char* k) const {
+    if (t == OBJ) for (auto& kv : o) if (kv.first == k) return kv.second;
+    return kNull;
+}
+const Json& Json::operator[](size_t i) const { return t == ARR && i < a.size() ? a[i] : kNull; }
+bool Json::Has(const char* k) const { if (t == OBJ) for (auto& kv : o) if (kv.first == k) return true; return false; }
+Json& Json::Set(const std::string& k, Json v) {
+    if (t != OBJ) { t = OBJ; o.clear(); }
+    for (auto& kv : o) if (kv.first == k) { kv.second = std::move(v); return kv.second; }
+    o.emplace_back(k, std::move(v)); return o.back().second;
+}
+static void Esc(const std::string& s, std::string& out) {
+    out += '"';
+    for (unsigned char c : s) {
+        switch (c) {
+        case '"': out += "\\\""; break; case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break; case '\r': out += "\\r"; break; case '\t': out += "\\t"; break;
+        default: if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); out += b; } else out += (char)c;
+        }
+    }
+    out += '"';
+}
+void Json::DumpTo(std::string& out) const {
+    switch (t) {
+    case NUL: out += "null"; break;
+    case BOOL: out += b ? "true" : "false"; break;
+    case NUM: {
+        if (!std::isfinite(n)) { out += "null"; break; }
+        char b[32];
+        if (n == std::floor(n) && std::fabs(n) < 1e15) snprintf(b, sizeof b, "%.0f", n);
+        else snprintf(b, sizeof b, "%.4f", n);   // a tenth of a millimetre is enough for the board
+        if (strchr(b, '.')) { size_t l = strlen(b); while (l > 1 && b[l - 1] == '0') b[--l] = 0; if (b[l - 1] == '.') b[--l] = 0; }
+        if (!strcmp(b, "-0")) strcpy(b, "0");
+        out += b; break; }
+    case STR: Esc(s, out); break;
+    case ARR: out += '['; for (size_t i = 0; i < a.size(); i++) { if (i) out += ','; a[i].DumpTo(out); } out += ']'; break;
+    case OBJ: out += '{'; for (size_t i = 0; i < o.size(); i++) { if (i) out += ','; Esc(o[i].first, out); out += ':'; o[i].second.DumpTo(out); } out += '}'; break;
+    }
+}
+namespace {
+struct P {
+    const char* p; const char* e; std::string err; int depth = 0;
+    void Ws() { while (p < e && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) p++; }
+    bool Fail(const char* m) { if (err.empty()) err = m; return false; }
+    bool Lit(const char* w) { size_t l = strlen(w); if ((size_t)(e - p) < l || memcmp(p, w, l)) return false; p += l; return true; }
+    static void Utf8(unsigned c, std::string& s) {
+        if (c < 0x80) s += (char)c;
+        else if (c < 0x800) { s += (char)(0xC0 | c >> 6); s += (char)(0x80 | (c & 63)); }
+        else if (c < 0x10000) { s += (char)(0xE0 | c >> 12); s += (char)(0x80 | (c >> 6 & 63)); s += (char)(0x80 | (c & 63)); }
+        else { s += (char)(0xF0 | c >> 18); s += (char)(0x80 | (c >> 12 & 63)); s += (char)(0x80 | (c >> 6 & 63)); s += (char)(0x80 | (c & 63)); }
+    }
+    bool Hex4(unsigned& v) { if (e - p < 4) return false; v = 0; for (int i = 0; i < 4; i++) { char c = *p++; v <<= 4; if (c >= '0' && c <= '9') v |= c - '0'; else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10; else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10; else return false; } return true; }
+    bool Str(std::string& s) {
+        p++;
+        while (p < e && *p != '"') {
+            if (*p == '\\') {
+                if (++p >= e) return Fail("bad escape");
+                char c = *p++;
+                switch (c) {
+                case 'n': s += '\n'; break; case 't': s += '\t'; break; case 'r': s += '\r'; break; case 'b': s += '\b'; break; case 'f': s += '\f'; break;
+                case 'u': { unsigned v; if (!Hex4(v)) return Fail("bad \\u");
+                    if (v >= 0xD800 && v < 0xDC00 && e - p >= 6 && p[0] == '\\' && p[1] == 'u') { p += 2; unsigned w; if (!Hex4(w)) return Fail("bad \\u"); v = 0x10000 + ((v - 0xD800) << 10) + (w - 0xDC00); }
+                    Utf8(v, s); break; }
+                default: s += c;
+                }
+            } else s += *p++;
+        }
+        if (p >= e) return Fail("unterminated string");
+        p++; return true;
+    }
+    bool Val(Json& j) {
+        if (++depth > 64) return Fail("too deep");
+        Ws(); if (p >= e) return Fail("unexpected end");
+        bool ok = true;
+        if (*p == '{') {
+            j = Json::Obj(); p++; Ws();
+            if (p < e && *p == '}') p++;
+            else for (;;) {
+                Ws(); if (p >= e || *p != '"') { ok = Fail("expected a key"); break; }
+                std::string k; if (!Str(k)) { ok = false; break; }
+                Ws(); if (p >= e || *p != ':') { ok = Fail("expected :"); break; } p++;
+                Json v; if (!Val(v)) { ok = false; break; } j.o.emplace_back(std::move(k), std::move(v));
+                Ws(); if (p < e && *p == ',') { p++; continue; } if (p < e && *p == '}') { p++; break; } ok = Fail("expected , or }"); break;
+            }
+        } else if (*p == '[') {
+            j = Json::Arr(); p++; Ws();
+            if (p < e && *p == ']') p++;
+            else for (;;) {
+                Json v; if (!Val(v)) { ok = false; break; } j.a.push_back(std::move(v));
+                Ws(); if (p < e && *p == ',') { p++; continue; } if (p < e && *p == ']') { p++; break; } ok = Fail("expected , or ]"); break;
+            }
+        } else if (*p == '"') { j = Json(""); ok = Str(j.s); }
+        else if (Lit("true")) j = Json(true);
+        else if (Lit("false")) j = Json(false);
+        else if (Lit("null")) j = Json();
+        else {
+            char* end = nullptr; std::string num(p, (size_t)std::min<ptrdiff_t>(e - p, 40));
+            double v = strtod(num.c_str(), &end);
+            if (end == num.c_str()) ok = Fail("unexpected character");
+            else { p += end - num.c_str(); j = Json(v); }
+        }
+        depth--; return ok;
+    }
+};
+}  // namespace
+bool Json::Parse(const std::string& text, Json& out, std::string* err) {
+    P ps{text.data(), text.data() + text.size()};
+    bool ok = ps.Val(out); ps.Ws();
+    if (ok && ps.p != ps.e) ok = ps.Fail("text after the value");
+    if (!ok && err) *err = ps.err;
+    return ok;
+}
+}  // namespace fb

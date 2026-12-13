@@ -1,0 +1,52 @@
+# Fleet Board: a live map of the site in your browser. Tell a loader where to dig, set load and dump spots, put trucks
+# on the job; the board drives the haulers (keeping right, taking turns on one-lane roads, queueing at busy spots) and
+# Steady Loader drives the loader. Installed as mods\fleet_board\ with fleet_board.dll next to this file.
+name = "Fleet Board"
+version = "1.0"
+author = "Kyle"
+description = "Manage your machines from a browser: dig here, load there, dump there, with as many haulers as you like."
+loader = "2.0"
+enabled = true
+needs = ["fleet_board.dll"]
+events = ["tick"]
+game = ["5c25db8fe242"]
+
+[[setting]]
+name = "open the board"
+default = "Ctrl+F8"
+help = "Opens the board in your web browser."
+
+[[setting]]
+name = "stop everything"
+default = "Ctrl+End"
+help = "Stops every job and brakes every machine the board drives, as the STOP ALL button does."
+
+[[setting]]
+name = "port"
+default = "8787"
+help = "The board's address is http://127.0.0.1:<port>/. Change it if another program uses 8787."
+
+[[setting]]
+name = "allow other devices"
+default = "false"
+help = "true: a phone or tablet on your home network can open the board at http://<this PC's IP>:<port>/. Windows may ask to let the game through its firewall."
+
+[[setting]]
+name = "drive machines"
+default = "true"
+help = "false: the board only watches (the map, roads and plans still work) and never touches a machine."
+
+[[setting]]
+name = "hauler tip input"
+default = "+08"
+help = "Which of a hauler's control inputs tips its body (the controls lab on the board shows them). none: the board does not tip; you tip by hand."
+
+[[setting]]
+name = "hauler tip reversed"
+default = "false"
+help = "true if the body goes down when the board means up."
+
+[[setting]]
+name = "hauler load"
+default = "none"
+help = "Where a hauler keeps its load in kg (a float offset in the machine, e.g. +1A40), if you have found it. none: the board counts buckets instead."

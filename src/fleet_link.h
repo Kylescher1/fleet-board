@@ -1,0 +1,60 @@
+/* Fleet Board <-> Steady Loader: the link between the board (which decides what is dug where, and which trucks it
+ * goes into) and the loader mod (which drives the loader). Plain C, so either side can be built on its own.
+ *
+ * fleet_board.dll exports the two functions below. Steady Loader looks them up once (GetModuleHandleA +
+ * GetProcAddress, see steady_loader_link/board_link.h); when the board is not installed it runs as before, from its
+ * own keys. Call both from the game's main thread (ML_TICK).
+ *
+ *   FleetBoardLoaderOrder(name, &order)   what the board wants of the loader `name` ("large_loader_2"). Returns 1 and
+ *                                         fills `order` when the board has a job for it, 0 when not (then: run as you
+ *                                         would without the board).
+ *   FleetBoardLoaderReport(name, &report) what the loader is doing, every tick or whenever it changes. Set
+ *                                         `done_truck` once, the tick a truck has had its last bucket: the board then
+ *                                         sends that truck to its dump place.
+ */
+#ifndef FLEET_LINK_H
+#define FLEET_LINK_H
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define FLEET_LINK_VERSION 1
+#define FLEET_MAX_TRUCKS 8
+
+typedef struct FleetLoaderTruck {
+    char name[48];           /* "hauler_2" */
+    int ready;               /* 1: standing at the load place, parked, waiting for buckets. 0: on its way or gone */
+    int buckets_wanted;      /* buckets this truck still wants (counts down as the loader reports them) */
+} FleetLoaderTruck;
+
+typedef struct FleetLoaderOrder {
+    int version;             /* FLEET_LINK_VERSION */
+    unsigned order_version;  /* goes up whenever the job changes (a new dig place, trucks added...): re-read the rest */
+    int active;              /* 1: dig and load. 0: the job is stopped or paused: stand still, bucket carried */
+    char job[48];            /* the job's name, for messages */
+    /* the dig place, plan view (x, z) in the game's metres; heading in radians, x left, z forward at 0, left + */
+    double dig_x, dig_z, dig_heading;
+    int has_grade; double grade_y;   /* 1: cut to this height. 0: the ground where the bucket first meets it */
+    /* where the trucks stand: their front, facing the way they drive in (the bed is behind) */
+    double load_x, load_z, load_heading;
+    int buckets_per_truck;
+    int truck_count; FleetLoaderTruck trucks[FLEET_MAX_TRUCKS];
+} FleetLoaderOrder;
+
+typedef struct FleetLoaderReport {
+    int version;             /* FLEET_LINK_VERSION */
+    char state[64];          /* "digging", "going to the truck", "full, waiting for a truck"... shown on the board */
+    double bucket_kg;        /* what is in the bucket now */
+    char loading[48];        /* the truck it is loading now ("" none) */
+    int buckets_in;          /* buckets that truck has had so far */
+    char done_truck[48];     /* set for ONE report when a truck is full: the board sends it off */
+    char problem[96];        /* "" or why it stopped: "cannot get lined up with the pile" */
+} FleetLoaderReport;
+
+typedef int (*FleetBoardLoaderOrderFn)(const char* loader, FleetLoaderOrder* out);
+typedef void (*FleetBoardLoaderReportFn)(const char* loader, const FleetLoaderReport* report);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
