@@ -1361,10 +1361,12 @@ function findLines(words) {
   const rank = ([m, s]) => (s.need ? 0 : m.name === sel ? 1 : s.working ? 2 : s.cannot ? 4 : 3), dist = (d) => (d < 1000 ? Math.round(d) + " m" : (d / 1000).toFixed(1) + " km");
   const ms = S.machines.filter(movable).map((m) => [m, stateOf(m)]).sort((a, b) => rank(a) - rank(b) || a[0].name.localeCompare(b[0].name, "en", { numeric: true }));
   for (const [m, s] of ms) {
+    if (!words.length && s.cannot) continue;   // nothing typed yet: a short list
     const n = nice(m.name), c = { color: KIND_COLOR[m.kind] }, acts = machineActions(m), tip = acts.find((a) => /^Loaded/.test(a.text)), stop = acts.find((a) => /^Stop (here|it)/.test(a.text));
     add(`Show ${n}`, n, () => { select({ type: "machine", id: m.name }); centerOn(m.x, m.z); land(`[data-m="${CSS.escape(m.name)}"]`); }, { ...c, r: s.need ? "needs you" : s.cannot ? "" : s.text });
     if (tip) add(`Loaded, go tip: ${n}`, n, tip.fn, c);
-    if (canGo(m)) add(`Send ${n} to…`, n, null, { ...c, more: `Send ${n} to ` }); else if (words.length) add(`Send ${n}`, n, null, { ...c, why: whyNot(m) });
+    if (!words.length && m.name !== sel) continue;
+    if (canGo(m)) add(`Send ${n} to…`, n, null, { ...c, more: `Send ${n} to ` }); else add(`Send ${n}`, n, null, { ...c, why: whyNot(m) });
     if (stop) add(`Stop ${n}`, n, stop.fn, c);
   }
   for (const j of S.jobs) {
