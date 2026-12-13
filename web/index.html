@@ -154,6 +154,26 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
   #mapwrap { grid-row: 2; } #brand, .tool kbd, .tool .lbl, #status, #coords { display: none; }
   #top { gap: 6px; padding: 0 6px; } .tool { padding: 6px 8px; } #stopall { padding: 8px 10px; } #hint { max-width: none; width: calc(100% - 180px); min-width: 190px; padding: 7px 9px; font-size: 12.5px; box-sizing: border-box; } #log { width: calc(100% - 70px); bottom: 40px; }
 }
+/* ---- area 9: keyboard, menus, find */
+:where(button, a, summary, select, input, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.card h4 input:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+#top :focus-visible { outline: 2px solid #ffd479; outline-offset: 2px; } #mapctl button:focus-visible, #layerHead:focus-visible, #log header:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#pane:focus, #modalBox:focus, #menu:focus, canvas#map:focus { outline: none; }
+#menu .mi:focus, #menu .no:focus { background: var(--paper2); outline: 2px solid transparent; } #menu.keys .mi:focus, #menu.keys .no:focus { outline-color: var(--accent); outline-offset: -2px; }
+#menu.keys .mi:hover:not(:focus) { background: none; } #menu .no { border-radius: 6px; } #menu .no b { display: block; font-weight: 500; font-size: 14px; color: var(--ink2); } #menu .mh { color: var(--ink2); }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#aim { position: absolute; left: 50%; top: 50%; width: 0; height: 0; display: none; pointer-events: none; } #aim.show { display: block; }
+#aim i { position: absolute; left: -15px; top: -15px; width: 30px; height: 30px; border: 2px solid #26231d; border-radius: 50%; box-shadow: 0 0 0 2px #fff, inset 0 0 0 2px #fff; }
+#aim i::before, #aim i::after { content: ""; position: absolute; background: #26231d; box-shadow: 0 0 0 1px #fff; } #aim i::before { left: 12px; top: -7px; width: 2px; height: 40px; } #aim i::after { top: 12px; left: -7px; height: 2px; width: 40px; }
+#aim span { position: absolute; top: 28px; left: 0; transform: translateX(-50%); background: rgba(38,35,29,.94); color: #f3efe6; font-size: 12px; padding: 5px 9px; border-radius: 7px; white-space: nowrap; }
+#find { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); width: min(560px, 94vw); background: #fff; border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 16px 50px rgba(0,0,0,.32); z-index: 45; display: none; overflow: hidden; }
+#find.show { display: block; } #findIn { width: 100%; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; padding: 13px 16px; font-size: 15px; } #findIn:focus-visible { outline: none; }
+#findList { max-height: min(400px, calc(100vh - 170px)); overflow: auto; padding: 5px; } #findList .fi { display: flex; align-items: center; gap: 9px; padding: 8px 11px; border-radius: 7px; cursor: pointer; }
+#findList .fi[aria-selected=true] { background: var(--accent2); box-shadow: inset 3px 0 0 var(--accent); } #findList .fi > span:nth-child(2) { white-space: nowrap; }
+#findList .fi .r { margin-left: auto; padding-left: 14px; font-size: 12px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #findList .fi[aria-disabled=true] { color: var(--ink2); cursor: default; }
+#findFoot { border-top: 1px solid var(--rule); padding: 7px 16px; font-size: 12px; color: var(--ink2); } #findNone { padding: 16px; color: var(--ink2); }
+#findBtn kbd { font-size: 10px; opacity: .7; border: 1px solid currentColor; border-radius: 3px; padding: 0 4px; margin-left: 5px; } @media (max-width: 1320px) { #findBtn kbd { display: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 </style>
 </head>
 <body>
@@ -171,6 +191,7 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
     </div>
     <div id="topright">
       <span id="status"><span class="conn" id="conn"></span><span id="connText">connecting…</span></span>
+      <button class="tbtn" id="findBtn" title="Find a machine, place or job and show, send or stop it (/ or Ctrl+K)">Find<kbd>/</kbd></button>
       <button class="tbtn" id="helpBtn" title="How it works (?)">?</button>
       <button id="stopall" title="Stop every job and brake every machine the board drives (Shift+Esc)">STOP ALL</button>
     </div>
@@ -191,6 +212,7 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
     <div id="layers"><button id="layerHead">Map</button><div id="layerList"></div></div>
     <div id="hint"></div>
     <div id="tip"></div>
+    <div id="aim"><i></i><span></span></div>
     <div id="log"><header><span>Log</span><span class="last" id="logLast"></span><span id="logArrow">&#x25B4;</span></header><div class="lines" id="logLines"></div></div>
     <div id="mapctl">
       <div class="grp">
@@ -206,6 +228,8 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
 </div>
 <div id="toasts"></div>
 <div id="menu"></div>
+<div id="find"><input type="text" id="findIn" autocomplete="off" spellcheck="false" placeholder="Find a machine, place or job, or type “send …”"><div id="findList"></div><div id="findFoot">Up and Down to choose · Enter to do it · Esc to close</div></div>
+<div id="say" class="vh" role="status" aria-live="polite"></div>
 <div id="modal"><div class="box" id="modalBox"></div></div>
 
 <script>
@@ -976,21 +1000,71 @@ let spaceDown = false;
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && e.shiftKey) { e.preventDefault(); stopAll(); return; }   // first of all: it works while typing too
   if (e.target.matches("input, select, textarea")) { if (e.key === "Escape") e.target.blur(); return; }
-  if (e.key === " " && e.target.closest("button, a, summary, label")) return;   // Space presses a focused button
+  if (e.key === " " && e.target.closest("button:not([role=tab]), a, summary, label")) return;   // Space presses a focused button
   if (e.key === " ") { spaceDown = true; e.preventDefault(); return; }
   const k = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (mapKeys(e, k)) return;
   if (k === "escape") { if (ui.tool === "road" && ui.roadPts.length) { ui.roadPts = []; setHint(); return; } if (ui.pick) { ui.pick = null; setHint(); return; } const idle = ui.tool === "select" && $("menu").style.display !== "block" && !$("modal").classList.contains("show"); hideMenu(); closeModal(); setTool("select"); if (idle && ui.sel) select(null); return; }
-  if (k === "enter" && ui.tool === "road") { finishRoad(); return; }
+  if (k === "enter" && ui.tool === "road" && !e.target.closest("button, a, .row")) { finishRoad(); return; }
   if (k === "backspace" && ui.tool === "road" && ui.roadPts.length) { ui.roadPts.pop(); setHint(); e.preventDefault(); return; }
   if ((k === "delete" || k === "backspace") && ui.sel) { deleteSelected(); e.preventDefault(); return; }
   if (k === "g") { startSend(); return; }
   const tools = { v: "select", d: "dig", l: "load", u: "dump", p: "park", r: "road" };
   if (tools[k]) { setTool(tools[k]); return; }
   if (k === "f") toggleFollow(); else if (k === "t") toggleTrails(); else if (k === "0") fit(); else if (k === "+" || k === "=") zoomAt(W / 2, H / 2, 1.3); else if (k === "-") zoomAt(W / 2, H / 2, 1 / 1.3);
-  else if (k === "?") openHelp(); else if (k === "1") setTab("fleet"); else if (k === "2") setTab("jobs"); else if (k === "3") setTab("places"); else if (k === "4") setTab("settings");
+  else if (k === "?") openHelp(); else if (k === "/") { openFind(); e.preventDefault(); } else if (k >= "1" && k <= "4") { setTab(["fleet", "jobs", "places", "settings"][k - 1]); document.querySelector(".tab.on").focus(); }
 });
 document.addEventListener("keyup", (e) => { if (e.key === " ") spaceDown = false; });
+// Was the last thing used the keyboard or the mouse? Focus is only put back for the keyboard: someone with a mouse must
+// not press a button again by holding Space to pan.
+let keysInUse = false, lastKey = "";
+addEventListener("keydown", (e) => { if (!/^(Shift|Control|Alt|Meta)$/.test(e.key)) { keysInUse = true; lastKey = e.key; } }, true);
+addEventListener("pointerdown", () => { keysInUse = false; lastKey = ""; }, true);
+document.addEventListener("keydown", (e) => {   // find anything, from anywhere
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); if (!$("modal").classList.contains("show")) openFind(); }
+});
+// the map without a mouse: arrows move it under a cross, Enter works at the cross
+let aim = false, aimMouse = "";
+function setAim(on) { aim = on; $("aim").classList.toggle("show", on); if (on) aimText(); }
+function aimText() {
+  const hit = hitTest(W / 2, H / 2), last = ui.roadPts[ui.roadPts.length - 1];
+  const n = hit && (hit.type === "machine" ? (isSell({ name: hit.id }) ? "Sell site" : nice(hit.id)) : hit.type === "place" ? placeById(hit.id)?.name : roadById(hit.id)?.label);
+  let t = n ? `${n} · Enter for its menu` : "Enter: what you can do here";
+  if (ui.tool === "road") t = last && Math.hypot(last[0] - view.cx, last[1] - view.cz) < 1 ? "Enter finishes the road · move on for another point" : "Enter puts a point here";
+  else if (ui.tool === "send") t = "Enter sends it here";
+  else if (ui.tool !== "select") t = "Enter puts it here";
+  else if (ui.pick) t = n ? `Enter picks ${n}` : "Arrows move the map";
+  const s = $("aim").lastElementChild; if (s.textContent !== t) s.textContent = t;
+}
+setInterval(() => { if (aim) aimText(); }, 250);
+function aimByKeys() { if (keysInUse && (lastKey === "Enter" || lastKey === " ")) { cv.focus({ preventScroll: true }); setAim(true); } }   // a tool chosen with the keyboard goes on with the keyboard
+cv.addEventListener("pointermove", (e) => { const at = e.clientX + "," + e.clientY; if (aim && aimMouse && at !== aimMouse) setAim(false); aimMouse = at; });
+cv.addEventListener("pointerdown", () => setAim(false));
+cv.addEventListener("mousedown", (e) => { if ($("menu").style.display === "block") e.preventDefault(); });   // a menu that this press opened keeps the keys
+cv.addEventListener("focus", () => { if (keysInUse) setAim(true); });
+cv.addEventListener("blur", () => setTimeout(() => { if (!$("menu").contains(document.activeElement) && document.activeElement !== cv) setAim(false); }, 0));
+function mapKeys(e, k) {   // true: it was a key for the map
+  const on = e.target === cv || e.target === document.body, r = cv.getBoundingClientRect(), x = r.left + W / 2, y = r.top + H / 2, w = [view.cx, view.cz];
+  const step = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] }[k];
+  if (step && (on || e.target.closest("#top, #mapctl"))) {
+    const d = (e.shiftKey ? 200 : 40) / view.s; view.cx += MX() * step[0] * d; view.cz += step[1] * d;
+    ui.follow = false; $("bFollow").classList.remove("on"); cv.focus({ preventScroll: true }); setAim(true); e.preventDefault(); return true;
+  }
+  if (on && (k === "contextmenu" || (k === "f10" && e.shiftKey))) { e.preventDefault(); openMapMenu(x, y, w); return true; }
+  if (!aim || !on) return false;
+  if (k === "escape" && ui.tool === "select" && !ui.pick && !ui.sel) { setAim(false); return true; }
+  if (k !== "enter") return false;
+  if (e.repeat) return true;
+  e.preventDefault();
+  if (ui.tool === "road") { const q = ui.roadPts[ui.roadPts.length - 1]; if (q && Math.hypot(q[0] - w[0], q[1] - w[1]) < 1) finishRoad(); else { addRoadPoint(w); const p = ui.roadPts[ui.roadPts.length - 1]; view.cx = p[0]; view.cz = p[1]; aimText(); } }
+  else if (ui.tool === "send") { if (machine(ui.sendWho)) sendTo(ui.sendWho, { x: w[0], z: w[1] }).then((q) => q.ok && setTool("select")); else pickSender(x, y, (m) => startSend(m.name)); }
+  else if (ui.tool === "dig" && !ui.digLoader) pickLoaderThen(x, y, () => {});
+  else if (ui.tool !== "select") createPlace(ui.tool, w, defaultHeading(w));
+  else if (ui.pick) { const hit = hitTest(W / 2, H / 2); if (hit && hit.type === "machine" && ui.pick.field === "truck") finishPickTruck(hit.id); else if (hit && hit.type === "place" && pickWants(placeById(hit.id).kind)) finishPick(hit.id); else toast("Move the map until the cross is on it"); }
+  else openMapMenu(x, y, w);
+  return true;
+}
 
 function showTip(hit, px, py) {
   const tip = $("tip");
@@ -1029,7 +1103,7 @@ function setTool(t) {
   ui.tool = t;
   document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("on", b.dataset.tool === t));
   cv.className = t === "select" ? "" : "crosshair";
-  setHint();
+  setHint(); if (t !== "select") aimByKeys();
 }
 function setHint(extra) {
   const h = $("hint"); let s = "";
@@ -1178,66 +1252,174 @@ async function finishPickTruck(name) {
 }
 
 // menus
-let menuAt = [0, 0];
-function hideMenu() { $("menu").style.display = "none"; }
+let menuAt = [0, 0], menuFrom = null, menuTyped = "", menuTypedAt = 0;
+function hideMenu(back) {   // back: give the keys back to where the menu was opened
+  const m = $("menu"), from = menuFrom; if (m.style.display !== "block") return;
+  if (back) focusBack(from);
+  m.style.display = "none"; menuFrom = null;
+}
+// where the keyboard is, and back to it, also when the side panel was drawn again in between
+function focusSpot() { const el = document.activeElement; return { el, side: sideSpot(el) }; }
+function focusBack(from) {
+  let el = from && from.el; if (el && !el.isConnected && from.side) el = sideFind(from.side).el;
+  if (el && el.isConnected && el !== document.body) el.focus({ preventScroll: true }); else if (document.activeElement) document.activeElement.blur();
+}
+// an entry: {text or html, fn, pri}; {.., why}: can't be used now, and the reason; {head}; {no}: a remark; "-": a line
 function openMenu(x, y, items) {
-  const m = $("menu"); m.innerHTML = "";
+  const m = $("menu"); if (m.style.display !== "block" || !m.contains(document.activeElement)) menuFrom = focusSpot();
+  m.innerHTML = ""; m.setAttribute("role", "menu"); m.tabIndex = -1; m.removeAttribute("aria-label"); menuTyped = "";
   for (const it of items) {
-    if (it === "-") { m.insertAdjacentHTML("beforeend", '<div class="sep"></div>'); continue; }
-    if (it.head) { m.insertAdjacentHTML("beforeend", `<div class="mh">${esc(it.head)}</div>`); continue; }
-    if (it.no) { m.insertAdjacentHTML("beforeend", `<div class="no">${esc(it.no)}</div>`); continue; }
-    const d = document.createElement("div"); d.className = "mi" + (it.pri ? " pri" : ""); d.innerHTML = it.html || esc(it.text);
-    d.onclick = () => { hideMenu(); it.fn(); }; m.appendChild(d);
+    if (it === "-") { if (m.lastElementChild && !m.lastElementChild.matches(".sep, .mh")) m.insertAdjacentHTML("beforeend", '<div class="sep" role="separator"></div>'); continue; }
+    if (it.head) { m.insertAdjacentHTML("beforeend", `<div class="mh" role="presentation">${esc(it.head)}</div>`); if (!m.hasAttribute("aria-label")) m.setAttribute("aria-label", it.head); continue; }
+    const d = document.createElement("div"); d.setAttribute("role", "menuitem"); d.tabIndex = -1; m.appendChild(d);
+    if (it.no || it.why) { d.className = "no"; d.setAttribute("aria-disabled", "true"); d.innerHTML = (it.why ? `<b>${it.html || esc(it.text)}</b>` : "") + esc(it.no || it.why); continue; }
+    d.className = "mi" + (it.pri ? " pri" : ""); d.innerHTML = it.html || esc(it.text);
+    d.onpointermove = () => { m.classList.remove("keys"); if (document.activeElement !== d) d.focus({ preventScroll: true }); };
+    d.onclick = () => { hideMenu(true); it.fn(); };
   }
-  m.style.display = "block";
-  m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + "px"; m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + "px"; menuAt = [x, y];
+  if (m.lastElementChild && m.lastElementChild.matches(".sep")) m.lastElementChild.remove();
+  m.style.display = "block"; m.classList.toggle("keys", keysInUse); m.scrollTop = 0;
+  m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + "px"; m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + "px"; menuAt = [x, y];
+  (keysInUse && m.querySelector(".mi") || m).focus({ preventScroll: true });
 }
 document.addEventListener("pointerdown", (e) => { if (!$("menu").contains(e.target) && e.target !== cv) hideMenu(); });
+addEventListener("resize", () => hideMenu());
+$("menu").addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || (e.key === "Escape" && e.shiftKey)) return;   // Shift+Esc stops everything, here too
+  const m = $("menu"), all = [...m.querySelectorAll("[role=menuitem]")], i = all.indexOf(document.activeElement), n = all.length;
+  const go = (j) => { m.classList.add("keys"); if (n) { const d = all[(j + n) % n]; d.focus(); d.scrollIntoView({ block: "nearest" }); } };
+  if (e.key === "Tab") { hideMenu(true); return; }
+  e.stopPropagation();
+  if (e.key === "Escape") hideMenu(true);
+  else if (e.key === "ArrowDown") go(i + 1); else if (e.key === "ArrowUp") go(i < 0 ? n - 1 : i - 1); else if (e.key === "Home") go(0); else if (e.key === "End") go(n - 1);
+  else if (e.key === "Enter" || (e.key === " " && (!menuTyped || performance.now() - menuTypedAt > 900))) { if (!e.repeat && i >= 0) all[i].click(); }
+  else if (e.key.length === 1 && n) {   // type to jump; the same letter again goes on to the next one
+    const now = performance.now(); menuTyped = (now - menuTypedAt > 900 ? "" : menuTyped) + e.key.toLowerCase(); menuTypedAt = now;
+    const same = /^(.)\1*$/.test(menuTyped), q = same ? menuTyped[0] : menuTyped, from = same ? i + 1 : Math.max(0, i);
+    const find = (f) => { for (let j = 0; j < n; j++) { const a = (from + j) % n; if (f(all[a].textContent.toLowerCase().replace(/^[^\p{L}\p{N}]+/u, ""))) return a; } return -1; };
+    let a = find((t) => t.startsWith(q)); if (a < 0) a = find((t) => t.includes(" " + q)); if (a >= 0) go(a);
+  } else return;
+  e.preventDefault();
+});
 function pickLoaderThen(x, y, then) {
   const loaders = S.machines.filter((m) => m.kind === "loader");
   if (!loaders.length) { toast("No loader on the site", true); setTool("select"); return; }
   openMenu(x, y, [{ head: "Which loader digs?" }, ...loaders.map((m) => ({ html: `<span class="dot" style="background:${KIND_COLOR.loader}"></span>${esc(nice(m.name))}`, fn: () => { ui.digLoader = m.name; setTool("dig"); then(); } }))]);
 }
+// "Send Hauler 2 ...": the selected machine goes there, or the player picks one
+function sendItem(items, x, y, what, go, to) {
+  const who = ui.sel && ui.sel.type === "machine" && movable(machine(ui.sel.id)) ? machine(ui.sel.id) : null;
+  if (who && canGo(who)) { items.push({ pri: true, html: `&#x2691; Send ${esc(nice(who.name))} ${what}`, fn: () => go(who) }); return; }
+  if (who) items.push({ html: `Send ${esc(nice(who.name))} ${what}`, why: `It can't be sent: ${whyNot(who)}` });
+  if (S.machines.some(canGo)) items.push({ html: `&#x2691; Send ${who ? "another" : "a"} machine ${what}…`, fn: () => setTimeout(() => pickSender(x, y, go, to)) });
+  else if (!who) items.push({ html: `Send a machine ${what}`, why: "The board can't drive any machine on this site yet" });
+}
+const guestNote = () => (S.host ? [] : [{ no: "You are a guest: only the host's game drives machines, this board just watches." }]);
+// the machine, place and road menus: the same from the map and from the lists in the side panel
+function machineMenu(x, y, m) {
+  if (isSell(m)) { const items = [{ head: "Sell site" }, ...guestNote()]; sendItem(items, x, y, "to the sell site", sendSell, [m.x, m.z]); items.push("-", { text: "Centre the map on it", fn: () => centerOn(m.x, m.z) }); openMenu(x, y, items); return; }
+  const left = machineActions(m), take = (re) => { const a = left.filter((q) => re.test(q.text)); a.forEach((q) => left.splice(left.indexOf(q), 1)); return a; };
+  const go = take(/^(Loaded|Send)/), stop = take(/^Stop (here|it)/), add = take(/^Add to /), off = take(/^Take off /), rec = take(/ecord/), items = [{ head: nice(m.name) }, ...guestNote()];
+  if (movable(m) && !canGo(m)) items.push({ text: "Send it somewhere", why: `Can't be sent: ${whyNot(m)}` });
+  items.push(...go, ...stop, "-", ...off);
+  if (add.length > 3) items.push({ text: "Add to a job…", fn: () => setTimeout(() => openMenu(...menuAt, [{ head: `${nice(m.name)}: add to` }, ...add.map((a) => ({ text: a.text.replace("Add to ", ""), fn: a.fn }))])) }); else items.push(...add);
+  items.push("-", ...left, "-", ...rec); openMenu(x, y, items);
+}
+function placeMenu(x, y, p, show) {
+  const items = [{ head: p.name }, ...guestNote()], used = S.jobs.filter((j) => j.dig === p.id || j.load === p.id || j.dump === p.id).map((j) => j.name).join(", ");
+  sendItem(items, x, y, "to " + esc(p.name), (m) => sendTo(m.name, { place: p.id, x: p.x, z: p.z }), [p.x, p.z]);
+  items.push("-", { text: "Open it", fn: () => { select({ type: "place", id: p.id }); if (show) centerOn(p.x, p.z); } }, "-", { html: `Delete${used ? `<span class="r">used by ${esc(used)}</span>` : ""}`, fn: () => deleteItem({ type: "place", id: p.id }) });
+  openMenu(x, y, items);
+}
+function roadMenu(x, y, r, w) {   // w: the point on the map, when it was opened there
+  const items = [{ head: r.label }, ...guestNote()], hit = { type: "road", id: r.id }, q = r.pts[Math.floor(r.pts.length / 2)], lane = r.oneLane ? "Make it two lanes" : "Make it one lane";
+  if (w) sendItem(items, x, y, "here", (m) => sendTo(m.name, { x: w[0], z: w[1] }), w);
+  items.push("-", { text: "Open it", fn: () => { select(hit); if (!w) centerOn(q[0], q[1]); } });
+  items.push(r.old ? { text: lane, why: "The mod in the game is older than this page: restart the game first" } : { text: lane, fn: () => api("road.set", { id: r.id, oneLane: !r.oneLane }) });
+  if (w) items.push({ text: "Start a road here", fn: () => roadFrom(w) });
+  items.push("-", isStaked(r) ? { text: "Delete", why: STAKED } : { text: "Delete", fn: () => deleteItem(hit) });
+  openMenu(x, y, items);
+}
 function openMapMenu(x, y, w) {
-  const loaders = S.machines.filter((m) => m.kind === "loader"), items = [];
+  const loaders = S.machines.filter((m) => m.kind === "loader"), dot = (k) => `<span class="dot" style="background:${PLACE_COLOR[k]}"></span>`;
   const hit = hitTest(x - cv.getBoundingClientRect().left, y - cv.getBoundingClientRect().top);
-  const who = ui.sel && ui.sel.type === "machine" && movable(machine(ui.sel.id)) ? machine(ui.sel.id) : null;   // the machine a right-click sends
-  const sendItem = (what, go, to) => {
-    if (who && !canGo(who)) items.push({ no: `${nice(who.name)} can't be sent: ${whyNot(who)}` });
-    else if (who) items.push({ pri: true, html: `&#x2691; Send ${esc(nice(who.name))} ${what}`, fn: () => go(who) });
-    else if (S.machines.some(canGo)) items.push({ html: `&#x2691; Send a machine ${what}…`, fn: () => setTimeout(() => pickSender(x, y, go, to)) });
-  };
-  if (hit && hit.type === "machine") {
-    const m = machine(hit.id);
-    if (isSell(m)) { items.push({ head: "Sell site" }); sendItem("to the sell site", sendSell, [m.x, m.z]); items.push({ text: "Centre the map on it", fn: () => centerOn(m.x, m.z) }); openMenu(x, y, items); return; }
-    select(hit); items.push({ head: nice(m.name) });
-    if (movable(m) && !canGo(m)) items.push({ no: `Can't be sent: ${whyNot(m)}` });
-    items.push(...machineActions(m).map((a) => ({ text: a.text, fn: a.fn, pri: a.pri })));
-    openMenu(x, y, items); return;
-  }
-  if (hit && hit.type === "place") {
-    const p = placeById(hit.id); items.push({ head: p.name });
-    sendItem("to " + esc(p.name), (m) => sendTo(m.name, { place: p.id, x: p.x, z: p.z }), [p.x, p.z]);
-    items.push("-", { text: "Open it", fn: () => select(hit) }, { text: "Delete", fn: () => deleteItem(hit) });
-    openMenu(x, y, items); return;
-  }
-  const here = (m) => sendTo(m.name, { x: w[0], z: w[1] });
-  if (hit && hit.type === "road") {
-    const r = roadById(hit.id); items.push({ head: r.label }); sendItem("here", here, w);
-    items.push("-", { text: "Open it", fn: () => select(hit) });
-    if (!r.old) items.push({ text: r.oneLane ? "Make it two lanes" : "Make it one lane", fn: () => api("road.set", { id: r.id, oneLane: !r.oneLane }) });
-    items.push({ text: "Start a road here", fn: () => roadFrom(w) });
-    if (!isStaked(r)) items.push({ text: "Delete", fn: () => deleteItem(hit) });
-    openMenu(x, y, items); return;
-  }
-  items.push({ head: `x ${w[0].toFixed(0)}  z ${w[1].toFixed(0)}` }); sendItem("here", here, w); if (items.length > 1) items.push("-");
-  for (const l of loaders) items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.dig}"></span>${esc(nice(l.name))} digs here`, fn: () => { ui.digLoader = l.name; ui.tool = "dig"; createPlace("dig", w, headingFrom(w[0] - l.x, w[1] - l.z)).then(() => setTool("select")); } });
-  items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.load}"></span>Load spot here`, fn: () => createPlace("load", w, defaultHeading(w)) });
-  items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.dump}"></span>Dump spot here`, fn: () => createPlace("dump", w, defaultHeading(w)) });
-  items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.park}"></span>Park place here`, fn: () => createPlace("park", w, defaultHeading(w)) });
+  if (hit && hit.type === "machine") { const m = machine(hit.id); if (!isSell(m)) select(hit); machineMenu(x, y, m); return; }
+  if (hit && hit.type === "place") { placeMenu(x, y, placeById(hit.id)); return; }
+  if (hit && hit.type === "road") { roadMenu(x, y, roadById(hit.id), w); return; }
+  const items = [{ head: `x ${w[0].toFixed(0)}  z ${w[1].toFixed(0)}` }, ...guestNote()]; sendItem(items, x, y, "here", (m) => sendTo(m.name, { x: w[0], z: w[1] }), w); items.push("-");
+  for (const l of loaders) items.push({ html: `${dot("dig")}${esc(nice(l.name))} digs here`, fn: () => { ui.digLoader = l.name; ui.tool = "dig"; createPlace("dig", w, headingFrom(w[0] - l.x, w[1] - l.z)).then(() => setTool("select")); } });
+  if (!loaders.length) items.push({ text: "Dig here", why: "No loader on the site" });
+  for (const [k, t] of [["load", "Load spot"], ["dump", "Dump spot"], ["park", "Park place"]]) items.push({ html: `${dot(k)}${t} here`, fn: () => createPlace(k, w, defaultHeading(w)) });
   items.push("-", { text: "Start a road here", fn: () => roadFrom(w) });
   openMenu(x, y, items);
 }
+// find a machine, place, road or job and act on it: every line is a sentence, and the typed words pick the lines that have them all
+const finder = { list: [], at: 0, from: null };
+function findLines(words) {
+  const L = [], add = (t, name, fn, o = {}) => L.push({ t, name: name.toLowerCase(), fn, n: L.length, ...o }), sel = ui.sel && ui.sel.type === "machine" ? ui.sel.id : null, sell = S.machines.find(isSell);
+  const land = (q) => { if (keysInUse) { const el = $("pane").querySelector(q); if (el) { el.focus(); el.scrollIntoView({ block: "nearest" }); sideMoved = { el, at: performance.now() }; } } };   // the keyboard goes on from what was found
+  const rank = ([m, s]) => (s.need ? 0 : m.name === sel ? 1 : s.working ? 2 : s.cannot ? 4 : 3), dist = (d) => (d < 1000 ? Math.round(d) + " m" : (d / 1000).toFixed(1) + " km");
+  const ms = S.machines.filter(movable).map((m) => [m, stateOf(m)]).sort((a, b) => rank(a) - rank(b) || a[0].name.localeCompare(b[0].name, "en", { numeric: true }));
+  for (const [m, s] of ms) {
+    const n = nice(m.name), c = { color: KIND_COLOR[m.kind] }, acts = machineActions(m), tip = acts.find((a) => /^Loaded/.test(a.text)), stop = acts.find((a) => /^Stop (here|it)/.test(a.text));
+    add(`Show ${n}`, n, () => { select({ type: "machine", id: m.name }); centerOn(m.x, m.z); land(`[data-m="${CSS.escape(m.name)}"]`); }, { ...c, r: s.need ? "needs you" : s.cannot ? "" : s.text });
+    if (tip) add(`Loaded, go tip: ${n}`, n, tip.fn, c);
+    if (canGo(m)) add(`Send ${n} to…`, n, null, { ...c, more: `Send ${n} to ` }); else if (words.length) add(`Send ${n}`, n, null, { ...c, why: whyNot(m) });
+    if (stop) add(`Stop ${n}`, n, stop.fn, c);
+  }
+  for (const j of S.jobs) {
+    const c = { color: j.active && !j.paused ? "#2e8b57" : "#b9b09f" }, has = (f) => placeById(j[f]), need = [!has("load") && "a load spot", !has("dump") && "a dump spot", j.loader && !has("dig") && "a dig place", !j.trucks.length && !j.loader && "a truck"].filter(Boolean).join(", ");
+    add(`Show ${j.name}`, j.name, () => { setTab("jobs"); const el = $("pane").querySelector(`[data-job="${j.id}"]`); if (el) el.scrollIntoView({ block: "nearest" }); land(`[data-job="${j.id}"] [data-jact]:not(:disabled)`); }, { ...c, r: j.active ? (j.paused ? "paused" : "running") : "stopped" });
+    const act = (t, op, done) => add(`${t} ${j.name}`, j.name, () => api(op, { id: j.id }).then((r) => r.ok && toast(`${j.name} ${done}`)), c);
+    if (!j.active) { if (need) add(`Start ${j.name}`, j.name, null, { ...c, why: `needs ${need}` }); else act("Start", "job.start", "started"); }
+    else { if (j.paused) act("Go on with", "job.resume", "goes on"); else act("Pause", "job.pause", "paused"); act("Stop", "job.stop", "stopped"); }
+  }
+  for (const p of S.places) { const c = { color: PLACE_COLOR[p.kind] }; add(`Show ${p.name}`, p.name, () => { select({ type: "place", id: p.id }); centerOn(p.x, p.z); land(`[data-p="${p.id}"]`); }, { ...c, r: p.kind + " place" }); if (words.length) add(`Send a machine to ${p.name}…`, p.name, null, { ...c, more: `Send to ${p.name} ` }); }
+  if (sell) { const c = { color: "#1d7a46" }; add("Show the sell site", "sell site", () => centerOn(sell.x, sell.z), c); if (words.length) add("Send a machine to the sell site…", "sell site", null, { ...c, more: "Send to the sell site " }); }
+  if (words.length) for (const [m] of ms) if (canGo(m) && (words.length > 1 || m.name === sel)) {
+    const n = nice(m.name), c = (p) => { const far = Math.hypot(p.x - m.x, p.z - m.z); return { color: KIND_COLOR[m.kind], far, r: dist(far) }; };
+    add(`Send ${n} to a point on the map`, n, () => startSend(m.name), { color: KIND_COLOR[m.kind], far: -1 });
+    for (const p of S.places) add(`Send ${n} to ${p.name}`, n, () => sendTo(m.name, { place: p.id, x: p.x, z: p.z }), c(p));
+    if (sell) add(`Send ${n} to the sell site`, n, () => sendSell(m), c(sell));
+  }
+  if (words.length) for (const r of allRoads()) add(`Show ${r.label}`, r.label, () => { select({ type: "road", id: r.id }); const q = r.pts[Math.floor(r.pts.length / 2)]; centerOn(q[0], q[1]); land(`[data-r="${r.id}"]`); }, { color: "#f6d27a", r: Math.round(runLen(r.pts)) + " m" });
+  add("Stop everything", "stop everything", stopAll, { color: "#c0392b", r: "Shift+Esc" }); add("Show everything on the map", "everything", fit, { r: "0" }); add("How it works", "help how it works", openHelp, { r: "?" });
+  if (words.length) document.querySelectorAll(".tool").forEach((b) => { const t = b.querySelector(".lbl"); if (t) add(`Tool: ${t.textContent}`, t.textContent, () => b.click(), { r: b.querySelector("kbd")?.textContent }); });
+  return L;
+}
+function findRun(text) {
+  const s = text.toLowerCase().trim().replace(/\s+/g, " "), words = s ? s.split(" ") : [], split = (t) => t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const short = (w, h) => { const a = /^(\p{L}+)(\d+)$/u.exec(w); return a && h.some((x, i) => x.startsWith(a[1]) && h[i + 1] === a[2]); };   // "h3" is Hauler 3
+  const out = []; for (const l of findLines(words)) {
+    const h = split(l.t + " " + l.name), t = l.t.toLowerCase(); if (!words.every((w) => h.some((x) => x.startsWith(w)) || short(w, h))) continue;
+    l.s = (t.startsWith(s) ? 0 : l.name === s ? 1 : l.name.startsWith(s) ? 2 : 3) * 10 - (words.every((w) => h.includes(w)) ? 5 : 0) + (l.why ? 8 : 0) + (l.far != null ? 1 : 0); out.push(l);
+  }
+  return s ? out.sort((a, b) => a.s - b.s || (a.far ?? 0) - (b.far ?? 0) || a.n - b.n).slice(0, 40) : out;
+}
+function drawFind() {
+  finder.list = findRun($("findIn").value); finder.at = 0;
+  $("findList").innerHTML = finder.list.map((l, i) => `<div class="fi" id="find${i}" role="option" ${l.why ? 'aria-disabled="true"' : ""} data-i="${i}"><span class="dot" style="${l.color ? `background:${l.color}` : "visibility:hidden"}"></span><span>${esc(l.t)}</span>${l.why || l.r ? `<span class="r">${esc(l.why || l.r)}</span>` : ""}</div>`).join("") || `<div id="findNone">Nothing matches. Try part of a name, or a word like send, stop or show.</div>`;
+  $("findList").scrollTop = 0; findMark();
+}
+function findMark() { document.querySelectorAll("#findList .fi").forEach((d, i) => { d.setAttribute("aria-selected", i === finder.at); if (i === finder.at) d.scrollIntoView({ block: "nearest" }); }); if (finder.list.length) $("findIn").setAttribute("aria-activedescendant", "find" + finder.at); else $("findIn").removeAttribute("aria-activedescendant"); }
+function openFind() { hideMenu(true); if (!$("find").classList.contains("show")) finder.from = focusSpot(); $("find").classList.add("show"); $("findIn").setAttribute("aria-expanded", "true"); $("findIn").value = ""; drawFind(); $("findIn").focus(); }
+function closeFind(back) { if (!$("find").classList.contains("show")) return; if (back) focusBack(finder.from); $("find").classList.remove("show"); $("findIn").setAttribute("aria-expanded", "false"); }
+function findDo(l) { if (!l || l.why) return; if (l.more) { $("findIn").value = l.more; drawFind(); $("findIn").focus(); return; } closeFind(true); l.fn(); }
+$("findBtn").onclick = openFind; $("findIn").oninput = drawFind;
+for (const [k, v] of [["role", "combobox"], ["aria-label", "Find a machine, place or job"], ["aria-controls", "findList"], ["aria-expanded", "false"], ["aria-autocomplete", "list"]]) $("findIn").setAttribute(k, v);
+$("findList").setAttribute("role", "listbox"); $("findList").setAttribute("aria-label", "What you can do");
+$("findIn").addEventListener("keydown", (e) => {
+  const n = finder.list.length, by = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 }[e.key];
+  if (e.key === "Escape" && !e.shiftKey) { e.stopPropagation(); closeFind(true); }
+  else if (e.key === "Tab") { closeFind(true); return; }
+  else if (by) { if (n) { finder.at = Math.abs(by) === 1 ? (finder.at + by + n) % n : Math.max(0, Math.min(n - 1, finder.at + by)); findMark(); } }
+  else if (e.key === "Enter") { if (!e.repeat && !e.isComposing) findDo(finder.list[finder.at]); } else return;
+  e.preventDefault();
+});
+$("findList").addEventListener("mousedown", (e) => e.preventDefault());   // typing goes on while the list is clicked
+$("findList").addEventListener("click", (e) => { const d = e.target.closest(".fi"); if (d) findDo(finder.list[+d.dataset.i]); });
+$("findList").addEventListener("pointermove", (e) => { const d = e.target.closest(".fi"); if (d && (e.movementX || e.movementY) && +d.dataset.i !== finder.at) { finder.at = +d.dataset.i; findMark(); } });
+document.addEventListener("pointerdown", (e) => { if (!$("find").contains(e.target) && !$("findBtn").contains(e.target)) closeFind(); });
 function roadFrom(w) { setTool("road"); ui.roadPts = [snapPoint(w)]; setHint(); }
 function machineActions(m) {
   const a = []; if (isSell(m)) return [{ text: "Centre the map on it", fn: () => centerOn(m.x, m.z) }];
@@ -1262,7 +1444,7 @@ function machineActions(m) {
 
 // ======================================================================================================== side panel
 document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
-function setTab(t) { ui.tab = t; document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === t)); renderSide(true); }
+function setTab(t) { ui.tab = t; document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === t)); dressTabs(); renderSide(true); }
 let lastSideHtml = "", sideFrozenUntil = 0, sideHeld = false;
 // a button pressed while the panel redraws itself would be swapped away under the finger: hold still until it is let go
 $("pane").addEventListener("pointerdown", () => { sideHeld = true; }); for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => setTimeout(() => { sideHeld = false; }, 0));
@@ -1270,14 +1452,77 @@ $("pane").addEventListener("pointerdown", () => { sideHeld = true; }); for (cons
 const editing = (el) => el.matches && el.matches("input[type=text], input[type=number], input:not([type]), select");
 $("pane").addEventListener("focusin", (e) => { if (editing(e.target)) sideFrozenUntil = Infinity; });
 $("pane").addEventListener("focusout", (e) => { if (editing(e.target)) sideFrozenUntil = performance.now() + 300; });
-$("pane").addEventListener("change", (e) => { if (editing(e.target)) { sideFrozenUntil = 0; setTimeout(() => e.target.blur(), 0); } }, true);
+$("pane").addEventListener("change", (e) => { if (editing(e.target)) { sideFrozenUntil = keysInUse ? performance.now() + 300 : 0; if (!keysInUse) setTimeout(() => e.target.blur(), 0); } }, true);
 function renderSide(force) {
   $("nFleet").textContent = S.machines.filter((m) => m.kind !== "person").length || "";
   $("nJobs").textContent = S.jobs.length || ""; $("nPlaces").textContent = S.places.length + allRoads().length || "";
   if (!force && (sideHeld || performance.now() < sideFrozenUntil)) return;   // the user is typing in the panel: leave it be
   const html = ui.tab === "fleet" ? fleetHtml() : ui.tab === "jobs" ? jobsHtml() : ui.tab === "places" ? placesHtml() : settingsHtml();
-  if (html !== lastSideHtml || force) { const st = $("pane").scrollTop; $("pane").innerHTML = html; $("pane").scrollTop = st; lastSideHtml = html; bindSide(); }
+  if (html !== lastSideHtml || force) { const st = $("pane").scrollTop, spot = sideSpot(document.activeElement); $("pane").innerHTML = html; $("pane").scrollTop = st; lastSideHtml = html; bindSide(); dressSide(); sideBack(spot); }
 }
+// The panel is drawn anew 4 times a second. sideSpot: which control has the keyboard, told by what it does. sideFind: the same
+// one in the new panel (exact), or when it is gone (Start has become Pause) the one in its place.
+const sideStops = (root) => [...root.querySelectorAll("a[href], button:not(:disabled), input:not(:disabled):not([hidden]), select, [tabindex='0']")];
+const sideKey = (n) => n.tagName + JSON.stringify(n.dataset) + (n.dataset.act ? n.textContent : "");
+function sideSpot(el) {
+  const P = $("pane"); if (!el || el === P || !P.contains(el)) return null;
+  const job = el.closest("[data-job]"), k = sideKey(el), all = sideStops(job || P), s = { tab: ui.tab, job: job && job.dataset.job, k, n: all.filter((q) => sideKey(q) === k).indexOf(el), i: all.indexOf(el), typing: editing(el) };
+  try { s.caret = [el.selectionStart, el.selectionEnd]; } catch (e) {}
+  return s;
+}
+function sideFind(s) {
+  const P = $("pane"); if (s.tab !== ui.tab) return { el: document.querySelector(".tab.on") };
+  const root = s.job && P.querySelector(`[data-job="${s.job}"]`) || P, all = sideStops(root), el = all.filter((q) => sideKey(q) === s.k)[Math.max(0, s.n)];
+  if (el) return { el, exact: true };
+  const act = /job\.(start|resume)/.test(s.k) ? '[data-jact="job.stop"]' : "[data-jact]:not(:disabled)";
+  return { el: s.job && /"jact"/.test(s.k) && root.querySelector(act) || all[Math.min(Math.max(0, s.i), all.length - 1)] || P };
+}
+let sideMoved = null;   // the page itself put the keyboard on this control: the end of the same key press must not press it
+function sideBack(s) {
+  if (!s || !(keysInUse || s.typing)) return;
+  const hold = sideFrozenUntil, f = sideFind(s); f.el.focus({ preventScroll: !!f.exact }); sideFrozenUntil = hold;
+  if (!f.exact) sideMoved = { el: f.el, at: performance.now() };
+  else if (s.caret && s.caret[0] != null) try { f.el.setSelectionRange(...s.caret); } catch (e) {}
+}
+function dressSide() {   // what a screen reader and the Tab key need to know, worked out from what is there
+  const P = $("pane"); P.tabIndex = -1; P.setAttribute("role", "tabpanel"); P.setAttribute("aria-label", ui.tab[0].toUpperCase() + ui.tab.slice(1));
+  P.querySelectorAll(".row").forEach((r) => {
+    r.tabIndex = 0; if (r.classList.contains("sel")) r.setAttribute("aria-current", "true"); if (r.hasAttribute("role")) return;
+    r.setAttribute("role", r.querySelector("button") ? "group" : "button"); r.setAttribute("aria-label", [".nm", ".sub", ".right"].map((q) => r.querySelector(q)?.textContent.trim()).filter(Boolean).join(", "));
+  });
+  P.querySelectorAll("[data-quick]").forEach((b) => b.setAttribute("aria-label", `Send ${nice(b.dataset.quick)}: pick a point on the map`));
+  P.querySelectorAll(".kv input, .kv select, .card h4 input").forEach((i) => {
+    if (i.hasAttribute("aria-label") || i.closest("label")) return; let c = i; while (c.parentElement && !c.parentElement.matches(".kv, h4")) c = c.parentElement;
+    i.setAttribute("aria-label", c.parentElement.matches("h4") ? "name" : (c.previousElementSibling || c).textContent.trim());
+  });
+  nameIcons(P);
+}
+// a button that shows only a sign gets its title as its name
+function nameIcons(root) { root.querySelectorAll("button[title]:not([aria-label])").forEach((b) => { if (!/[\p{L}\p{N}]/u.test(b.textContent)) b.setAttribute("aria-label", b.title.replace(/ \([^)]{1,9}\)$/, "")); }); }
+$("pane").addEventListener("keydown", (e) => {
+  const t = e.target, press = e.key === "Enter" || e.key === " ";
+  if (editing(t)) { if (!/^(Tab|Escape|Shift|Control|Alt|Meta)$/.test(e.key)) sideFrozenUntil = Infinity; return; }
+  if (press && t.closest("button, .row") && (e.repeat || (sideMoved && t === sideMoved.el && performance.now() - sideMoved.at < 700))) { e.preventDefault(); e.stopPropagation(); return; }   // held down, or not meant for this one
+  const row = t.closest(".row"); if (!row || e.ctrlKey || e.metaKey || e.altKey) return;
+  const rows = [...$("pane").querySelectorAll(".row")], i = rows.indexOf(row), b = row.querySelector("button"); let to = null;
+  if (e.key === "ArrowDown") to = rows[i + 1] || row; else if (e.key === "ArrowUp") to = rows[i - 1] || document.querySelector(".tab.on"); else if (e.key === "Home") to = rows[0]; else if (e.key === "End") to = rows[rows.length - 1];
+  else if (e.key === "ArrowRight") to = b || row; else if (e.key === "ArrowLeft") to = row;
+  else if (e.key === " " && t === row) row.click();
+  else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { const r = row.getBoundingClientRect(); rowMenu(row, r.left + 40, r.bottom - 4); } else return;
+  e.preventDefault(); e.stopPropagation(); if (to) to.focus();
+});
+$("pane").addEventListener("contextmenu", (e) => { const row = e.target.closest(".row"); if (row) { e.preventDefault(); rowMenu(row, e.clientX, e.clientY); } });
+function rowMenu(row, x, y) {   // what a right-click on the thing itself on the map opens
+  const d = row.dataset, m = d.m && machine(d.m), p = d.p && placeById(+d.p), r = d.r && roadById(+d.r);
+  if (m) { if (!isSell(m)) select({ type: "machine", id: m.name }); machineMenu(x, y, m); } else if (p) placeMenu(x, y, p, true); else if (r) roadMenu(x, y, r);
+}
+// the tabs: Left and Right change the tab, Down goes into it
+function dressTabs() { $("tabs").setAttribute("role", "tablist"); document.querySelectorAll(".tab").forEach((b) => { const on = b.dataset.tab === ui.tab; b.setAttribute("role", "tab"); b.setAttribute("aria-selected", on); b.setAttribute("aria-controls", "pane"); b.tabIndex = on ? 0 : -1; }); }
+$("tabs").addEventListener("keydown", (e) => {
+  const all = [...document.querySelectorAll(".tab")], i = all.indexOf(e.target), n = all.length, to = { ArrowRight: i + 1, ArrowLeft: i - 1 + n, Home: 0, End: n - 1 }[e.key]; if (i < 0 || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (to != null) { const b = all[to % n]; setTab(b.dataset.tab); b.focus(); } else if (e.key === "ArrowDown") { const p = $("pane"); (p.querySelector(".row.sel") || p.querySelector(".row") || sideStops(p)[0] || p).focus(); } else return;
+  e.preventDefault(); e.stopPropagation();
+});
 const whyText = (run) => (/waiting for Send/.test(run.why || "") ? "load it, then press “Loaded, go tip”" : run.why || run.st);
 const noLoaderMod = (st) => /not answer/.test(st || "");
 const LOAD_YOURSELF = (who) => `<div class="note"><b>Steady Loader isn't answering:</b> it isn't installed, or it is switched off, so nothing drives ${who}. Load each hauler yourself when it stands at the load spot, then press <b>Loaded, go tip</b> on it.</div>`;
@@ -1551,6 +1796,38 @@ function openHelp() {
 function closeModal() { $("modal").classList.remove("show"); }
 $("modal").onclick = (e) => { if (e.target === $("modal")) closeModal(); };
 if (!localStorage.fbSeenHelp) { localStorage.fbSeenHelp = "1"; setTimeout(openHelp, 400); }
+// names, states and spoken news for a screen reader, put on from here so that the markup above stays plain
+(function dressPage() {
+  for (const [id, n] of [["helpBtn", "How it works"], ["layerHead", "What the map shows"]]) $(id).setAttribute("aria-label", n);
+  document.querySelectorAll(".tool").forEach((b) => { const l = b.querySelector(".lbl"), k = b.querySelector("kbd"); if (l) b.setAttribute("aria-label", l.textContent); if (k) b.setAttribute("aria-keyshortcuts", k.textContent); });
+  nameIcons(document); dressTabs(); $("findBtn").setAttribute("aria-keyshortcuts", "/ Control+K"); $("stopall").setAttribute("aria-keyshortcuts", "Shift+Escape");
+  $("tools").setAttribute("role", "group"); $("tools").setAttribute("aria-label", "Map tools"); $("side").setAttribute("aria-label", "Fleet, jobs and places");
+  $("toasts").setAttribute("aria-live", "polite"); $("north").setAttribute("role", "img"); $("ground").setAttribute("aria-hidden", "true");
+  cv.tabIndex = 0; cv.setAttribute("role", "application"); cv.setAttribute("aria-label", "Map of the site. Arrow keys move it, Enter shows what you can do at the cross in the middle, plus and minus zoom. Everything on it is also in the side panel and in Find.");
+  // pressed and open follow the classes that the page already sets
+  const sync = (el) => { if (el.id === "layers") $("layerHead").setAttribute("aria-expanded", !el.classList.contains("shut")); else if (el.id === "log") { const h = el.querySelector("header"); if (h) h.setAttribute("aria-expanded", el.classList.contains("open")); } else el.setAttribute("aria-pressed", el.classList.contains("on")); };
+  const seen = new MutationObserver((l) => l.forEach((m) => sync(m.target))); document.querySelectorAll(".tool, #bFollow, #bTrails, #layers, #log").forEach((el) => { sync(el); seen.observe(el, { attributes: true, attributeFilter: ["class"] }); });
+  const lh = $("log").querySelector("header"); if (lh) { lh.tabIndex = 0; lh.setAttribute("role", "button"); lh.setAttribute("aria-label", "Log"); lh.addEventListener("keydown", (e) => { if (e.target === lh && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) lh.click(); } }); }
+  // a window over the page takes the keyboard and gives it back
+  const box = $("modalBox"), M = $("modal"), shown = () => M.classList.contains("show"); let from = null, was = false; box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true"); box.tabIndex = -1;
+  new MutationObserver(() => {
+    const on = shown(); if (on === was) return; was = on;
+    if (!on) { if (keysInUse) focusBack(from); return; }
+    closeFind(true); hideMenu(true); from = focusSpot(); const h = box.querySelector("h1, h2, h3"); box.setAttribute("aria-label", h ? h.textContent : "Fleet Board"); if (!box.contains(document.activeElement)) box.focus();
+  }).observe(M, { attributes: true, attributeFilter: ["class"] });
+  document.addEventListener("keydown", (e) => {
+    if (!shown()) return; const a = document.activeElement;
+    if (e.key === "Tab") { const all = sideStops(box), to = e.shiftKey ? all[all.length - 1] : all[0], end = e.shiftKey ? all[0] : all[all.length - 1]; if (!all.length || !box.contains(a) || a === end || (e.shiftKey && a === box)) { e.preventDefault(); (to || box).focus(); } }
+    else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === "Delete" || e.key === "Backspace") && !e.target.matches("input, select, textarea")) e.stopPropagation();   // no map tools behind it
+  }, true);
+  // news worth hearing, each once a minute at most: a machine that needs the player, and the game coming or going
+  const said = new Map(); let link = null;
+  setInterval(() => {
+    const news = [], now = performance.now(), l = !connected ? "Not connected to the game" : S.host ? "Connected to the game" : "Connected as a guest: this board just watches"; if (l !== link) { if (link !== null || !connected) news.push(l + "."); link = l; }
+    if (connected) for (const m of S.machines) if (movable(m)) { const n = stateOf(m).need, t = n && `${n.title}. ${n.why}`; if (t && now - (said.get(t) ?? -1e9) > 60000) { said.set(t, now); news.push(t); } }
+    if (news.length) $("say").textContent = news.slice(0, 3).join(" ");
+  }, 1500);
+})();
 setTool("select"); renderSide(true);
 </script>
 </body>
