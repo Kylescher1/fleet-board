@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Fleet Board · Dirt Town</title>
 <style>
 :root {
@@ -154,6 +154,69 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
   #mapwrap { grid-row: 2; } #brand, .tool kbd, .tool .lbl, #status, #coords { display: none; }
   #top { gap: 6px; padding: 0 6px; } .tool { padding: 6px 8px; } #stopall { padding: 8px 10px; } #hint { max-width: none; width: calc(100% - 180px); min-width: 190px; padding: 7px 9px; font-size: 12.5px; box-sizing: border-box; } #log { width: calc(100% - 70px); bottom: 40px; }
 }
+/* ---- area 8: phone, tablet and small windows. Nothing here applies to a mouse at 1280 px and up. */
+#sideGrip, #touchbar { display: none; }
+html, body { overscroll-behavior: none; touch-action: pan-x pan-y; }   /* no page zoom under two fingers: it would push STOP ALL off the screen */
+canvas#map { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#touchbar.show { position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%); display: flex; gap: 8px; z-index: 4; }
+#touchbar button { min-height: 44px; min-width: 76px; padding: 0 16px; border-radius: 22px; border: 1px solid var(--rule); background: #fff; font-weight: 600; box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; } #touchbar button:disabled { opacity: .55; }
+#touchbar .go { background: var(--ok); border-color: var(--ok); color: #fff; }
+/* the panel can be put away: a drawer beside the map ... */
+@media (min-width: 861px) and (max-width: 1279px), (min-width: 600px) and (max-width: 860px) and (max-height: 500px) {
+  #side { position: relative; z-index: 6; } #log { width: min(560px, calc(100% - 220px)); }
+  #sideGrip { display: flex; align-items: center; justify-content: center; position: absolute; left: 100%; top: 50%; width: 24px; height: 64px; margin: -32px 0 0; padding: 0; border: 1px solid var(--rule); border-left: 0; border-radius: 0 10px 10px 0; background: var(--panel); box-shadow: 3px 2px 8px rgba(40,30,10,.12); cursor: pointer; color: var(--ink2); touch-action: none; }
+  #sideGrip::before { content: ""; position: absolute; inset: 0 -20px 0 0; } #sideGrip::after { content: "\2039"; font-size: 22px; line-height: 1; margin-top: -4px; }
+  [data-panel=shut] #app { grid-template-columns: 0 1fr; } [data-panel=shut] #side { border-right: 0; } [data-panel=shut] #side > :not(#sideGrip) { display: none; } [data-panel=shut] #sideGrip::after { content: "\203A"; }
+}
+@media (min-width: 600px) and (max-width: 860px) and (max-height: 500px) {
+  #app { grid-template-columns: 300px 1fr; grid-template-rows: 50px minmax(0, 1fr); }
+  #side { grid-row: 2; border-right: 1px solid var(--rule); border-top: 0; }
+}
+/* ... or a sheet under it: shut, half or all the way up */
+@media (max-width: 860px) and (min-height: 501px), (max-width: 599px) {
+  #app { grid-template-rows: auto minmax(0, 1fr) var(--sheet, 43%); } #top { min-height: 52px; }
+  #side { position: relative; z-index: 6; grid-row: 3; align-self: end; height: 100%; width: 100%; border-top: 0; border-radius: 14px 14px 0 0; box-shadow: 0 -2px 12px rgba(40,30,10,.16); }
+  #sideGrip { display: block; position: relative; flex: none; width: 100%; height: 16px; padding: 0; border: 0; background: none; cursor: grab; touch-action: none; }
+  #sideGrip::before { content: ""; position: absolute; inset: -14px 0 -6px; } #sideGrip::after { content: ""; position: absolute; left: 50%; top: 7px; width: 44px; height: 5px; margin-left: -22px; border-radius: 3px; background: #c9bfab; }
+  #sideGrip:hover::after, #sideGrip:focus-visible::after { background: var(--ink3); } #tabs { touch-action: none; }
+  [data-panel=shut] { --sheet: calc(62px + env(safe-area-inset-bottom)); } [data-panel=shut] #pane { visibility: hidden; }
+  [data-panel=full] #side, #side.dragged { grid-row: 2 / 4; } [data-panel=full] #side { border-radius: 0; }
+  #log { bottom: 38px; width: calc(100% - 78px); }
+}
+@media (max-width: 860px) {
+  #pane { padding-bottom: calc(18px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+  #top { padding: 0 max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left)); } #status { display: inline; } #tools { flex: none; } .tool .lbl { display: inline; } .tool { padding: 6px 8px; }
+  #layers { max-height: calc(100% - 24px); display: flex; flex-direction: column; } #layerHead { flex: none; } #layerList { overflow: auto; overscroll-behavior: contain; }
+  /* with a tool in hand the words about it get the width, and the log makes room for the buttons */
+  .tooling #hint { left: 8px; right: 8px; top: 8px; width: auto; max-width: none; transform: none; } .tooling #north, .tooling #layers { display: none; } .touching.tooling #log { display: none; }
+  #touchbar.show { left: 12px; bottom: 12px; transform: none; }
+  #tip { white-space: normal; max-width: min(260px, 80%); } .toast { max-width: 92vw; } #toasts { width: max-content; max-width: 94vw; }
+  #banner { font-size: 13px; padding: 8px 12px; top: 8px; left: 8px; right: 8px; } #banner.show ~ #north, #banner.show ~ #layers, .tooling #banner.show ~ #hint { top: 82px; }
+  #modal .box { width: 94vw; padding: 16px 18px; }
+}
+@media (max-width: 760px) {   /* the tools: a picture with its word under it */
+  #top { gap: 4px 8px; } #tools { gap: 2px; padding: 2px; } .tool { flex: 1 1 0; flex-direction: column; justify-content: center; gap: 3px; min-height: 42px; padding: 3px 4px; line-height: 1.1; } .tool .lbl { font-size: 10.5px; } .tool .sw { margin: 2px 0 1px; }
+}
+@media (max-width: 760px) and (min-height: 501px), (max-width: 599px) {
+  #top { flex-wrap: wrap; padding-top: 5px; padding-bottom: 5px; } #brand { display: flex; } #tools { order: 3; width: 100%; } .tool { min-width: 0; padding: 3px 0; }
+}
+@media (max-width: 1279px) and (max-height: 500px) {
+  #mapctl { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; width: 130px; } #log { bottom: 12px; width: calc(100% - 210px); }
+}
+@media (max-width: 1279px), (hover: none) and (pointer: coarse) { #mapctl { pointer-events: none; } #mapctl .grp { pointer-events: auto; } }   /* the empty space beside the buttons belongs to the map */
+@media (max-width: 860px) { #layers#layers { max-height: calc(100% - 24px); } #layers:not(.shut) { z-index: 5; } }
+/* fingers need room: at least 40 px for everything that is pressed, and 16 px letters in fields or a phone zooms into them */
+@media (hover: none) and (pointer: coarse) {
+  #top .tool, #top .tbtn, #stopall { min-height: 42px; } #top .tbtn { min-width: 42px; } .tool { justify-content: center; min-width: 42px; }
+  .tab { min-height: 44px; } .row { min-height: 52px; } .fold { min-height: 44px; align-items: center; }
+  #side .btn, #modal .btn { min-height: 40px; min-width: 40px; } #side a.btn, #side label.btn { display: inline-flex; align-items: center; } .btns { gap: 8px; }
+  #side select, #side input:not([type=checkbox]):not([type=radio]) { font-size: 16px; min-height: 40px; } .tr .x { min-width: 40px; min-height: 40px; }
+  #side input[type=checkbox], #side input[type=radio], #layerList input { width: 20px; height: 20px; flex: none; } #side .kv label { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; }
+  #side a[data-gojob], #side a[data-help] { display: inline-block; padding: 12px 4px; margin: -12px -4px; }
+  #layerHead { min-height: 42px; align-items: center; } #layerList label { min-height: 40px; padding: 0; } #layers { max-height: calc(100% - 290px); display: flex; flex-direction: column; } #layerHead { flex: none; } #layerList { overflow: auto; overscroll-behavior: contain; }
+  #mapctl .grp button { width: 42px; height: 42px; } #log header { min-height: 42px; } #menu .mi { min-height: 44px; } #menu { overscroll-behavior: contain; }
+  #hint a, #hint #chgLane { display: inline-block; padding: 13px 6px; margin: -13px -6px; }
+}
 </style>
 </head>
 <body>
@@ -176,6 +239,7 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
     </div>
   </header>
   <aside id="side">
+    <button id="sideGrip" aria-controls="pane" title="Open or close the panel"></button>
     <nav id="tabs">
       <button class="tab on" data-tab="fleet">Fleet<span class="n" id="nFleet"></span></button>
       <button class="tab" data-tab="jobs">Jobs<span class="n" id="nJobs"></span></button>
@@ -191,6 +255,7 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
     <div id="layers"><button id="layerHead">Map</button><div id="layerList"></div></div>
     <div id="hint"></div>
     <div id="tip"></div>
+    <div id="touchbar"></div>
     <div id="log"><header><span>Log</span><span class="last" id="logLast"></span><span id="logArrow">&#x25B4;</span></header><div class="lines" id="logLines"></div></div>
     <div id="mapctl">
       <div class="grp">
@@ -298,7 +363,7 @@ function setConn() {
   else b.classList.remove("show");
   $("sitetime").textContent = S.seated ? "you are in " + nice(S.seated) : "Dirt Town";
 }
-function placeToasts() { const h = $("hint"); $("toasts").style.top = (h.textContent ? Math.max(62, h.getBoundingClientRect().bottom + 8) : 62) + "px"; }   // under the hint, never over it
+function placeToasts() { const h = $("hint"); $("toasts").style.top = (h.textContent ? Math.max(62, h.getBoundingClientRect().bottom + 8) : Math.max(62, $("top").getBoundingClientRect().bottom + 10)) + "px"; }   // under the hint, never over it
 function toast(text, err) {
   const d = document.createElement("div"); d.className = "toast" + (err ? " err" : ""); d.textContent = text;
   placeToasts(); $("toasts").appendChild(d); setTimeout(() => d.remove(), err ? 4200 : 2400);
@@ -707,7 +772,7 @@ function arrow(sx, sy, dx, dy, len, color, lw = 2.5) {
   cx.lineTo(ex + Math.cos(a + 2.4) * 7, ey + Math.sin(a + 2.4) * 7); cx.lineTo(ex + Math.cos(a - 2.4) * 7, ey + Math.sin(a - 2.4) * 7); cx.closePath(); cx.fill();
   return [ex, ey];
 }
-function handleLen() { return Math.max(26, 9 * view.s); }
+function handleLen() { return Math.max(touchOn ? 54 : 26, 9 * view.s); }
 let placeLabels = [];
 function drawPlaces() {
   placeLabels = [];
@@ -734,7 +799,7 @@ function drawPlaces() {
     if (sel || hov) {   // the turn handle
       const L = handleLen(), [hx, hy] = [sx + dx * L, sy + dy * L];
       cx.strokeStyle = "#2f6fb3"; cx.lineWidth = 1.5; cx.setLineDash([3, 3]); cx.beginPath(); cx.moveTo(sx, sy); cx.lineTo(hx, hy); cx.stroke(); cx.setLineDash([]);
-      cx.fillStyle = "#fff"; cx.beginPath(); cx.arc(hx, hy, 6, 0, 7); cx.fill(); cx.stroke();
+      cx.fillStyle = "#fff"; cx.beginPath(); cx.arc(hx, hy, touchOn ? 11 : 6, 0, 7); cx.fill(); cx.stroke();
       cx.beginPath(); cx.arc(sx, sy, 5, 0, 7); cx.fillStyle = "#2f6fb3"; cx.fill();
     }
     if (ui.labels || sel) {
@@ -921,6 +986,117 @@ function hitTest(px, py) {
 // ======================================================================================================== mouse and keys
 const mouse = { x: 0, y: 0, w: null };
 let drag = null;   // {kind:'pan'|'new'|'move'|'turn'|'roadpt', ...}
+// ---- fingers. They come before the mouse code below, which then sees only what is meant for it: a place, its handle or a road
+// point being dragged, and a tool being pressed and dragged. One finger on the map pans, two zoom and pan, a tap selects or puts
+// down a road point, and holding still opens the right-click menu. Only what is selected already can be dragged: no accidents.
+let touchOn = matchMedia("(hover: none) and (pointer: coarse)").matches;   // the last thing used was a finger
+const fingers = new Map();
+let gest = null, lastTap = null, tipTimer = 0;   // gest: {mode:'wait'|'pan'|'drag'|'pinch'|'done', id, x, y, ...}
+function setTouchOn(on) { if (on === touchOn) return; touchOn = on; setHint(); }
+addEventListener("pointerdown", (e) => setTouchOn(e.pointerType === "touch"), true);
+const fingerXY = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+// what a fingertip is on: right under it, else the nearest thing around it; at: where it was found
+function fingerHit(px, py) {
+  const here = hitTest(px, py); if (here && here.type !== "road") return { ...here, at: [px, py] };
+  let road = here && { ...here, at: [px, py] };
+  for (const d of [8, 15, 22]) for (let k = 0; k < 8; k++) {
+    const q = [px + d * Math.cos(k * Math.PI / 4), py + d * Math.sin(k * Math.PI / 4)], h = hitTest(...q);
+    if (h && h.type !== "road") return { ...h, at: q }; if (h && !road && d < 16) road = { ...h, at: q };
+  }
+  return road;
+}
+// the selected place, its turn handle, or a point of the selected road, when a finger is on it
+function fingerGrab(px, py) {
+  if (ui.tool !== "select" || ui.pick || !ui.sel) return null;
+  if (ui.sel.type === "place") {
+    const p = placeById(ui.sel.id); if (!p) return null;
+    const [sx, sy] = toS(p.x, p.z), [dx, dy] = dirS(p.h), L = handleLen(), body = Math.hypot(px - sx, py - sy), turn = Math.hypot(px - sx - dx * L, py - sy - dy * L), h = hitTest(px, py);
+    if (turn < 28 && turn < body) return { kind: "turn", id: p.id, was: p.h };
+    return body < 28 || (h && h.type === "place" && h.id === p.id) ? { kind: "move", id: p.id, ox: p.x, oz: p.z } : null;
+  }
+  const r = ui.sel.type === "road" && S.roads.find((x) => x.id === ui.sel.id); if (!r || isStaked(r)) return null;
+  let bd = 26, i = -1; r.pts.forEach((q, k) => { const [sx, sy] = toS(...q), d = Math.hypot(px - sx, py - sy); if (d < bd) { bd = d; i = k; } });
+  return i < 0 ? null : { kind: "roadpt", id: r.id, i, was: [...r.pts[i]] };
+}
+function fingerUndo() {   // a drag that turns out to be something else (a second finger, a call coming in): put things back
+  const d = drag; drag = null; if (!d) return;
+  const p = placeById(d.id), r = S.roads.find((x) => x.id === d.id);
+  if (d.kind === "move" && p) { p.x = d.ox; p.z = d.oz; } else if (d.kind === "turn" && p) p.h = d.was; else if (d.kind === "roadpt" && r) r.pts[d.i] = d.was;
+}
+function fingerDown(e) {
+  if (e.pointerType !== "touch") return; e.stopImmediatePropagation();
+  const [px, py] = fingerXY(e), menu = $("menu").style.display === "block"; hideMenu(); $("tip").style.display = "none";
+  if (document.activeElement && editing(document.activeElement)) document.activeElement.blur();
+  try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+  fingers.set(e.pointerId, [px, py]); if (gest) clearTimeout(gest.timer);
+  if (fingers.size > 1) { fingerUndo(); gest = { mode: "pinch" }; return; }
+  const w = toW(px, py), cxy = [e.clientX, e.clientY], g = gest = { mode: "wait", id: e.pointerId, x: px, y: py, w, cxy, menu, at: e.timeStamp, grab: fingerGrab(px, py) };
+  if (ui.tool === "select") { if (!ui.pick) gest.timer = setTimeout(() => setTimeout(fingerHold, 30, g), 460); }   // the second wait lets a finger that has gone up meanwhile be seen first on a slow phone
+  else if (ui.tool !== "road" && !menu && !(ui.tool === "send" && !machine(ui.sendWho)) && !(ui.tool === "dig" && !ui.digLoader)) { gest.mode = "drag"; drag = { kind: "new", w0: w, px, py, h: defaultHeading(w) }; }
+}
+function fingerHold(g) {
+  if (g !== gest || g.mode !== "wait") return; g.mode = "done";
+  const h = fingerHit(g.x, g.y), at = h ? h.at : [g.x, g.y]; openMapMenu(g.cxy[0] + at[0] - g.x, g.cxy[1] + at[1] - g.y, g.w);
+}
+function fingerMove(e) {
+  if (e.pointerType !== "touch") return;
+  const was = fingers.get(e.pointerId), at = fingerXY(e), g = gest; if (!was || !g) { e.stopImmediatePropagation(); return; }
+  if (g.mode === "pinch") {
+    e.stopImmediatePropagation();
+    const two = [...fingers.keys()].slice(0, 2); if (!two.includes(e.pointerId)) return;
+    const o = fingers.get(two.find((i) => i !== e.pointerId)), mid = [(at[0] + o[0]) / 2, (at[1] + o[1]) / 2];
+    if (!ui.follow) { view.cx -= MX() * (at[0] - was[0]) / 2 / view.s; view.cz -= (at[1] - was[1]) / 2 / view.s; }
+    zoomAt(...(ui.follow ? [W / 2, H / 2] : mid), Math.max(20, Math.hypot(at[0] - o[0], at[1] - o[1])) / Math.max(20, Math.hypot(was[0] - o[0], was[1] - o[1])));
+    fingers.set(e.pointerId, at); return;
+  }
+  const far = Math.hypot(at[0] - g.x, at[1] - g.y);
+  if (g.mode === "wait" && far > 9) {
+    clearTimeout(g.timer);
+    if (g.grab) { g.mode = "drag"; drag = { ...g.grab, px: g.x, py: g.y, w0: g.w, moved: false }; }
+    else { g.mode = "pan"; ui.follow = false; $("bFollow").classList.remove("on"); fingers.set(e.pointerId, at); }
+  } else if (g.mode === "pan") { view.cx -= MX() * (at[0] - was[0]) / view.s; view.cz -= (at[1] - was[1]) / view.s; fingers.set(e.pointerId, at); }
+  if (g.mode !== "drag" || (drag && drag.kind === "new" && !drag.turned && far < 14)) e.stopImmediatePropagation();   // else the mouse code below does the dragging
+}
+function fingerUp(e) {
+  if (e.pointerType !== "touch") return;
+  const g = gest, at = fingers.get(e.pointerId); fingers.delete(e.pointerId);
+  if (!g || !at) { e.stopImmediatePropagation(); return; }
+  clearTimeout(g.timer);
+  if (e.type === "pointercancel") fingerUndo();
+  if (fingers.size) { const [id] = fingers.keys(); gest = fingers.size > 1 ? g : { mode: "pan", id, x: 0, y: 0 }; e.stopImmediatePropagation(); return; }
+  gest = null; mouse.w = null; mouse.over = false; $("coords").textContent = "";
+  if (g.mode !== "drag") e.stopImmediatePropagation();
+  if (g.mode === "wait" && e.type === "pointerup" && !g.menu) fingerTap(g);
+}
+function fingerTap(g) {
+  if (ui.tool === "road") {
+    const twice = lastTap && g.at - lastTap.at < 400 && Math.hypot(lastTap.x - g.x, lastTap.y - g.y) < 30; lastTap = twice ? null : { x: g.x, y: g.y, at: g.at };
+    if (twice && ui.roadPts.length > 1) finishRoad(); else if (!twice) addRoadPoint(g.w); return;
+  }
+  if (ui.tool === "send") { pickSender(...g.cxy, (m) => startSend(m.name)); return; }
+  if (ui.tool === "dig") { pickLoaderThen(...g.cxy, () => {}); return; }
+  const hit = fingerHit(g.x, g.y);
+  if (ui.pick && hit && hit.type === "place") { const p = placeById(hit.id); if (p && pickWants(p.kind)) { finishPick(p.id); return; } }
+  if (ui.pick && hit && hit.type === "machine" && ui.pick.field === "truck") { finishPickTruck(hit.id); return; }
+  select(hit); if (!hit) return;
+  showTip({ ...hit, part: hit.part === "line" ? "line" : "body" }, g.x, g.y); clearTimeout(tipTimer); tipTimer = setTimeout(() => { if (!ui.hover) $("tip").style.display = "none"; }, 3500);
+}
+cv.addEventListener("pointerdown", fingerDown, true); cv.addEventListener("pointermove", fingerMove, true);
+for (const ev of ["pointerup", "pointercancel"]) cv.addEventListener(ev, fingerUp, true);
+cv.addEventListener("pointerleave", (e) => { if (e.pointerType === "touch") e.stopImmediatePropagation(); }, true);
+cv.addEventListener("touchend", (e) => e.preventDefault(), { passive: false });   // no made-up mouse clicks after a touch
+// what the keyboard does for a tool (Esc, Backspace, Enter), as buttons; and the hint in a finger's words
+function touchTools() {
+  const on = ui.tool !== "select" || !!ui.pick, bar = $("touchbar"), n = ui.roadPts.length, road = ui.tool === "road";
+  document.body.classList.toggle("tooling", on); document.body.classList.toggle("touching", touchOn); bar.classList.toggle("show", on && touchOn); if (!on) return;
+  bar.innerHTML = `<button data-tb="off">Cancel</button>` + (road ? `<button data-tb="back" ${n ? "" : "disabled"}>Undo</button><button data-tb="done" class="go" ${n > 1 ? "" : "disabled"}>Finish road</button>` : "");
+  bar.querySelectorAll("button").forEach((b) => (b.onclick = () => { if (b.dataset.tb === "done") finishRoad(); else if (b.dataset.tb === "back") { ui.roadPts.pop(); setHint(); } else { ui.pick = null; setTool("select"); } }));
+}
+function touchWords(s) {
+  if (!touchOn || !s) return s;
+  s = s.replace(/ · Esc to cancel/, "").replace(/ · double-click or Enter to finish · Backspace takes the last back/, " · double-tap to finish").replace(/ \(O to switch\)/, "").replace(/\bClick\b/g, "Tap").replace(/\bclick\b/g, "tap");
+  return ui.tool === "select" || ui.tool === "road" ? s : s.replace(/\.$/, "") + " · two fingers move the map";
+}
 cv.addEventListener("contextmenu", (e) => e.preventDefault());
 cv.addEventListener("pointerdown", (e) => {
   hideMenu(); cv.setPointerCapture(e.pointerId);
@@ -1044,7 +1220,7 @@ function setHint(extra) {
   else if (ui.tool === "road") s = ui.roadPts.length ? `${ui.roadPts.length} point${ui.roadPts.length > 1 ? "s" : ""} · click on · double-click or Enter to finish · Backspace takes the last back · <b id="chgLane" style="cursor:pointer;text-decoration:underline">${ui.oneLane ? "one lane" : "two lanes"}</b> (O to switch)`
       : `Click along the road. Start or end on any other road, anywhere along it, to join them. This road: <b id="chgLane" style="cursor:pointer;text-decoration:underline">${ui.oneLane ? "one lane" : "two lanes"}</b> (O to switch)`;
   if (extra) s = extra;
-  h.innerHTML = s; placeToasts();
+  h.innerHTML = touchWords(s); touchTools(); placeToasts();
   const c = document.getElementById("chgLane"); if (c) { c.style.pointerEvents = "auto"; c.onclick = () => { ui.oneLane = !ui.oneLane; setHint(); }; }
   const b = document.getElementById("chgSend"); if (b) { b.style.pointerEvents = "auto"; b.onclick = (e) => { e.preventDefault(); const r = b.getBoundingClientRect(); pickSender(r.left, r.bottom + 4, (m) => startSend(m.name)); }; }
   const a = document.getElementById("chgLoader"); if (a) a.style.pointerEvents = "auto"; if (a) a.onclick = (e) => { e.preventDefault(); const r = a.getBoundingClientRect(); pickLoaderThen(r.left, r.bottom + 4, () => {}); };
@@ -1263,6 +1439,34 @@ function machineActions(m) {
 // ======================================================================================================== side panel
 document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 function setTab(t) { ui.tab = t; document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === t)); renderSide(true); }
+// ---- on small screens the panel is a sheet (or a drawer) that can be put away: shut, half, or full (sheet only)
+const sheetMq = matchMedia("(max-width: 860px) and (min-height: 501px), (max-width: 599px)");
+let panelAt = localStorage.fbPanel === "shut" ? "shut" : "half", gripDrag = null, gripMoved = false;
+function setPanel(v) {
+  panelAt = v; localStorage.fbPanel = v === "shut" ? "shut" : "half"; document.body.dataset.panel = v;
+  $("sideGrip").setAttribute("aria-expanded", v !== "shut"); $("sideGrip").setAttribute("aria-label", v === "shut" ? "Open the panel" : "Close the panel");
+}
+setPanel(panelAt);
+$("sideGrip").onclick = () => setPanel(panelAt === "shut" ? "half" : "shut");
+$("tabs").addEventListener("click", () => { if (panelAt === "shut") setPanel("half"); });
+document.addEventListener("keydown", (e) => { if (/^[1-4]$/.test(e.key) && panelAt === "shut" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.matches("input, select, textarea")) setPanel("half"); });
+for (const el of [$("sideGrip"), $("tabs")]) {   // pulled up or down by its grip or its tabs
+  el.addEventListener("pointerdown", (e) => { gripMoved = false; if (sheetMq.matches && e.button === 0) gripDrag = { id: e.pointerId, y: e.clientY, h: $("side").offsetHeight, el }; });
+  el.addEventListener("click", (e) => { if (gripMoved) { gripMoved = false; e.stopPropagation(); e.preventDefault(); } }, true);
+}
+addEventListener("pointermove", (e) => {
+  const g = gripDrag; if (!g || e.pointerId !== g.id) return;
+  if (!gripMoved) { if (Math.abs(e.clientY - g.y) < 8) return; gripMoved = true; g.el.setPointerCapture(e.pointerId); $("side").classList.add("dragged"); }
+  $("side").style.height = Math.max(62, Math.min(innerHeight - $("top").offsetHeight, g.h + g.y - e.clientY)) + "px";
+});
+for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, (e) => {
+  const g = gripDrag; if (!g || e.pointerId !== g.id) return; gripDrag = null; if (!gripMoved) return;
+  setTimeout(() => { gripMoved = false; }, 60);
+  const h = $("side").offsetHeight, room = innerHeight - $("top").offsetHeight, up = g.y - e.clientY; $("side").style.height = ""; $("side").classList.remove("dragged");
+  const half = room * .5; setPanel(up > 0 ? (h > half * 1.25 ? "full" : "half") : h < half * .65 ? "shut" : h < half * 1.6 ? "half" : "full");
+});
+// pulled all the way up it hides the map: come down when something is to be seen or done there
+$("pane").addEventListener("click", (e) => { if (panelAt === "full" && sheetMq.matches && (ui.tool !== "select" || ui.pick || e.target.closest("[data-show],[data-m],[data-p],[data-r],[data-center],[data-quick],[data-pick]"))) setPanel("half"); });
 let lastSideHtml = "", sideFrozenUntil = 0, sideHeld = false;
 // a button pressed while the panel redraws itself would be swapped away under the finger: hold still until it is let go
 $("pane").addEventListener("pointerdown", () => { sideHeld = true; }); for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => setTimeout(() => { sideHeld = false; }, 0));
