@@ -321,6 +321,7 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
                 if (o.held.size() && r.held.empty() && std::fabs(to - tm) < 2) yield = true;
                 if (o.giveWay == r.name) yield = false; else if (r.giveWay == kv.first) yield = true;
                 if (std::fabs(om->o.v) < 0.1 && !o.waitingFor.empty() && o.blockedBy != r.name) yield = false;   // it stands waiting for something else: go on
+                if (std::fabs(om->o.v) < 0.1 && o.blockedBy == r.name && now - o.blockedSince > 1) yield = false;   // it stands because this one is in its way: it cannot cross first, so go on (and clear its way)
                 if (yield) {
                     yields = true; r.giveWay = kv.first; double gap = a - 1.5 - 3.8, keep = 2;
                     double v = gap < keep ? 0 : std::sqrt(2 * 0.9 * (gap - keep));
