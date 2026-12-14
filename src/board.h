@@ -90,6 +90,23 @@ struct Job {
     std::vector<std::string> trucks;
     bool active = false, paused = false, draining = false;
     double activeS = 0;              // total seconds the job has been actively running (not paused)
+    int site = 0;                    // an ore site the loader works through (DigSite): the board moves the dig place from point to point
+};
+// an ore site: an area the loader digs out one dig point after another (board_site.cpp). The points are made from the outline:
+// rows across the way it digs, the row at the edge it comes from first, each row walked from one end to the other and back
+struct DigSite {
+    int id = 0; std::string name; std::vector<V2> pts;   // the outline, plan view
+    double h = 0;                    // the way the loader faces as it digs into it
+    double step = 6;                 // m between dig points
+    double depth = 1.5;              // a point is dug out when the ground over it has come down this much since it was started,
+    bool hasGrade = false; double grade = 0;   // or down to this height when one is set (the dig place cuts to it too)
+    int loads = 8;                   // or, whatever the ground says, after this many truckloads from it (where the ground is not known)
+    std::vector<V2> cells;           // the dig points in the order they are dug (where the bucket meets the face: each one's cell is ahead of it)
+    std::vector<char> done; int cur = -1;   // progress: cur is the point being dug (-1: none yet; cells.size(): all dug)
+    double y0 = NAN; int loadsAt = 0;       // the ground over the current point when it was started; truckloads taken from it
+    V2 loadFor; double loadForH = 0; bool loadForSet = false;   // the dig point the load spot was last put for: it keeps its place against that
+    int lastSum = -1;                // (not saved) the job's truckloads counted so far
+    double oldH = 0, oldStep = 6;    // (not saved) the heading and spacing the cells were made with
 };
 struct Settings {
     double maxSpeed = 20;            // km/h on the board's routes
@@ -386,6 +403,17 @@ private:
     void SpotterReset();
     Json SpotterJ() const;
     Json SpotterCommand(const Json& c);
+    // ore sites (board_site.cpp)
+    std::vector<DigSite> sites;
+    DigSite* FindSite(int id); Job* JobOfSite(int id);
+    void SiteCells(DigSite& s, const V2* from);                   // the dig points, from the outline, heading and step (from: the loader)
+    double SiteGround(const DigSite& s, int i) const;             // the mean ground height over a point's cell (NAN: not known)
+    void SiteGo(Job& j, DigSite& s, const char* why);             // the job's dig place (and when it has gone far, its load spot) to the current point
+    void SiteTick();                                              // dug down, or enough loads: on to the next point
+    std::string SetJobSite(Job& j, int id);
+    Json SiteJ(const DigSite& s, bool progress) const;
+    Json SiteCommand(const std::string& op, const Json& c);       // site.set, site.del, site.skip, site.reset
+    void SitesToPlan(Json& plan) const; void SitesFromPlan(const Json& plan);
 };
 
 // the lengths a driver needs per machine kind (from the game's machine files; hauler.toml, large_loader.toml)

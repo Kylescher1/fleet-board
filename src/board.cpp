@@ -164,6 +164,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     }
     PumpNav();
     for (auto it = badSpots.begin(); it != badSpots.end();) if (now > it->until || it->t > now + 1) { Log(0, "the bad ground at %.0f, %.0f (%s) is no longer avoided: its time is up", it->p.x, it->p.z, it->what.c_str()); it = badSpots.erase(it); } else ++it;
+    SiteTick();   // an ore site: on to its next dig point when this one is dug
 
     std::vector<Controls> out;
     for (auto& kv : runs) {
@@ -1233,6 +1234,7 @@ Json Board::JobJ(const Job& j) const {
     o.Set("dig", j.dig); o.Set("load", j.load); o.Set("dump", j.dump); o.Set("buckets", j.buckets); o.Set("truckKg", j.truckKg);
     Json t = Json::Arr(); for (auto& n : j.trucks) t.Push(n); o.Set("trucks", t);
     o.Set("active", j.active); o.Set("paused", j.paused); o.Set("draining", j.draining);
+    if (j.site) o.Set("site", j.site);
     return o;
 }
 Json Board::SettingsJ() const {
@@ -1263,6 +1265,7 @@ std::string Board::PlanJson() {
     o.Set("gradeJobs", GradeJobsJ());
     o.Set("settings", SettingsJ());
     { Json sp = Json::Obj(); sp.Set("near", spot.near); sp.Set("stop", spot.stop); sp.Set("autoStop", spot.autoStop); o.Set("spotter", sp); }
+    SitesToPlan(o);
     return o.Dump();
 }
 bool Board::LoadPlan(const std::string& text, std::string* err, const Actor& who) {
@@ -1391,6 +1394,7 @@ std::string Board::State(bool full) {
         o.Set("links", lk); o.Set("groundKnown", ground != nullptr);
         o.Set("roads", b);
         o.Set("settings", SettingsJ());
+        Json st = Json::Arr(); for (auto& s : sites) st.Push(SiteJ(s, true)); o.Set("sites", st);
     }
     Json lg = Json::Arr();
     for (auto& ln : log) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); if (!ln.who.empty()) x.Set("who", ln.who); lg.Push(x); }
@@ -1531,6 +1535,7 @@ Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
     if (op.rfind("grade.", 0) == 0) return WorksCommand(c);   // road works (board_works.cpp)
     if (op.rfind("spotter.", 0) == 0) return SpotterCommand(c);   // the safety spotter (board_spotter.cpp)
+    if (op.rfind("site.", 0) == 0) return SiteCommand(op, c);   // ore sites: board_site.cpp
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
     auto nameFree = [&](PlaceKind k) {
         const char* base = k == PlaceKind::Dig ? "Dig" : k == PlaceKind::Load ? "Load" : k == PlaceKind::Dump ? "Dump" : "Park";
@@ -1640,6 +1645,7 @@ Json Board::CommandLocked(const Json& c) {
         if (c.Has("truckKg")) j->truckKg = Cl(c["truckKg"].Num(), 0, 200000);
         if (c.Has("trucks")) { j->trucks.clear(); for (size_t i = 0; i < c["trucks"].Size() && j->trucks.size() < FLEET_MAX_TRUCKS; i++) { std::string t = c["trucks"][i].Str(); if (!t.empty() && std::find(j->trucks.begin(), j->trucks.end(), t) == j->trucks.end()) j->trucks.push_back(t); } }
         if (c.Has("addTruck")) { std::string t = c["addTruck"].Str(); if (!t.empty() && std::find(j->trucks.begin(), j->trucks.end(), t) == j->trucks.end()) { if (j->trucks.size() >= FLEET_MAX_TRUCKS) return Err("8 trucks per job at most"); j->trucks.push_back(t); } }
+        if (c.Has("site")) { std::string e = SetJobSite(*j, (int)c["site"].Num()); if (!e.empty()) return Err(e); }
         if (c.Has("removeTruck")) { std::string t = c["removeTruck"].Str(); j->trucks.erase(std::remove(j->trucks.begin(), j->trucks.end(), t), j->trucks.end()); }
         JobChanged(*j);
         Json o = Ok(); o.Set("id", j->id); return o;
@@ -1657,6 +1663,7 @@ Json Board::CommandLocked(const Json& c) {
             if (!j->load || !j->dump) return Err("set a load place and a dump place first");
             if (j->trucks.empty() && j->loader.empty()) return Err("add a truck or a loader first");
             if (!j->loader.empty() && !j->dig) return Err("set the loader's dig place first");
+            if (const DigSite* s = j->site ? FindSite(j->site) : nullptr) if (s->cur >= (int)s->cells.size()) return Err(s->name + " is dug out: press Start over on it, or take it off the job");
             bool fresh = !j->active;
             if (fresh) j->activeS = 0;
             for (const auto& tn : j->trucks) {
@@ -1702,6 +1709,7 @@ Json Board::CommandLocked(const Json& c) {
         double h = c["h"].Num() * DEG;
         Job* j = JobOfLoader(l);
         if (!j) { jobs.push_back(Job{nextId++}); j = &jobs.back(); j->loader = l; j->name = "Job " + std::to_string(j->id); Log(0, "%s: new job %s", l.c_str(), j->name.c_str()); }
+        if (j->site) { Log(1, "%s: digs at one place now, no longer through its ore site", j->name.c_str()); j->site = 0; }   // (board_site.cpp)
         Place* dig = FindPlace(j->dig);
         if (!dig) { places.push_back(Place{nextId++, PlaceKind::Dig, nameFree(PlaceKind::Dig), p, h}); dig = &places.back(); j->dig = dig->id; }
         else { dig->p = p; dig->h = h; }
@@ -1862,6 +1870,7 @@ Json Board::CommandLocked(const Json& c) {
                     std::string t = q["trucks"][k].Str();
                     if (!t.empty() && std::find(x.trucks.begin(), x.trucks.end(), t) == x.trucks.end()) x.trucks.push_back(t);
                 }
+                x.site = (int)q["site"].Num();
                 nj.push_back(x); nid = std::max(nid, x.id + 1);
             }
             nid = std::max(nid, (int)p["nextId"].Num(1));
@@ -1869,6 +1878,7 @@ Json Board::CommandLocked(const Json& c) {
             if (p.Has("spotter")) { Json sc = p["spotter"]; sc.Set("op", "spotter.set"); SpotterCommand(sc); }
         }
         places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
+        SitesFromPlan(op == "plan.load" ? c["plan"] : Json()); for (auto& j : jobs) if (j.site && !FindSite(j.site)) j.site = 0;
         // keep runs with releaseOnce pending so the next Tick() still writes brake+park before erasing them
         for (auto it = runs.begin(); it != runs.end();) if (!it->second.releaseOnce) it = runs.erase(it); else ++it;
         for (auto& kv : prefs) { kv.second.name.clear(); kv.second.lanes = 0; }

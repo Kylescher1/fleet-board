@@ -3,7 +3,7 @@
 A live map of your Dirt Town site in your web browser. You can:
 
 - **send a machine** to any point, any place you made, or the sell site,
-- tell a loader **"dig here"**,
+- tell a loader **"dig here"**, or give it a whole **ore site** to dig out,
 - set a **load spot** and a **dump spot**,
 - put **haulers** on the job.
 
@@ -47,6 +47,20 @@ Sending only drives the machine there: it doesn't load or tip.
 1. **Dig here** (D): press on the map where the bucket should meet the pile, drag towards the pile, and let go. The board makes a job for that loader. It also adds a load spot 17 m back and 4.8 m to the side, which you can drag somewhere better.
 2. **Dump spot** (U): press where a hauler's front should stop to tip, and drag the way it drives in. The load goes out behind it.
 3. **Jobs** tab: add trucks (or right-click a hauler on the map), then press **Start**.
+
+### Dig out an ore site
+
+Instead of one dig point, give the loader a whole area to dig out.
+
+1. **Ore site** (A): pick the loader if there is more than one, then press and drag a rectangle over the ore, or click round it corner by corner and double-click (or press Enter) to finish. The board makes the loader's job if it has none.
+2. The board lays dig points over the area, 6 m apart, in rows across the way the loader faces. It starts with the row at the edge nearest the loader and works each row from one end to the other, then the next row back the other way. Steady Loader is given one point at a time, as if you had pressed **Dig here** there.
+3. A point is done when the ground over it has come down 1.5 m since it was started (or down to the **Cut to** height, if you set one), as the map reads it from the game. Where the ground isn't read, or doesn't come down, a point is done after 8 truckloads from it. The board then moves on to the next one.
+4. The load spot keeps its place next to the dig point. It moves with the dig only once the loader has gone more than 12 m, so the trucks aren't sent somewhere new every few metres. A truck already driving to it is sent to the new spot, but not while it is on a one-lane road.
+5. Add a dump spot and trucks, and press **Start**, as for any job. When the last point is dug, the job stops.
+
+The map shows the area, the point being dug (outlined) and the points that are done (filled in). The site's card in **Places** lets you change the spacing, the depth, the cut-to height, the number of truckloads, and the way it is dug (**Turn 90°**). **Next point** skips a point that can't be dug. **Start over** digs it all again. The **Dug by** list moves the site to another job or loader. To change the outline, draw the site again.
+
+Ore sites are saved in `plan.json` with how far they have got. Plans saved before ore sites still load.
 
 ### Roads
 
@@ -225,6 +239,7 @@ Without the board, Steady Loader runs as before.
 - Things standing in the way (`FLEET_ONLY=standing`), each one there from the start and put there while the truck drives: a broken-down hauler on a two-lane haul road, a dozer parked across a yard, a person standing on the road and a feeder at the roadside. The truck drives round each without stopping, losing 1 to 5 s on 55 s drives and keeping 2.3 m or more from a machine's body and 5 m from the person. Before, it lost 14 to 20 s behind the dozer and the feeder, waited without end behind the person and behind a hauler that broke down after it set off, and came within 0.6 m of the hauler. A hauler in a cutting with no room beside it: the truck waits behind it and says so. A loader working beside the way loses it 0 to 2 s.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
 - Two people at once in Chromium against the simulator, one on its own computer and one over the network address: each sees the other's changes within a second, the watcher's changes are refused by the board, STOP ALL works for the watcher, an edit made on an old view is refused with a message, and a place being dragged is not pulled away by someone else's change. The server's side of it (roles, PIN, refused commands, versions, who did what) has its own checks: `FLEET_ONLY=team ./build/tests`.
+- Ore sites in the simulator: a job on a site goes on to the next point after its truckloads and when the ground (a changed survey) has come down, passes over points already down to the cut-to height, moves its load spot along, and its trucks keep hauling. The page's ore site tool (rectangle and corners), card, right-click menu and Undo were checked in Chromium.
 - The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):
   - it reads positions, headings, hinges, body angle and the loader's bucket;
@@ -239,6 +254,7 @@ Without the board, Steady Loader runs as before.
 
 - That the game obeys inputs written to a machine nobody sits in. The lab's **Creep** test shows this.
 - Which input tips the body.
+- Ore sites in the game: whether the survey's ground over a point comes down as Steady Loader digs there (by about the depth the site asks), and whether 6 m between points and 1.5 m down suit a large loader. Until that is seen, the truckloads decide.
 - Where a hauler keeps its load.
 - The MSVC build. It was compiled here with MinGW only. (The several-people code in `src/web.cpp` was not compiled for Windows at all here.)
 - A guest of a real multiplayer game opening the host's board over the network, and the Windows firewall's question.
