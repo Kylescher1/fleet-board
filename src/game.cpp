@@ -31,6 +31,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 
 using namespace fb;
 
@@ -83,17 +84,24 @@ bool CallPos(uintptr_t m, double c[4]) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 #else
-// MinGW (the test build): no __try, so check the memory first
+// MinGW (the test build): no __try, so check the memory first (per-tick 8-slot cache avoids VirtualQuery thrashing and stale unmaps)
+struct MemRegion { uintptr_t lo = 0, hi = 0; bool w = false; };
+MemRegion memCache[8];
+int memCacheCount = 0;
+void ClearMemCache() { memCacheCount = 0; }
 bool Usable(uintptr_t a, size_t n, bool write) {
-    static uintptr_t lo = 0, hi = 0; static bool w = false;   // the last region looked at
-    if (a < 0x10000) return false;
-    if (a >= lo && a + n <= hi && (!write || w)) return true;
+    if (a < 0x10000 || a + n < a) return false;
+    for (int i = 0; i < memCacheCount; i++) {
+        if (a >= memCache[i].lo && a + n <= memCache[i].hi && (!write || memCache[i].w)) return true;
+    }
     MEMORY_BASIC_INFORMATION mb;
     if (!VirtualQuery((void*)a, &mb, sizeof mb) || mb.State != MEM_COMMIT || (mb.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
     uintptr_t b = (uintptr_t)mb.BaseAddress, e = b + mb.RegionSize;
     bool canW = mb.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY);
     if (a + n > e || (write && !canW)) return false;
-    lo = b; hi = e; w = canW; return true;
+    int slot = memCacheCount < 8 ? memCacheCount++ : 0;
+    memCache[slot] = {b, e, canW};
+    return true;
 }
 bool ReadRaw(uintptr_t a, void* out, size_t n) { if (!Usable(a, n, false)) return false; memcpy(out, (const void*)a, n); return true; }
 bool WriteRaw(uintptr_t a, const void* in, size_t n) { if (!Usable(a, n, true)) return false; memcpy((void*)a, in, n); return true; }
@@ -146,8 +154,10 @@ bool IsStock(const std::string& s, const char* kind) {
 const Spec* SpecOf(const std::string& n) { for (const Spec& s : SPECS) if (IsStock(n, s.name)) return &s; return nullptr; }
 #include "mod_truck.inl"
 std::map<uintptr_t, ModTruck> modTrucks;   // by machine
+uintptr_t exeBase = 0;
 ModTruck* ModTruckAt(uintptr_t m, const std::string& nm) {
-    uintptr_t vt = 0, spec = 0; if (!build->dataVtable() || !Rd(m, vt) || vt != (uintptr_t)GetModuleHandleA(nullptr) + build->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return nullptr;
+    if (!exeBase) exeBase = (uintptr_t)GetModuleHandleA(nullptr);
+    uintptr_t vt = 0, spec = 0; if (!build->dataVtable() || !Rd(m, vt) || vt != exeBase + build->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return nullptr;
     ModTruck& t = modTrucks[m]; if (t.spec == spec) return &t;
     t = ReadModTruck(m, spec);
     if (t.ok) if (ModBed bed = FindModBed(nm); bed.ok) t.size = Cl(bed.volume / STOCK_BED, 0.3, 6);
@@ -270,16 +280,23 @@ void OnTick(uintptr_t site) {
     if (failed || !board) return;
     if (survey) survey->SetSite(site);
     if (site != lastSite) { lastSite = site; figuresSeen.clear(); drives.clear(); saidLost = saidOwners = false; navSeen = 0; }
-    if (survey) { NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd)); }
-    if (ml->KeyPressed(MOD, "open the board")) ShellExecuteA(nullptr, "open", Url().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (ml->KeyPressed(MOD, "open the board")) {
+        std::string url = Url();
+        std::thread([url] { ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }).detach();
+    }
     if (ml->KeyPressed(MOD, "stop everything")) {
         Json c = Json::Obj(); c.Set("op", "stopall"); board->Command(c);
         ml->Toast("Fleet Board: everything stopped");
     }
 
+#ifndef _MSC_VER
+    ClearMemCache();
+#endif
     Snapshot snap;
     int myPlayer = 0; bool session = false;   // session: playing with others
     if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { session = true; myPlayer = p; snap.host = (p == 0); } }
+    // Only the host drives machines and needs NavGrid updates; skipping TakeNav on guests stops Survey from scanning the whole map every 10 s when their browser is closed
+    if (survey && snap.host) { NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd)); }
     if (!known) { board->Tick(snap); return; }   // a game build this glue does not know: the page still works, empty
 
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
@@ -306,7 +323,6 @@ void OnTick(uintptr_t site) {
     if (session && !saidOwners) { saidOwners = true; ml->Log(MOD, myPlayer ? "multiplayer: you are a guest (player %d): the board only watches, the host's board drives" : owners ? "multiplayer: you are the host (player %d): the board drives every machine no other player is using" : "multiplayer: you are the host (player %d), but this build does not say whose machine is whose: the board drives none", myPlayer); }
     if (!session) saidOwners = false;
 
-    std::vector<Seen> idx; idx.reserve(n);
     std::map<std::string, Seen> byName;
     for (size_t i = 0; i < n; i++) {
         uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
