@@ -311,6 +311,9 @@ void WebServer::Handle(intptr_t sk) {
         } else if (method == "GET" && path == "/api/plan") {
             std::string resp; { std::lock_guard<std::mutex> lk(boardApiMu); resp = b->PlanJson(); }
             ok = Reply(c, 200, J, resp, "Content-Disposition: attachment; filename=\"fleet_plan.json\"\r\n", keepAlive);
+        } else if (method == "GET" && path == "/api/stats.csv") {
+            std::string resp; { std::lock_guard<std::mutex> lk(boardApiMu); resp = b->StatsCsv(); }
+            ok = Reply(c, 200, "text/csv; charset=utf-8", resp, "Content-Disposition: attachment; filename=\"fleet_stats.csv\"\r\n", keepAlive);
         } else if (method == "POST" && (path == "/api/cmd" || path == "/api/plan")) {
             if (!marked) { Reply(c, 403, "text/plain", "missing the X-Fleet-Board header"); return; }
             if (path == "/api/plan") {
