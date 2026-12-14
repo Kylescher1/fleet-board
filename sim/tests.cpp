@@ -1217,6 +1217,67 @@ static void TestDrainAndStats() {
     CHECK(st["jobs"][(size_t)0]["stats"]["totalS"].Num() > 10, "analytics accumulated active seconds");
     std::string csv = w.board.StatsCsv();
     CHECK(csv.find("hauler_2") != std::string::npos && csv.find("job,truck,loads") == 0, "StatsCsv header and row present");
+
+    // 2. "Keep going" (job.start while draining) wakes parked trucks back onto the job
+    {
+        sim::World w2;
+        w2.Add("hauler_2", {0, 0}, 0);
+        w2.Add("hauler_3", {15, 0}, 0);
+        int l2 = (int)Cmd(w2.board, R"({"op":"place.set","kind":"load","x":0,"z":40,"h":0})")["id"].Num();
+        int d2 = (int)Cmd(w2.board, R"({"op":"place.set","kind":"dump","x":0,"z":90,"h":0})")["id"].Num();
+        int p2 = (int)Cmd(w2.board, R"({"op":"place.set","kind":"park","name":"Yard","x":30,"z":0,"h":90})")["id"].Num(); (void)p2;
+        snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", l2, d2);
+        int j2 = (int)Cmd(w2.board, b)["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"job.set","id":%d,"addTruck":"hauler_3"})", j2); Cmd(w2.board, b);
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", j2); Cmd(w2.board, b);
+        for (int k = 0; k < 60 * 40 && w2.board.Runs().at("hauler_2").st != Run::Loading; k++) w2.Step(1.0 / 60);
+        Cmd(w2.board, R"({"op":"truck.send","name":"hauler_2"})");
+        for (int k = 0; k < 60 * 3; k++) w2.Step(1.0 / 60);
+        // Drain: hauler_3 (empty) parks immediately while hauler_2 finishes dumping
+        snprintf(b, sizeof b, R"({"op":"job.drain","id":%d})", j2); Cmd(w2.board, b);
+        for (int k = 0; k < 60 * 50 && w2.board.Runs().at("hauler_3").st != Run::Parked; k++) w2.Step(1.0 / 60);
+        CHECK(w2.board.Runs().at("hauler_3").st == Run::Parked, "empty truck parked during drain");
+        // Now click "Keep going" (job.start while still active & draining)
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", j2); CHECK(Cmd(w2.board, b)["ok"].Bool(), "keep going ok");
+        for (int k = 0; k < 60 * 10; k++) w2.Step(1.0 / 60);
+        CHECK(w2.board.Runs().at("hauler_3").st != Run::Parked, "parked truck wakes up on keep going (%s)", RunName(w2.board.Runs().at("hauler_3").st));
+    }
+
+    // 3. Truck leaving site does not hold drain open forever
+    {
+        sim::World w3;
+        w3.Add("hauler_2", {0, 0}, 0);
+        int l3 = (int)Cmd(w3.board, R"({"op":"place.set","kind":"load","x":0,"z":40,"h":0})")["id"].Num();
+        int d3 = (int)Cmd(w3.board, R"({"op":"place.set","kind":"dump","x":0,"z":90,"h":0})")["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", l3, d3);
+        int j3 = (int)Cmd(w3.board, b)["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", j3); Cmd(w3.board, b);
+        for (int k = 0; k < 60 * 10; k++) w3.Step(1.0 / 60);
+        snprintf(b, sizeof b, R"({"op":"job.drain","id":%d})", j3); Cmd(w3.board, b);
+        w3.m.clear();   // truck leaves the site
+        for (int k = 0; k < 60 * 7; k++) w3.Step(1.0 / 60);
+        Json st3 = StateOf(w3.board);
+        CHECK(!st3["jobs"][(size_t)0]["active"].Bool() && !st3["jobs"][(size_t)0]["draining"].Bool(), "drain finishes when truck leaves site");
+    }
+
+    // 4. With no park place, draining stops an empty truck clear of a one-lane section (not inside it)
+    {
+        sim::World w4;
+        w4.Add("hauler_2", {0, 0}, 0);
+        int l4 = (int)Cmd(w4.board, R"({"op":"place.set","kind":"load","x":0,"z":120,"h":0})")["id"].Num();
+        int d4 = (int)Cmd(w4.board, R"({"op":"place.set","kind":"dump","x":0,"z":160,"h":0})")["id"].Num();
+        Cmd(w4.board, R"({"op":"road.set","pts":[[0,20],[0,80]],"oneLane":true})");
+        snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", l4, d4);
+        int j4 = (int)Cmd(w4.board, b)["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", j4); Cmd(w4.board, b);
+        // Wait until truck is inside the one-lane road (z in [25, 70])
+        for (int k = 0; k < 60 * 40 && w4.Find("hauler_2")->p.z < 35; k++) w4.Step(1.0 / 60);
+        CHECK(w4.Find("hauler_2")->p.z >= 35 && w4.Find("hauler_2")->p.z < 75, "truck entered one-lane road (z=%.1f)", w4.Find("hauler_2")->p.z);
+        snprintf(b, sizeof b, R"({"op":"job.drain","id":%d})", j4); Cmd(w4.board, b);
+        for (int k = 0; k < 60 * 40 && StateOf(w4.board)["jobs"][(size_t)0]["active"].Bool(); k++) w4.Step(1.0 / 60);
+        CHECK(w4.Find("hauler_2")->p.z > 80, "truck exited one-lane road before stopping (z=%.1f)", w4.Find("hauler_2")->p.z);
+        CHECK(!StateOf(w4.board)["jobs"][(size_t)0]["active"].Bool(), "drain completed clear of one-lane road");
+    }
 }
 
 int main(int argc, char** argv) {
