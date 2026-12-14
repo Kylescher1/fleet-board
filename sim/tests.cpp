@@ -1215,6 +1215,9 @@ static void TestFeed() {
         } else {
             CHECK(maxPush == 0 && j["st"].Str() == "pile is high enough", "it waits while the pile at the face is tall (%s)", j["st"].Str().c_str());
             CHECK(j["pile"].Num() > 2.5, "pile height read from the ground (%.1f)", j["pile"].Num());
+            NavData flat; flat.grid = Land(300, Flat); w.board.SetNav(flat);   // the loader digs it down
+            bool resumed = false; for (int k = 0; k < 60 * 20 && !resumed; k++) { w.Step(1.0 / 60); if (WorksJob(w.board, job)["st"].Str() != "pile is high enough") resumed = true; }
+            CHECK(resumed, "once the pile is dug down it goes back to work (%s)", WorksJob(w.board, job)["st"].Str().c_str());
         }
         CHECK(nearest > 8, "never close to the loader (%.1f m)", nearest);
         CHECK(cutFar == 0, "the blade never down inside the loader's room");

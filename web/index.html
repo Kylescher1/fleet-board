@@ -2651,7 +2651,7 @@ function worksHtml() {
     h += `<div class="btns">${run ? `<button class="btn" data-gact="grade.stop">&#x25A0; Stop</button>` : `<button class="btn go" data-gact="grade.start" ${j.dozer && (j.feed ? j.dig : j.road) ? "" : "disabled"}>&#x25B6; ${j.feed ? "Feed the face" : "Grade" + (road ? " " + esc(road.name) : "")}</button><button class="btn" data-gact="grade.delete">Delete</button>`}</div></div>`;
   }
   const hasDig = S.places.some((p) => p.kind === "dig");
-  h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button><button class="btn" data-gnew="feed" ${dozers.length && hasDig ? "" : "disabled title='Needs a dozer and a dig place'"} title="A dozer pushes material up to a loader's dig face">+ Feed a dig face</button></div>`;
+  h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button><button class="btn" data-gnew="feed" ${dozers.length && hasDig ? `title="A dozer pushes material up to a loader's dig face"` : `disabled title="Needs a dozer and a dig place"`}>+ Feed a dig face</button></div>`;
   h += `<div class="muted" style="margin-top:4px">A dozer grades the road in passes side by side, blade down going along and up between passes. Check its blade first in the controls lab (select it, Controls lab, Blade down).</div></div>`;
   return h;
 }
@@ -2661,8 +2661,8 @@ function bindWorks(P) {
     api("grade.set", { ...(d ? { dozer: d.name } : {}), ...(feed ? { feed: true, ...(dig ? { dig: dig.id } : {}) } : {}) });
   }));
   P.querySelectorAll("[data-gjob]").forEach((card) => {
-    const id = +card.dataset.gjob;
-    card.querySelectorAll("[data-gact]").forEach((el) => (el.onclick = () => api(el.dataset.gact, { id }).then((r) => r.ok && el.dataset.gact === "grade.start" && toast("Grading started"))));
+    const id = +card.dataset.gjob, j = (S.works.jobs || []).find((x) => x.id === id);
+    card.querySelectorAll("[data-gact]").forEach((el) => (el.onclick = () => api(el.dataset.gact, { id }).then((r) => r.ok && el.dataset.gact === "grade.start" && toast(j && j.feed ? "Feeding started" : j && j.clear ? "Clearing started" : "Grading started"))));
     card.querySelectorAll("[data-gset]").forEach((el) => (el.onchange = () => {
       const k = el.dataset.gset, v = el.type === "checkbox" ? el.checked : k === "dozer" ? el.value : +el.value;
       if ((k === "road" || k === "dozer" || k === "dig") && !el.value) return;
@@ -2783,6 +2783,12 @@ const SETTING_GROUPS = [
   ["Tipping", [
     ["tipDeg", "Counts as tipped at", "°", 1, 10, 70, 48, "The body goes up to this angle, stays up a moment so that the load runs out, and comes down again."],
     ["tipSeconds", "Tipping time", "s", 1, 2, 60, 9, "For machines whose body angle isn't known: how long to tip, and how long to lower."]]],
+  ["Road works", [
+    ["gradeSpeed", "Grading speed", "km/h", 0.5, 1, 12, 5, "How fast a dozer drives with its blade down."],
+    ["bladeWidth", "Blade width", "m", 0.1, 1.5, 8, 3.6, "How wide one pass is. A wider road takes more passes, each overlapping the last a little."],
+    ["bladeSeconds", "Blade up or down in", "s", 0.5, 0.5, 10, 2.5, "How long the blade input is held to lift it fully. Lowering takes a little longer, so that it reaches the ground."],
+    ["gradeEveryTrips", "Worn out after", "trips", 5, 5, 500, 40, "Haul trips over a road's whole length before it counts as worn out. Upkeep jobs come back before that."],
+    ["feedBelow", "Feed the face below", "m", 0.1, 0.3, 8, 1.5, "A dozer feeding a dig face waits while the pile there already stands this high over the loader's ground."]]],
 ];
 const SETTING_LIST = SETTING_GROUPS.flatMap((g) => g[1]), SETTING_SEAT = false;   // driveWhileSeated, normally
 const settingOff = (k, def) => { const v = (S.settings || {})[k]; return v != null && (typeof def === "number" ? Math.abs(v - def) > 1e-6 : v !== def); };

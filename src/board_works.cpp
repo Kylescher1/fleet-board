@@ -227,6 +227,12 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
     if (rn != runs.end() && !g.transit && (rn->second.controlling || rn->second.st != Run::Idle)) { j.active = false; StopGrade(g, "sent elsewhere"); g.releaseOnce = false; Log(1, "%s stopped: %s was given something else to do", j.name.c_str(), m.o.name.c_str()); return; }
     double v = m.o.v;
     auto hold = [&](const std::string& why) { c.brake = 1; c.park = std::fabs(v) < 0.1 ? 1 : 0; g.why = why; };
+    // feeding: the face already has enough? Looked at once on the way into a push (it reads the survey: not every tick)
+    auto pileFull = [&]() {
+        if (!j.feed) return false;
+        double pile = PileAt(j); if (pile < set.feedBelow) return false;
+        g.controlling = true; g.st = Grade::Full; g.t0 = now; char pb[100]; snprintf(pb, sizeof pb, "the pile stands %.1f m at the face: waiting", pile); hold(pb); return true;
+    };
 
     switch (g.st) {
     case Grade::Idle: case Grade::Done: case Grade::Waiting: {   // (re)starting: the passes it takes for the width
@@ -245,7 +251,7 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
     case Grade::ToStart: {
         g.tr.path = PassPath(j, g.pass, g.passes);
         if (g.tr.path.pts.size() < 2) { j.active = false; StopGrade(g, j.feed ? "no dig place" : "the road is too short"); return; }
-        if (j.feed && !g.transit) { double pile = PileAt(j); if (pile >= set.feedBelow) { g.controlling = true; g.st = Grade::Full; g.t0 = now; char b[100]; snprintf(b, sizeof b, "the pile stands %.1f m at the face: waiting", pile); hold(b); return; } }   // (before it sets off: nothing to do yet)
+        if (!g.transit && pileFull()) return;   // (before it sets off: nothing to do yet)
         V2 a = g.tr.path.pts.front().p, b = g.tr.path.pts[1].p;
         if (!g.transit && Dist(m.o.p, a) > 8) {   // far off: the board's routes take it there, braked while it works out the way
             TruckRun& r = runs[m.o.name]; r.name = m.o.name; StopRun(r, ""); r.job = 0; r.releaseOnce = false;
@@ -261,13 +267,13 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
                 runs.erase(it); g.transit = false;
             } else { g.why = r.why.empty() ? "on its way to " + rname : r.why; return; }   // runs[] drives it meanwhile
         }
+        if (pileFull()) return;   // (it may have filled while the dozer drove over)
         g.controlling = true; g.tr.s = 0; g.tr.iv = 0; g.st = Grade::Lower; g.t0 = now;
         hold("at the pass"); return;
     }
     case Grade::Lower: {
         g.controlling = true;
         if (person) { hold("waiting: a person is near"); g.t0 = now; return; }
-        if (j.feed && now - g.t0 < 0.05) { double pile = PileAt(j); if (pile >= set.feedBelow) { g.st = Grade::Full; g.t0 = now; char b[100]; snprintf(b, sizeof b, "the pile stands %.1f m at the face: waiting", pile); hold(b); return; } }
         // first turned to the pass's way (it turns on the spot), then the blade comes down
         V2 a = g.tr.path.pts.front().p, b = g.tr.path.pts[1].p; double off = Wrap(HeadingOf(b - a) - m.o.h);
         if (std::fabs(off) > 12 * DEG && m.o.steer == Obs::Steer::Tracks) { c.steer = Cl(-off / (30 * DEG), -1, 1); c.drive = 0; c.brake = 0; g.why = "turning to the pass"; g.t0 = now; return; }
@@ -300,14 +306,18 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
         if ((left < 1.5 && std::fabs(v) < 0.3) || (lim >= 0.3 && now - g.tr.lastMoveT > 25)) {
             g.pass = (g.pass + 1) % g.passes; g.tr.path = PassPath(j, g.pass, g.passes); g.tr.s = 0; g.tr.iv = 0;
             g.st = g.tr.path.pts.empty() || Dist(m.o.p, g.tr.path.pts.front().p) > 8 ? Grade::ToStart : Grade::Lower; g.t0 = now;
-            if (g.st == Grade::Lower) hold("lining up for the next push");
+            if (g.st == Grade::Lower && !pileFull()) hold("lining up for the next push");
         }
         return;
     }
     case Grade::Full: {   // feeding: the face has enough; look again every 5 s
         g.controlling = true;
-        double pile = PileAt(j); char b[100]; snprintf(b, sizeof b, "the pile stands %.1f m at the face: waiting", pile); hold(b);
-        if (now - g.t0 > 5) { g.t0 = now; if (pile < set.feedBelow) { g.st = Grade::ToStart; g.t0 = now; } }
+        c.brake = 1; c.park = std::fabs(v) < 0.1 ? 1 : 0;   // (g.why kept from when it last looked)
+        if (now - g.t0 > 5) {
+            g.t0 = now; double pile = PileAt(j);
+            if (pile < set.feedBelow) { g.st = Grade::ToStart; return; }   // dug down, or the ground is no longer known: back to work
+            char b[100]; snprintf(b, sizeof b, "the pile stands %.1f m at the face: waiting", pile); g.why = b;
+        }
         return;
     }
     case Grade::Lift:
@@ -316,8 +326,8 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
         hold("lifting the blade"); c.blade = 1;
         if (now - g.t0 < set.bladeSeconds) return;
         if (j.feed) {   // a push done: back along the same lane
-            g.pushes++; Path back; std::vector<PathPt> pts(g.tr.path.pts.rbegin(), g.tr.path.pts.rend()); double s = 0;
-            for (size_t i = 0; i < pts.size(); i++) { if (i) s += Dist(pts[i - 1].p, pts[i].p); pts[i].s = s; }
+            g.pushes++; Path back;   // from where the push actually ended (it may have stopped short) back to the lane's start
+            std::vector<PathPt> pts(2); pts[0].p = m.o.p; pts[1].p = g.tr.path.pts.front().p; pts[1].s = Dist(pts[0].p, pts[1].p);
             back.pts = pts; back.direct = true; g.tr.path = back; g.tr.s = 0; g.tr.iv = 0; g.tr.lastMoveT = now; g.tr.lastMoveP = m.o.p; g.st = Grade::Back; g.t0 = now; return;
         }
         if (++g.pass < g.passes) { g.st = Grade::ToStart; g.t0 = now; return; }
