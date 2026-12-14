@@ -449,9 +449,12 @@ async function api(op, data = {}) {
     return j;
   } catch (e) { toast("Not connected to the game", true); return { ok: false }; }
 }
-let polling = false;
+let polling = false, lastPollAt = 0;
 async function poll() {
-  if (polling || document.hidden) return; polling = true;
+  if (polling) return;
+  const tNow = performance.now();
+  if (document.hidden && tNow - lastPollAt < 1400) return;
+  polling = true; lastPollAt = tNow;
   try {
     const full = needFull || performance.now() - fullAt > 2500;
     const r = await fetch("/api/state" + (full ? "?full=1" : ""), { cache: "no-store" });
@@ -476,15 +479,15 @@ async function poll() {
     if (!connected) { connected = true; everConnected = true; setConn(); }
     lastOk = now;
     if (!view.fitted && (S.machines.length || S.places.length)) { if (!viewBack()) fitNow(); view.fitted = true; }
-    markDirty(anyMoved || anyRec ? 320 : 0);
+    if (!document.hidden) markDirty(anyMoved || anyRec ? 320 : 0);
     renderSide(); renderLog(); setConn();
   } catch (e) {
-    if (connected || !everConnected) { connected = false; setConn(); markDirty(); }
+    if (connected || !everConnected) { connected = false; setConn(); if (!document.hidden) markDirty(); }
   } finally { polling = false; }
 }
 async function pollTrails() { if (!connected || !ui.trails || document.hidden) return; try { trails = await (await fetch("/api/trails", { cache: "no-store" })).json(); markDirty(); } catch (e) {} }
 setInterval(poll, 250); setInterval(pollTrails, 4000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { needFull = true; poll(); markDirty(300); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { needFull = true; lastPollAt = 0; poll(); markDirty(300); } });
 poll();
 
 function setConn() {
