@@ -102,6 +102,14 @@ Road works lists each road's condition, plus warnings read from the survey:
   - It also waits while someone walks about within 6.5 m of the truck, unless they are walking away from it.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.
 
+### Safety spotter
+
+The board watches every person on the site against every machine that moves, including ones a player drives:
+
+- **Near misses:** a moving machine that passes within 5 m of someone is logged, with how close it came and how fast it was going. It shows in the **Safety** card at the top of the Fleet tab, and as a warning sign on the map for 10 minutes. Click an entry to find it on the map.
+- **People on busy roads:** someone standing on a road while trucks the board drives are working on it is flagged in the same card.
+- **Last resort (off by default for now):** tick it in the Safety card, and if a machine the board drives comes within 2.5 m of someone while moving, the spotter presses STOP ALL. The trucks' own rules hold them 4 m and more away, so this only happens when something went wrong. A figure that hasn't moved for 30 s never triggers it, since it may be a guest who has already left. It will be on by default once multiplayer's stale figures are cleaned up.
+
 ## The map
 
 The ground is read live from the game: relief, contours (the closer you zoom, the finer: 5, 2, 1 and 0.5 m), water, every standing tree, ore lying open on the surface, your roads, and the sell site (the load-out's feeder). Dig somewhere and the map follows a few seconds later. The card at the top right switches each of these on and off. Point at the ground to read its height and what it is made of.

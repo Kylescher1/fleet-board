@@ -109,6 +109,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         for (auto& kv : tests) kv.second.until = 0;
         for (auto& kv : loaders) { kv.second.repT = -1; kv.second.orderVersion++; }
         locks.clear(); goalLock.clear(); mach.clear();
+        SpotterReset();
         lastSetOff = snap.t - 100;
         if (now > 0) Log(1, "site reloaded: active jobs stopped and timers reset");
         now = snap.t;
@@ -222,6 +223,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             ReleaseLocks(it->second, true); ReleaseGoal(it->second); ReleaseLeaving(it->second);
             it = runs.erase(it);
         } else ++it;
+    SpotterTick();                    // people against moving machines (board_spotter.cpp)
     return out;
 }
 
@@ -1183,6 +1185,7 @@ std::string Board::PlanJson() {
     o.Set("stakedRoads", g);
     o.Set("gradeJobs", GradeJobsJ());
     o.Set("settings", SettingsJ());
+    { Json sp = Json::Obj(); sp.Set("near", spot.near); sp.Set("stop", spot.stop); sp.Set("autoStop", spot.autoStop); o.Set("spotter", sp); }
     return o.Dump();
 }
 bool Board::LoadPlan(const std::string& text, std::string* err) {
@@ -1308,6 +1311,7 @@ std::string Board::State(bool full) {
     for (auto& ln : log) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); lg.Push(x); }
     o.Set("log", lg);
     o.Set("works", WorksJ());
+    o.Set("spotter", SpotterJ());
     return o.Dump();
 }
 std::string Board::Trails() {
@@ -1374,6 +1378,7 @@ static Json Ok() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
     if (op.rfind("grade.", 0) == 0) return WorksCommand(c);   // road works (board_works.cpp)
+    if (op.rfind("spotter.", 0) == 0) return SpotterCommand(c);   // the safety spotter (board_spotter.cpp)
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
     auto nameFree = [&](PlaceKind k) {
         const char* base = k == PlaceKind::Dig ? "Dig" : k == PlaceKind::Load ? "Load" : k == PlaceKind::Dump ? "Dump" : "Park";
@@ -1699,6 +1704,7 @@ Json Board::CommandLocked(const Json& c) {
             }
             nid = std::max(nid, (int)p["nextId"].Num(1));
             ReadSettings(p["settings"]);
+            if (p.Has("spotter")) { Json sc = p["spotter"]; sc.Set("op", "spotter.set"); SpotterCommand(sc); }
         }
         places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
         // keep runs with releaseOnce pending so the next Tick() still writes brake+park before erasing them
