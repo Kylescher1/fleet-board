@@ -66,9 +66,11 @@ struct RouteAsk {
     bool noBackOut = false;                                // somebody is behind it: forwards if that can be done at all
     bool mustBack = false;                                 // stuck: first back away from here, whatever lies ahead
     bool hard = false;                                     // and never closer than 3.4 m
+    double wander = 0, wanderMax = 0;                      // this trip's line: wander (-1..1) x wanderMax m right of the usual one (left when < 0), where there is room
 };
 struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; };
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& net, const CostGrid& g);   // drives in forward, or backs in when only that can be done
+double WanderOf(const std::string& truck, int trip);       // -1..1: spread evenly over the trips, and each truck from another start
 
 // what a route is like, for the log and the page
 struct RouteLook { double len = 0, climb = 0, up = 0, down = 0, cross = 0, bog = 0, road = 0; };   // metres driven, climbed; steepest; metres on boggy ground, by road
