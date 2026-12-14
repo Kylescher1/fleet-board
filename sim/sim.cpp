@@ -19,6 +19,7 @@ Snapshot World::Snap() const {
         o.bedKnown = x.kind == Kind::Hauler; o.bedDeg = x.bed; if (o.bedKnown) o.axleBack = 5.68;
         o.kgKnown = x.kind == Kind::Hauler || x.kind == Kind::Loader; o.kg = x.kg;
         o.nctl = 6; o.ctl[0] = (float)x.in.drive; o.ctl[1] = (float)x.in.steer; o.ctl[2] = (float)x.in.tip; o.ctl[4] = (float)x.in.brake; o.ctl[5] = (float)x.in.park;
+        if (x.remote) { o.remote = true; o.drivable = false; o.whyNot = "another player is using it"; o.p = x.newsP; o.h = x.newsH; o.g = x.newsG; o.vKnown = false; o.v = 0; }   // as the glue gives it
         s.m.push_back(o);
     }
     return s;
@@ -117,6 +118,7 @@ void World::Step(double dt) {
         board.LoaderReport(L.name.c_str(), &r);
     }
     // the board drives; anything it did not write to this tick keeps its last inputs (as the game's machines do)
+    for (auto& x : m) if (x.remote && (x.newsT < 0 || (x.news && t - x.newsT >= x.newsEvery - 1e-9))) { x.newsT = t; x.newsP = x.p; x.newsH = x.hf; x.newsG = x.g; }
     std::vector<Controls> cs = board.Tick(Snap());
     for (auto& c : cs) if (SimM* x = Find(c.name)) { x->in = c; x->driven = true; }
     for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) Physics(x, dt, slip, hills.get());

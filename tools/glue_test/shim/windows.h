@@ -32,3 +32,11 @@ struct IMAGE_OPTIONAL_HEADER64 { uint32_t SizeOfImage; };
 struct IMAGE_NT_HEADERS64 { IMAGE_OPTIONAL_HEADER64 OptionalHeader; };
 struct MLApi; extern const MLApi* (*g_bind)();
 inline const MLApi* MLBind() { return g_bind(); }
+// mod trucks' files (mod_truck.inl): the fake game has no mods folder, and no data vtable on 5c25
+typedef void* HANDLE; constexpr DWORD FILE_ATTRIBUTE_DIRECTORY = 0x10;
+#define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
+struct WIN32_FIND_DATAA { DWORD dwFileAttributes; char cFileName[MAX_PATH]; };
+inline HANDLE FindFirstFileA(const char*, WIN32_FIND_DATAA*) { return INVALID_HANDLE_VALUE; }
+inline BOOL FindNextFileA(HANDLE, WIN32_FIND_DATAA*) { return FALSE; }
+inline BOOL FindClose(HANDLE) { return TRUE; }
+inline HMODULE GetModuleHandleA(const char*) { return nullptr; }

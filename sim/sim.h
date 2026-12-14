@@ -19,6 +19,8 @@ struct SimM {
     double bank = 0, wallZ = -1e9;                // a steady push forwards while it backs (m/s^2); no further back than this z
     bool glue = false;                            // moves as in tools/glue_test's fake game: speed follows the pedal, and it brakes at once
     bool driven = false;                          // the board wrote to it this tick
+    // another player's machine (multiplayer): the board hears where it is every newsEvery s, as long as news is on
+    bool remote = false, news = true; double newsEvery = 0.1, newsT = -1, newsH = 0, newsG = 0; V2 newsP;
     // walkers
     V2 walkTo; double pause = 0;
     Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }

@@ -555,12 +555,82 @@ static void TestRealGround() {
     printf("    longest tick %.2f ms, %d over 3 ms\n", worst, nslow); CHECK(slow < 80, "the game's tick is not held up: %.0f ms in slow ticks", slow);
 }
 
+// multiplayer: machines another player's game runs reach the host late, in steps, or not at all
+static bool Logged(Board& b, const char* text) { Json s = StateOf(b); for (size_t i = 0; i < s["log"].Size(); i++) if (s["log"][i]["text"].Str().find(text) != std::string::npos) return true; return false; }
+static void TestRemote() {
+    printf("another player's machines: frozen, jumping, left standing, gone\n");
+    for (int ground = 0; ground < 2; ground++) {
+        {   // it crosses the route, its news stops 14 m short of it while it drives on across, and comes back 6 s later where it got to
+            sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, -80}, 0); auto& o = w.Add("hauler_9", {-30, 0}, 90); o.remote = true;
+            if (ground) { NavData d; d.grid = Land(400, Flat); w.board.SetNav(d); } w.Step(1.0 / 60);
+            CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60,"h":0})")["ok"].Bool(), "goto");
+            double clear = 1e9, frozeAt = -1, vMax = 0; std::string near, card; bool jumped = false;
+            Run e = Drive(w, "hauler_2", 150, [&] {
+                auto* x = w.Find("hauler_2"); auto* r = w.Find("hauler_9");
+                if (w.t > 1 && r->in.drive == 0 && r->p.x < 0) r->in.drive = 0.4;
+                if (frozeAt < 0 && r->p.x > -14) { frozeAt = w.t; r->news = false; }
+                if (frozeAt > 0 && w.t > frozeAt + 6) r->news = true;
+                if (r->p.x > 40) { r->in.drive = 0; r->in.brake = 1; }
+                std::string who; double cl = w.MinClearance(&who); if (cl < clear) { clear = cl; near = who + " at " + std::to_string((int)w.t) + " s"; }
+                const std::string& why = w.board.Runs().at("hauler_2").why; if (why.find("hauler_9") != std::string::npos && (card.empty() || why.find("no news") != std::string::npos)) card = why;
+                if (getenv("FLEET_DBG") && int(w.t * 60) % 30 == 0) printf("      t %.1f us z %.1f v %.1f, it x %.1f (news x %.1f): %s\n", w.t, x->p.z, x->v, r->p.x, r->newsP.x, why.c_str());
+                Json st = StateOf(w.board)["machines"]; for (size_t i = 0; i < st.Size(); i++) if (st[i]["name"].Str() == "hauler_9") { vMax = std::max(vMax, std::fabs(st[i]["v"].Num())); if (st[i]["remote"]["jumped"].Bool()) jumped = true; }
+            });
+            auto* x = w.Find("hauler_2");
+            printf("    frozen, then a jump, ground %s: %s %.1f m off at %.0f s, closest %.2f m (%s), fastest it seemed %.1f m/s\n      card: %s\n", ground ? "known" : "unknown", RunName(e), Dist(x->p, {0, 60}), w.t, clear, near.c_str(), vMax, card.c_str());
+            CHECK(frozeAt > 0 && e == Run::Parked && Dist(x->p, {0, 60}) < 1.5, "arrives: %s", w.board.Runs().at("hauler_2").why.c_str());
+            CHECK(clear > 1.0, "kept clear of where it went while its news stood still: %.2f m (%s)", clear, near.c_str());
+            CHECK(jumped && Logged(w.board, "hauler_9 (another player's) jumped"), "the jump is seen and said");
+            CHECK(vMax < 6, "a jump is not taken for speed: %.1f m/s", vMax);
+            CHECK(card.find("hauler_9 in the way (another player's") != std::string::npos && card.find("waiting") != std::string::npos, "the card says what it waits for and how long: %s", card.c_str());
+        }
+        {   // it drives ahead on the route and its news stops as it stops there for good (its player left the game)
+            sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, -80}, 0); auto& o = w.Add("hauler_9", {0, -30}, 0); o.remote = true; o.in.drive = 0.4;
+            if (ground) { NavData d; d.grid = Land(400, Flat); w.board.SetNav(d); } for (int i = 0; i < 60; i++) w.Step(1.0 / 60);   // it is on its way when the route is made
+            Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60,"h":0})");
+            std::string frozen, aged; double clear = 1e9;
+            Run e = Drive(w, "hauler_2", 200, [&] {
+                auto* r = w.Find("hauler_9"); if (w.t > 4 && r->news) { r->news = false; r->in.drive = 0; r->in.brake = 1; }
+                clear = std::min(clear, w.MinClearance());
+                const std::string& why = w.board.Runs().at("hauler_2").why;
+                if (why.find("kept clear") != std::string::npos) frozen = why;
+                if (why.find("taken as standing") != std::string::npos) aged = why;
+            });
+            auto* x = w.Find("hauler_2");
+            printf("    left standing on the route, ground %s: %s %.1f m off at %.0f s, closest %.2f m\n      card: %s\n      then: %s\n", ground ? "known" : "unknown", RunName(e), Dist(x->p, {0, 60}), w.t, clear, frozen.c_str(), aged.c_str());
+            CHECK(!frozen.empty() && !aged.empty() && aged.find(", waiting ") != std::string::npos, "the card says it waits for another player's machine, what it makes of it, and for how long");
+            CHECK(Logged(w.board, "taken as standing where it was last seen"), "ages out, and says so");
+            CHECK(e == Run::Parked && Dist(x->p, {0, 60}) < 1.5, "goes round it and on: %s %s", RunName(e), w.board.Runs().at("hauler_2").why.c_str());
+            CHECK(clear > 0.4, "never touches it: %.2f", clear);
+        }
+        {   // it stands across the route, then is gone from the site (its player took it away)
+            sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, -80}, 0); auto& o = w.Add("hauler_9", {-3, 0}, 90); o.remote = true;
+            if (ground) { NavData d; d.grid = Land(400, Flat); w.board.SetNav(d); } w.Step(1.0 / 60);
+            Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60,"h":0})");
+            double goneAt = -1, movedAt = -1;
+            Run e = Drive(w, "hauler_2", 120, [&] {
+                const TruckRun& r = w.board.Runs().at("hauler_2");
+                if (goneAt < 0 && r.blockedBy == "hauler_9" && w.t - r.blockedSince > 2) { goneAt = w.t; for (size_t i = 0; i < w.m.size(); i++) if (w.m[i].name == "hauler_9") { w.m.erase(w.m.begin() + i); break; } }
+                if (goneAt > 0 && movedAt < 0 && w.Find("hauler_2")->v > 0.5) movedAt = w.t;
+            });
+            auto* x = w.Find("hauler_2");
+            printf("    gone from the site, ground %s: on again %.1f s later, %s %.1f m off\n", ground ? "known" : "unknown", movedAt - goneAt, RunName(e), Dist(x->p, {0, 60}));
+            CHECK(goneAt > 0 && movedAt > 0 && movedAt - goneAt < 3.5, "goes on once it is gone: %.1f s", movedAt - goneAt);
+            CHECK(Logged(w.board, "hauler_9 (another player's) is no longer on the site"), "says it is gone");
+            CHECK(e == Run::Parked && Dist(x->p, {0, 60}) < 1.5, "arrives");
+            for (int i = 0; i < 60 * 11; i++) w.Step(1.0 / 60);
+            bool still = false; Json st = StateOf(w.board)["machines"]; for (size_t i = 0; i < st.Size(); i++) if (st[i]["name"].Str() == "hauler_9") still = true;
+            CHECK(!still, "and off the map after 10 s");
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "remote") TestRemote(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestRemote(); TestTwoTrucks(); TestPits(); TestRealGround();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

@@ -300,7 +300,7 @@ void OnTick(uintptr_t site) {
         if (o > 255) o = -1;
         return o < 0 ? (l < 0 ? -1 : l) : l >= 0 && l != o ? -1 : o;   // both known: they must agree
     };
-    if (session && !saidOwners) { saidOwners = true; ml->Log(MOD, myPlayer ? "multiplayer: you are a guest (player %d): the board only watches, the host's board drives" : owners ? "multiplayer: you are the host (player %d): the board drives every machine no other player is using" : "multiplayer: you are the host (player %d), but this build does not say whose machine is whose: the board drives none", myPlayer); }
+    if (session && !saidOwners) { saidOwners = true; ml->Log(MOD, myPlayer ? "multiplayer: you are a guest (player %d): the board only watches, the host's board drives" : owners ? "multiplayer: you are the host (player %d): the board drives every machine no other player is using" : ml->version >= 5 && ml->Simulator ? "multiplayer: you are the host (player %d): the mod loader says whose machine is whose; the board drives those it says are yours" : "multiplayer: you are the host (player %d), but this build does not say whose machine is whose: the board drives none", myPlayer); }
     if (!session) saidOwners = false;
 
     std::vector<Seen> idx; idx.reserve(n);
@@ -367,6 +367,8 @@ void OnTick(uintptr_t site) {
             if (!atOk) continue;
             o.p = {at[0], at[2]}; o.y = at[1];
         }
+        // another player's game runs it: its place here is what came over the network, so the board allows for lag, freezes and jumps
+        if (session) { int who = ownerOf(i, m); o.remote = who >= 0 && who != myPlayer; }
         if (i < nctl) { o.nctl = 16; ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }
         Seen sn{m, (int)i, sp, o.p, {}}; memcpy(sn.row, o.ctl, sizeof sn.row);
         if (mt && mt->ok && o.geomKnown) { sn.mod = mt; sn.h = o.h; sn.g = o.g; Drive& d = drives[nm]; if (d.lastT >= 0 && snap.t > d.lastT) sn.v = Dot(o.p - d.last, Dir(o.h)) / (snap.t - d.lastT); d.last = o.p; d.lastT = snap.t; }

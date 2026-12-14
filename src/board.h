@@ -41,6 +41,7 @@ struct Obs {
     double axleBack = 0;             // a truck that tips: its rearmost axle, metres behind its place when it stands straight (0: not known)
     bool geomKnown = false; double lf = 0, lr = 0, maxSteer = 0, len = 0;   // Wheels: lf = wheelbase, lr = 0, maxSteer rad. Else as Geometry
     std::string whyNot;              // not drivable: why, in words for the page ("" when it is)
+    bool remote = false;             // multiplayer: another player's game runs it, so its place comes over the network (late, in steps, or not at all)
 };
 struct Snapshot {
     double t = 0;                    // seconds (site ticks / 60)
@@ -150,7 +151,12 @@ struct LoaderRun {
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
+    // another player's machine (Obs::remote): the last news of it, i.e. when its place last changed, and how it went then
+    struct Remote { V2 p; double h = 0, t = -1; V2 vel; bool moving = false, aged = false, gone = false, said = false; double jumpT = -100; } rem;
 };
+// another player's machine whose news stops while it moves is kept clear of where it may have gone for REMOTE_AGE s.
+// After that (and for one that stands) it counts as standing where it was last seen, so trucks go round it and on.
+constexpr double REMOTE_FROZEN = 1.5, REMOTE_AGE = 8, REMOTE_LEAD = 1.5, REMOTE_JUMP = 12;   // s, s, s, m/s (no machine goes faster)
 struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
 
 struct Net; struct CostGrid; class NavWorker; struct NavOut;   // nav.h
@@ -229,6 +235,9 @@ private:
     void StepTruck(TruckRun& r, const MachineView& m, Controls& c);
     double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax);
     double ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what);
+    void RemoteNews(MachineView& mv, const Obs& o);                          // another player's machine: lag, freezes, jumps
+    double RemoteSwept(const MachineView& o, std::vector<V2>& body) const;   // adds where it may be by now; returns the extra room to keep
+    std::string RemoteNote(const TruckRun& r) const;                         // what the card says about one it waits for
     void BackTo(TruckRun& r, double v, double want, double most, Controls& c);
     void SpeedTo(TruckRun& r, double vNow, double want, Controls& c);
     void StopRun(TruckRun& r, const char* why);

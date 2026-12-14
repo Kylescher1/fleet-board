@@ -65,6 +65,11 @@ Each place can be dragged to move it, and turned by its round handle (Shift snap
 - **Getting into a machine** takes it back from the board until you get out. You can change this in Settings.
 - **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.
+  Machines other players drive reach the host late, in steps, or not at all, so the board keeps more room from them
+  and, while one moves, also from where it is heading. If news of a moving one stops, the board keeps clear of where
+  it may have got to for 8 s; after that it counts it as standing where it was last seen, and trucks go round it. A
+  sudden leap is logged and is not taken for speed. A machine that leaves the site holds nobody up after a second.
+  A truck held up by one says so on its card, with how long it has waited and how long there has been no news.
 
 ## The map
 
