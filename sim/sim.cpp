@@ -133,6 +133,25 @@ static void Blade(World& w, SimM& x, double dt) {
     for (size_t n : cells) if (g.y[n] < edge - 1e-4 && x.carried > 1e-6) { double d = std::min(edge - (double)g.y[n], x.carried / area); g.y[n] += (float)d; x.carried -= d * area; w.fillM3 += d * area; w.earthDirty = true; }
 }
 
+// the ground under one wheel: its bend over a tyre's length and over the wheelbase (1/m), as nav.cpp's Bend
+static double YAt(const CostGrid& g, V2 p) {
+    double fx = Cl((p.x - g.x0) / g.step, 0, g.w - 1.001), fz = Cl((p.z - g.z0) / g.step, 0, g.h - 1.001); int x = (int)fx, z = (int)fz; fx -= x; fz -= z;
+    const float* y = &g.y[(size_t)z * g.w + x]; return (y[0] * (1 - fx) + y[1] * fx) * (1 - fz) + (y[g.w] * (1 - fx) + y[g.w + 1] * fx) * fz;
+}
+static void Jolts(SimM& x, double t, const CostGrid& g) {
+    if (x.kind != Kind::Hauler || std::fabs(x.v) < 0.3 || !g.In(x.p, 8)) return;
+    Geometry G = x.G(); V2 hinge = x.p - Dir(x.hf) * G.lf; double k = 0;
+    for (auto ax : {std::make_pair(x.p, x.hf), std::make_pair(hinge - Dir(x.HR()) * G.lr, x.HR())}) for (double side : {-1.1, 1.1}) {
+        V2 u = Dir(ax.second), w = ax.first + Left(ax.second) * side; double y0 = YAt(g, w);
+        k = std::max({k, std::fabs(YAt(g, w + u) + YAt(g, w - u) - 2 * y0), std::fabs(YAt(g, w + u * 2.5) + YAt(g, w - u * 2.5) - 2 * y0) / 6.25});
+    }
+    double a = k * x.v * x.v; bool full = x.kg > 5000; x.worstJolt = std::max(x.worstJolt, a);
+    if (a > (full ? 9 : 14) && t >= x.stallT) { x.stallT = t + 0.8; x.stalls++; x.v *= 0.2; x.engineDelay = 3; x.engine = 0; }
+    if (t < x.joltT || a < 4) return;   // (one hole is one jolt)
+    x.joltT = t + 0.8; if (getenv("FLEET_DBG")) printf("      jolt %.1f m/s2 at %.1f,%.1f, %.2f m/s, bend %.2f\n", a, x.p.x, x.p.z, x.v, k);
+    if (full) { double lost = std::max(500.0, 0.1 * x.kg); x.kg -= lost; x.spiltKg += lost; x.spills++; }
+}
+
 void World::Step(double dt) {
     t += dt;
     if (earth && earthDirty && t - lastSurvey > surveyEvery) Resurvey();
@@ -184,8 +203,8 @@ void World::Step(double dt) {
     for (auto& x : m) if (x.remote && (x.newsT < 0 || (x.news && t - x.newsT >= x.newsEvery - 1e-9))) { x.newsT = t; x.newsP = x.p; x.newsH = x.hf; x.newsG = x.g; }
     std::vector<Controls> cs = board.Tick(Snap());
     for (auto& c : cs) if (SimM* x = Find(c.name)) { x->in = c; x->driven = true; }
-    for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) Physics(x, dt, slip, hills.get(), *this);
-    for (auto& x : m) if (x.kind == Kind::Dozer) Blade(*this, x, dt);
+    for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) { Physics(x, dt, slip, hills.get(), *this);
+    for (auto& x : m) if (x.kind == Kind::Dozer) Blade(*this, x, dt); if (jolts && hills) Jolts(x, t, *hills); }
 }
 
 double World::MinClearance(std::string* who) const {

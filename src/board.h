@@ -213,6 +213,7 @@ struct Path {
     // Each leg is the front axle's line with its heading and the curve it is steered on (1/m, + left) at each point
     struct Leg { std::vector<V2> p; std::vector<float> h, k; bool rev = false; };
     std::vector<Leg> turn;
+    std::vector<std::pair<double, double>> ride;   // planned paths: (s, v): no faster than v from 6 m before s to 6 m past it, for the ground under the wheels (potholes, ruts, bumps)
     double Length() const { return pts.empty() ? 0 : pts.back().s; }
     V2 At(double s) const;
     double Project(V2 p, double from, double to, double* lateral = nullptr) const;   // nearest s within [from, to]

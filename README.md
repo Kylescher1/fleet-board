@@ -288,6 +288,11 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
   - Trucks meeting head-on keep right and pass: two-lane roads have a lane each way, and routes over open ground keep right away from their ends. A truck coming down the same line is stopped for well short. If two board trucks both end up waiting, the rule above sorts them out by name.
 - **Tight places:** where there is no room to loop round (a dead-end cutting, a narrow bench, a load bay with its wall ahead, the end of a road), a truck turns in several goes: forward on full lock, back on the other lock, and again, as few times as the room allows, keeping its whole body off walls, drops and trees. It stops at each change of direction, and if it ends a go well off the plan, or its body gets close to a wall or a drop, it stops and works out the rest again from where it stands. After 6 of those, or 4 minutes of turning, it gives up and its card says "can't turn round here"; like any blocked truck it tries again 30 s later. Machines that turn on their tracks don't need this. Where backing out along the road is shorter, it does that instead.
 - **Steering:** the board steers like an articulated machine (pure pursuit through the hinge) and slows for bends and stops.
+- **Rough roads:** the board reads potholes, ruts, bumps and sharp changes of grade from the surveyed heights under both wheel tracks: how sharply the ground bends over a tyre's length and over the wheelbase.
+  - A truck slows down before a rough spot and stays slow until its back wheels are over it. A loaded truck slows down more than an empty one, so it doesn't spill or stall.
+  - If there is room beside a pothole or rut, the truck's line moves up to 1.2 m so the wheels straddle it or pass it. On a two-lane road the line stays in the truck's own lane; elsewhere it can use a verge that carries the truck.
+  - Routes count a rough stretch as the time it costs to drive it slowly. If a smooth road isn't much longer, a loaded truck takes it.
+  - The survey samples every metre, so holes smaller than about 1.5 m don't show. A road-condition survey can add what it finds through `RoadBend` in `src/nav.h`.
 
 ## Steady Loader
 
@@ -325,9 +330,13 @@ Without the board, Steady Loader runs as before.
 
 - Road surface: potholes, ruts, a heap, washboard and side slope on synthetic ground are each found, and nothing is found on a smooth road (`FLEET_ONLY=roadcond`). Reading the full-resolution strips is checked only against a stand-in for the game's memory.
 
+- Rough roads in the simulator (`FLEET_ONLY=rough`): a full truck runs over washboard, a hump, a field of holes, a dip and a step. Before this change it spilt 7 times (5.4 t) in 54 s. Now it spills nothing, worst jolt 3.6 m/s² against 11.7, in 72 s; the same trip on smooth ground takes 56 s. On a two-lane road with holes in its lane, the line moves 1 m and it loses 2 s, with no spills (before: 4 spills). With washboard on the shorter of two roads, a full truck now takes the smooth one, 12% longer. The simulator's jolt is the ground's bend times speed squared; a full truck spills above 4 m/s² and stalls above 9.
+
 **Not checked:**
 
 - The road strips read from the game's height field (`gSurface`, the offsets the map already uses). Whether ruts that trucks wear into Dirt Town's ground are deep enough, and whether the 5 cm threshold suits real roads.
+
+- How hard a jolt the game's haulers take before they spill or stall. The limits here are guesses, so check them on a rough road.
 
 - That the game obeys inputs written to a machine nobody sits in. The lab's **Creep** test shows this.
 - Which input tips the body.

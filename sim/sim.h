@@ -25,6 +25,8 @@ struct SimM {
     double vmax = 9;                              // top speed, m/s (a roller: slow)
     bool bladeCtl = true, bladeSeen = true;       // the glue has its blade input set; its blade's height is read (as the "_blade" part's)
     double carried = 0; bool earthBlade = false;  // what the blade carries (m3); its blade moves the earth (World::earth), which then also moves it
+    // over rough ground (World::jolts): what it spilt and how often it stalled hitting a hole or a bump too fast
+    int spills = 0, stalls = 0; double spiltKg = 0, worstJolt = 0, joltT = -1, stallT = -1;
     // walkers
     V2 walkTo; double pause = 0;
     Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }
@@ -52,6 +54,10 @@ public:
     // that holds a wheel back with `drag` m/s^2 (going back out in its own tracks, less than half as much)
     struct Rock { V2 p; double r; }; std::vector<Rock> rocks;
     struct Mud { V2 p; double r, drag; }; std::vector<Mud> mud;
+    // with hills set and this on, the ground jolts a hauler as it goes over it: the bend of the ground under each wheel
+    // (a pothole, a rut, a bump, the foot of a ramp) times its speed squared. Full, a jolt over 4 m/s^2 spills a tenth of
+    // the load; over 9 (full) or 14 (empty) it stalls for 3 s
+    bool jolts = false;
     std::mt19937 rng{7};
     // the earth a dozer's blade moves (sim only): cut where the ground is above its edge, up to what it can carry, and dropped
     // where the ground is below it. The board sees it in a survey (Resurvey) every `surveyEvery` seconds after it changed, as in the game
