@@ -74,6 +74,12 @@ In the **Jobs** tab, under **Road works**:
 
 The dozer follows the same safety rules as the trucks. It keeps its distance from anything ahead. While someone stands within 6 m of it, nothing moves, not even the blade. STOP ALL stops it too.
 
+### Feed a loader's dig face with a dozer
+
+**+ Feed a dig face** (Road works) keeps a loader supplied:
+- The dozer starts on the far side of the pile, a set distance back (**From … m back**, default 25 m). It pushes material towards the dig face with its blade down, and stops 11 m short of the face, so it never enters the loader's room. Then it lifts the blade, turns round, goes back, and does the next lane over, round and round.
+- With the ground known, it waits while the pile at the face already stands 1.5 m or more over the loader's ground (**Settings → feedBelow**), and starts again when the loader has dug it down.
+
 ### Safety
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
