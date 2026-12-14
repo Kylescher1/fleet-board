@@ -135,6 +135,15 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
   - Only trucks going in at an end of a one-lane road line up there. A route that joins it in the middle, going round a truck say, does not.
 - **Load and dump spots:** only one truck at a time turns in at a spot. The others queue 28 m short. A truck leaving keeps the spot until it is 30 m clear.
 - **Trucks near each other:** trucks keep 8 m to anything ahead. Where two routes cross, the truck that gets there later gives way. Two trucks that each wait for the other are sorted out by name.
+- **Stuck:** the survey does not show everything: a stump, a bank, a rut, mud, a wet climb the wheels spin on. A truck counts as stuck when it pushes hard and does not move for 4 s, or makes no headway along its way for 10 s of trying (rocking to and fro, or rolling back, is no headway). Then, in order:
+  1. it stops pushing;
+  2. it backs up the track it has just driven, 8 m (12 m the second time). It never backs towards a person or machine: it waits up to 8 s for them, then looks for a way from where it stands;
+  3. the spot goes on the board's list of **bad ground**, shown on the map as a red dashed ring. Every truck's routes keep clear of it, and it asks for another way;
+  4. stuck again on the same leg: the careful way, planned as if loaded (gentle climbs, firm ground), with a wider berth round every bad spot;
+  5. the fourth time it stands braked, its card says where it got stuck (a red mark on the map), and it tries again after 30 s, then 1, 2, 4 and 8 minutes.
+
+  Bad ground is forgotten after 30 minutes (an hour if trucks got stuck there twice), or as soon as a new survey shows the ground there changed. `{"op":"stuck.clear"}` clears it all, `{"op":"stuck.clear","id":N}` one spot.
+- **No headway behind a machine:** a truck held up by another machine for 45 s (60 s for the first in name order) without getting 5 m on goes round it. Waiting for a turn at a spot, for a one-lane road or for its own loader does not count.
 - **Steering:** the board steers like an articulated machine (pure pursuit through the hinge) and slows for bends and stops.
 
 ## Steady Loader
@@ -153,6 +162,8 @@ Without the board, Steady Loader runs as before.
 
 - 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 30 loads in 40 minutes.
 - Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground (600 m drawn, 4 trucks), trucks now come back from the dump by the road, taking their turn: 23 loads an hour, no hauler nose to nose with another.
+- Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground, trucks coming back from the dump "straight across" can still drive onto a one-lane road without taking their turn.
+- Getting stuck on what the survey does not show (`FLEET_ONLY=stuck`): a stump, a 6 m bank, a wet 30% ramp, mud, a truck wedged between two rocks, and a person behind a truck that wants to back out. Every truck gets there, pushes at a standstill for 4 s at most at a time, and does not get stuck a second time at a stump it has learned; the wedged one stands blocked and pushed for 64 s in half an hour (746 s before). Two trucks that only twitched in each other's way for 448 s (`FLEET_ONLY=twitch`) now get past within 67 s.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
 - The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):

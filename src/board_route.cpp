@@ -113,6 +113,7 @@ void Board::PumpNav() {
 
 // a new net, or new ground under the same one. Trucks on their way keep going where their route is still good
 void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g) {
+    if (g && ground && g != ground) ForgetChanged(*ground, *g);
     bool changed = n != net; net = n; ground = g;
     if (changed) { for (auto& kv : runs) kv.second.held.clear(), kv.second.exits.clear(); locks.clear(); }   // sections have other numbers now
     if (!ground) return;
@@ -174,7 +175,9 @@ void Board::AskRoute(TruckRun& r, const MachineView& m) {
     }
     if (const Place* dig = j ? FindPlace(j->dig) : nullptr) q.avoid.push_back({dig->p - Dir(dig->h) * 5, 11});   // the loader's working ground
     { std::string what; q.noBackOut = now < r.noBackUntil || BehindLimit(m, what) < 1.0; }
-    if (r.mustBack) { q.mustBack = q.canBack; q.avoid.push_back({r.stuckAt, 5}); r.mustBack = false; }
+    if (r.mustBack) { q.mustBack = q.canBack; r.mustBack = false; }
+    for (auto& b : badSpots) q.avoid.push_back({b.p, r.strict ? 7.5 : b.r});   // ground trucks got stuck on, that the map does not show (the careful way: a wider berth)
+    if (r.strict) q.loaded = true;                              // stuck more than once on this leg: the careful way, as if loaded
     r.ask = false; r.planning = true;
     if (!worker) worker = std::make_unique<NavWorker>(ownThread);
     if (!navOut) navOut = std::make_shared<NavOut>();
