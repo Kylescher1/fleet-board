@@ -9,6 +9,11 @@ SimM& World::Add(const std::string& name, V2 p, double hDeg) {
     m.push_back(x); return m.back();
 }
 
+SimM& World::AddRoller(const std::string& name, V2 p, double hDeg, Obs::Steer steer) {
+    SimM& x = Add(name, p, hDeg); x.kind = Kind::Roller; x.canDrive = true; x.steer = steer; x.geomKnown = true; x.vmax = 3;
+    x.geom = steer == Obs::Steer::Hinge ? Geometry{1.51, 1.48, 36 * DEG, 6.0} : Geometry{3.0, 0, 35 * DEG, 6.0};   // hinge: game.cpp's compactor
+    return x;
+}
 Snapshot World::Snap() const {
     Snapshot s; s.t = t; s.seated = seated;
     for (auto& x : m) {
@@ -62,7 +67,7 @@ static void Move(SimM& x, double dt, double slip, const CostGrid* hills) {
     double bdv = 4.5 * brake * dt;
     if (brake > 0) { if (std::fabs(nv) <= bdv) nv = 0; else nv -= bdv * (nv > 0 ? 1 : -1); }
     if (std::fabs(nv) < 0.02 && std::fabs(x.in.drive) < 0.05) nv = 0;
-    x.v = Cl(nv, -4, 9);
+    x.v = Cl(nv, -std::min(4.0, x.vmax), x.vmax);
     double ds = x.v * dt;
     if (x.kind == Kind::Dozer) { x.blade = Cl(x.blade + Cl(x.in.blade, -1, 1) * 0.4 * dt, -0.25, 1.2); if (x.blade < 0) x.cut += std::fabs(ds); }   // the blade: 0.4 m/s up or down
     double h0 = x.hf;

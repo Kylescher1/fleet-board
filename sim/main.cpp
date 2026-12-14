@@ -67,7 +67,8 @@ int main(int argc, char** argv) {
         w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"});
         for (int i = 0; i < trucks; i++) w.Add("hauler_" + std::to_string(i + 2), {75.0 + 16 * i, -30.0}, -90);
         w.Add("walker", {-140, -70}, 0); w.Add("dozer_2", {-60, 25}, 30);
-    } else w.Quarry(trucks, !nojob);
+        w.AddRoller("compactor", {-50, 40}, 0);
+    } else { w.Quarry(trucks, !nojob); w.AddRoller("compactor", {-182, -124}, -60); }   // a roller, parked beside the dump road
     if (surface && !real) Surface(w);
     fb::WebServer web; fb::WebConfig cfg; cfg.port = port; cfg.lan = lan; cfg.log = Say;
     // the page from disk when run from the source folder, so it can be edited and reloaded

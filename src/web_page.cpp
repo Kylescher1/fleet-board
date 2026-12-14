@@ -425,7 +425,7 @@ const team = { token: sessionStorage.fbToken || "", doing: "", hello: null, aske
 { const f0 = window.fetch.bind(window); window.fetch = (u, o = {}) => { if (typeof u === "string" && u.startsWith("/api/")) { const h = new Headers(o.headers || {}); if (team.token) h.set("X-Fleet-Token", team.token); if (team.doing) h.set("X-Fleet-Doing", encodeURIComponent(team.doing)); o = { ...o, headers: h }; } return f0(u, o); }; }
 "use strict";
 // ======================================================================================================== state
-const S = { machines: [], places: [], roads: [], links: [], jobs: [], sections: [], settings: {}, log: [], t: 0, seated: "", host: true };
+const S = { machines: [], places: [], roads: [], links: [], jobs: [], rolls: [], sections: [], settings: {}, log: [], t: 0, seated: "", host: true };
 const prev = new Map();          // machine name -> {x,z,h,at} for smooth movement between polls
 let trails = {};
 let connected = false, lastOk = 0, fullAt = 0, needFull = true, everConnected = false;
@@ -437,11 +437,11 @@ const ui = {
   labels: localStorage.fbLabels !== "0", lab: null, hover: null, logOpen: false,
 };
 const view = { cx: 0, cz: 0, s: 2.2, fitted: false };
-const KIND_COLOR = { loader: "#f2b705", hauler: "#e8702a", truck: "#2a9d8f", dozer: "#d9a400", excavator: "#b5651d", other: "#9aa0a6", person: "#2b2b2b" };
+const KIND_COLOR = { roller: "#7b6fd0", loader: "#f2b705", hauler: "#e8702a", truck: "#2a9d8f", dozer: "#d9a400", excavator: "#b5651d", other: "#9aa0a6", person: "#2b2b2b" };
 const PLACE_COLOR = { dig: "#8a5a2b", load: "#2f6fb3", dump: "#d0702a", park: "#6b6f76", fill: "#a8762e" };
 const GEO = { loader: { lf: 1.76, lr: 1.76, w: 2.6, nose: 3.6, tail: 3.0 }, hauler: { lf: 1.9, lr: 3.0, w: 2.9, nose: 1.6, tail: 4.6 },
               truck: { lf: 4.2, lr: 0, w: 2.5, nose: 1.5, tail: 3.8 }, dozer: { lf: 0, lr: 0, w: 3.6, nose: 3.2, tail: 3.2 },
-              excavator: { lf: 0, lr: 0, w: 3.4, nose: 3.0, tail: 3.0 }, other: { lf: 0, lr: 0, w: 2.4, nose: 2.0, tail: 2.0 } };
+              excavator: { lf: 0, lr: 0, w: 3.4, nose: 3.0, tail: 3.0 }, roller: { lf: 1.51, lr: 1.48, w: 2.3, nose: 1.4, tail: 1.6 }, other: { lf: 0, lr: 0, w: 2.4, nose: 2.0, tail: 2.0 } };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const DEG = Math.PI / 180;
@@ -518,11 +518,11 @@ async function poll() {
     if (!connected) { connected = true; everConnected = true; setConn(); }
     lastOk = now;
     if (!view.fitted && (S.machines.length || S.places.length)) { if (!viewBack()) fitNow(); view.fitted = true; }
-    if (!document.hidden) markDirty(anyMoved || anyRec ? 320 : 0);
+    if (!document.hidden) markDirty(anyMoved || anyRec ?)FBPAGE",
+    R"FBPAGE( 320 : 0);
     renderSide(); renderLog(); setConn(); teamUpdate();
   } catch (e) {
-    if (c)FBPAGE",
-    R"FBPAGE(onnected || !everConnected) { connected = false; setConn(); if (!document.hidden) markDirty(); }
+    if (connected || !everConnected) { connected = false; setConn(); if (!document.hidden) markDirty(); }
   } finally { polling = false; if (team.soon) { team.soon = false; setTimeout(poll, 0); } }
 }
 async function pollTrails() { if (!connected || !ui.trails || document.hidden) return; try { trails = await (await fetch("/api/trails", { cache: "no-store" })).json(); markDirty(); } catch (e) {} }
@@ -669,9 +669,9 @@ setInterval(askGround, 2000);
 function placeToasts() {
   const T = $("toasts"), map = $("mapwrap").getBoundingClientRect(), low = (el, on) => (on ? el.getBoundingClientRect().bottom + 8 : 0);
   const hintOn = !!$("hint").textContent, pop = $("alerts").classList.contains("show") && $("alerts").getBoundingClientRect();
-  let top = Math.max(map.top + 10, low($("hint"), hintOn), low($("banner"), $("banner").classList.contains("show"))), l = map.left + 8, r = map.right - 8;
-  if (pop && pop.left - l > 300) r = pop.left - 8; else if (pop) top = Math.max(to)FBPAGE",
-    R"FBPAGE(p, pop.bottom + 8);
+  let top = Math.max(map.top + 10, low($("hint"), hintOn), low($("banner"), $("banner").classList.contains("show"))), l = map.left + 8, r = map.r)FBPAGE",
+    R"FBPAGE(ight - 8;
+  if (pop && pop.left - l > 300) r = pop.left - 8; else if (pop) top = Math.max(top, pop.bottom + 8);
   const w = Math.min(440, r - l), lay = $("layers").getBoundingClientRect();
   if (!pop && (l + r) / 2 + w / 2 > lay.left && lay.height < 60) top = Math.max(top, lay.bottom + 8);   // a narrow screen: below the folded map card
   T.style.top = top + "px"; T.style.left = (l + r) / 2 + "px"; T.style.maxWidth = w + "px";
@@ -820,9 +820,9 @@ function fit() {   // everything, gliding there
   const a = [view.cx, view.cz, view.s]; glide = coast = null; fitNow();
   const b = [view.cx, view.cz, view.s]; [view.cx, view.cz, view.s] = a; ui.follow = false; $("bFollow").classList.remove("on"); glideTo(...b);
 }
-function zoomLeast() { if (!ground.ok) return .08; const b = siteBox(); return Math.min(1, .55 * Math.min(W / (b[2] - b[0]), H / (b[3] - b[1]))); }   // the site never shrinks to a dot
-const fingersDown = new Set();   // under fingers the map fo)FBPAGE",
-    R"FBPAGE(llows at once, it does not glide
+function zoomLeast() { if (!ground.ok) return .08; const b = siteBox(); return Math.min(1, .55 * Math.min(W / (b[2] - b[0]), H / (b[3] - b[1]))); }   // )FBPAGE",
+    R"FBPAGE(the site never shrinks to a dot
+const fingersDown = new Set();   // under fingers the map follows at once, it does not glide
 function zoomAt(px, py, k, ms = 220) {
   if (glide && viewWas !== viewKey()) glide = null; if (fingersDown.size || Math.abs(Math.log(k)) < .04) ms = 0;
   if (ui.follow) { px = W / 2; py = H / 2; }   // a followed machine stays in the middle
@@ -991,9 +991,9 @@ function glReset() {   // new textures for a site of this size
   if (G.tex) Object.values(G.tex).forEach((t) => gl.deleteTexture(t));
   G.tex = {}; G.lev = [];
   const tex = (fmt, levels, min, mag) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, levels, fmt, ground.w, ground.h); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, min], [gl.TEXTURE_MAG_FILTER, mag], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); return t; };
-  G.tex.h = tex(gl.R32F, LV, gl.NEAREST_MIPMAP_NEAREST, gl.NEAREST);
-  for (const k of ["tint", "ore", "wat"]) G.tex[k] = tex(gl.RGBA8, 6, gl.LINEAR_MIPMAP_L)FBPAGE",
-    R"FBPAGE(INEAR, gl.LINEAR);
+  G.tex.h = tex(gl.R32F, LV, gl.NEAREST_MIPMAP_NEAREST, gl.NEARES)FBPAGE",
+    R"FBPAGE(T);
+  for (const k of ["tint", "ore", "wat"]) G.tex[k] = tex(gl.RGBA8, 6, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
   for (let l = 1; l < LV; l++) { const w = Math.max(1, ground.w >> l), h = Math.max(1, ground.h >> l); G.lev[l] = { w, h, a: new Float32Array(w * h) }; }
   G.lev[0] = { w: ground.w, h: ground.h, a: ground.H };
 }
@@ -1159,10 +1159,25 @@ function drawRoads() {
     mapLabels.push({ k: "r" + r.id, t: `${r.label} · ${Math.round(L)} m`, s: r.label, brief: view.s < .6 && !sel && !hov, at, c: sel ? "#1f5a99" : "#4a2c0c", b: 1, pr: sel ? 1 : hov ? 3 : 8 });
   }
 }
+// roll jobs: each piece of the stretch as a band as wide as what is rolled, coloured by the passes it has had
+function drawRolls() {
+  for (const j of S.rolls || []) {
+    if (!j.bays || !(j.active || j.done || j.got)) continue)FBPAGE",
+    R"FBPAGE(;
+    cx.lineCap = "butt"; cx.lineJoin = "round";
+    for (const b of j.bays) {
+      const k = j.passes ? Math.min(1, b.done / j.passes) : 0;
+      pathLine(b.pts); cx.lineWidth = Math.max(3, (j.W || 5) * view.s); cx.strokeStyle = k >= 1 ? "rgba(46,160,90,.45)" : k > 0 ? "rgba(123,111,208,.38)" : "rgba(123,111,208,.16)"; cx.stroke();
+      if (b.now) { cx.setLineDash([6, 5]); cx.lineWidth = Math.max(1.5, Math.min(3, view.s * .5)); cx.strokeStyle = j.zone ? "#5a4fb0" : "rgba(90,79,176,.55)"; pathLine(b.pts); cx.stroke(); cx.setLineDash([]); }
+    }
+    cx.lineCap = "round";
+    const mid = j.bays[Math.floor(j.bays.length / 2)], at = mid && mid.pts[Math.floor(mid.pts.length / 2)];
+    if (at && (ui.labels || j.active)) { const [x, y] = toS(at[0], at[1]); mapLabels.push({ k: "roll" + j.id, t: `${j.name}: ${j.need ? Math.round(100 * j.got / j.need) : 0}% rolled`, s: j.name, at: [[x, y - 14]], c: "#4a3f9a", b: 1, pr: 4 }); }
+  }
+}
 function alongRoad(pts, L) {   // points on the screen at a half, a third, two thirds... of a road's length
   const out = [], want = [.5, .34, .66, .18, .82]; let l = 0;
-  for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], d = Math.hypot(b[0] - a[0], b[1] - a[1]); want.forEach((f, n) => { const t )FBPAGE",
-    R"FBPAGE(= (f * L - l) / (d || 1); if (t >= 0 && t <= 1 && !out[n]) out[n] = toS(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t); }); l += d; }
+  for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], d = Math.hypot(b[0] - a[0], b[1] - a[1]); want.forEach((f, n) => { const t = (f * L - l) / (d || 1); if (t >= 0 && t <= 1 && !out[n]) out[n] = toS(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t); }); l += d; }
   return out.filter(Boolean);
 }
 const isSell = (m) => m.name === "feeder";
@@ -1302,7 +1317,8 @@ function renderLegend() {
   if (h === legendHtml) return; legendHtml = h; const at = $("layerList").contains(document.activeElement) ? document.activeElement.dataset : {}; $("layerList").innerHTML = h;
   const back = at.layer ? `[data-layer=${at.layer}]` : at.spot ? `[data-spot=${at.spot}]` : ""; if (back && $("layerList").querySelector(back)) $("layerList").querySelector(back).focus({ preventScroll: true });
   $("layerList").querySelectorAll("[data-spot]").forEach((el) => (el.onclick = () => { goSpot(el.dataset.spot); if (narrow.matches) $("layers").classList.add("shut"); }));
-  $("layerList").querySelectorAll("[data-rcgo]").forEach((el) => (el.onclick = () => { const p = surfaceSpots()[+el.dataset.rcgo]; if (!p) return; ui.rcSpot = p.key; legendHtml = ""; renderLegend(); markDirty(); ui.follow = false; $("bFollow").classList.remove("on"); glideTo(p.x, p.z, Math.max(view.s, 5), 650); }));
+  $("layerList").querySelectorAll("[data-rcgo]").forEach((el) => (el.onclick = () => { const p = surfaceSpots()[+el.dataset.rcgo]; if (!p) return; ui.rcSpot = p.key; legendHtml = ""; renderLegend(); markDirty(); ui.follow = false; $("bFollow").classList.remove("on"); glideTo(p)FBPAGE",
+    R"FBPAGE(.x, p.z, Math.max(view.s, 5), 650); }));
   $("layerList").querySelectorAll("[data-rcfix]").forEach((el) => (el.onclick = () => { const p = surfaceSpots()[+el.dataset.rcfix]; if (p) api("road.fix", { road: p.road, spot: p.i }).then((r) => r.ok && toast(r.note || "Asked for")); }));
   $("layerList").querySelectorAll("[data-layer]").forEach((el) => (el.onchange = () => { layers[el.dataset.layer] = el.checked; layersRev++; localStorage.fbLayers = JSON.stringify(layers); legendHtml = ""; renderLegend(); markDirty(); }));
 }
@@ -1313,8 +1329,7 @@ renderLegend();
 
 // ======================================================================================================== drawing
 // Demand-driven rendering: 0 FPS when idle or tab is hidden, immediate frames on camera motion or pointer interaction,
-// and capped at 20 FP)FBPAGE",
-    R"FBPAGE(S during passive telemetry interpolation so the browser does not compete with Dirt Town on the GPU.
+// and capped at 20 FPS during passive telemetry interpolation so the browser does not compete with Dirt Town on the GPU.
 let mapDirty = true, animUntil = 0, lastDrawAt = 0, rafId = 0;
 function markDirty(animateMs = 0) {
   mapDirty = true;
@@ -1348,7 +1363,7 @@ function draw() {
     }
   }
   labelBoxes = []; mapLabels = []; machineBoxes = [];
-  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); drawSurface(); drawSites(); if (ui.trails) drawTrails(); drawPlaces(); drawBadSpots(); drawPaths(); drawSell(); drawNearMisses(); drawMachines(); drawDraft(); oreLabels();
+  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); drawSurface(); drawRolls(); drawSites(); if (ui.trails) drawTrails(); drawPlaces(); drawBadSpots(); drawPaths(); drawSell(); drawNearMisses(); drawMachines(); drawDraft(); oreLabels();
   placeNames();   // names last, so none is hidden under a machine
   updateScale();
 }
@@ -1472,7 +1487,8 @@ function drawBadSpots() {
     cx.strokeStyle = "#c0392b"; cx.lineWidth = 1.8; cx.stroke(); cx.setLineDash([]); mapMark(sx, sy, "#c0392b", "bad", 6);
     if (ui.labels || view.s > 2.5) mapLabels.push({ k: "bad" + b.id, t: `Bad ground: ${nice(b.by)} got stuck here`, s: "Bad ground", brief: view.s < .9, box: [sx, sy, r, r], pr: 6, chip: { bg: "rgba(255,253,247,.94)", fg: "#8e2a20", line: "#c0392b" } });
   }
-  for (const m of S.machines) { const q = m.run && m.run.st === "blocked" && m.run.stuckAt; if (q) { const [sx, sy] = toS(q[0], q[1]); mapMark(sx, sy, "#c0392b", "bad", 9); } }
+  for (const m of S.machines) { const q = m.run && m.run.st === "blocked" && m.run.stuckAt; if (q) { const )FBPAGE",
+    R"FBPAGE([sx, sy] = toS(q[0], q[1]); mapMark(sx, sy, "#c0392b", "bad", 9); } }
 }
 // a trip: a machine on its way to a point it was sent to (not a leg of a job)
 const onTrip = (m) => !!(m && m.run && !m.run.job && m.run.st !== "idle" && m.run.st !== "parked" && (m.run.dest || m.run.path));
@@ -1486,8 +1502,7 @@ function flag(x, z, h, color, text, l) {   // l: more for its label
   if (h != null) { const [dx, dy] = dirS(h); arrow(sx, sy, dx, dy, 20, color, 2.5); }
   cx.lineCap = "round"; cx.strokeStyle = "rgba(255,255,255,.95)"; cx.lineWidth = 5; cx.beginPath(); cx.moveTo(sx, sy); cx.lineTo(sx, sy - 27); cx.stroke();
   cx.strokeStyle = "#26231d"; cx.lineWidth = 2.2; cx.beginPath(); cx.moveTo(sx, sy); cx.lineTo(sx, sy - 27); cx.stroke();
-  cx.beginPath(); cx.moveT)FBPAGE",
-    R"FBPAGE(o(sx + 1, sy - 28); cx.lineTo(sx + 19, sy - 21.5); cx.lineTo(sx + 1, sy - 15); cx.closePath(); cx.lineJoin = "round"; cx.strokeStyle = "#fff"; cx.lineWidth = 3; cx.stroke(); cx.fillStyle = color; cx.fill();
+  cx.beginPath(); cx.moveTo(sx + 1, sy - 28); cx.lineTo(sx + 19, sy - 21.5); cx.lineTo(sx + 1, sy - 15); cx.closePath(); cx.lineJoin = "round"; cx.strokeStyle = "#fff"; cx.lineWidth = 3; cx.stroke(); cx.fillStyle = color; cx.fill();
   cx.fillStyle = "#fff"; cx.strokeStyle = "#26231d"; cx.lineWidth = 2; cx.beginPath(); cx.arc(sx, sy, 4, 0, 7); cx.fill(); cx.stroke();
   if (text) mapLabels.push({ t: text, x: sx, y: sy + 8, c: "#26231d", b: 1, pr: 2, ...l });
 }
@@ -1626,7 +1641,8 @@ function machineNear(m, hx, hy, f, r, col, t, s, bed) {
   const wheels = (w, l, ...xs) => { for (const x of xs) for (const y of [-w / 2, w / 2]) box(x - l / 2, x + l / 2, .68, .2, "#26231d", 0, y); };
   const heap = (a, b, w) => {   // ore or dirt, lumpy
     const pts = [], mx = (a + b) / 2, rx = (b - a) / 2; for (let i = 0; i < 14; i++) { const an = i / 14 * 6.2832, q = 1 - .07 * ((i * 7) % 3), c = Math.cos(an), e = Math.sin(an); pts.push([mx + rx * q * Math.pow(Math.abs(c), .6) * Math.sign(c), w / 2 * q * Math.pow(Math.abs(e), .6) * Math.sign(e)]); }
-    poly(pts, DIRT, true); cx.fillStyle = "#97663c"; for (const [u, v, q] of [[-.45, -.4, .11], [.1, .4, .14], [.5, -.35, .09], [-.15, -.1, .08]]) { cx.beginPath(); cx.arc(mx + u * rx, v * w / 2, q * w, 0, 7); cx.fill(); }
+    poly(pts, DIRT, true); cx.fillStyle = "#97663c"; for (const [u, v, q] of [[-.45, -.4, .11], [.1, .4, .14], [.5, -.35, .09], [-.15, -.1, .08]]) { cx.beginPath(); cx.arc(mx + u * rx, v * w / 2, q * w, 0, 7); cx.fil)FBPAGE",
+    R"FBPAGE(l(); }
   };
   const hinged = g.lr > 0, tail = hinged ? -(g.lr + g.tail - 1) : -g.tail, nose = g.lf + g.nose, parts = hinged ? [[r, tail, .4], [f, .2, nose]] : [[f, tail, nose]];
   // its shadow, and a light edge that lifts it off the ground
@@ -1638,8 +1654,7 @@ function machineNear(m, hx, hy, f, r, col, t, s, bed) {
       wheels(2.7, 1.7, -2.1, -4.2); box(-5.6, .7, 1.1, .2, "#57524a", true); ribs([-.2, -1.1, -2, -2.9], .5, true);
       if (up) { if (t.load) heap(b0 - 2.6, b0 + .9, 2.8); box(b0 + .4, b1 + .9 * Math.sin(tip * DEG), 2.9, .3, "rgba(20,15,5,.3)"); }
       poly([[b0, -1.1], [b0 + 1.1, -1.45], [b1, -1.45], [b1, 1.45], [b0 + 1.1, 1.45], [b0, 1.1]], up ? light : col, true);
-     )FBPAGE",
-    R"FBPAGE( poly([[b0 + .1, -.8], [b0 + 1.2, -1.12], [b1 - .35, -1.12], [b1 - .35, 1.12], [b0 + 1.2, 1.12], [b0 + .1, .8]], up ? col : dark);
+      poly([[b0 + .1, -.8], [b0 + 1.2, -1.12], [b1 - .35, -1.12], [b1 - .35, 1.12], [b0 + 1.2, 1.12], [b0 + .1, .8]], up ? col : dark);
       if (t.load && tip < 45) { const l = (b1 - b0 - 1.2) * (.6 + .4 * t.load), c = (b0 + b1 + .4) / 2; heap(c - l / 2, c + l / 2, 1.5 + .75 * t.load); }
       else ribs([1.4, 2.5, 3.6, 4.7, 5.8].map((v) => b0 + v).filter((v) => v < b1 - .5), 1.05, true);
     });
@@ -1770,15 +1785,15 @@ function drawDraft() {
   if (drag && drag.moved && (drag.kind === "move" || drag.kind === "turn")) { const p = placeById(drag.id), look = p && standLook(p.kind, p.x, p.z, p.h); if (p) tip = `<b>${esc(p.name)}</b> facing ${facing(p.h)}${look && !look.level ? "<br>" : ""}${lookLine(look)}`; }
   if (ui.tool === "road" && ui.roadPts.length) {
     const pts = [...ui.roadPts]; if (mouse.w && mouse.over) pts.push(snapPoint(mouse.w));
-    if (pts.length > 1) { cx.lineCap = cx.lineJoin = "round"; smoothLine(pts); cx.strokeStyle = "rgba(47,111,179,.9)"; cx.lineWidth = roadW(ui) + 4; cx.stroke(); cx.strokeStyle = "rgba(246,210,122,.95)"; cx.lineWidth = roadW(ui); cx.stroke(); if (!ui.oneLane) { cx.setLineDash([7, 7]); cx.lineCap = "butt"; cx.strokeStyle = "rgba(74,44,16,.6)"; cx.lineWidth = 1.2; cx.stroke(); cx.setLineDash([]); } }
+    if (pts.length > 1) { cx.lineCap = cx.lineJoin = "round"; smoothLine(pts); cx.strokeStyle = "rgba(47,111,179,.9)"; cx.lineWidth = roadW(ui) + 4; cx.s)FBPAGE",
+    R"FBPAGE(troke(); cx.strokeStyle = "rgba(246,210,122,.95)"; cx.lineWidth = roadW(ui); cx.stroke(); if (!ui.oneLane) { cx.setLineDash([7, 7]); cx.lineCap = "butt"; cx.strokeStyle = "rgba(74,44,16,.6)"; cx.lineWidth = 1.2; cx.stroke(); cx.setLineDash([]); } }
     cx.lineCap = "butt"; cx.strokeStyle = "rgba(192,57,43,.85)"; cx.lineWidth = Math.max(3, roadW(ui) * .55);
     for (let i = 0; i + 1 < pts.length; i++) { const a = pts[i], b = pts[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, at = (s) => [a[0] + (b[0] - a[0]) * s / L, a[1] + (b[1] - a[1]) * s / L]; for (const [s, e] of stretchLook(a, b).bad) { pathLine([at(s), at(e)]); cx.stroke(); } }
     ui.roadPts.forEach(([x, z], i) => { const [a, b] = toS(x, z), last = i === ui.roadPts.length - 1; cx.fillStyle = last ? "#2f6fb3" : "#fff"; cx.strokeStyle = last ? "#fff" : "#2f6fb3"; cx.lineWidth = 2; cx.beginPath(); cx.arc(a, b, last ? 6 : 4.5, 0, 7); cx.fill(); cx.stroke(); });
   }
   const pull = drag && drag.kind === "roadpt" ? drag.id : null;
   if ((ui.tool === "road" || pull != null) && mouse.w && mouse.over) {
-    const sp = snapPoint(mouse.w, pull), all = runLen(ui.roadPts), n = ui.roadPts.length; if (sp.snapped) { const [a, b] = toS(...sp); cx.strokeStyle = "#fff"; cx.lineWidth = 5; cx.beginPath(); cx.ar)FBPAGE",
-    R"FBPAGE(c(a, b, 10, 0, 7); cx.stroke(); cx.strokeStyle = "#2f6fb3"; cx.lineWidth = 2.5; cx.stroke(); }
+    const sp = snapPoint(mouse.w, pull), all = runLen(ui.roadPts), n = ui.roadPts.length; if (sp.snapped) { const [a, b] = toS(...sp); cx.strokeStyle = "#fff"; cx.lineWidth = 5; cx.beginPath(); cx.arc(a, b, 10, 0, 7); cx.stroke(); cx.strokeStyle = "#2f6fb3"; cx.lineWidth = 2.5; cx.stroke(); }
     const joins = sp.road ? `<span class="pil go">${pull == null && !n ? "starts on" : "joins"} ${esc(sp.road)}</span>` : "";
     if (pull != null) { const r = roadById(pull); if (r && drag.moved) tip = `<b>${esc(r.label)}</b> ${Math.round(runLen(r.pts))} m${joins}`; }
     else if (!n) { const wet = waterAt(...mouse.w); tip = joins || (wet > .1 ? `<span class="pil ${wet > .7 ? "bad" : "wait"}">${wet.toFixed(1)} m of water here</span>` : ""); }
@@ -1943,7 +1958,8 @@ cv.addEventListener("pointerup", async (e) => {
 });
 cv.addEventListener("pointerleave", () => { hideGroundTip(); $("coords").textContent = ""; if ($("rampAt")) $("rampAt").style.display = "none"; $("tip").style.display = "none"; if (ui.hover || ui.tool !== "select") markDirty(); ui.hover = null; mouse.over = false; });
 cv.addEventListener("wheel", (e) => { e.preventDefault(); const r = cv.getBoundingClientRect(); const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1), k = Math.exp(-Math.max(-400, Math.min(400, dy)) * (e.ctrlKey ? .01 : .0015)); hideGroundTip(); zoomAt(e.clientX - r.left, e.clientY - r.top, k, 150); }, { passive: false });
-cv.addEventListener("dblclick", (e) => { if (ui.tool === "road") finishRoad(); if (ui.tool === "site") finishSite(); if (ui.tool === "fill") finishFill(); });
+cv.addEv)FBPAGE",
+    R"FBPAGE(entListener("dblclick", (e) => { if (ui.tool === "road") finishRoad(); if (ui.tool === "site") finishSite(); if (ui.tool === "fill") finishFill(); });
 let spaceDown = false;
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && e.shiftKey) { e.preventDefault(); stopAll(); return; }   // first of all: it works while typing too
@@ -1955,8 +1971,7 @@ document.addEventListener("keydown", (e) => {
   if (k === "escape") { if (ui.tool === "road" && ui.roadPts.length) { ui.roadPts = []; setHint(); markDirty(); return; } if (ui.pick) { cancelPick(); return; } const idle = ui.tool === "select" && $("menu").style.display !== "block" && !$("modal").classList.contains("show"); hideMenu(); closeModal(); setTool("select"); if (idle && ui.sel) select(null); return; }
   if (k === "enter" && ui.tool === "road") { finishRoad(); return; }
   if (k === "enter" && ui.tool === "fill") { finishFill(); markDirty(); return; }
-  if (k === "enter" && ui.tool === "s)FBPAGE",
-    R"FBPAGE(ite") { finishSite(); markDirty(); return; }
+  if (k === "enter" && ui.tool === "site") { finishSite(); markDirty(); return; }
   if (k === "backspace" && ui.tool === "site" && ui.sitePts.length) { ui.sitePts.pop(); setHint(); e.preventDefault(); markDirty(); return; }
   if (k === "backspace" && ui.tool === "road" && ui.roadPts.length) { ui.roadPts.pop(); setHint(); markDirty(); e.preventDefault(); return; }
   if ((k === "delete" || k === "backspace") && ui.sel) { deleteSelected(); e.preventDefault(); return; }
@@ -2106,7 +2121,8 @@ document.addEventListener("keydown", (e) => {   // before the other keys: Esc ba
   else if (pts) HINT3.back();
   else if (esc && ui.tool === "site" && ui.sitePts.length) HINT3.sback();
   else if (fpts) { ui.fillPts.pop(); setHint(); markDirty(); }
-  else if (esc && ui.pick && ui.tool !== "select") setTool("select");
+  else if (esc && ui.pick && ui.tool !== "select)FBPAGE",
+    R"FBPAGE(") setTool("select");
   else if (undo && undo3) runUndo(undo3);
   else return;
   e.preventDefault(); e.stopImmediatePropagation();
@@ -2127,8 +2143,7 @@ function defaultHeading(w) {
   }
   return best ?? 0;
 }
-async function cr)FBPAGE",
-    R"FBPAGE(eatePlace(kind, w, h) {
+async function createPlace(kind, w, h) {
   const forJob = ui.pick && pickWants(kind) ? jobById(ui.pick.job) : null;
   if (kind === "dig" && !(forJob && forJob.load)) {   // a job that has its load spot keeps it: then only the dig place is made
     const l = ui.digLoader, j = jobOfLoader(l), was = j && placeById(j.dig), old = was && { id: was.id, x: was.x, z: was.z, h: was.h }, had = new Set([...S.places, ...S.jobs].map((q) => q.id));
@@ -2256,7 +2271,8 @@ function select(hit) {
   if (hit && hit.type !== "machine" && ui.tab === "fleet") setTab("places");
   renderSide(true); markDirty();
 }
-function centerOn(x, z) { glideTo(x, z, view.s < 1.5 ? 2.5 : view.s); }
+f)FBPAGE",
+    R"FBPAGE(unction centerOn(x, z) { glideTo(x, z, view.s < 1.5 ? 2.5 : view.s); }
 const STAKED = "Staked in the game: move its grade sticks there";
 // deleting asks nothing and offers Undo, except when a running job would stop for it
 async function deleteItem(s) {
@@ -2270,8 +2286,7 @@ async function deleteItem(s) {
     const keep = { kind: p.kind, name: p.name, x: p.x, z: p.z, h: p.h, ...(p.grade != null ? { grade: p.grade } : {}), ...(p.kind === "fill" ? { pts: p.pts, step: p.step, target: p.target, h: p.autoH ? null : p.h } : {}) };
     if (!(await api("place.del", { id: p.id })).ok) return;
     gone();
-    offerUndo(`${p.name} deleted${links.length ? ": " + links.map((l) => l.name).join(", ") + (links.length > 1 ? " need" : " needs") )FBPAGE",
-    R"FBPAGE(+ " another" : ""}`, async () => {
+    offerUndo(`${p.name} deleted${links.length ? ": " + links.map((l) => l.name).join(", ") + (links.length > 1 ? " need" : " needs") + " another" : ""}`, async () => {
       const r = await api("place.set", keep); if (!r.ok) return;
       let back = 0; for (const l of links) { const j = jobById(l.id); if (j && !j[l.f] && (await api("job.set", { id: l.id, [l.f]: r.id })).ok) back++; }   // (a job given another place meanwhile keeps that one)
       select({ type: "place", id: r.id }); toast(`${p.name} is back${back ? ` on ${links.map((l) => l.name).join(", ")}` : ""}${ran.length && back ? ". Press Start when you are ready" : ""}`);
@@ -2441,7 +2456,8 @@ function openMenu(x, y, items) {
     if (it.head) { m.insertAdjacentHTML("beforeend", `<div class="mh">${esc(it.head)}</div>`); continue; }
     if (it.no) { m.insertAdjacentHTML("beforeend", `<div class="no">${esc(it.no)}</div>`); continue; }
     const d = document.createElement("div"); d.className = "mi" + (it.pri ? " pri" : ""); d.innerHTML = it.html || esc(it.text);
-    d.onclick = () => { hideMenu(); it.fn(); }; m.appendChild(d);
+    d.onclick = () => { hideMenu(); it.fn(); }; m.appendChild(d)FBPAGE",
+    R"FBPAGE();
   }
   m.style.display = "block";
   m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + "px"; m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + "px"; menuAt = [x, y];
@@ -2458,8 +2474,7 @@ function openMapMenu(x, y, w) {
   const who = ui.sel && ui.sel.type === "machine" && movable(machine(ui.sel.id)) ? machine(ui.sel.id) : null;   // the machine a right-click sends
   const sendItem = (what, go, to) => {
     if (who && !canGo(who)) items.push({ no: `${nice(who.name)} can't be sent: ${whyNot(who)}` });
-    else if (who) items.)FBPAGE",
-    R"FBPAGE(push({ pri: true, html: `&#x2691; Send ${esc(nice(who.name))} ${what}`, fn: () => go(who) });
+    else if (who) items.push({ pri: true, html: `&#x2691; Send ${esc(nice(who.name))} ${what}`, fn: () => go(who) });
     else if (S.machines.some(canGo)) items.push({ html: `&#x2691; Send a machine ${what}…`, fn: () => setTimeout(() => pickSender(x, y, go, to)) });
   };
   if (hit && hit.type === "machine") {
@@ -2516,6 +2531,10 @@ function machineActions(m) {
   }
   if (m.kind === "person" && m.ignored) a.push({ text: "Keep trucks away from it again", pri: true, fn: () => api("person.ignore", { name: m.name, on: false }) });
   else if (m.kind === "person" && m.stale) a.push({ text: "Ignore for 2 minutes", fn: () => { if (confirm(`Let the trucks pass ${nice(m.name)} for 2 minutes? Only if you are sure nobody stands there: it has not moved at all for ${fleetAgo(m.still)}, so it may be a figure the game left behind. If it moves, the trucks keep away again at once.`)) api("person.ignore", { name: m.name }).then((r) => r.ok && toast(`Trucks pass ${nice(m.name)} for 2 minutes`)); } });
+  if (m.kind !== "person" && m.drivable !== false && !isSell(m)) {
+    if (m.roller) a.push({ text: "Roll a road with it", fn: () => newRoll(m.name) });
+    if (m.kind !== "roller") a.push({ text: m.roller ? "Not a roller" : "Count it as a roller", fn: () => api("machine.mark", { name: m.name, roller: !m.roller }) });
+  }
   if (m.kind !== "person") {
     a.push({ text: m.rec ? "Stop recording: make it a road" : "Record a road as it drives", fn: () => api(m.rec ? "record.stop" : "record.start", { name: m.name, oneLane: ui.oneLane }).then((r) => r.ok && m.rec && toast("Road recorded")) });
     if (m.run && m.run.st !== "idle" || jobOfLoader(m.name)) a.push({ text: onTrip(m) ? "Stop here" : "Stop it", fn: () => api("machine.stop", { name: m.name }) });
@@ -2593,7 +2612,8 @@ function fleetSay(m) {
   if (/^you are driving/.test(w)) return say("You are driving it", "You are driving it: the board waits until you get out");
   if (/^backing out, to /.test(w)) return say("Backing out first", w.replace(/^backing out, to /, "Backing out, then to "));
   if (/waiting for Send/.test(w)) return say(fleetCap(whyText(r)));
-  if (to && /^(to load |to dump |to park |driving to |loaded, to|empty, to)/.test(w)) return say(`To ${to}`);
+  if (to && /^(to load |to dump |to park |driving to |loaded, to|empty, to)/.test(w)) return say(`)FBPAGE",
+    R"FBPAGE(To ${to}`);
   return say(fleetCap(fleetNames(w || r.st)));
 }
 function fleetStuck(m) {   // a blocked machine: what is wrong, and what to do about it
@@ -2607,8 +2627,7 @@ function fleetStuck(m) {   // a blocked machine: what is wrong, and what to do a
 const fleetToLoad = (m, j) => { const p = placeById(j.load), d = m.run && m.run.dest; return !!(p && d && m.run.st === "blocked" && Math.hypot(p.x - d.x, p.z - d.z) < 1); };
 // how far along a leg is and how long a machine has stood: the mod only tells what is left, so the page keeps count (and keeps it over a reload)
 let fleetLogs = {}; try { fleetLogs = JSON.parse(sessionStorage.fbFleetLogs || "{}") || {}; } catch (e) {}
-function fleetWatch()FBPAGE",
-    R"FBPAGE() {
+function fleetWatch() {
   if (!connected) return;
   for (const m of S.machines) {
     const r = m.run; if (!r || r.st === "idle" || r.st === "parked") { delete fleetLogs[m.name]; continue; }
@@ -2723,7 +2742,8 @@ function fleetPatch(old, now) {
   for (const n of [...old.childNodes]) if (key(n)) { if (want.has(key(n))) mine.set(key(n), n); else n.remove(); }
   let at = old.firstChild;
   for (const n of [...now.childNodes]) {
-    const k = key(n), o = k ? mine.get(k) : at && !key(at) && at.nodeName === n.nodeName ? at : null;
+    const k = key(n), o = k ? mine.get(k) : at && !key(at) && at.no)FBPAGE",
+    R"FBPAGE(deName === n.nodeName ? at : null;
     if (!o) { old.insertBefore(n, at); continue; }
     if (o === at) at = at.nextSibling; else old.insertBefore(o, at);
     if (o.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; continue; }
@@ -2743,8 +2763,7 @@ function fleetBind(P) {
   on("[data-fforget]", (el) => { delete labSeen[el.dataset.fforget]; renderSide(true); });
   on("[data-fclose]", () => select(null));
   const rows = [...P.querySelectorAll(".fl-row, .fl-card")], go = (el, d) => { const n = rows[rows.indexOf(el) + d]; if (n) (n.matches(".row") ? n : n.querySelector("[data-fclose]")).focus(); };
-  P.querySelectorAll(".fl-row, .fl-x").forEach((el) => (el.onkeydown = (e) => { )FBPAGE",
-    R"FBPAGE(  // Enter opens (and must not also press the card's Close, which gets the focus), up and down walk the list
+  P.querySelectorAll(".fl-row, .fl-x").forEach((el) => (el.onkeydown = (e) => {   // Enter opens (and must not also press the card's Close, which gets the focus), up and down walk the list
     if (e.target !== el) return; const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (d) { e.preventDefault(); go(el.closest(".fl-row, .fl-card"), d); } else if (e.key === "Enter") { e.preventDefault(); el.click(); }
   }));
@@ -2879,7 +2898,8 @@ function jobHolds(j) {
     const r = m.run || {}, q = truckSeen.get(n);
     if (S.seated === n) put(false, [n], "driven by you", "The board takes it back when you get out.");
     else if (!canGo(m) && m.drivable === false) put(true, [n], "not able to work", jobWords(whyNot(m)) + ".");
-    else if (runColor(m) === "#c0392b") put(true, [n], "stuck", jobWords(r.why) + ".");
+    else if (runColor(m) === "#c0392b") put(true, [n], "stuck", jobWor)FBPAGE",
+    R"FBPAGE(ds(r.why) + ".");
     else if (q && w && w.run - q.moved > 45 && /waiting|giving way/.test(r.why || "") && !/waiting for Send|set off/.test(r.why)) still.push([n, m, w.run - q.moved, /its turn/.test(r.why)]);   // [name, machine, seconds, only queueing]
   }
   const dead = w && w.run - w.stir > 45;   // a queue is normal while some other truck of the job moves, loads or tips
@@ -2888,8 +2908,7 @@ function jobHolds(j) {
   if (long.length && !roots.length && !out.length) out.push({ bad: true, trucks: long.map((q) => q[0]), title: `${joinNames(long.map((q) => nice(q[0])))} wait for each other`, why: long.map((q) => nice(q[0]) + ": " + words(q[1]).replace(/^./, (c) => c.toLowerCase())).join(". ") + ". Take one of them off the job, or drive it clear yourself.", what: "waiting" });
   for (const q of roots) { const n = long.filter((o) => behind(o) === q).map((o) => nice(o[0])); put(false, [q[0]], q[2] < 60 ? "standing still" : "stopped" + mins(q[2]), words(q[1]) + "." + (n.length ? ` ${joinNames(n)} wait${n.length > 1 ? "" : "s"} for it.` : "")); }
   if (j.active && !j.paused && j.loader && !noLoaderMod(j.loaderStatus) && /can ?not|can't|stuck|stopped|not installed/.test(j.loaderStatus || "")) out.push({ bad: true, trucks: [], title: `${nice(j.loader)} is held up`, why: jobWords(j.loaderStatus) + ".", show: j.loader });
- )FBPAGE",
-    R"FBPAGE( if (j.active && !j.paused && !j.trucks.length) out.push({ bad: false, trucks: [], title: "No trucks on this job", why: "Put one or more on it below.", add: true });
+  if (j.active && !j.paused && !j.trucks.length) out.push({ bad: false, trucks: [], title: "No trucks on this job", why: "Put one or more on it below.", add: true });
   for (const o of out) { if (!o.title) o.title = `${joinNames(o.trucks.map(nice))} ${/^stopped/.test(o.what) ? "has" : o.trucks.length > 1 ? "are" : "is"} ${o.what}`; }
   return out.sort((a, b) => b.bad - a.bad);
 }
@@ -2994,7 +3013,8 @@ function jobsHtml() {
   for (const j of [...S.jobs].sort((a, b) => rank(a) - rank(b) || a.id - b.id)) {
     const run = j.active && !j.paused, pl = (f) => S.places.find((p) => p.id === j[f]);
     const missing = [!pl("load") && "a load spot", !pl("dump") && "a dump spot", j.loader && !pl("dig") && "a dig place", !j.trucks.length && !j.loader && "a truck"].filter(Boolean);
-    const key = "setup" + j.id; if (folds[key] === undefined && !j.active && (missing.length || !j.trucks.length)) folds[key] = true;   // and it stays open until Start, or until it is closed
+    )FBPAGE",
+    R"FBPAGE(const key = "setup" + j.id; if (folds[key] === undefined && !j.active && (missing.length || !j.trucks.length)) folds[key] = true;   // and it stays open until Start, or until it is closed
     const setup = !!folds[key], holds = jobHolds(j), bad = holds.some((o) => o.bad), steps = jobSteps(j, loaders), left = steps.filter((s) => !s.done).length;
     h += `<div class="card ${run ? "active" : ""}" data-job="${j.id}"><h4><input value="${esc(j.name)}" data-jname="${j.id}" aria-label="job name"><span class="chip ${run ? (bad ? "bad" : holds.length ? "wait" : "go") : j.paused ? "wait" : ""}">${run ? (holds.length ? "held up" : "running") : j.paused ? "paused" : left ? "setting up" : j.loads ? "stopped" : "ready"}</span></h4>`;
     if (!setup || j.active) {
@@ -3005,8 +3025,7 @@ function jobsHtml() {
       if (j.draining) h += `<div class="loaderline"><b>Finishing shift:</b> trucks are dumping their current loads and parking.</div>`;
       if (j.stats && j.stats.totalS >= 15) {
         const st = j.stats;
-        h += `<div class="muted s)FBPAGE",
-    R"FBPAGE(mall" style="margin:6px 0">Moving ${st.drivePct}% · Load ${st.loadPct}% · Dump ${st.dumpPct}%${st.lanePct ? ` · One-lane ${st.lanePct}%` : ""}${st.blockedPct ? ` · Blocked ${st.blockedPct}%` : ""} · <a href="/api/stats.csv${team.token ? "?t=" + encodeURIComponent(team.token) : ""}" download="fleet_stats.csv">CSV</a></div>`;
+        h += `<div class="muted small" style="margin:6px 0">Moving ${st.drivePct}% · Load ${st.loadPct}% · Dump ${st.dumpPct}%${st.lanePct ? ` · One-lane ${st.lanePct}%` : ""}${st.blockedPct ? ` · Blocked ${st.blockedPct}%` : ""} · <a href="/api/stats.csv${team.token ? "?t=" + encodeURIComponent(team.token) : ""}" download="fleet_stats.csv">CSV</a></div>`;
         if (st.advice) h += `<div class="loaderline">${esc(st.advice)}</div>`;
       }
       for (const o of holds) h += `<div class="need ${o.bad ? "bad" : ""}"><b>${esc(o.title)}</b>${esc(o.why)}${o.trucks.length || o.show || o.add ? `<div class="btns">${o.add ? `<button class="btn sm pri" data-jadd="1">Add trucks</button>` : ""}${o.trucks.length || o.show ? `<button class="btn sm" data-jshow="${esc(o.show || o.trucks[0])}">Show it</button>` : ""}${o.trucks.length === 1 ? `<button class="btn sm" data-rm="${esc(o.trucks[0])}">Take it off the job</button>` : ""}</div>` : ""}</div>`;
@@ -3027,7 +3046,7 @@ function jobsHtml() {
     if (setup) h += jobSetupHtml(j, loaders, missing);
     h += `</div>`;
   }
-  return h + worksHtml();
+  return h + worksHtml() + rollsHtml();
 }
 // ---- road works: dozers grading roads, and how worn each road is (board_works.cpp)
 const condColor = (c) => (c >= 75 ? "var(--ok)" : c >= 50 ? "var(--warn)" : "var(--bad)");
@@ -3060,6 +3079,66 @@ function worksHtml() {
   h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button><button class="btn" data-gnew="feed" ${dozers.length && hasDig ? `title="A dozer pushes material up to a loader's dig face"` : `disabled title="Needs a dozer and a dig place"`}>+ Feed a dig face</button><button class="btn" data-gnew="clear" ${dozers.length ? `title="A dozer knocks down the trees standing on a road"` : `disabled title="No dozer on the site"`}>+ Clear trees</button></div>`;
   h += `<div class="muted" style="margin-top:4px">A dozer grades the road in passes side by side, blade down going along and up between passes. Check its blade first in the controls lab (select it, Controls lab, Blade down).</div></div>`;
   return h;
+}
+// ---- roll jobs: a roller goes back and forth along a road, in strips across it, N passes each
+const rollers = () => S.machines.filter((m) => m.roller && m.kind !== "person");
+async function newRoll(roller, road) {
+  const r = await api("roll.set", { roller: roller || (rollers()[0] || {}).name || "", road: road || 0 });
+  if (r.ok) { folds["roll" + r.id] = true; setTab("jobs"); }
+}
+function rollsHtml() {
+  const list = S.rolls || [], roads = allRoads().filter((r) => !r.old && r.pts.length > 1).sort(byLabel((r) => r.label));
+  let h = `<h3 style="margin:14px 4px 6px">Rolling roads</h3>`;
+  if (!list.length) return h + `<div class="muted" style="padding:0 4px 6px">A roller drives a road slowly, forward and back, in strips that overlap, until every strip has had its passes. Trucks still get by: it pulls aside between passes.</div><div class="btns"><button class="btn" data-newroll="1">+ Roll a road</button></div>`;
+  for (const j of list) {
+    const m = machine(j.roller), road = roadById(j.road), run = j.active && !j.paused, pct = j.need ? Math.round(100 * j.got / j.need) : 0, open = folds["roll" + j.id] || !j.roller || !road;
+    h += `<div class="card ${run ? "active" : ""}" data-roll="${j.id}"><h4><input value="${esc(j.name)}" data-rlname="1" aria-label="roll job name"><span class="chip ${run ? (/waiting|aside/.test(j.why || "") ? "wait" : "go") : j.paused ? "wait" : ""}">${run ? "rolling" : j.paused ? "paused" : j.done ? "done" : "ready"}</span></h4>`;
+    if (j.active || j.done || j.got) h += `<div class="tiles"><div><b>${pct}%</b>rolled</div><div><b>${(j.bays || []).filter((b) => b.done >= j.passes).length} of ${(j.bays || []).length}</b>pieces done</div></div>`;
+    if (j.active) h += `<div class="muted">${esc(nice(j.roller))}: ${esc(j.why || "")}${j.strips ? ` · ${j.strips} strips across ${(+j.W).toFixed(1)} m` : ""}</div>`;
+    if (j.noRoom) h += `<div class="need"><b>No room to pull aside</b>Trucks wait until each piece is rolled.</div>`;
+    h += `<div class="btns">`;
+    if (!j.active) h += `<button class="btn go" data-ract="roll.start" ${j.roller && road ? "" : "disabled"}>&#x25B6; Roll</button>`;
+    else if (j.paused) h += `<button class="btn go" data-ract="roll.resume">&#x25B6; Go on</button><button class="btn" data-ract="roll.stop">&#x25A0; Stop</button>`;
+    else h += `<button class="btn" data-ract="roll.pause">&#x275A;&#x275A; Pause</button><button class="btn" data-ract="roll.stop">&#x25A0; Stop</button>`;
+    if (m) h += `<button class="btn sm" data-jshow="${esc(j.roller)}">Show it</button>`;
+    h += `</div>` + fold("roll" + j.id, "Setup", road ? esc(road.label) : "pick a road");
+    if (open) {
+      const opts = rollers().map((q) => q.name), other = S.machines.filter((q) => q.drivable !== false && q.kind !== "person" && !q.roller && !isSell(q)).map((q) => q.name);
+      const sel = (list2) => list2.map((n) => `<option value="${esc(n)}" ${n === j.roller ? "selected" : ""}>${esc(nice(n))}</option>`).join("");
+      const dis = j.active ? "disabled" : "", num = (k, v, step, lo, hi, w = 62) => `<input type="number" data-rf="${k}" value="${v}" step="${step}" min="${lo}" max="${hi}" style="width:${w}px" ${["passes", "speed"].includes(k) ? "" : dis}>`;
+      h += `<div class="kv"><span>Roller</span><span class="field"><select data-rf="roller" ${dis}><option value="">pick one…</option>${opts.length ? `<optgroup label="Rollers">${sel(opts)}</optgroup>` : ""}${other.length ? `<optgroup label="Other machines the board drives">${sel(other)}</optgroup>` : ""}</select></span>`;
+      h += `<span>Road</span><span class="field"><select data-rf="road" ${dis}><option value="0">pick one…</option>${roads.map((r) => `<option value="${r.id}" ${r.id === j.road ? "selected" : ""}>${esc(r.label)} (${Math.round(runLen(r.pts))} m, ${r.oneLane === false ? "two lanes" : "one lane"})</option>`).join("")}</select></span>`;
+      h += `<span>Stretch</span><span class="field">${num("from", j.from, 5, 0, 99999)} to ${j.to < 0 ? `<input type="number" data-rf="to" placeholder="end" step="5" style="width:62px" ${dis}>` : num("to", j.to, 5, 0, 99999)} <span class="muted">m along it; empty: to its end</span></span>`;
+      h += `<span>Passes</span><span class="field">${num("passes", j.passes, 1, 1, 20, 50)} <span class="muted">over every strip</span></span>`;
+      h += `<span>Speed</span><span class="field">${num("speed", j.speed, 0.5, 1, 12, 50)} <span class="muted">km/h</span></span>`;
+      h += `<span>Width</span><span class="field">${num("width", j.width || "", 0.5, 0, 20, 50)} <span class="muted">m; empty: 4.5 one lane, 8 two</span></span>`;
+      h += `<span>Drum</span><span class="field">${num("drum", j.drum, 0.1, 0.8, 4, 50)} <span class="muted">m wide; overlap</span> ${num("overlap", j.overlap, 0.1, 0, 1, 46)} <span class="muted">m</span></span>`;
+      h += `<span>Pieces of</span><span class="field">${num("bayLen", j.bayLen, 5, 20, 300, 50)} <span class="muted">m: trucks wait one pass at most</span></span>`;
+      const vib = (S.settings || {}).vibInput >= 0;
+      h += `<span>Vibration</span><span class="field"><label><input type="checkbox" data-rf="vibrate" ${j.vibrate ? "checked" : ""} ${vib ? "" : "disabled"}> on during passes</label></span></div>`;
+      if (!vib) h += `<d)FBPAGE",
+    R"FBPAGE(iv class="note">The drum vibration input of the game's compactor is <b>not known yet</b>, so nothing is written for it. Find it in the controls lab (sit in the compactor, switch vibration on and off, see which line turns red), then set it under Settings, Rollers.</div>`;
+      h += `<div class="muted">The drum width of the game's compactor is not known yet: 2 m is a cautious guess. Strips overlap more rather than leave gaps.</div>`;
+      h += `<div class="btns"><button class="btn danger sm" data-rdel="1">Delete</button></div>`;
+    }
+    h += `</div>`;
+  }
+  return h + `<div class="btns"><button class="btn" data-newroll="1">+ Roll another road</button></div>`;
+}
+function bindRolls(P) {
+  P.querySelectorAll("[data-newroll]").forEach((el) => (el.onclick = () => newRoll()));
+  P.querySelectorAll(".card[data-roll]").forEach((card) => {
+    const id = +card.dataset.roll;
+    card.querySelectorAll("[data-rlname]").forEach((el) => (el.onchange = () => api("roll.set", { id, name: el.value })));
+    card.querySelectorAll("[data-ract]").forEach((el) => (el.onclick = () => api(el.dataset.ract, { id }).then((r) => r.ok && el.dataset.ract === "roll.start" && toast("Rolling: the roller drives to the start"))));
+    card.querySelectorAll("[data-rdel]").forEach((el) => (el.onclick = () => { if (confirm("Delete this roll job?")) api("roll.del", { id }); }));
+    card.querySelectorAll("[data-jshow]").forEach((el) => (el.onclick = () => { const m = machine(el.dataset.jshow); if (m) { ui.sel = { type: "machine", id: m.name }; centerOn(m.x, m.z); } }));
+    card.querySelectorAll("[data-rf]").forEach((el) => (el.onchange = () => {
+      const k = el.dataset.rf; let v = el.type === "checkbox" ? el.checked : el.value;
+      if (k === "road") v = +v; else if (k === "to" || k === "width") v = v === "" ? (k === "to" ? -1 : 0) : +v; else if (el.type === "number") v = +v;
+      api("roll.set", { id, [k]: v });
+    }));
+  });
 }
 function bindWorks(P) {
   P.querySelectorAll("[data-gnew]").forEach((el) => (el.onclick = () => {
@@ -3124,8 +3203,7 @@ function placesHtml() {
 function placeRow3(p) {
   const jobs = jobsAt(p), l = jobs.length && p.kind === "dig" && jobs[0].loader, g = p.ground && p.ground.level;
   const what = jobs.length ? jobs.map((j) => j.name).join(", ") + (l ? " · " + nice(l) : "") : p.kind === "park" ? `faces ${facing(p.h)}` : "No job uses it";
-  return `<div class="row p3)FBPAGE",
-    R"FBPAGE(" tabindex="0" data-p="${p.id}" title="Show it on the map">${MARK3(p.kind)}<div class="grow"><div class="nm">${esc(p.name)}</div><div class="sub">${g ? `<span class="pil ${g > 1 ? "bad" : "wait"}">${g > 1 ? "bad ground" : "poor ground"}</span> · ` : ""}${esc(what)}</div></div><button class="btn sm qs" data-ren3="p${p.id}" aria-label="Rename ${esc(p.name)}">Rename</button></div>`;
+  return `<div class="row p3" tabindex="0" data-p="${p.id}" title="Show it on the map">${MARK3(p.kind)}<div class="grow"><div class="nm">${esc(p.name)}</div><div class="sub">${g ? `<span class="pil ${g > 1 ? "bad" : "wait"}">${g > 1 ? "bad ground" : "poor ground"}</span> · ` : ""}${esc(what)}</div></div><button class="btn sm qs" data-ren3="p${p.id}" aria-label="Rename ${esc(p.name)}">Rename</button></div>`;
 }
 function roadRow3(r) {
   const bad = Math.round(r.bad || 0);
@@ -3150,6 +3228,7 @@ function bindPlaces3(P) {
   P.querySelectorAll("[data-ftarget]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.ftarget, target: el.value === "" ? null : +el.value })));
   P.querySelectorAll("[data-freset]").forEach((el) => (el.onclick = () => { const p = placeById(+el.dataset.freset), was = p && (p.spots || []).map((q, i) => (q[2] ? i : -1)).filter((i) => i >= 0); api("fill.reset", { id: +el.dataset.freset }); if (was && was.length) offerUndo(`${p.name}: every spot is free again`, async () => { for (const i of was) await api("fill.spot", { id: p.id, i, used: true }); }); }));
   P.querySelectorAll("[data-fauto]").forEach((el) => (el.onclick = () => api("place.set", { id: +el.dataset.fauto, h: null })));
+  P.querySelectorAll("[data-rollr3]").forEach((el) => (el.onclick = () => newRoll("", +el.dataset.rollr3)));
   P.querySelectorAll("[data-showr3]").forEach((el) => (el.onclick = () => { const r = roadById(ui.sel.id); if (r) showRoad(r); }));
   P.querySelectorAll(".card.p3 h4 input").forEach((el) => (el.onkeydown = (e) => { if (e.key === "Enter") el.blur(); }));
   const c = P.querySelector(".card.p3"), key = c ? c.dataset.key3 : ""; if (c && key !== cardShown3) c.scrollIntoView({ block: "nearest" }); cardShown3 = key;   // chosen on the map: bring it into sight, once
@@ -3166,7 +3245,8 @@ function placeCard(p) {
   let h = `<div class="card p3" data-key3="p${p.id}"><h4>${MARK3(p.kind)}<input value="${esc(p.name)}" data-pname="${p.id}" maxlength="40" aria-label="name of this place" title="Click to rename it"></h4>`;
   h += `<div class="muted">${{ dig: "The loader digs here, facing the pile.", load: "Trucks stand here to be loaded.", dump: "Trucks tip here: the load goes out behind.", park: "A place to park machines." }[p.kind]}</div><div class="kv">`;
   if (p.kind !== "park") h += `<span>Used by</span><span class="fx">${users.map((j) => `<a href="#" data-gojob="1">${esc(j.name)}</a>`).join(", ") || "<span class='muted'>no job</span>"}${!users.length && free.length ? `<select data-use3="1" aria-label="Use it in a job"><option value="0">use it in…</option>${free.map((j) => `<option value="${j.id}">${esc(j.name)}${j[p.kind] && placeById(j[p.kind]) ? ` (instead of ${esc(placeById(j[p.kind]).name)})` : ""}</option>`).join("")}</select>` : ""}</span>`;
-  h += `<span>Facing</span><span class="fx"><input type="number" step="5" value="${p.h.toFixed(0)}" data-ph="${p.id}" style="width:62px" aria-label="facing, degrees">° <span class="muted">${facing(p.h)}</span><button class="btn sm" data-turn3="180" title="It faces the wrong way: turn it round">Turn round</button></span>`;
+  h += `<span>Facing</span><span class="fx"><input type="number" step="5" value="${p.h.toFixed(0)}" data-ph="${p.id}" style="width:62px" aria-label="facing, degrees">° <span class="muted">${facing(p.h)}</span><b)FBPAGE",
+    R"FBPAGE(utton class="btn sm" data-turn3="180" title="It faces the wrong way: turn it round">Turn round</button></span>`;
   if (p.kind === "dig") h += `<span>Cut to</span><span class="field"><input type="number" step="0.1" placeholder="ground" value="${p.grade ?? ""}" data-pgrade="${p.id}" style="width:76px"> <span class="muted">m height; empty: the ground there</span></span>`;
   h += `<span>Where</span><span>x ${p.x.toFixed(0)} · z ${p.z.toFixed(0)}</span></div>`;
   h += groundNote(p);
@@ -3182,7 +3262,7 @@ function roadCard(r) {
   else h += `<div class="muted">${r.oneLane ? "One lane: trucks going one way take turns with those coming the other way, and wait " + (S.settings.holdDist || 12) + " m before it." : "Two lanes: trucks keep right and pass each other."}</div>`;
   if (bad > 1) h += `<div class="need"><b>${bad} m of it can't be driven</b>It is too steep there, under water, or a tree or a drop is too close.</div>`;
   h += `<div class="muted" style="margin-top:6px">${staked ? STAKED + "." : "Drag its points to reshape it. Drop a point on another road, anywhere along it, to join them."}</div>`;
-  h += `<div class="btns"><button class="btn sm" data-showr3="1">Show on the map</button>${staked ? "" : `<button class="btn danger sm" data-del="1">Delete</button>`}</div>`;
+  h += `<div class="btns"><button class="btn sm" data-showr3="1">Show on the map</button>${r.old ? "" : `<button class="btn sm" data-rollr3="${r.id}" title="A roller drives it slowly, forward and back, in strips across it">Roll this road</button>`}${staked ? "" : `<button class="btn danger sm" data-del="1">Delete</button>`}</div>`;
   return h + `</div>`;
 }
 // the mod's own numbers (board.h, struct Settings; the ranges are those of Board::ReadSettings): [key, name, unit, step, from, to, normally, what it does]
@@ -3204,6 +3284,9 @@ const SETTING_GROUPS = [
     ["bladeSeconds", "Blade up or down in", "s", 0.5, 0.5, 10, 2.5, "How long the blade input is held to lift it fully. Lowering takes a little longer, so that it reaches the ground."],
     ["gradeEveryTrips", "Worn out after", "trips", 5, 5, 500, 40, "Haul trips over a road's whole length before it counts as worn out. Upkeep jobs come back before that."],
     ["feedBelow", "Feed the face below", "m", 0.1, 0.3, 8, 1.5, "A dozer feeding a dig face waits while the pile there already stands this high over the loader's ground."]]],
+  ["Rollers", [
+    ["rollYield", "Stand aside at most", "s", 5, 10, 600, 60, "A roller pulls aside between passes for trucks that wait. After this long it takes its stretch back as soon as no truck is on it; trucks then wait one pass."],
+    ["vibValue", "Vibration input on", "", 0.1, -1, 1, 1, "What the vibration input below is set to during a pass (0 between passes). Not checked in the game yet."]]],
 ];
 const SETTING_LIST = SETTING_GROUPS.flatMap((g) => g[1]), SETTING_SEAT = false;   // driveWhileSeated, normally
 const settingOff = (k, def) => { const v = (S.settings || {})[k]; return v != null && (typeof def === "number" ? Math.abs(v - def) > 1e-6 : v !== def); };
@@ -3243,8 +3326,8 @@ function settingsHtml() {
       }
       h += `</div>`;
     }
-    h += `<h3>When you get in</h3><div class="set-g"><div class="set-r"><div class="set-l"><label for="set-seat">The board keeps driving it</label><input type="checkbox" id="set-seat" data-set="driveWhileSeated" ${s.driveWhileSeated ? "checked" : ""}></div><p>Off: a machine you sit in is yours, and the board waits until you get out. On: the board goes on driving it with you in it. <span class="r)FBPAGE",
-    R"FBPAGE(ng">Normally off.</span></p></div></div>`;
+    if (s.vibInput != null) h += `<div class="set-g"><div class="set-r"><div class="set-l"><label for="set-vib">Drum vibration input</label><select id="set-vib" data-vibin="1"><option value="-1">not known: nothing written</option>${Array.from({ length: 16 }, (_, i) => i).filter((i) => ![0, 1, 4, 5, 12, 13].includes(i)).map((i) => `<option value="${i}" ${s.vibInput === i ? "selected" : ""}>+${(i * 4).toString(16).toUpperCase().padStart(2, "0")}</option>`).join("")}</select></div><p>The game's compactor switches its drum vibration with an input nobody has found yet. Find it in the controls lab: sit in the compactor, switch vibration on and off, and note the line that turns red. Then pick that line here. <span class="rng">Normally: not known.</span></p></div></div>`;
+    h += `<h3>When you get in</h3><div class="set-g"><div class="set-r"><div class="set-l"><label for="set-seat">The board keeps driving it</label><input type="checkbox" id="set-seat" data-set="driveWhileSeated" ${s.driveWhileSeated ? "checked" : ""}></div><p>Off: a machine you sit in is yours, and the board waits until you get out. On: the board goes on driving it with you in it. <span class="rng">Normally off.</span></p></div></div>`;
     h += `<div class="btns" id="setReset">${settingResetHtml()}</div>`;
   }
   h += `<h3>Map, in this browser</h3><div class="set-g"><div class="set-r"><div class="set-l"><label for="set-labels">Names on the map</label><input type="checkbox" id="set-labels" data-labels="1" ${ui.labels ? "checked" : ""}></div></div>`;
@@ -3255,6 +3338,7 @@ function settingsHtml() {
   return h;
 }
 function bindSettings(P) {
+  P.querySelectorAll("[data-vibin]").forEach((el) => (el.onchange = () => api("settings.set", { settings: { vibInput: +el.value } })));
   P.querySelectorAll("[data-setdef]").forEach((el) => (el.onclick = () => resetSettings(el.dataset.setdef)));
   P.querySelectorAll("[data-setreset]").forEach((el) => (el.onclick = () => resetSettings()));
   P.querySelectorAll("[data-setundo]").forEach((el) => (el.onclick = undoReset));
@@ -3274,7 +3358,8 @@ function bindSide() {
   P.querySelectorAll("[data-m]").forEach((el) => (el.onclick = () => { fleetAnchor = { name: el.dataset.m, top: el.getBoundingClientRect().top }; select({ type: "machine", id: el.dataset.m }); const m = machine(el.dataset.m); if (m) centerOn(m.x, m.z); }));
   P.querySelectorAll("[data-p]").forEach((el) => (el.onclick = () => { const p = placeById(+el.dataset.p); select({ type: "place", id: p.id }); centerOn(p.x, p.z); }));
   P.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => { const r = roadById(+el.dataset.r); select({ type: "road", id: r.id }); showRoad(r); }));
-  P.querySelectorAll("[data-act]").forEach((el) => (el.onclick = () => { const m = machine(ui.sel.id), a = m && machineActions(m).find((q) => q.text === el.textContent), r = el.getBoundingClientRect(); menuAt = [r.left, r.bottom + 4]; if (a) a.fn(); }));
+  P.querySelectorAll("[data-act]").forEach((el) => (el.onclick = () => { const m = machine(ui.sel.id), a = m && machineActions(m).find((q) => q.text === el.textContent), r = el.getB)FBPAGE",
+    R"FBPAGE(oundingClientRect(); menuAt = [r.left, r.bottom + 4]; if (a) a.fn(); }));
   P.querySelectorAll("[data-stop]").forEach((el) => (el.onclick = () => api("machine.stop", { name: ui.sel.id }).then((r) => r.ok && toast("Stopped"))));
   P.querySelectorAll("[data-lab]").forEach((el) => (el.onclick = () => { ui.lab = ui.lab === ui.sel.id ? null : ui.sel.id; api("lab.watch", { name: ui.lab || "" }); renderSide(true); }));
   P.querySelectorAll("[data-test]").forEach((el) => (el.onclick = () => api("machine.test", { name: ui.sel.id, what: el.dataset.test }).then((r) => r.ok && toast("Testing… watch the log"))));
@@ -3312,6 +3397,7 @@ function bindSide() {
     try { r = await (await fetch("/api/plan", { method: "POST", headers: { "X-Fleet-Board": "1" }, body: text })).json(); } catch (e) { toast("Not connected to the game", true); return; }
     toast(r.ok ? "Plan loaded" : "Could not load it: " + r.error, !r.ok); needFull = true; if (r.ok) view.fitted = false;
   }));
+  bindRolls(P);
   fleetBind(P);
 }
 let logShown = -1, logFilter = localStorage.fbLog === "bad" ? "bad" : "all", logHeld = false, logAged = 0;
@@ -3363,8 +3449,7 @@ const HELP_KEYS = [
   ["Safety, works at any moment", [[KEY("Shift", "Esc"), "<b>STOP ALL</b>: stop every job and brake everything the board drives"]]],
   ["Tools", [[KEY("V"), "Select and move"], [KEY("G"), "Send a machine to a point"], [KEY("D"), "Dig here"], [KEY("L"), "Load spot"], [KEY("U"), "Dump spot"], [KEY("P"), "Park place"], [KEY("R"), "Draw a road"], [KEY("A"), "Ore site: a loader digs out an area"], [KEY("O"), "One lane or two, for the road you draw or have selected"],
     [KEY("Enter"), "Finish the road"], [KEY("Backspace"), "Take the road's last point back"], [KEY("Esc"), "Cancel; pressed again, let go of what is selected"], [KEY("Del"), "Delete the selected place or road"]]],
-  ["Map", [["Drag, or " + KEY("Space") + " and drag", "Move the map"], ["Wheel, or " + KEY("+") + " " + KEY("−"), "Zoom"], [KEY("0"), "Show everything"], [KEY("F"), "Follow the selected machine"], [KEY("T"), "Show where machines have driven"], )FBPAGE",
-    R"FBPAGE(["Right-click", "Everything you can do at that spot, or with that machine"], [KEY("Shift") + " while turning", "Turn a place in steps of 15°"]]],
+  ["Map", [["Drag, or " + KEY("Space") + " and drag", "Move the map"], ["Wheel, or " + KEY("+") + " " + KEY("−"), "Zoom"], [KEY("0"), "Show everything"], [KEY("F"), "Follow the selected machine"], [KEY("T"), "Show where machines have driven"], ["Right-click", "Everything you can do at that spot, or with that machine"], [KEY("Shift") + " while turning", "Turn a place in steps of 15°"]]],
   ["Panel", [[["1", "2", "3", "4"].map((k) => KEY(k)).join(" "), "Fleet, Jobs, Places, Settings"], [KEY("?"), "This help"]]],
 ];
 const HELP = [
@@ -3394,7 +3479,8 @@ const HELP = [
   ["keys", "Keyboard and mouse", () => `<table class="hp-keys">${HELP_KEYS.map(([g, l]) => `<tr><th colspan="2">${g}</th></tr>` + l.map(([k, t]) => `<tr><td>${k}</td><td>${t}</td></tr>`).join("")).join("")}</table>`],
   ["trouble", "If it doesn't work", () => `<dl><dt>A machine can't be sent</dt><dd>Select it: its card says why.</dd>
     <dt>Start is greyed out</dt><dd>The job still needs something: the line under the button says what.</dd>
-    <dt>The loader doesn't dig</dt><dd>Steady Loader isn't installed, or it is switched off. Load the haulers yourself and press <b>Loaded, go tip</b>.</dd>
+    <dt>The loader doesn't dig)FBPAGE",
+    R"FBPAGE(</dt><dd>Steady Loader isn't installed, or it is switched off. Load the haulers yourself and press <b>Loaded, go tip</b>.</dd>
     <dt>A truck stands still</dt><dd>Point at it on the map to see what it waits for: its turn at a spot, something in its way, a one-lane road. The <b>Log</b> at the bottom of the map tells the story. A truck that is stuck tries again after 30 seconds.</dd>
     <dt>The mod in the game is older than this page</dt><dd>Restart the game to get the new one.</dd>
     <dt>Not connected</dt><dd>The game has to be running, with a site loaded. The page reconnects by itself.</dd></dl>`],
@@ -3486,8 +3572,7 @@ function renderGuide() {
   if (show) {
     const st = guideSteps(), n = st.filter((s) => s.ok).length, now = st.findIndex((s) => !s.ok), open = !guide.shut;
     h = `<div class="gh"><button class="gt" data-g="fold" aria-expanded="${open}">Getting started<span class="gn">${now < 0 ? "all done" : open ? `${n} of ${st.length}` : "next: " + st[now].t}</span></button><button class="gx" data-g="hide" title="Put the list away. You find it again in Settings and in the help (?)" aria-label="Put the list away">&times;</button></div><div class="gb"><i style="width:${(n / st.length) * 100}%"></i></div>`;
-    if (open) h += `<ol>${st.map((s, i) => `<li class="${s.ok ? "ok" : i === now ? "now" : ""}"><i>${s.ok ? "&#x2713;" : i + 1}</i><div>${i === now ? `<b>${s.t}</b>${s.)FBPAGE",
-    R"FBPAGE(d}${s.b ? `<div class="btns">${s.b}</div>` : ""}` : s.t}</div></li>`).join("")}</ol>`;
+    if (open) h += `<ol>${st.map((s, i) => `<li class="${s.ok ? "ok" : i === now ? "now" : ""}"><i>${s.ok ? "&#x2713;" : i + 1}</i><div>${i === now ? `<b>${s.t}</b>${s.d}${s.b ? `<div class="btns">${s.b}</div>` : ""}` : s.t}</div></li>`).join("")}</ol>`;
     const j = guideJob(), held = open && now < 0 && j && j.active && j.trucks.map(machine).filter(Boolean).map((m) => stateOf(m).need).find((q) => q && q.bad);
     if (held) h += `<div class="note" style="margin:-4px 14px 14px"><b>${esc(held.title)}:</b> ${esc(held.why)}</div>`;
     if (open && now < 0) h += `<div class="btns" style="margin:-4px 14px 12px"><button class="btn sm pri" data-g="hide">Done, put it away</button><button class="btn sm" data-g="help">Open the help</button></div>`;
@@ -3538,7 +3623,8 @@ function siteProgress(s) {
   return `point ${s.cur + 1} of ${n} · ${siteDug(s)} dug`;
 }
 const siteSub = (j) => { const s = siteOfJob(j); return s ? ` · ${esc(s.name)}, ${s.cur >= s.cells.length ? "dug out" : `point ${s.cur + 1} of ${s.cells.length}`}` : ""; };
-function inPoly(p, poly) { let a = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [x1, z1] = poly[i], [x2, z2] = poly[j]; if ((z1 > p[1]) !== (z2 > p[1]) && p[0] < (x2 - x1) * (p[1] - z1) / (z2 - z1) + x1) a = !a; } return a; }
+function inPoly(p, p)FBPAGE",
+    R"FBPAGE(oly) { let a = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [x1, z1] = poly[i], [x2, z2] = poly[j]; if ((z1 > p[1]) !== (z2 > p[1]) && p[0] < (x2 - x1) * (p[1] - z1) / (z2 - z1) + x1) a = !a; } return a; }
 function polyArea(pts) { let s = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1]; return Math.abs(s) / 2; }
 function drawSites() {
   const col = PLACE_COLOR.site;
@@ -3622,8 +3708,7 @@ function showSite(s) { const xs = s.pts.map((q) => q[0]), zs = s.pts.map((q) => 
 function bindSites(P) {
   const sid = () => ui.sel && ui.sel.type === "site" ? ui.sel.id : 0;
   P.querySelectorAll("[data-s]").forEach((el) => (el.onclick = () => { const s = siteById(+el.dataset.s); if (s) { select({ type: "site", id: s.id }); showSite(s); } }));
-  P.querySe)FBPAGE",
-    R"FBPAGE(lectorAll("[data-sname]").forEach((el) => (el.onchange = () => api("site.set", { id: +el.dataset.sname, name: el.value })));
+  P.querySelectorAll("[data-sname]").forEach((el) => (el.onchange = () => api("site.set", { id: +el.dataset.sname, name: el.value })));
   P.querySelectorAll("[data-sh]").forEach((el) => (el.onchange = () => api("site.set", { id: +el.dataset.sh, h: +el.value })));
   P.querySelectorAll("[data-sturn]").forEach((el) => (el.onclick = () => { const s = siteById(sid()); if (s) api("site.set", { id: s.id, h: s.h + 90 }); }));
   P.querySelectorAll("[data-sf]").forEach((el) => (el.onchange = () => { if (el.value !== "" && +el.value > 0) api("site.set", { id: sid(), [el.dataset.sf]: +el.value }); }));

@@ -474,10 +474,15 @@ void OnTick(uintptr_t site) {
         double blade = 0;   // a dozer's blade (board_works.cpp): +1 up, -1 down, 0 hold
         // the game's own dozer only: other tracked machines' inputs are their own
         if (!sn.mod && bladeOffset >= 0 && !strcmp(sn.spec->name, "dozer")) { blade = Cl(bladeReversed ? -c.blade : c.blade, -1, 1); put(bladeOffset, blade); }
+        // one more input the user found in the controls lab (a roller's drum vibration: the board's vibInput setting). Never one of
+        // the inputs above: the board refuses those numbers, and so does this (nor a hauler's tip or a dozer's blade input)
+        double aux = 0;
+        if (!sn.mod && c.aux >= 0 && (size_t)c.aux < CTL_STRIDE / 4 && c.aux != 0 && c.aux != 1 && c.aux != 4 && c.aux != 5 && c.aux != 12 && c.aux != 13
+            && !(4 * c.aux == tipOffset && StartsWith(c.name, "hauler")) && !(4 * c.aux == bladeOffset && !strcmp(sn.spec->name, "dozer"))) { aux = Cl(c.auxV, -1, 1); put(4 * (uintptr_t)c.aux, aux); }
 
         // its engine: on for as long as there is work, and a little longer
         Drive& d = drives[c.name];
-        if (drive != 0 || tip != 0 || blade != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
+        if (drive != 0 || tip != 0 || blade != 0 || aux != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
         if (snap.t - d.lastWork < IDLE_OFF) { run.push_back(sn.idx); runSite = site; }
         // did it answer? Said once for each machine, with what is needed to find out why when it did not
         bool asked = std::fabs(drive) > 0.15 && c.brake < 0.5;

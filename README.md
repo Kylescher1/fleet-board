@@ -128,6 +128,21 @@ Road works lists each road's condition, plus warnings read from the survey:
 - The dozer starts on the far side of the pile, a set distance back (**From … m back**, default 25 m). It pushes material towards the dig face with its blade down, and stops 11 m short of the face, so it never enters the loader's room. Then it lifts the blade, turns round, goes back, and does the next lane over, round and round.
 - With the ground known, it waits while the pile at the face already stands 1.5 m or more over the loader's ground (**Settings → feedBelow**), and starts again when the loader has dug it down.
 
+### Roll a road
+
+A roller drives a road slowly, forward one pass and backwards the next (it never turns round), in strips across the road that overlap a little, until every strip has had its passes. The game's own roller is the **compactor**: the board knows it as a roller. Any other machine the board drives can be marked as one (right-click it: "Count it as a roller").
+
+1. Right-click the roller and choose **Roll a road with it**, or press **Roll this road** on a road's card.
+2. In the **Jobs** tab, under **Road works**, **Rolling roads**: pick the road, and if you want only part of it, the stretch (metres along it). Set the passes, the speed (4 km/h), and the width if it is not the usual (4.5 m for one lane, 8 m for two).
+3. Press **Roll**. The roller drives to the nearer end and works along the road a piece at a time (40 m). The map shows each piece, paler until it has had all its passes, and green when it has.
+
+Trucks still use the road. While the roller works on a piece, trucks wait short of it; on a one-lane road the roller holds the road as a truck would. At the end of each pass, if a truck is waiting, the roller pulls aside off the road's edge and lets the trucks by. So a truck waits for one pass at most. After 60 s aside (Settings, Rollers) it takes its piece back as soon as no truck is on it. Where there is no room beside the road (a cutting), trucks wait until each piece is done. The roller stops for people and machines like anything else the board drives.
+
+- **Drum width:** not known for the game's compactor. 2 m is a cautious guess, so strips overlap more rather than leave gaps. Set it on the job once you have measured it.
+- **Vibration:** the compactor's vibration input is not known, so the board writes nothing for it. Find it in the controls lab (sit in the compactor, switch vibration on and off, see which line turns red), then pick that line under Settings, Rollers. The job's **Vibration** box then sets it during passes.
+- "Done" means every strip has had its passes. The game's compaction is not read.
+- It is a road works job, as grading is (src/board_roll.cpp on the hooks of src/board_works.cpp): its strips are laid out as the dozer's passes are, STOP ALL, **Stop**, sending the roller elsewhere or loading a plan end it, and the plan keeps it. Unlike the dozer, it never turns round: it backs up along every other pass.
+
 ### Safety
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
@@ -261,6 +276,7 @@ Without the board, Steady Loader runs as before.
 - Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground, trucks coming back from the dump "straight across" can still drive onto a one-lane road without taking their turn.
 - Getting stuck on what the survey does not show (`FLEET_ONLY=stuck`): a stump, a 6 m bank, a wet 30% ramp, mud, a truck wedged between two rocks, and a person behind a truck that wants to back out. Every truck gets there, pushes at a standstill for 4 s at most at a time, and does not get stuck a second time at a stump it has learned; the wedged one stands blocked and pushed for 64 s in half an hour (746 s before). Two trucks that only twitched in each other's way for 448 s (`FLEET_ONLY=twitch`) now get past within 67 s.
 - Things standing in the way (`FLEET_ONLY=standing`), each one there from the start and put there while the truck drives: a broken-down hauler on a two-lane haul road, a dozer parked across a yard, a person standing on the road and a feeder at the roadside. The truck drives round each without stopping, losing 1 to 5 s on 55 s drives and keeping 2.3 m or more from a machine's body and 5 m from the person. Before, it lost 14 to 20 s behind the dozer and the feeder, waited without end behind the person and behind a hauler that broke down after it set off, and came within 0.6 m of the hauler. A hauler in a cutting with no room beside it: the truck waits behind it and says so. A loader working beside the way loses it 0 to 2 s.
+- Rolling (`FLEET_ONLY=roller`), in the quarry while 3 haulers keep hauling over the same road: the two-lane Dump road (72 m, articulated roller, 2 passes) was done in 28 minutes, 20 of 20 strip passes, with 19 loads hauled meanwhile; the one-lane Narrow cut (143 m) in 53 minutes with 2 passes (24 of 24, 34 loads), and in 18 minutes with 1 pass and a front-wheel roller over known ground (12 of 12, 15 loads). No contacts (closest 1.0 m), never two trucks both ways in the cut, no truck stood longer than 125 s.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
 - Two people at once in Chromium against the simulator, one on its own computer and one over the network address: each sees the other's changes within a second, the watcher's changes are refused by the board, STOP ALL works for the watcher, an edit made on an old view is refused with a message, and a place being dragged is not pulled away by someone else's change. The server's side of it (roles, PIN, refused commands, versions, who did what) has its own checks: `FLEET_ONLY=team ./build/tests`.
 - Ore sites in the simulator: a job on a site goes on to the next point after its truckloads and when the ground (a changed survey) has come down, passes over points already down to the cut-to height, moves its load spot along, and its trucks keep hauling. The page's ore site tool (rectangle and corners), card, right-click menu and Undo were checked in Chromium.
@@ -285,6 +301,7 @@ Without the board, Steady Loader runs as before.
 - Which input tips the body.
 - Ore sites in the game: whether the survey's ground over a point comes down as Steady Loader digs there (by about the depth the site asks), and whether 6 m between points and 1.5 m down suit a large loader. Until that is seen, the truckloads decide.
 - Where a hauler keeps its load.
+- Rolling with the game's compactor: that it takes the board's inputs, backs up straight along its strip, and how wide its drum is. Its vibration input is not known.
 - The MSVC build. It was compiled here with MinGW only. (The several-people code in `src/web.cpp` was not compiled for Windows at all here.)
 - A guest of a real multiplayer game opening the host's board over the network, and the Windows firewall's question.
 - Nothing is left to check about the map's direction: north is up (the game's -z) and east is +x, as the game's own mission texts name the ore and the pillars. *Settings → flip it* is there if it ever looks mirrored.

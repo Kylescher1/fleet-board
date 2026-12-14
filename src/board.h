@@ -18,7 +18,7 @@
 
 namespace fb {
 
-enum class Kind { Loader, Hauler, Truck, Dozer, Excavator, Person, Other };
+enum class Kind { Loader, Hauler, Truck, Dozer, Excavator, Person, Other, Roller };   // Roller: the game's "compactor"
 const char* KindName(Kind k);
 Kind KindFromName(const std::string& machineName);         // "large_loader_2" -> Loader, "walker_3" -> Person ...
 bool IsPart(const std::string& machineName);                // "large_loader_2_bucket", "delivered_pipe": not shown as machines
@@ -68,6 +68,8 @@ struct Controls {
     double brake = 0, park = 0;      // 0..1
     double tip = 0;                  // dump body: +1 up, -1 down, 0 hold
     double blade = 0;                // a dozer's blade: +1 up, -1 down, 0 hold (board_works.cpp)
+    int aux = -1; double auxV = 0;   // one more raw input, by its number in the machine's row (the controls lab's), set to auxV. -1: none.
+                                     // Only ever one the user found in the controls lab (a roller's drum vibration: Settings::vibInput)
 };
 
 // ---- the plan: what Kyle sets up in the browser
@@ -115,6 +117,37 @@ struct DigSite {
     int lastSum = -1;                // (not saved) the job's truckloads counted so far
     double oldH = 0, oldStep = 6;    // (not saved) the heading and spacing the cells were made with
 };
+// a roll job: a roller drives a stretch of road slowly, back and forth, in overlapping strips across its width, N passes each.
+// The stretch is done a piece (a bay) at a time; between passes it pulls aside for trucks that wait to get by.
+struct RollJob {
+    int id = 0; std::string name, roller;
+    int road = 0;                    // the road (below 0: staked in the game)
+    double from = 0, to = -1;        // the stretch, metres along the road from its first point (to -1: to its end)
+    int passes = 4;                  // passes over every strip
+    double speed = 4;                // km/h while rolling
+    double width = 0;                // m of road to roll across (0: from its lanes: 4.5 one lane, 8 two)
+    double drum = 2.0;               // m: the drum's width. NOT KNOWN for the game's compactor: a cautious guess, so strips overlap more rather than leave gaps
+    double overlap = 0.3;            // m strips overlap
+    double bayLen = 40;              // m rolled at a time: trucks wait one pass at most
+    bool vibrate = false;            // drum vibration during passes (only with Settings::vibInput set)
+    bool active = false, paused = false;
+    // the work, worked out at Start (not saved)
+    struct Work {
+        std::vector<V2> pts; double s0 = 0, len = 0; int dir = 1;   // the road, and the stretch on it: u = 0..len from s0, along dir
+        double W = 0; std::vector<double> strips; std::vector<double> bayU; int bays = 0;   // strip offsets (left +), bay starts (u)
+        std::vector<std::vector<int>> cnt;   // passes done, per bay and strip
+        int bay = 0, k = 0;          // the bay, and the pass in it (strip k / passes; forward when k is even)
+        int phase = 0;               // 0 to the start, 1 wants the bay, 2 a pass, 3 aside, 4 stands aside, 5 back from aside, 6 on to the next bay
+        bool atEnd = false;          // its front is at the bay's far end (else at its start)
+        double off = 0;              // how far left of the road's line it is now
+        double asideOff = 0, asideLen = 0; bool asideSide = false;   // where it stands aside: how far left, how far into the bay, from its far end
+        std::vector<V2> line; bool back = false;   // what it drives now (the front's line forwards, the rear axle's backwards)
+        bool zone = false; std::set<int> secs; const void* secsOn = nullptr;   // it has the bay; the one-lane sections in it
+        std::map<std::string, double> waiting;   // trucks that wait for it, when they last did
+        double since = -1, lastMoveT = 0; V2 lastMoveP; bool noRoom = false, done = false, finish = false; int traversals = 0;
+        std::string why;
+    } w;
+};
 struct Settings {
     double maxSpeed = 20;            // km/h on the board's routes
     double laneSpeed = 14;           // km/h on one-lane sections
@@ -131,6 +164,12 @@ struct Settings {
     double bladeWidth = 3.6;         // m: one pass's width (passes overlap by 15%)
     double gradeEveryTrips = 40;     // a road counts as worn out after this many haul trips over its whole length
     double feedBelow = 1.5;          // m: a dozer feeds a dig face while the pile there stands lower than this (ground known)
+    // rollers (roll jobs)
+    int vibInput = -1;               // the roller's drum vibration: its raw input's number in the controls lab (0..56). -1: NOT KNOWN, nothing written.
+                                     // Not known for the game's compactor: find it in the controls lab before setting this
+    double vibValue = 1;             // what that input is set to while it rolls a pass (0 between passes)
+    double rollYield = 60;           // s: the longest a roller stands aside for trucks before it takes its stretch back (they then wait one pass)
+    std::vector<std::string> rollers;   // machines the user marked as rollers (besides the game's compactors), for the page's lists
 };
 
 
@@ -156,8 +195,9 @@ struct Path {
 };
 
 struct Dest { V2 p; double h = 0; bool hasH = false; std::string name; };   // a point on the map a machine was sent to
-enum class Run { Idle, ToLoad, Loading, ToDump, Tipping, Lowering, ToPark, Parked, Blocked };
+enum class Run { Idle, ToLoad, Loading, ToDump, Tipping, Lowering, ToPark, Parked, Blocked, Rolling };
 const char* RunName(Run r);
+bool IsRoller(const Obs& o);           // the game's compactor (a mod's or marked one: see Settings::rollers)
 
 struct TruckRun {
     std::string name; int job = 0; Run st = Run::Idle; std::string why;   // why: the line the browser shows
@@ -191,6 +231,7 @@ struct TruckRun {
     int backTries = 0;               // how often it stalled backing out and looked for another way
     bool backing = false, backingIn = false; double backS = 0; V2 backP; double backH = 0;
     int turnGoes = 0; double turnSince = -1, turnT = 0, turnG = 0;   // a turn in several goes: how often it was planned again, since when it has been at it (-1: not turning)
+    int roll = 0;                    // a roller on a roll job: its id
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
 struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };
@@ -225,6 +266,8 @@ struct GradeJob {
     double below = 60;
     bool active = false;
 };
+int PassCount(double width, double tool, double overlap);           // passes side by side that cover a strip (board_works.cpp)
+double PassOffset(double width, double tool, int pass, int passes);  // pass k's offset left of the road's line, the first on the right
 enum class Grade { Idle, Raise, ToStart, Lower, Pass, Lift, Done, Waiting, Back, Full };   // Back, Full: feeding only
 const char* GradeName(Grade g);
 struct GradeRun {
@@ -304,7 +347,7 @@ private:
     std::mutex mu;
     double now = 0; bool host = true; std::string seated;
     std::map<std::string, MachineView> mach;
-    std::vector<Place> places; std::vector<Road> roads; std::vector<Job> jobs; Settings set;
+    std::vector<Place> places; std::vector<Road> roads; std::vector<Job> jobs; Settings set; std::vector<RollJob> rolls;
     std::map<std::string, TruckRun> runs; std::map<std::string, LoaderRun> loaders;
     std::deque<LogLine> log; int logSeq = 0; void (*logFn)(const char*) = nullptr;
     int nextId = 1; bool dirty = false; std::string labWatch; double lastSetOff = -100;
@@ -453,6 +496,19 @@ private:
     std::string FillFull(const Place& site) const;
     Json FillState(const Place& site) const; void FillPlaceJ(const Place& p, Json& o) const; void FillFromJ(Place& x, const Json& q);
     Json FillCommand(const std::string& op, const Json& c);
+
+    // ---- roll jobs (board_roll.cpp), on the road works' hooks
+    RollJob* FindRoll(int id); RollJob* RollOf(const std::string& roller);
+    std::string RollPlan(RollJob& rj, const MachineView& m);   // works out the strips and bays; "" or why not
+    void StepRoll(TruckRun& r, const MachineView& m, Controls& c);
+    void EndRoll(RollJob& rj, const char* why);
+    void RollSecs(RollJob& rj); bool RollTake(RollJob& rj, bool force); void RollRelease(RollJob& rj);
+    bool RollClear(const RollJob& rj) const; bool RollWanted(RollJob& rj);
+    double RollHold(TruckRun& r, std::string& why);            // a truck: where it waits short of a bay being rolled (1e9: nowhere)
+    std::vector<V2> RollLine(const RollJob& rj, double ua, double ub, double offA, double offB, double shiftBack) const;
+    std::vector<V2> RollZone(const RollJob& rj) const; double RollHalf(const RollJob& rj) const;
+    Json RollJ(const RollJob& rj, bool full) const;
+    Json RollCommand(const std::string& op, const Json& c);
 };
 
 // the lengths a driver needs per machine kind (from the game's machine files; hauler.toml, large_loader.toml)

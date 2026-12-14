@@ -12,7 +12,7 @@ namespace fb {
 const char* KindName(Kind k) {
     switch (k) {
     case Kind::Loader: return "loader"; case Kind::Hauler: return "hauler"; case Kind::Truck: return "truck";
-    case Kind::Dozer: return "dozer"; case Kind::Excavator: return "excavator"; case Kind::Person: return "person";
+    case Kind::Dozer: return "dozer"; case Kind::Excavator: return "excavator"; case Kind::Person: return "person"; case Kind::Roller: return "roller";
     default: return "other";
     }
 }
@@ -24,10 +24,12 @@ Kind KindFromName(const std::string& n0) {
     if (Has(n, "loader")) return Kind::Loader;
     if (Has(n, "hauler") || Has(n, "dumper") || Has(n, "articulated")) return Kind::Hauler;
     if (Has(n, "dozer")) return Kind::Dozer;
+    if (Has(n, "compactor")) return Kind::Roller;   // the game's own roller (game.cpp SPECS); no other name for one is known
     if (Has(n, "excavator") || Has(n, "r9350") || Has(n, "digger") || Has(n, "rock_claw")) return Kind::Excavator;
     if (Has(n, "truck") || Has(n, "hooklift") || Has(n, "tipper") || Has(n, "maz")) return Kind::Truck;
     return Kind::Other;
 }
+bool IsRoller(const Obs& o) { return o.kind == Kind::Roller; }
 bool IsPart(const std::string& n) {
     return Has(n, "_bucket") || Has(n, "pipe") || Has(n, "station") || Has(n, "_blade") || Has(n, "_ripper");
 }
@@ -43,7 +45,7 @@ const char* RunName(Run r) {
     switch (r) {
     case Run::Idle: return "idle"; case Run::ToLoad: return "to load"; case Run::Loading: return "loading";
     case Run::ToDump: return "to dump"; case Run::Tipping: return "tipping"; case Run::Lowering: return "lowering";
-    case Run::ToPark: return "to park"; case Run::Parked: return "parked"; default: return "blocked";
+    case Run::ToPark: return "to park"; case Run::Parked: return "parked"; case Run::Rolling: return "rolling"; default: return "blocked";
     }
 }
 // lf: front axle to the hinge, lr: hinge to the rear axle(s), gmax: full lock, len: nose to tail.
@@ -54,6 +56,7 @@ Geometry GeometryOf(Kind k) {
     case Kind::Loader: return {1.76, 1.76, 40 * DEG, 9.0};
     case Kind::Hauler: return {1.90, 3.00, 40 * DEG, 10.5};
     case Kind::Truck: return {4.20, 0.0, 35 * DEG, 9.5};   // a rigid truck: lr 0 makes the same formula a wheelbase
+    case Kind::Roller: return {1.51, 1.48, 36 * DEG, 6.0};  // the game's compactor (game.cpp SPECS)
     default: return {2.0, 2.0, 35 * DEG, 6.0};
     }
 }
@@ -176,7 +179,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
             r.controlling = false; continue;
         }
-        StepTruck(r, *m, c);
+        if (r.roll) StepRoll(r, *m, c); else StepTruck(r, *m, c);
         // accumulate fleet analytics counters while the truck's job is active and unpaused
         if (dt > 0 && r.job > 0) {
             if (const Job* jb = FindJob(r.job); jb && jb->active && !jb->paused) {
@@ -967,6 +970,8 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             }
             break;
         }
+        // a stretch of road being rolled ahead: short of it until the roller has pulled aside (it does, between passes)
+        if (!rolls.empty()) { std::string rw; double at = RollHold(r, rw); if (at < sStop) { sStop = std::max(at, r.s); if (at - r.s < 30) r.waitingFor = rw; } }
         // speed: slower on one-lane stretches, and what is ahead
         double vmax = vmaxRoad;
         for (auto& sp : r.path.spans) if (r.s > sp.s0 - 5 && r.s < sp.s1) vmax = vmaxLane;
@@ -1133,6 +1138,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
     case Run::Parked: {   // its brakes stay on until you get in, or it is given something else to do
         const Job* lj = JobOfLoader(r.name); if (lj && lj->active) { r.st = Run::Idle; r.controlling = false; return; }   // (Steady Loader drives it now)
         c.brake = 1; c.park = 1; return; }
+    case Run::Rolling: c.brake = 1; return;   // (a roller: StepRoll drives it)
     case Run::Blocked:
         c.brake = 1;
         if (now - r.t0 > (r.stuckBlocked ? r.retryIn : 30)) { int goal = r.goal; r.stuckBlocked = false; if (r.unstuck > 2) r.unstuck = 2;   // (stuck: one more go, the careful way)
@@ -1261,6 +1267,8 @@ Json Board::SettingsJ() const {
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
     o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("driveWhileSeated", set.driveWhileSeated);
     o.Set("gradeSpeed", set.gradeSpeed); o.Set("bladeSeconds", set.bladeSeconds); o.Set("bladeWidth", set.bladeWidth); o.Set("gradeEveryTrips", set.gradeEveryTrips); o.Set("feedBelow", set.feedBelow);
+    o.Set("vibInput", set.vibInput); o.Set("vibValue", set.vibValue); o.Set("rollYield", set.rollYield);
+    Json rl = Json::Arr(); for (auto& n : set.rollers) rl.Push(n); o.Set("rollers", rl);
     return o;
 }
 void Board::ReadSettings(const Json& j) {
@@ -1270,6 +1278,9 @@ void Board::ReadSettings(const Json& j) {
     num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5);
     num("gradeSpeed", set.gradeSpeed, 1, 12); num("bladeSeconds", set.bladeSeconds, 0.5, 10); num("bladeWidth", set.bladeWidth, 1.5, 8); num("gradeEveryTrips", set.gradeEveryTrips, 5, 500); num("feedBelow", set.feedBelow, 0.3, 8);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
+    if (j.Has("vibInput") && j["vibInput"].t == Json::NUM) { int k = (int)std::lround(j["vibInput"].n); set.vibInput = k < 0 || k > 56 || k == 0 || k == 1 || k == 4 || k == 5 || k == 12 || k == 13 ? -1 : k; }   // never drive, steer, brake, park or the tracks
+    num("vibValue", set.vibValue, -1, 1); num("rollYield", set.rollYield, 10, 600);
+    if (j.Has("rollers") && j["rollers"].t == Json::ARR) { set.rollers.clear(); for (size_t i = 0; i < j["rollers"].Size() && i < 32; i++) if (!j["rollers"][i].Str().empty()) set.rollers.push_back(j["rollers"][i].Str().substr(0, 60)); }
 }
 std::string Board::PlanJson() {
     std::lock_guard<std::mutex> l(mu);
@@ -1281,6 +1292,7 @@ std::string Board::PlanJson() {
     for (auto& kv : prefs) if (kv.second.lanes || !kv.second.name.empty()) { Json x = Json::Obj(); x.Set("key", kv.first); x.Set("id", kv.second.id); x.Set("name", kv.second.name); x.Set("lanes", kv.second.lanes); g.Push(x); }
     o.Set("stakedRoads", g);
     o.Set("gradeJobs", GradeJobsJ());
+    Json rj = Json::Arr(); for (auto& r : rolls) rj.Push(RollJ(r, false)); o.Set("rolls", rj);
     o.Set("settings", SettingsJ());
     { Json sp = Json::Obj(); sp.Set("near", spot.near); sp.Set("stop", spot.stop); sp.Set("autoStop", spot.autoStop); o.Set("spotter", sp); }
     SitesToPlan(o);
@@ -1308,6 +1320,7 @@ std::string Board::State(bool full) {
         x.Set("h", m.o.headingKnown || m.hMotionKnown ? Json(DegOut(m.o.h)) : Json()); x.Set("hKnown", m.o.headingKnown);
         x.Set("g", m.o.g / DEG); x.Set("v", m.o.v);
         x.Set("kg", m.o.kgKnown ? Json(m.o.kg) : Json()); x.Set("bed", m.o.bedKnown ? Json(m.o.bedDeg) : Json());
+        if (m.o.kind == Kind::Roller || std::find(set.rollers.begin(), set.rollers.end(), kv.first) != set.rollers.end()) x.Set("roller", true);
         x.Set("drivable", m.o.drivable); x.Set("whyNot", m.o.drivable ? std::string() : !m.o.whyNot.empty() ? m.o.whyNot : std::string("the board cannot drive this kind of machine")); x.Set("rec", m.recording);
         if (m.recording) x.Set("recLen", (int)m.rec.size());
         if (m.o.kind == Kind::Person) {   // how long they have not moved at all; stale: maybe a figure left behind
@@ -1390,6 +1403,7 @@ std::string Board::State(bool full) {
     Json bad = Json::Arr();
     for (auto& b : badSpots) { Json x = Json::Obj(); x.Set("id", b.id); x.Set("x", b.p.x); x.Set("z", b.p.z); x.Set("r", b.r); x.Set("hits", b.hits); x.Set("by", b.by); x.Set("what", b.what); x.Set("left", b.until - now); bad.Push(x); }
     o.Set("badSpots", bad);
+    { Json rl = Json::Arr(); for (auto& r : rolls) rl.Push(RollJ(r, true)); o.Set("rolls", rl); }
     if (full) {
         CheckPlaces();
         auto ver = [&](Json& x, const std::string& key) { if (const Ver* v = VerOf(key)) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); } };
@@ -1535,11 +1549,12 @@ void Board::JobChanged(Job& j) {
     for (auto& t : j.trucks) {
         for (auto& o : jobs) if (&o != &j) o.trucks.erase(std::remove(o.trucks.begin(), o.trucks.end(), t), o.trucks.end());
         TruckRun& r = runs[t]; if (r.name.empty()) r.name = t;
+        if (r.job != j.id && r.roll) if (RollJob* x = FindRoll(r.roll)) EndRoll(*x, "its roller was put on a haul job");
         if (r.job != j.id) { StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = false; r.tDriving = r.tWaitLoad = r.tWaitDump = r.tWaitLane = r.tBlocked = 0; }
     }
     for (auto it = runs.begin(); it != runs.end();) {
         TruckRun& r = it->second;
-        if (!JobOfTruck(r.name) && r.st != Run::ToPark && r.st != Run::Parked) {
+        if (!JobOfTruck(r.name) && !r.roll && r.st != Run::ToPark && r.st != Run::Parked) {
             StopRun(r, "taken off the job");
             if (r.releaseOnce) { r.job = 0; ++it; } else it = runs.erase(it);
         } else ++it;
@@ -1552,7 +1567,7 @@ static Json Ok() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 
 Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
-    if (op.rfind("grade.", 0) == 0) return WorksCommand(c);   // road works (board_works.cpp)
+    if (op.rfind("grade.", 0) == 0 || op.rfind("roll.", 0) == 0 || op == "machine.mark") return WorksCommand(c);   // road works (board_works.cpp, board_roll.cpp)
     if (op.rfind("spotter.", 0) == 0) return SpotterCommand(c);   // the safety spotter (board_spotter.cpp)
     if (op.rfind("site.", 0) == 0) return SiteCommand(op, c);   // ore sites: board_site.cpp
     if (op == "road.fix") return RoadFix(c);

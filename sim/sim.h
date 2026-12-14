@@ -22,6 +22,7 @@ struct SimM {
     double blade = 0.5, cut = 0;                  // a dozer's blade over the ground (m, < 0: cutting), and the metres it cut
     // another player's machine (multiplayer): the board hears where it is every newsEvery s, as long as news is on
     bool remote = false, news = true; double newsEvery = 0.1, newsT = -1, newsH = 0, newsG = 0; V2 newsP;
+    double vmax = 9;                              // top speed, m/s (a roller: slow)
     // walkers
     V2 walkTo; double pause = 0;
     Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }
@@ -52,6 +53,7 @@ public:
     std::mt19937 rng{7};
 
     SimM& Add(const std::string& name, V2 p, double hDeg);
+    SimM& AddRoller(const std::string& name, V2 p, double hDeg, Obs::Steer steer = Obs::Steer::Hinge);   // the game's compactor (hinge), or a front-wheel steered one
     SimM* Find(const std::string& n) { for (auto& x : m) if (x.name == n) return &x; return nullptr; }
     void Step(double dt);        // one tick: snapshot -> board -> controls -> physics
     Snapshot Snap() const;
