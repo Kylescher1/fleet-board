@@ -178,9 +178,10 @@ public:
     const std::map<std::string, TruckRun>& Runs() const { return runs; }
     const Net* TheNet() const { return net.get(); } const CostGrid* Ground() const { return ground.get(); } double NavMs() const { return navMs; }
     double Now() const { return now; }
+    double StateLockedMs() const { return stateLockedMs; }   // the CPU time the last State() held the lock
 
 private:
-    std::mutex mu;
+    std::mutex mu; double stateLockedMs = 0;
     double now = 0; bool host = true; std::string seated;
     std::map<std::string, MachineView> mach;
     std::vector<Place> places; std::vector<Road> roads; std::vector<Job> jobs; Settings set;

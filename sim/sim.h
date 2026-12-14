@@ -43,6 +43,8 @@ public:
     // with a full body, 12 empty); soft ground takes half the grip
     std::shared_ptr<const CostGrid> hills;
     std::mt19937 rng{7};
+    double tickCpu = 0;          // the CPU time (ms) the board's last Tick took (the benchmark)
+    std::vector<Controls> lastControls;   // what the board asked for in the last tick (the benchmark's trace)
 
     SimM& Add(const std::string& name, V2 p, double hDeg);
     SimM* Find(const std::string& n) { for (auto& x : m) if (x.name == n) return &x; return nullptr; }

@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <algorithm>
+#include <ctime>
 
 using namespace fb;
 static int fails = 0, checks = 0;
@@ -555,10 +557,67 @@ static void TestRealGround() {
     printf("    longest tick %.2f ms, %d over 3 ms\n", worst, nslow); CHECK(slow < 80, "the game's tick is not held up: %.0f ms in slow ticks", slow);
 }
 
+// ---- scale: the board's Tick runs on the game's main thread every frame, so it must stay short with many machines and
+// pages polling State(). FLEET_ONLY=perf: 4, 10 and 20 haulers on three jobs, people about, roads with one-lane stretches,
+// three pages each asking for the state four times a second (full every 2.5 s) and for the trails every 4 s.
+// FLEET_TRACE=file: every tick's controls, runs, places and the State() and Trails() text, to compare two builds (the same
+// decisions and the same pages, only faster).
+static double CpuMs() { timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec * 1e-6; }
+static void PerfSite(sim::World& w, int n, bool ground) {
+    w.Quarry(n, false);
+    if (ground) { w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(700, Flat); w.board.SetNav(d); }
+    for (V2 p : {V2{-100, -55}, V2{-180, -95}, V2{30, -40}, V2{-240, -150}, V2{0, -60}, V2{90, -60}}) w.Add("walker_" + std::to_string(w.m.size()), p, 0);
+    Cmd(w.board, R"({"op":"road.set","name":"Yard road","oneLane":true,"pts":[[20,-50],[60,-80],[100,-100],[130,-100]]})");
+    w.Add("large_loader_3", {-50, 8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_3"});
+    w.Add("large_loader_4", {150, -100}, -90); w.loaders.push_back(sim::FakeLoader{"large_loader_4"});
+    Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_3","x":-50,"z":10,"h":0})");
+    Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_4","x":150,"z":-100,"h":-90})");
+    Json st = StateOf(w.board); int dump = 0; for (size_t i = 0; i < st["places"].Size(); i++) if (st["places"][i]["kind"].Str() == "dump") dump = (int)st["places"][i]["id"].Num();
+    std::vector<int> ids; for (size_t i = 0; i < st["jobs"].Size(); i++) ids.push_back((int)st["jobs"][i]["id"].Num());
+    for (size_t k = 0; k < ids.size(); k++) {   // haulers dealt out to the jobs in turn, eight at most each
+        std::string t; for (int i = (int)k; i < n; i += (int)ids.size()) t += std::string(t.empty() ? "" : ",") + "\"hauler_" + std::to_string(i + 2) + "\"";
+        char b[600]; snprintf(b, sizeof b, R"({"op":"job.set","id":%d,"dump":%d,"buckets":2,"trucks":[%s]})", ids[k], dump, t.c_str()); Cmd(w.board, b);
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", ids[k]); Cmd(w.board, b);
+    }
+}
+static void TestPerf() {
+    FILE* tr = getenv("FLEET_TRACE") ? fopen(getenv("FLEET_TRACE"), "w") : nullptr;
+    double minutes = getenv("FLEET_PERF_MIN") ? atof(getenv("FLEET_PERF_MIN")) : 6;
+    const char* oneN = getenv("FLEET_PERF_N"); const char* oneG = getenv("FLEET_PERF_GROUND");   // (one case only, for a profile)
+    for (int ground = 0; ground < 2; ground++) for (int n : {4, 10, 20}) {
+        if ((oneN && atoi(oneN) != n) || (oneG && atoi(oneG) != ground)) continue;
+        sim::World w; PerfSite(w, n, ground);
+        int ticks = (int)(minutes * 3600); double sum = 0, worst = 0, lockWorst = 0, stSum = 0, stWorst = 0, fullWorst = 0, trWorst = 0; int stN = 0, counted = 0; size_t bytes = 0, fullBytes = 0;
+        std::vector<double> all; uint64_t hash = 1469598103934665603ull;
+        auto mix = [&](const void* p, size_t l) { const unsigned char* c = (const unsigned char*)p; for (size_t i = 0; i < l; i++) hash = (hash ^ c[i]) * 1099511628211ull; };
+        for (int k = 0; k < ticks; k++) {
+            int plans0 = 0; for (auto& kv : w.board.Runs()) plans0 += kv.second.planId;
+            const void* net0 = w.board.TheNet();
+            w.Step(1.0 / 60);
+            int plans1 = 0; for (auto& kv : w.board.Runs()) plans1 += kv.second.planId;
+            if (plans1 == plans0 && net0 == w.board.TheNet()) { sum += w.tickCpu; worst = std::max(worst, w.tickCpu); all.push_back(w.tickCpu); counted++; }   // (a route worked out in the tick: the game does that on its own thread)
+            for (int page = 0; page < 3; page++) if ((k + 5 * page) % 15 == 0) {   // each page every 250 ms; the full state every 2.5 s
+                bool full = (k / 15) % 10 == page; double a = CpuMs(); std::string s = w.board.State(full); a = CpuMs() - a;
+                stSum += a; stN++; stWorst = std::max(stWorst, a); lockWorst = std::max(lockWorst, w.board.StateLockedMs()); if (full) { fullWorst = std::max(fullWorst, a); fullBytes = s.size(); } else bytes = s.size(); mix(s.data(), s.size());
+            }
+            if (k % 240 == 0) { double a = CpuMs(); std::string t = w.board.Trails(); trWorst = std::max(trWorst, CpuMs() - a); mix(t.data(), t.size()); }
+            for (auto& c : w.lastControls) { mix(c.name.data(), c.name.size()); mix(&c.drive, sizeof c.drive); mix(&c.steer, sizeof c.steer); mix(&c.brake, sizeof c.brake); mix(&c.park, sizeof c.park); mix(&c.tip, sizeof c.tip); }
+            for (auto& kv : w.board.Runs()) { int st = (int)kv.second.st; mix(&st, sizeof st); mix(kv.second.why.data(), kv.second.why.size()); mix(&kv.second.s, sizeof kv.second.s); }
+            for (auto& x : w.m) { mix(&x.p, sizeof x.p); mix(&x.hf, sizeof x.hf); }
+            if (tr) fprintf(tr, "%d %d %d %016llx\n", ground, n, k, (unsigned long long)hash);
+        }
+        std::sort(all.begin(), all.end());
+        int loads = 0; for (auto& kv : w.board.Runs()) loads += kv.second.loads;
+        printf("perf: %s, %2d haulers, %.0f min: Tick mean %.3f ms, p99 %.3f, worst %.3f (CPU) | State() mean %.3f ms, worst %.3f (full %.3f, %zu kB; light %zu kB), lock held %.3f at most | Trails worst %.3f | %d loads | trace %016llx\n",
+               ground ? "ground" : "roads ", n, minutes, sum / std::max(1, counted), all.empty() ? 0 : all[all.size() * 99 / 100], worst, stSum / std::max(1, stN), stWorst, fullWorst, fullBytes / 1024, bytes / 1024, lockWorst, trWorst, loads, (unsigned long long)hash);
+    }
+    if (tr) fclose(tr);
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "perf") TestPerf(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
     TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
     if (!quick) TestLongLane();

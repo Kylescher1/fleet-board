@@ -1,6 +1,7 @@
 #include "sim.h"
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 namespace sim {
 
@@ -117,7 +118,9 @@ void World::Step(double dt) {
         board.LoaderReport(L.name.c_str(), &r);
     }
     // the board drives; anything it did not write to this tick keeps its last inputs (as the game's machines do)
-    std::vector<Controls> cs = board.Tick(Snap());
+    Snapshot snap = Snap(); timespec t0, t1; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t0);
+    std::vector<Controls> cs = board.Tick(snap);
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t1); tickCpu = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6; lastControls = cs;
     for (auto& c : cs) if (SimM* x = Find(c.name)) { x->in = c; x->driven = true; }
     for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) Physics(x, dt, slip, hills.get());
 }
