@@ -2,11 +2,12 @@
 
 A live map of your Dirt Town site in your web browser. You can:
 
+- **send a machine** to any point, any place you made, or the sell site,
 - tell a loader **"dig here"**,
 - set a **load spot** and a **dump spot**,
 - put **haulers** on the job.
 
-The board drives the haulers: it keeps them right, makes them take turns on one-lane roads, queues them at busy spots and stops them for people. **Steady Loader** drives the loader.
+The board drives the machines you send and the haulers on jobs. They find their own way along your roads. On jobs the board keeps trucks right, makes them take turns on one-lane roads, queues them at busy spots and stops them for people. **Steady Loader** drives the loader.
 
 ![The board, running a job with four haulers (the simulator)](docs/board.png)
 
@@ -29,13 +30,32 @@ The mod is made for game build **5c25db8fe242**. On any other build the loader w
 
 ## Use
 
+### Send a machine somewhere
+
+Select a machine, then do one of these:
+
+- **Right-click the map** and pick **Send … here**. It also works on a place, a road or the sell site.
+- Press **Send** (G) and click the spot. Press and drag instead to set the way it faces when it gets there.
+- Press **Send to…** on its card and pick from the list: the sell site and every place you made.
+
+The map shows its route and a flag where it is going. Its card shows the distance, the time left and a **Stop** button. Sending a truck takes it off its job. A machine that the board can't drive says why on its card.
+
+Sending only drives the machine there: it doesn't load or tip.
+
+### Run a job
+
 1. **Dig here** (D): press on the map where the bucket should meet the pile, drag towards the pile, and let go. The board makes a job for that loader. It also adds a load spot 17 m back and 4.8 m to the side, which you can drag somewhere better.
 2. **Dump spot** (U): press where a hauler's front should stop to tip, and drag the way it drives in. The load goes out behind it.
 3. **Jobs** tab: add trucks (or right-click a hauler on the map), then press **Start**.
-4. Optional: **roads** (R). Click points, then double-click to finish. Points snap onto other roads' points to join them, and O switches between one lane and two.
-   - You can also record a road by driving it: right-click a machine and choose "Record a road as it drives".
-   - Without roads, trucks drive straight across.
-   - Mark narrow roads **one lane**: trucks take turns on them and wait 12 m before the end that is in use.
+
+### Roads
+
+There is one kind of road. The ones you staked in the game with grade sticks and the ones you draw on the map look the same, are in the same list, and are used in the same way. You don't have to draw anything: trucks find their own way along the roads that are there, and cross the gaps between them (the lighter stretches on the map).
+
+- **Draw a road** (R): click along it, then double-click or press Enter to finish. Start or end on another road, anywhere along it, to join the two. To choose the way across a gap yourself, draw a road over it.
+- **Record a road** by driving it: right-click a machine and choose "Record a road as it drives".
+- **One lane or two:** press O, or use the road's card. On **one-lane** roads trucks take turns, and wait 12 m before the end that is in use.
+- **Change a road:** drag the points of a road you drew. A road staked in the game can be switched between one and two lanes here, but to move or remove it, move its grade sticks in the game.
 
 Each place can be dragged to move it, and turned by its round handle (Shift snaps to 15° steps). Right-click the map for more. Press **?** for the keys.
 
@@ -48,10 +68,10 @@ Each place can be dragged to move it, and turned by its round handle (Shift snap
 
 ## The map
 
-The ground is read live from the game: relief, contours (the closer you zoom, the finer: 5, 2, 1 and 0.5 m), water, every standing tree, ore lying open on the surface, the roads you staked out with grade sticks, and the sell site (the load-out's feeder). Dig somewhere and the map follows a few seconds later. The card at the top right switches each of these on and off. Point at the ground to read its height and what it is made of.
+The ground is read live from the game: relief, contours (the closer you zoom, the finer: 5, 2, 1 and 0.5 m), water, every standing tree, ore lying open on the surface, your roads, and the sell site (the load-out's feeder). Dig somewhere and the map follows a few seconds later. The card at the top right switches each of these on and off. Point at the ground to read its height and what it is made of.
 
 - Only ore that lies open shows, not ore still buried.
-- A road's line runs through its grade sticks, so it sits where you put the sticks: beside the road if you staked its edge.
+- A staked road's line runs through its grade sticks, so it sits where you put the sticks: beside the road if you staked its edge.
 - The survey (`src/survey.cpp`) only reads, on a thread of its own, and only while a page is open.
 - `tools/live_preview` shows the page under work on the running game without installing anything.
 
@@ -84,7 +104,7 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
 
 ## How the trucks are driven
 
-- **Routes:** routes follow your roads, shortest first. A truck that would arrive facing the wrong way makes a turn-round on the way in. Trucks keep right by 2.2 m on two-lane roads and on open ground.
+- **Routes:** routes follow your roads, staked and drawn alike, shortest first, and cross the gaps between them. A truck that would arrive facing the wrong way makes a turn-round on the way in. Trucks keep right by 2.2 m on two-lane roads and on open ground.
 - **One-lane roads:** a one-lane road is split into sections. Trucks going one way hold a section; trucks the other way wait before it, and after 45 s the other way gets its turn. Two sections closer than 30 m are taken together, so nobody gets stuck between them.
 - **Load and dump spots:** only one truck at a time turns in at a spot. The others queue 28 m short. A truck leaving keeps the spot until it is 30 m clear.
 - **Trucks near each other:** trucks keep 8 m to anything ahead. Where two routes cross, the truck that gets there later gives way. Two trucks that each wait for the other are sorted out by name.
@@ -94,7 +114,11 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
 
 The board tells Steady Loader where to dig, where the trucks stand, and which truck is ready. Steady Loader says when a truck is full. `steady_loader_link\board_link.h` holds that side of the link, and the comment at its top shows the few lines Steady Loader needs.
 
-Without the board, Steady Loader runs as before. Without Steady Loader, the job shows "not answering" for the loader. You can also run a job with no loader, and load each truck yourself: press **send** on its chip.
+Without the board, Steady Loader runs as before.
+
+**Without Steady Loader, nothing drives the loader.** The job says that Steady Loader isn't answering. The haulers still drive: each one stops at the load spot and waits. Load it yourself, then press **Loaded, go tip** on its card or its chip in the job. It drives to the dump spot, tips and comes back.
+
+**Loaded, go tip** and **Send** are two different things: the first carries on with the job, the second takes the truck off the job and drives it wherever you point.
 
 ## What has been checked, and what has not
 
@@ -102,6 +126,7 @@ Without the board, Steady Loader runs as before. Without Steady Loader, the job 
 
 - 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 30 loads in 40 minutes.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
+- The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):
   - it reads positions, headings, hinges, body angle and the loader's bucket;
   - it drives haulers through their control inputs;

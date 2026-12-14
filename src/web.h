@@ -25,19 +25,21 @@ struct WebConfig {
     std::string pageFile;             // the page on disk (read on every request, so it can be edited live); "" = built in
     std::string planFile;             // where the plan is kept ("" = not kept)
     void (*log)(const char*) = nullptr;
+    bool wait = false;                // the port is in use: keep trying (Windows holds it a minute or two after a game that just closed)
     Survey* survey = nullptr;         // the ground, trees and staked roads for the map (nullptr: none)
 };
 class WebServer {
 public:
-    bool Start(Board* board, const WebConfig& cfg);   // false: the port could not be opened (the log says why)
+    bool Start(Board* board, const WebConfig& cfg);   // false: the port could not be opened (the log says why), and it is not waiting for it
     void Stop();
     ~WebServer() { Stop(); }
-    int Port() const { return port; }
+    int Port() const { return port; }                 // 0: still waiting for it
 private:
     void Loop();
+    bool Open();
     void Handle(intptr_t sock);
     void Say(const char* fmt, ...);
-    Board* b = nullptr; WebConfig cfg; std::thread th; std::atomic<bool> run{false}; intptr_t ls = -1; int port = 0;
+    Board* b = nullptr; WebConfig cfg; std::thread th; std::atomic<bool> run{false}; intptr_t ls = -1; std::atomic<int> port{0};
     double lastSave = 0;
 };
 const char* BuiltInPage();            // web_page.cpp (made from web/index.html by tools/embed.py)

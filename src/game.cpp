@@ -1,23 +1,26 @@
-// Fleet Board: the game glue, for Dirt Town 0.2.0 build 5c25db8fe242 and the Dirt Town Mod Loader (API 3 or newer).
+// Fleet Board: the game glue, for Dirt Town 0.2.0 and the Dirt Town Mod Loader (API 3 or newer). The
+// builds of the game it knows, and where each keeps things, are in builds.h.
 //
 // Each simulation step (ML_TICK, the game's main thread) it reads every machine from the site, hands the board a
 // Snapshot, and writes the Controls the board returns into those machines' control inputs. The web server runs on its
 // own thread (web.cpp). Nothing of AutoDump is used or touched: this reads the game's own memory, as Steady Loader does.
 //
-// What is measured (Kyle's game, December 2026) and what is not:
-//   measured: the machine list, seat, player, first figure, tick; the per-machine control inputs (drive +0, steer +4,
-//             positive right, lift +8, tilt +C, brake +10, park +14); a machine's position (vtable slot 23); the
-//             loader's frames (+0x1100 front, +0x1160 rear), bucket kg (+0x1280, float); the hauler's frames
-//             (+0x1280 front, +0x12E0 rear, +0x11A0 body). A pose is 3 rows of float4 (the third row points forward)
-//             with the position as 3 doubles 0x40 further on.
-//   NOT measured: that inputs written into a machine nobody sits in drive it (the board's "Test" buttons check this
-//             in a minute); which input tips a hauler's body ("hauler tip input", default +08 as the loader's lift);
-//             where a hauler keeps its load ("hauler load", off by default).
-//   A mod's haulers and loaders (hauler_l60d) are shown on the map but not driven: their insides are not measured.
+// What is known, and how (the numbers here are build 5c25db8fe242's; NEWBUILD.md has the others):
+//   from the running game: the machine list, seat, player, first figure, tick; the per-machine control inputs (drive +0,
+//             steer +4, positive right, lift +8, tilt +C, brake +10, park +14; a dozer's tracks are +30 left, +34 right);
+//             a machine's position (vtable slot 23) and the frames in SPECS below. A pose is 3 rows of float4 (the third
+//             row points forward) with the position as 3 doubles 0x40 further on.
+//   from its code: a machine nobody sits in has its engine off, and the game drops the drive, lift and tilt inputs of a
+//             machine whose engine is not running (exe+0x457F30). What starts an empty machine is a flag a machine at
+//             site+0x15E60, which the game sets for the ones it drives itself. Every step resets it (inside
+//             exe+0xEE84C0, just after ML_TICK), then reads it. So the flags are set right after that call: see AfterReset.
+//   NOT seen yet: where a hauler keeps its load ("hauler load", off by default).
+//   A mod's machines (hauler_l60d, a maz, the D11) are shown on the map but not driven: their insides are not known.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include "board.h"
+#include "builds.h"
 #include "web.h"
 #include "modloader.h"
 #include <windows.h>
@@ -33,7 +36,6 @@ using namespace fb;
 
 namespace {
 const char* MOD = "fleet_board";
-const char* KNOWN_BUILD = "5c25db8fe242";
 const MLApi* ml = nullptr;
 Board* board = nullptr;
 WebServer* web = nullptr;
@@ -41,15 +43,23 @@ Survey* survey = nullptr;               // the ground for the map, read on its o
 bool known = false, started = false, failed = false;
 std::string dir;                       // this DLL's folder, with a trailing backslash
 
-// ---- 5c25db8fe242
-constexpr uintptr_t SITE_MACHINES = 0x15770, SITE_CTL = 0x15978, SITE_SEAT = 0x15B5C, SITE_PLAYER = 0x15C14;
-constexpr uintptr_t SITE_FIGURES = 0x156A0, SITE_TICK = 0x173A4;
-constexpr int POS_SLOT = 23;
+// ---- the same in every build known (what moves is in builds.h)
 constexpr size_t CTL_STRIDE = 0xE4;
 constexpr uintptr_t CTL_DRIVE = 0x0, CTL_STEER = 0x4, CTL_BRAKE = 0x10, CTL_PARK = 0x14;
-constexpr uintptr_t LOADER_FRONT = 0x1100, LOADER_REAR = 0x1160, LOADER_KG = 0x1280;
-constexpr uintptr_t HAULER_FRONT = 0x1280, HAULER_REAR = 0x12E0, HAULER_BODY = 0x11A0;
-constexpr uintptr_t FIGURE_POS = 0x10A0;   // a person's place, 3 doubles (the middle of the figure, 0.95 m over its feet)
+constexpr uintptr_t CTL_LEFT = 0x30, CTL_RIGHT = 0x34;       // a tracked machine's two levers
+
+// the game's own machines the board can drive. at: its frames (builds.h), front: the one whose place and
+// heading the board goes by; rear: the other half of an articulated machine (0: one frame). ahead: how far in front of that frame's origin the place given to
+// the board is (a truck's front axle). The lengths are from the game's machine files.
+struct Spec { const char* name; Frames Build::*at; Obs::Steer steer; double lf, lr, maxDeg, len, ahead; };
+const Spec SPECS[] = {
+    {"large_loader", &Build::largeLoader,  Obs::Steer::Hinge, 1.76, 1.76, 40, 9.0, 0},
+    {"hauler",       &Build::hauler,       Obs::Steer::Hinge, 1.90, 3.00, 45, 10.5, 0},
+    {"compactor",    &Build::compactor,    Obs::Steer::Hinge, 1.51, 1.48, 36, 6.0, 0},    // the drum leads; the cab is on the rear half
+    {"truck",        &Build::truck,        Obs::Steer::Wheels, 3.327, 0, 35, 6.0, 1.9235},
+    {"hooklift",     &Build::hooklift,     Obs::Steer::Wheels, 5.085, 0, 35, 8.5, 2.6375},    // to the middle of the rear pair
+    {"dozer",        &Build::dozer,        Obs::Steer::Tracks, 0, 0, 0, 5.5, 0},
+};
 
 // settings (mod_configs\fleet_board.ini)
 int tipOffset = 0x08; bool tipReversed = false; int haulerKgOffset = -1; bool driveMachines = true;
@@ -67,7 +77,10 @@ bool WriteRaw(uintptr_t a, const void* in, size_t n) {
     __try { memcpy((void*)a, in, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool CallPos(uintptr_t m, double c[4]) {
-    __try { (*(void* (***)(double*, uintptr_t))m)[POS_SLOT](c, m); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    __try {   // (only ever a function of the game itself)
+        uintptr_t fn = (*(uintptr_t**)m)[build->posSlot]; if (imageHi && (fn < imageLo || fn >= imageHi)) return false;
+        ((void* (*)(double*, uintptr_t))fn)(c, m); return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 #else
 // MinGW (the test build): no __try, so check the memory first
@@ -86,7 +99,7 @@ bool ReadRaw(uintptr_t a, void* out, size_t n) { if (!Usable(a, n, false)) retur
 bool WriteRaw(uintptr_t a, const void* in, size_t n) { if (!Usable(a, n, true)) return false; memcpy((void*)a, in, n); return true; }
 bool CallPos(uintptr_t m, double c[4]) {
     uintptr_t vt = 0, fn = 0;
-    if (!ReadRaw(m, &vt, 8) || !ReadRaw(vt + 8 * POS_SLOT, &fn, 8) || (imageHi && (fn < imageLo || fn >= imageHi))) return false;
+    if (!ReadRaw(m, &vt, 8) || !ReadRaw(vt + 8 * build->posSlot, &fn, 8) || (imageHi && (fn < imageLo || fn >= imageHi))) return false;
     ((void* (*)(double*, uintptr_t))fn)(c, m); return true;
 }
 #endif
@@ -101,6 +114,15 @@ bool ReadPose(uintptr_t m, uintptr_t off, Pose& p) {
     return f > 0.9 && f < 1.1;   // a rotation: its rows have length 1
 }
 double Yaw(const Pose& p) { return std::atan2((double)p.R[2][0], (double)p.R[2][2]); }   // plan view heading (geom.h)
+// How far a hauler's bed is up. The frame at haulerBody is its TAILGATE, which hangs straight down whatever the bed does (seen in the
+// game: bed up 41 degrees, that frame turned by 0.9). But the gate's hinge sits on the bed: where it stands round the bed's pivot
+// is the angle. From hauler.toml: pivot 0.55 up and 2.075 back in the rear frame, the hinge 0.745 up and 0.421 forward of it.
+bool BedAngle(const Pose& r, const Pose& gate, double& deg) {
+    double d[3] = {gate.P[0] - r.P[0], gate.P[1] - r.P[1], gate.P[2] - r.P[2]}, y = -0.55, z = 2.075;
+    for (int j = 0; j < 3; j++) { y += r.R[1][j] * d[j]; z += r.R[2][j] * d[j]; }
+    if (std::fabs(std::hypot(y, z) - 0.8557) > 0.08) return false;       // not where the hinge can be: the angle is not known then
+    deg = (std::atan2(y, z) - std::atan2(0.745, 0.421)) / DEG; return deg > -15 && deg < 75;
+}
 double TurnBetween(const Pose& a, const Pose& b) {   // the angle of the turn from one frame to the other, degrees
     double tr = 0; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) tr += (double)a.R[i][j] * b.R[i][j];
     return std::acos(Cl((tr - 1) / 2, -1, 1)) / DEG;
@@ -121,8 +143,30 @@ bool IsStock(const std::string& s, const char* kind) {
     for (i++; i < s.size(); i++) if (s[i] < '0' || s[i] > '9') return false;
     return true;
 }
+const Spec* SpecOf(const std::string& n) { for (const Spec& s : SPECS) if (IsStock(n, s.name)) return &s; return nullptr; }
+#include "mod_truck.inl"
+std::map<uintptr_t, ModTruck> modTrucks;   // by machine
+ModTruck* ModTruckAt(uintptr_t m, const std::string& nm) {
+    uintptr_t vt = 0, spec = 0; if (!build->dataVtable() || !Rd(m, vt) || vt != (uintptr_t)GetModuleHandleA(nullptr) + build->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return nullptr;
+    ModTruck& t = modTrucks[m]; if (t.spec == spec) return &t;
+    t = ReadModTruck(m, spec);
+    if (t.ok) if (ModBed bed = FindModBed(nm); bed.ok) t.size = Cl(bed.volume / STOCK_BED, 0.3, 6);
+    if (t.ok) ml->Log(MOD, "%s: a mod's dump truck, %s; %.1f + %.1f m, last axle %.1f m back, body up to %.0f deg; inputs drive %d steer %d tip %d brake %d park %d", nm.c_str(),
+        t.steer == MT_HINGE ? "bends in the middle" : t.steer == MT_WHEELS ? "steers its front wheels" : "on tracks", t.lf, t.lr, t.axleBack, t.bedMax, t.cDrive, t.cSteer, t.cTip, t.cBrake, t.cPark);
+    return &t;
+}
+std::string WhyNot(const std::string& n) {   // a machine with no Spec
+    auto has = [&](const char* s) { return n.find(s) != std::string::npos; };
+    if (has("_tipper") || IsStock(n, "flatrack")) return "it is a body the hooklift carries, with no engine of its own";
+    if (has("claw") || has("bucket")) return "it is a tool that hangs on another machine";
+    if (has("station")) return "it stands where it was put and has nothing to steer";
+    if (has("crusher") || has("screener") || has("feeder") || has("trailer")) return "it is plant you tow or place, not something to drive to a point";
+    if (has("dirtbike") || has("snowmobile")) return "it needs a rider to keep it up";
+    if (IsStock(n, "excavator") || IsStock(n, "medium_loader") || IsStock(n, "bandvagn")) return "its place and steering in the game are not mapped yet";
+    return "it is not one of the game's own machines, so the board does not know its steering";
+}
 bool FigurePos(uintptr_t m, double c[3]) {
-    if (!ReadRaw(m + FIGURE_POS, c, 24)) return false;
+    if (!ReadRaw(m + build->figurePos, c, 24)) return false;
     for (int i = 0; i < 3; i++) if (!std::isfinite(c[i]) || std::fabs(c[i]) > 1e5) return false;
     return c[0] != 0 || c[2] != 0;
 }
@@ -169,30 +213,61 @@ void Start() {
     wc.planFile = dir + "plan.json";
     if (known) { survey = new Survey(); survey->Start(nullptr, &LogLine); wc.survey = survey; }
     web = new WebServer();
+    wc.wait = true;
     if (!web->Start(board, wc)) { failed = true; if (ml) ml->Toast("Fleet Board: its port is taken (see mods\\modloader.log)"); return; }
     if (ml) {
         char key[32] = {}; ml->KeyName(MOD, "open the board", key, sizeof key);
         std::string t = "Fleet Board: " + Url() + (key[0] ? std::string(" (") + key + " opens it)" : std::string());
         ml->Toast(t.c_str());
         char tip[16] = "none"; if (tipOffset >= 0) snprintf(tip, sizeof tip, "+%02X", tipOffset);
-        ml->Log(MOD, "board at %s; hauler tip input %s%s, hauler load %s, drive machines %s", Url().c_str(), tip,
+        ml->Log(MOD, "board at %s; hauler tip input %s%s, hauler load setting %s, drive machines %s", Url().c_str(), tip,
                 tipReversed ? " (reversed)" : "", haulerKgOffset < 0 ? "not read" : "read", driveMachines ? "on" : "off (watch only)");
     }
 }
 
+// ---- the engines of the machines the board drives
+// The game resets the flags at build->run in every step and reads them a moment later, so they are set in between, with the
+// step's own call of that function sent through here. This is all the board writes besides the control inputs. It needs no
+// undoing: a machine left out of `run` has its flag back at 0 the next step, and its engine stops.
+typedef void (*StepPart)(uintptr_t);
+StepPart origReset = nullptr; bool canStart = false;
+std::vector<int> run; uintptr_t runSite = 0;   // filled by OnTick, which the game calls inside origReset
+void AfterReset(uintptr_t site) {
+    run.clear();
+    origReset(site);
+    if (run.empty() || site != runSite) return;
+    uintptr_t b = 0, e = 0;
+    if (!Rd(site + build->run, b) || !Rd(site + build->run + 8, e) || e < b || e - b > 5000) { run.clear(); return; }
+    const uint8_t one = 1;
+    for (int i : run) if (i >= 0 && (uintptr_t)i < e - b) WriteRaw(b + i, &one, 1);
+    run.clear();
+}
+// what is kept about each machine the board drives: when it was last asked to do something, and whether it answered
+struct Drive { double lastWork = -1e9, askT = -1, x = 0, z = 0; bool said = false, ok = false; V2 last; double lastT = -1, turnT = -1, turnAt = 0, turnAsk = 0; bool turnOk = false; };
+std::map<std::string, Drive> drives;
+constexpr double IDLE_OFF = 30;   // s: an engine is kept running this long after the last thing it was asked
+uint8_t FlagAt(uintptr_t vec, int i) { uintptr_t b = 0, e = 0; return Rd(vec, b) && Rd(vec + 8, e) && e > b && (uintptr_t)i < e - b ? RdOr<uint8_t>(b + i, 0xFF) : 0xFF; }
+std::string Row(const float* r) {
+    char t[160]; snprintf(t, sizeof t, "drive %.2f steer %.2f lift %.2f tilt %.2f brake %.2f park %.2f tracks %.2f %.2f range %.2f speed %.2f",
+                          r[0], r[1], r[2], r[3], r[4], r[5], r[12], r[13], r[14], r[15]);
+    return t;
+}
+
 // ---- one step
-struct Seen { uintptr_t m; int idx; };
+struct Seen { uintptr_t m; int idx; const Spec* spec; V2 p; float row[16]; ModTruck* mod = nullptr; double h = 0, g = 0, v = 0; };
 // the other players' figures. Those nobody uses stand somewhere too: one counts as a person once it has moved.
 struct Figure { double x = 0, z = 0; bool moved = false; };
 std::map<uintptr_t, Figure> figuresSeen;
 uintptr_t lastSite = 0;
-bool saidLost = false;
+bool ownTick = false;   // the step comes from the board's own hooks, not from the loader's event
+bool saidLost = false, saidOwners = false; uint32_t navSeen = 0;
 void OnTick(uintptr_t site) {
     if (!site || failed) return;
     if (!started) Start();
     if (failed || !board) return;
     if (survey) survey->SetSite(site);
-    if (site != lastSite) { lastSite = site; figuresSeen.clear(); saidLost = false; }
+    if (site != lastSite) { lastSite = site; figuresSeen.clear(); drives.clear(); saidLost = saidOwners = false; navSeen = 0; }
+    if (survey) { NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd)); }
     if (ml->KeyPressed(MOD, "open the board")) ShellExecuteA(nullptr, "open", Url().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (ml->KeyPressed(MOD, "stop everything")) {
         Json c = Json::Obj(); c.Set("op", "stopall"); board->Command(c);
@@ -200,21 +275,33 @@ void OnTick(uintptr_t site) {
     }
 
     Snapshot snap;
-    int myPlayer = 0;
-    if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { myPlayer = p; snap.host = (p == 0); } }
+    int myPlayer = 0; bool session = false;   // session: playing with others
+    if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { session = true; myPlayer = p; snap.host = (p == 0); } }
     if (!known) { board->Tick(snap); return; }   // a game build this glue does not know: the page still works, empty
 
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
-    if (!Rd(site + SITE_MACHINES, b) || !Rd(site + SITE_MACHINES + 8, e) || e < b || (e - b) / 8 > 5000) return;
-    Rd(site + SITE_CTL, cb); Rd(site + SITE_CTL + 8, ce);
+    if (!Rd(site + build->machines, b) || !Rd(site + build->machines + 8, e) || e < b || (e - b) / 8 > 5000) return;
+    Rd(site + build->ctl, cb); Rd(site + build->ctl + 8, ce);
     size_t n = (size_t)(e - b) / 8, nctl = (ce > cb) ? (size_t)(ce - cb) / CTL_STRIDE : 0;
-    int seat = RdOr<int>(site + SITE_SEAT, -1);
-    // SITE_FIGURES is the list's first figure on foot (one for each player). Machines delivered later stand AFTER the
+    int seat = RdOr<int>(site + build->seat, -1);
+    // build->figures is the list's first figure on foot (one for each player). Machines delivered later stand AFTER the
     // figures, so the whole list is read and the figures are picked out by name.
-    int64_t me = RdOr<int64_t>(site + SITE_FIGURES, -1);
-    if (me >= 0) me += RdOr<int>(site + SITE_PLAYER, 0);
+    int64_t me = RdOr<int64_t>(site + build->figures, -1);
+    if (me >= 0) me += RdOr<int>(site + build->player, 0);
     bool onFoot = seat < 0 || seat == me, placed = false;
-    snap.t = RdOr<int>(site + SITE_TICK, 0) / 60.0;
+    snap.t = RdOr<int>(site + build->tick, 0) / 60.0;
+
+    // playing with others: whose game runs each machine. From the game's own list: a loader that does not know this build
+    // cannot say (it answers -2 for every machine). Not exactly one entry a machine: not what we think it is, so no answer
+    uintptr_t ob = 0, oe = 0; const uint32_t OW = build->player + OWNERS_AFTER_PLAYER;
+    bool owners = session && Rd(site + OW, ob) && Rd(site + OW + 8, oe) && oe > ob && (oe - ob) == n * 4;
+    auto ownerOf = [&](size_t i, uintptr_t m) {   // -1: not known
+        int o = owners ? RdOr<int>(ob + 4 * i, -1) : -1, l = ml->version >= 5 && ml->Simulator ? ml->Simulator(site, m) : -1;
+        if (o > 255) o = -1;
+        return o < 0 ? (l < 0 ? -1 : l) : l >= 0 && l != o ? -1 : o;   // both known: they must agree
+    };
+    if (session && !saidOwners) { saidOwners = true; ml->Log(MOD, myPlayer ? "multiplayer: you are a guest (player %d): the board only watches, the host's board drives" : owners ? "multiplayer: you are the host (player %d): the board drives every machine no other player is using" : "multiplayer: you are the host (player %d), but this build does not say whose machine is whose: the board drives none", myPlayer); }
+    if (!session) saidOwners = false;
 
     std::vector<Seen> idx; idx.reserve(n);
     std::map<std::string, Seen> byName;
@@ -228,7 +315,8 @@ void OnTick(uintptr_t site) {
             else {
                 auto r = figuresSeen.emplace(m, Figure{c[0], c[2], false}); Figure& f = r.first->second;
                 if (std::hypot(c[0] - f.x, c[2] - f.z) > 0.5) f.moved = true;
-                if (!f.moved) continue;
+                int who = session ? ownerOf(i, m) : -1;   // the spare figures never move; but one that another player's game runs is a person, standing still or not
+                if (!f.moved && !(session && who != myPlayer && who >= 0)) continue;
                 o.name = nm;
             }
             snap.m.push_back(o); continue;
@@ -236,38 +324,60 @@ void OnTick(uintptr_t site) {
         Obs o; o.name = nm; o.kind = KindFromName(nm);
         if ((int)i == seat) snap.seated = nm;
         bool posOk = false;
-        if (IsStock(nm, "large_loader")) {
-            Pose f, r;
-            if (ReadPose(m, LOADER_FRONT, f) && ReadPose(m, LOADER_REAR, r)) {
-                o.p = {f.P[0], f.P[2]}; o.y = f.P[1]; posOk = true;
-                o.headingKnown = true; o.h = Yaw(f); o.g = Wrap(Yaw(f) - Yaw(r));
-                float kg; if (Rd(m + LOADER_KG, kg) && std::isfinite(kg) && kg >= 0 && kg < 1e5) { o.kgKnown = true; o.kg = kg; }
-            }
-        } else if (IsStock(nm, "hauler")) {
-            Pose f, r, bd;
-            if (ReadPose(m, HAULER_FRONT, f) && ReadPose(m, HAULER_REAR, r)) {
-                o.p = {f.P[0], f.P[2]}; o.y = f.P[1]; posOk = true;
-                o.headingKnown = true; o.h = Yaw(f); o.g = Wrap(Yaw(f) - Yaw(r));
-                if (ReadPose(m, HAULER_BODY, bd)) { o.bedKnown = true; o.bedDeg = TurnBetween(r, bd); }
-                float kg; if (haulerKgOffset >= 0 && Rd(m + haulerKgOffset, kg) && std::isfinite(kg) && kg >= 0 && kg < 2e5) { o.kgKnown = true; o.kg = kg; }
-                // the board drives it only where this game simulates it and its inputs are there
-                bool sim = !(ml->version >= 5 && ml->Simulator) || ml->Simulator(site, m) == myPlayer;
-                o.drivable = driveMachines && sim && i < nctl;
-            }
-        }
+        alignas(32) double at[4] = {};
+        bool atOk = CallPos(m, at) && std::isfinite(at[0]) && std::isfinite(at[2]);
+        const Spec* sp = SpecOf(nm); ModTruck* mt = sp ? nullptr : ModTruckAt(m, nm);
+        if (mt && mt->ok) {
+            Pose f, r, bd; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + 0xE0 * (uintptr_t)k + 0x20; };
+            if (Rd(m + MOD_BODIES, live) && live && ReadPose(m, at3(mt->front), f) && ReadPose(m, at3(mt->rear), r) && ReadPose(m, at3(mt->bed), bd)) {
+                o.kind = Kind::Hauler; o.p = {f.P[0] + f.R[2][0] * mt->ahead, f.P[2] + f.R[2][2] * mt->ahead}; o.y = f.P[1]; posOk = true; o.headingKnown = true; o.h = Yaw(f); o.g = mt->steer == MT_HINGE ? Wrap(Yaw(f) - Yaw(r)) : 0;
+                o.steer = mt->steer == MT_HINGE ? Obs::Steer::Hinge : mt->steer == MT_WHEELS ? Obs::Steer::Wheels : Obs::Steer::Tracks; o.bodySize = mt->size; o.geomKnown = true; o.lf = mt->lf; o.lr = mt->lr; o.maxSteer = mt->maxSteer; o.len = mt->len; o.axleBack = mt->axleBack; o.bedKnown = true; o.bedDeg = TurnBetween(r, bd); o.bedMax = mt->bedMax;
+                int who = session ? ownerOf(i, m) : myPlayer;
+                if (!driveMachines) o.whyNot = "\"drive machines\" is off in the mod's settings"; else if (!canStart) o.whyNot = "the board could not get at its engine in this game (see mods\\modloader.log)";
+                else if (who != myPlayer) o.whyNot = who < 0 ? "in multiplayer, and it cannot be told whose game runs it" : snap.host ? "another player is using it" : "the host's game runs it";
+                else if (i >= nctl) o.whyNot = "its control inputs were not found"; else o.drivable = true;
+            } else o.whyNot = "its place in the game could not be read";
+        } else if (mt && !mt->why.empty() && mt->bed >= 0) o.whyNot = mt->why;
+        if (sp) {
+            Pose f, r; const Frames at2 = build->*sp->at; bool two = at2.rear != 0;
+            // the game's own answer for its place must be at one of the two frames, or these are not the frames
+            auto isAt = [&](const Pose& q) { return std::hypot(q.P[0] - at[0], q.P[2] - at[2]) < 0.5; };
+            if (atOk && ReadPose(m, at2.front, f) && (!two || ReadPose(m, at2.rear, r)) && (isAt(f) || (two && isAt(r)))) {
+                o.p = {f.P[0] + f.R[2][0] * sp->ahead, f.P[2] + f.R[2][2] * sp->ahead}; o.y = f.P[1]; posOk = true;
+                o.headingKnown = true; o.h = Yaw(f); if (two) o.g = Wrap(Yaw(f) - Yaw(r));
+                o.steer = sp->steer; o.geomKnown = true; o.lf = sp->lf; o.lr = sp->lr; o.maxSteer = sp->maxDeg * DEG; o.len = sp->len;
+                float kg;
+                if (o.kind == Kind::Loader && Rd(m + build->loaderKg, kg) && std::isfinite(kg) && kg >= 0 && kg < 1e5) { o.kgKnown = true; o.kg = kg; }
+                if (o.kind == Kind::Hauler) {
+                    Pose bd; if (ReadPose(m, build->haulerBody, bd)) o.bedKnown = BedAngle(r, bd, o.bedDeg);
+                    o.axleBack = 5.68;   // hauler.toml: hinge 1.75 and 2.525, last axle 1.405
+                    int at3 = haulerKgOffset >= 0 ? haulerKgOffset : build->haulerKg() ? (int)build->haulerKg() : -1;
+                    if (at3 >= 0 && Rd(m + at3, kg) && std::isfinite(kg) && kg >= 0 && kg < 2e5) { o.kgKnown = true; o.kg = kg; }
+                }
+                // playing alone every machine is this game's; a loader that does not know the build answers "unknown" then
+                int who = session ? ownerOf(i, m) : myPlayer; bool sim = who == myPlayer;
+                if (!driveMachines) o.whyNot = "\"drive machines\" is off in the mod's settings";
+                else if (!canStart) o.whyNot = "the board could not get at its engine in this game (see mods\\modloader.log)";
+                else if (!sim) o.whyNot = who < 0 ? "in multiplayer, and it cannot be told whose game runs it" : snap.host ? "another player is using it" : "the host's game runs it";
+                else if (i >= nctl) o.whyNot = "its control inputs were not found";
+                else o.drivable = true;
+            } else { sp = nullptr; o.whyNot = "its place and heading could not be read"; }
+        } else if (!mt || (!mt->ok && mt->bed < 0)) o.whyNot = WhyNot(nm);
         if (!posOk) {
-            alignas(32) double c[4] = {};
-            if (!CallPos(m, c) || !std::isfinite(c[0]) || !std::isfinite(c[2])) continue;
-            o.p = {c[0], c[2]}; o.y = c[1];
+            if (!atOk) continue;
+            o.p = {at[0], at[2]}; o.y = at[1];
         }
         if (i < nctl) { o.nctl = 16; ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }
-        byName[nm] = Seen{m, (int)i};
+        Seen sn{m, (int)i, sp, o.p, {}}; memcpy(sn.row, o.ctl, sizeof sn.row);
+        if (mt && mt->ok && o.geomKnown) { sn.mod = mt; sn.h = o.h; sn.g = o.g; Drive& d = drives[nm]; if (d.lastT >= 0 && snap.t > d.lastT) sn.v = Dot(o.p - d.last, Dir(o.h)) / (snap.t - d.lastT); d.last = o.p; d.lastT = snap.t; }
+        byName[nm] = sn;
         snap.m.push_back(o);
     }
     // (the loader's PlayerPos answers 0, 0, 0 for a player on foot in this build, so it is only good when it does not)
     if (onFoot && !placed) {
         double xyz[3] = {};
-        if (ml->PlayerPos(site, xyz) && (xyz[0] != 0 || xyz[2] != 0)) {
+        if (!ownTick && ml->PlayerPos(site, xyz) &&   // (a loader that does not know this build may look in the wrong place)
+            (xyz[0] != 0 || xyz[2] != 0)) {
             Obs o; o.name = "walker_you"; o.kind = Kind::Person; o.p = {xyz[0], xyz[2]}; o.y = xyz[1]; snap.m.push_back(o); placed = true;
         }
     }
@@ -280,13 +390,73 @@ void OnTick(uintptr_t site) {
         if (lost) { c.drive = 0; c.steer = 0; c.tip = 0; c.brake = 1; }
         auto it = byName.find(c.name); if (it == byName.end() || it->second.idx >= (int)nctl) continue;
         if (it->second.idx == seat) continue;   // never fight the player's own hands
-        uintptr_t a = cb + CTL_STRIDE * (size_t)it->second.idx;
-        float drive = (float)Cl(c.drive, -1, 1), steer = (float)Cl(c.steer, -1, 1), brake = (float)Cl(c.brake, 0, 1), park = (float)Cl(c.park, 0, 1);
-        WriteRaw(a + CTL_DRIVE, &drive, 4); WriteRaw(a + CTL_STEER, &steer, 4);
-        WriteRaw(a + CTL_BRAKE, &brake, 4); WriteRaw(a + CTL_PARK, &park, 4);
-        if (tipOffset >= 0 && StartsWith(c.name, "hauler")) { float tip = (float)Cl(tipReversed ? -c.tip : c.tip, -1, 1); WriteRaw(a + tipOffset, &tip, 4); }
+        const Seen& sn = it->second; if (!sn.spec && !sn.mod) continue;   // only machines whose inputs are known
+        uintptr_t a = cb + CTL_STRIDE * (size_t)sn.idx;
+        auto put = [&](uintptr_t off, double v) { float f = (float)v; WriteRaw(a + off, &f, 4); };
+        double drive = Cl(c.drive, -1, 1), steer = Cl(c.steer, -1, 1), tip = 0;
+        if (sn.mod) {   // a mod's truck: its own list of controls. Its steering counts to the left, the game's own machines' to the right
+            ModTruck& t = *sn.mod; auto in = [&](int k, double v) { if (k >= 0 && k < 32) put(MOD_INPUTS + 4 * k, v); }; tip = Cl(c.tip, -1, 1);
+            in(t.cDrive, drive); in(t.cSteer, -steer * t.sign); in(t.cTip, tip); double br = Cl(c.brake, 0, 1), pk = Cl(c.park, 0, 1);
+            if (t.cBrake >= 0) in(t.cBrake, br); else pk = std::max(pk, br);
+            in(t.cPark, pk);
+            // does it turn the way it was asked to? If it plainly goes the other way, its controls are the other way round
+            Drive& d = drives[c.name]; double now = t.steer == MT_HINGE ? sn.g : sn.h, ask = t.steer == MT_WHEELS ? steer * (sn.v > 0 ? 1 : -1) : steer;
+            if (std::fabs(steer) < 0.35 || (t.steer == MT_WHEELS && std::fabs(sn.v) < 0.5) || (d.turnT >= 0 && ask * d.turnAsk < 0)) d.turnT = -1;
+            else if (d.turnT < 0) { d.turnT = snap.t; d.turnAt = now; d.turnAsk = ask; }
+            else if (!d.turnOk) { double went = Wrap(now - d.turnAt); if (went * ask < 0 && std::fabs(went) > 5 * DEG) d.turnOk = true; else if (went * ask > 0 && std::fabs(went) > 8 * DEG && snap.t - d.turnT > 1) { t.sign = -t.sign; d.turnT = -1; ml->Log(MOD, "%s: steers the other way round, turned about", c.name.c_str()); } }
+        } else if (sn.spec->steer == Obs::Steer::Tracks) {   // both levers, eased together when a turn asks one for more than it has
+            double l = drive + steer, r = drive - steer, k = std::max({1.0, std::fabs(l), std::fabs(r)});
+            put(CTL_LEFT, l / k); put(CTL_RIGHT, r / k);
+        } else { put(CTL_DRIVE, drive); put(CTL_STEER, steer); }
+        if (!sn.mod) { put(CTL_BRAKE, Cl(c.brake, 0, 1)); put(CTL_PARK, Cl(c.park, 0, 1)); }
+        if (!sn.mod && tipOffset >= 0 && StartsWith(c.name, "hauler")) { tip = Cl(tipReversed ? -c.tip : c.tip, -1, 1); put(tipOffset, tip); }
+
+        // its engine: on for as long as there is work, and a little longer
+        Drive& d = drives[c.name];
+        if (drive != 0 || tip != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
+        if (snap.t - d.lastWork < IDLE_OFF) { run.push_back(sn.idx); runSite = site; }
+        // did it answer? Said once for each machine, with what is needed to find out why when it did not
+        bool asked = std::fabs(drive) > 0.15 && c.brake < 0.5;
+        if (!asked) d.askT = -1;
+        else if (d.askT < 0) { d.askT = snap.t; d.x = sn.p.x; d.z = sn.p.z; }
+        else if (std::hypot(sn.p.x - d.x, sn.p.z - d.z) > 0.5) {
+            if (!d.ok) { d.ok = true; ml->Log(MOD, "%s: drives with nobody in it (moving %.1f s after it was asked)", c.name.c_str(), snap.t - d.askT); }
+            d.said = false; d.askT = snap.t; d.x = sn.p.x; d.z = sn.p.z;
+        } else if (!d.said && snap.t - d.askT > 8) {
+            d.said = true; float now[16] = {}; ReadRaw(a, now, sizeof now);
+            ml->Log(MOD, "%s does not respond: asked to drive for 8 s, moved under 0.5 m", c.name.c_str());
+            ml->Log(MOD, "  inputs before the board: %s", Row(sn.row).c_str());
+            ml->Log(MOD, "  inputs after: %s", Row(now).c_str());
+            ml->Log(MOD, "  engine state %d (2 runs), wanted %d, %.0f rpm; run flag last step %d; parking brake %s; asleep %d; machine %d of %d",
+                    RdOr<uint8_t>(sn.m + build->engineState, 0xFF), RdOr<uint8_t>(sn.m + build->engineWanted, 0xFF), RdOr<float>(sn.m + build->rpm, -1),
+                    FlagAt(site + build->run, sn.idx), RdOr<uint8_t>(sn.m + build->parkReleased, 0xFF) ? "released" : "on", FlagAt(site + build->asleep, sn.idx), sn.idx, (int)n);
+        }
     }
 }
+
+// ---- the step without the loader's help
+// A loader older than the game gives no events on it, but its HookCall works on any build. The board then takes the same
+// two calls the loader's own tick uses (builds.h), runs first and passes the call on, as the loader does.
+StepPart origTick[2] = {};
+void GuardedTick(uintptr_t site) {   // the loader guards its events; here nobody else does
+    if (!ownTick || failed) return;
+#ifdef _MSC_VER
+    __try { OnTick(site); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { failed = true; if (ml) ml->Log(MOD, "a fault in the board's step: the board is off until the game is started again"); }
+#else
+    OnTick(site);
+#endif
+}
+void Tick0(uintptr_t site) { GuardedTick(site); origTick[0](site); }
+void Tick1(uintptr_t site) { GuardedTick(site); origTick[1](site); }
+bool HookTick() {
+    if (!known || !build->tickFn || !ml->HookCall) return false;
+    StepPart mine[2] = {&Tick0, &Tick1};
+    for (int i = 0; i < 2; i++)
+        if (!ml->HookCall(MOD, build->tickCall[i], build->tickFn, (void*)mine[i], (void**)&origTick[i]) || !origTick[i]) return false;   // (a lone first hook only passes the call on)
+    return ownTick = true;
+}
+
 }  // namespace
 
 // ---- Steady Loader asks here what its loader should do, and says how it went (fleet_link.h)
@@ -308,10 +478,17 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID) {
             auto dos = (IMAGE_DOS_HEADER*)ml->game; auto nt = (IMAGE_NT_HEADERS64*)(ml->game + dos->e_lfanew);
             imageLo = (uintptr_t)ml->game; imageHi = imageLo + nt->OptionalHeader.SizeOfImage;
         }
-        known = ml->version >= 3 && ml->game_id && !strcmp(ml->game_id, KNOWN_BUILD);
-        if (!known) ml->Log(MOD, "game build %s is not the one this version knows (%s): the board shows no machines",
-                            ml->version >= 3 && ml->game_id ? ml->game_id : "?", KNOWN_BUILD);
-        if (!ml->Subscribe(MOD, ML_TICK, (void*)&OnTick)) ml->Log(MOD, "could not get the tick event: is \"tick\" in mod.toml's events?");
+        const char* id = ml->version >= 3 && ml->game_id ? ml->game_id : "?";
+        build = FindBuild(id); known = build != nullptr;
+        if (!known) ml->Log(MOD, "this version does not know game build %s: the board shows no machines, and it reads and changes nothing in the game", id);
+        else {
+            canStart = ml->HookCall && ml->HookCall(MOD, build->resetCall, build->resetFn, (void*)&AfterReset, (void**)&origReset) && origReset;
+            if (!canStart) ml->Log(MOD, "could not hook the step at exe+0x%X: engines of empty machines stay off, so the board only watches", build->resetCall);
+        }
+        if (!ml->Subscribe(MOD, ML_TICK, (void*)&OnTick)) {
+            if (HookTick()) ml->Log(MOD, "the loader gives no tick event on this build of the game: the board hooked the step itself");
+            else ml->Log(MOD, "no tick event, so the board does nothing: this mod loader does not give it on this build of the game (a newer loader may)");
+        }
     } else if (why == DLL_PROCESS_DETACH) {
         // The game is closing: the plan is saved about once a second already, and the server's thread goes with the
         // game. (Its thread cannot be joined here, under the loader lock, so this mod is not made for hot reload.)

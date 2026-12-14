@@ -32,7 +32,7 @@ public:
 private:
     bool Read(uint64_t a, void* out, size_t n) const;
     template <class T> bool Rd(uint64_t a, T& v) const { return Read(a, &v, sizeof v); }
-    void Loop();
+    void Loop(); void MakeNav();
     bool Ground(uint64_t s); bool Trees(uint64_t s); bool Features(uint64_t s);
     void* proc = nullptr; void (*say)(const char*) = nullptr; bool told = false;
     std::thread th; std::atomic<bool> run{false}; std::atomic<uintptr_t> site{0}; std::atomic<long long> askedAt{-1000000};
@@ -41,5 +41,7 @@ private:
     int sw = 0, sh = 0, tw = 0, th_ = 0; float step = 0, x0 = 0, z0 = 0;
     std::vector<uint8_t> tiles; std::vector<uint32_t> tileVer;
     std::vector<float> trees; std::string features = "{\"ready\":false}";
+    // for the board's way-finding (TakeNav)
+    std::atomic<long long> navAskedAt{-1000000}; std::atomic<uint32_t> navVer{0}; NavData nav; std::vector<GameRoad> staked;   // staked: the survey thread's own
 };
 }  // namespace fb

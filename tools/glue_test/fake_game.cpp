@@ -29,11 +29,18 @@ static uintptr_t Controlled(uintptr_t) { return 0; }
 static int PlayerPos(uintptr_t, double xyz[3]) { memcpy(xyz, g_player, sizeof g_player); return 1; }
 static int Session(int* p) { if (p) *p = 0; return 0; }
 static int Simulator(uintptr_t, uintptr_t) { return 0; }
+// the step's one call of the function that resets the run flags (exe+0xEE84C0): ML_TICK first, then the reset
+static uint8_t g_run[64]; static void (*g_hook)(uintptr_t) = nullptr;
+static void ResetPart(uintptr_t site) { ((void (*)(uintptr_t))g_tick)(site); memset(g_run, 0, sizeof g_run); }
+static int HookCall(const char*, uint32_t site, uint32_t target, void* fn, void** orig) {
+    if (site != 0x10F57E9 || target != 0xEE84C0) return 0;
+    *orig = (void*)&ResetPart; g_hook = (void (*)(uintptr_t))fn; return 1;
+}
 const MLApi* ModLoaderApi(int v) {
     api.version = 5; api.loader_version = "fake"; api.game = nullptr;
     api.Log = Log; api.Subscribe = Subscribe; api.KeyHeld = Zero; api.KeyPressed = Zero; api.KeyName = KeyName;
     api.Setting = Setting; api.SetSetting = SetSetting; api.Toast = Toast; api.Controlled = Controlled; api.PlayerPos = PlayerPos;
-    api.game_id = "5c25db8fe242"; api.game_version = "0.2.0"; api.steam_branch = ""; api.Session = Session; api.Simulator = Simulator;
+    api.game_id = "5c25db8fe242"; api.game_version = "0.2.0"; api.steam_branch = ""; api.Session = Session; api.Simulator = Simulator; api.HookCall = HookCall;
     return &api;
 }
 
@@ -91,12 +98,13 @@ int main(int argc, char** argv) {
     for (auto& v : vtable) v = (void*)&PosFn;
     Add("large_loader_2", 0, -3.5, 0); Add("large_loader_2_bucket", 0, -0.5, 0);
     Add("hauler_2", 40, -30, -90); Add("hauler_3", 56, -30, -90); Add("dozer_1", -30, 20, 45);
-    uint8_t* site = (uint8_t*)calloc(1, 0x18000);
+    uint8_t* site = (uint8_t*)calloc(1, 0x25000);
     uintptr_t* list = (uintptr_t*)calloc(ms.size(), 8); for (size_t i = 0; i < ms.size(); i++) list[i] = (uintptr_t)ms[i].mem;
     uint8_t* ctl = (uint8_t*)calloc(ms.size(), 0xE4);
     auto put = [&](uintptr_t off, uint64_t v) { memcpy(site + off, &v, 8); };
     put(0x15770, (uintptr_t)list); put(0x15778, (uintptr_t)(list + ms.size()));
     put(0x15978, (uintptr_t)ctl); put(0x15980, (uintptr_t)(ctl + 0xE4 * ms.size()));
+    put(0x15E60, (uintptr_t)g_run); put(0x15E68, (uintptr_t)(g_run + ms.size()));
     put(0x156A0, ms.size()); int seat = -1; memcpy(site + 0x15B5C, &seat, 4);
     DllMain(nullptr, DLL_PROCESS_ATTACH, nullptr);
     TickFn tick = (TickFn)g_tick; auto order = &FleetBoardLoaderOrder; auto report = &FleetBoardLoaderReport;
@@ -104,12 +112,16 @@ int main(int argc, char** argv) {
     int ticks = (int)(seconds * 60); double loadingSince = -1; std::string loadingTruck; int dumps = 0; bool wasUp[8] = {};
     for (int t = 0; t < ticks; t++) {
         memcpy(site + 0x173A4, &t, 4);
-        tick((uintptr_t)site);
+        memset(ctl, 0, ms.size() * 0xE4); for (size_t i = 0; i < ms.size(); i++) ((float*)(ctl + 0xE4 * i))[15] = 1;   // the game clears the inputs each frame
+        if (g_hook) g_hook((uintptr_t)site); else ResetPart((uintptr_t)site);
         double dt = 1 / 60.0;
         for (size_t i = 0; i < ms.size(); i++) {
             Mach& k = ms[i]; if (k.name.rfind("hauler", 0) != 0) continue;
             float* c = (float*)(ctl + 0xE4 * i);
             double drive = c[0], steer = c[1], tip = c[2], brake = c[4];
+            // nobody in it: the engine runs only while its flag is set, and without it drive and tip are dropped
+            uint8_t& eng = k.mem[0xC90]; static double start[64]; if (!g_run[i]) eng = 0; else if (eng == 0) { eng = 1; start[i] = 0.45; } else if (eng == 1 && (start[i] -= dt) <= 0) eng = 2;
+            if (eng != 2) drive = tip = 0;
             double target = drive * 7.0; if (brake > 0.5) target = 0;
             double acc = target > k.v ? 2.0 : -4.5; if (fabs(target - k.v) < fabs(acc) * dt) k.v = target; else k.v += acc * dt;
             double gt = -steer * 0.7; k.g += std::max(-0.9 * dt, std::min(0.9 * dt, gt - k.g));

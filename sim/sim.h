@@ -4,6 +4,7 @@
 // Steady Loader that speaks only through fleet_link.h, exactly as the real one would.
 #pragma once
 #include "../src/board.h"
+#include "../src/nav.h"
 #include <random>
 
 namespace sim {
@@ -13,16 +14,21 @@ struct SimM {
     std::string name; Kind kind = Kind::Other;
     V2 p; double y = 0, hf = 0, g = 0, v = 0;   // front axle, front heading, articulation, speed
     Controls in; double bed = 0, kg = 0;
+    Obs::Steer steer = Obs::Steer::Hinge; bool canDrive = false, geomKnown = false; Geometry geom{};   // canDrive: also kinds the board had no pose for before
+    double engineDelay = 0, engine = 0;           // the engine starts this long after it is first driven (the game: up to 1.4 s)
+    double bank = 0, wallZ = -1e9;                // a steady push forwards while it backs (m/s^2); no further back than this z
+    bool glue = false;                            // moves as in tools/glue_test's fake game: speed follows the pedal, and it brakes at once
     bool driven = false;                          // the board wrote to it this tick
     // walkers
     V2 walkTo; double pause = 0;
+    Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }
     double HR() const { return hf - g; }
 };
 
 // the stand-in for Steady Loader
 struct FakeLoader {
     std::string name; std::string state = "idle"; std::string loading; int bucketsIn = 0; double t0 = 0; double kg = 0;
-    std::string done; int phase = 0; V2 home, spot; double dig_h = 0;
+    std::string done; bool still = false; int phase = 0; V2 home, spot; double dig_h = 0;
 };
 
 class World {
@@ -33,6 +39,9 @@ public:
     double t = 0; std::string seated;
     double slip = 0.88;          // the tyres give this much of the ideal curve (the board is not told)
     double bucketSeconds = 6;    // stand-in loader: a bucket every this many seconds once a truck is ready
+    // hills: with this set, slopes pull, and the engine has only so much power (a guess at the game's: about 7 kW a tonne
+    // with a full body, 12 empty); soft ground takes half the grip
+    std::shared_ptr<const CostGrid> hills;
     std::mt19937 rng{7};
 
     SimM& Add(const std::string& name, V2 p, double hDeg);

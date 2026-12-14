@@ -1,4 +1,5 @@
 #include "survey.h"
+#include "builds.h"
 #include "json.h"
 #include <algorithm>
 #include <chrono>
@@ -18,13 +19,11 @@
 namespace fb {
 namespace {
 // ---- 5c25db8fe242, measured in Kyle's game (December 2026) against the game's own debug dump
-constexpr uint64_t GRID = 0x3990;                         // in the site
-constexpr uint64_t G_W = 0x9C, G_H = 0xA0, G_CELL = 0xAC, G_OX = 0xBC, G_OZ = 0xC0;
-constexpr uint64_t G_CELLS = 0xE8, G_SURFACE = 0x118, G_WATER = 0x1A0;   // vectors, one entry a cell, row after row
+// (what moves from build to build is in builds.h; these are the same in both builds there)
 constexpr size_t CELL = 32, CELL_IDS = 0x0C, CELL_THICK = 0x10;         // 4 layers: ids (low 5 bits), thicknesses
-constexpr uint64_t MATERIALS = 0x31D8; constexpr size_t MATERIAL = 0x170, MAT_PRICE = 0xC4;
-constexpr uint64_t STICKS = 0x1610; constexpr int STICK_AREAS = 10; constexpr size_t STICK = 24;
-constexpr uint64_t TREES = 0x10AE8; constexpr size_t TREE = 736, TREE_STATE = 0xA4, TREE_X = 192, TREE_Z = 208;
+constexpr size_t MATERIAL = 0x170, MAT_PRICE = 0xC4;
+constexpr int STICK_AREAS = 10; constexpr size_t STICK = 24;
+constexpr size_t TREE = 736, TREE_STATE = 0xA4, TREE_X = 192, TREE_Z = 208;
 
 constexpr int T = 64, EVERY = 2;                          // samples a tile side; one sample every 2nd cell (0.5 m)
 constexpr size_t TILE_BYTES = T * T * 4;                  // u16 height, u8 material, u8 water
@@ -83,24 +82,26 @@ void Survey::Loop() {
 #ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
-    long long next = 0;
+    long long next = -7000;
     while (run) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         long long now = NowMs(); uint64_t s = site;
-        if (!s || now < next || now - askedAt > 12000) continue;   // nobody is looking at the map
+        bool page = now - askedAt < 12000, board = now - navAskedAt < 2000;   // who wants it: a page with the map, the board's way-finding
+        if (!build || !s || !(page || board) || now < next + (page ? 0 : 7000)) continue;
         bool ok = false;
         try { ok = Ground(s); Features(s); Trees(s); } catch (...) { ok = false; }   // (no memory for it: try again later)
         if (ok && !told) { told = true; if (say) { char t[160]; snprintf(t, sizeof t, "survey: the ground read in %lld ms, %d x %d samples", NowMs() - now, sw, sh); say(t); } }
-        next = NowMs() + (ok ? 3000 : 1000);
+        if (ok && board) MakeNav();
+        next = NowMs() + (ok ? 3000 : page ? 1000 : -6000);
     }
 }
 
 bool Survey::Ground(uint64_t s) {
-    uint64_t g = s + GRID; uint32_t w = 0, h = 0; float cell = 0; int32_t ox = 0, oz = 0;
-    if (!Rd(g + G_W, w) || !Rd(g + G_H, h) || !Rd(g + G_CELL, cell) || !Rd(g + G_OX, ox) || !Rd(g + G_OZ, oz)) return false;
+    uint64_t g = s + build->grid; uint32_t w = 0, h = 0; float cell = 0; int32_t ox = 0, oz = 0;
+    if (!Rd(g + build->gW, w) || !Rd(g + build->gH, h) || !Rd(g + build->gCell, cell) || !Rd(g + build->gOX, ox) || !Rd(g + build->gOZ, oz)) return false;
     if (w < 64 || h < 64 || w > 16384 || h > 16384 || !(cell > 0.05f && cell < 4.0f)) return false;
     size_t n = (size_t)w * h; uint64_t cells[2], surf[2], wat[2];
-    if (!Rd(g + G_CELLS, cells) || !Rd(g + G_SURFACE, surf) || !Rd(g + G_WATER, wat)) return false;
+    if (!Rd(g + build->gCells, cells) || !Rd(g + build->gSurface, surf) || !Rd(g + build->gWater, wat)) return false;
     if (cells[1] - cells[0] != n * CELL || surf[1] - surf[0] != n * 4) return false;
     bool water = wat[1] - wat[0] == n * 4;
 
@@ -146,7 +147,7 @@ bool Survey::Ground(uint64_t s) {
 }
 
 bool Survey::Trees(uint64_t s) {
-    uint64_t v[2]; if (!Rd(s + TREES, v) || v[1] < v[0] || (v[1] - v[0]) % TREE || (v[1] - v[0]) / TREE > 200000) return false;
+    uint64_t v[2]; if (!Rd(s + build->trees, v) || v[1] < v[0] || (v[1] - v[0]) % TREE || (v[1] - v[0]) / TREE > 200000) return false;
     size_t n = (size_t)(v[1] - v[0]) / TREE; std::vector<uint8_t> b(n * TREE); std::vector<float> t;
     if (n && !Read(v[0], b.data(), b.size())) return false;
     for (size_t i = 0; i < n; i++) {
@@ -161,21 +162,29 @@ bool Survey::Trees(uint64_t s) {
 
 bool Survey::Features(uint64_t s) {
     Json o = Json::Obj(), mats = Json::Arr(), roads = Json::Arr(); uint64_t v[2];
-    if (Rd(s + MATERIALS, v) && v[1] > v[0] && (v[1] - v[0]) % MATERIAL == 0 && (v[1] - v[0]) / MATERIAL <= 64)
+    if (Rd(s + build->materials, v) && v[1] > v[0] && (v[1] - v[0]) % MATERIAL == 0 && (v[1] - v[0]) / MATERIAL <= 64)
         for (uint64_t a = v[0]; a < v[1]; a += MATERIAL) {
             uint64_t str[2]; char nm[48] = {}; float price = 0; Json m = Json::Obj();
             if (Rd(a, str) && str[1] < sizeof nm) Read(str[0], nm, (size_t)str[1]);
             Rd(a + MAT_PRICE, price); m.Set("name", std::string(nm)); m.Set("price", std::isfinite(price) ? (double)price : 0.0); mats.Push(m);
         }
+    std::vector<GameRoad> found;
     for (int i = 0; i < STICK_AREAS; i++) {
-        int32_t mode = 0; uint64_t a = s + STICKS + 0x20ull * i;
+        int32_t mode = 0; uint64_t a = s + build->sticks + 0x20ull * i;
         if (!Rd(a, mode) || !Rd(a + 8, v) || v[1] <= v[0] || (v[1] - v[0]) % STICK || (v[1] - v[0]) / STICK > 4000) continue;
         size_t n = (size_t)(v[1] - v[0]) / STICK; std::vector<float> f(n * 6); if (!Read(v[0], f.data(), n * STICK)) continue;
         std::vector<std::pair<double, double>> p; bool ok = true;
         for (size_t k = 0; k < n; k++) { float x = f[k * 6], z = f[k * 6 + 1]; if (!(std::fabs(x) < 1e5f && std::fabs(z) < 1e5f)) ok = false; p.push_back({x, z}); }
         if (!ok) continue;
         Json r = Json::Obj(), runs = Json::Arr(); r.Set("area", i); r.Set("mode", (int)mode);
+        int part = 0;
         for (auto& c : ChainSticks(p, 60)) {
+            if (c.size() > 1) {   // known by its oldest stick, so it stays the same road while more are added
+                GameRoad g; char b[64]; int old = *std::min_element(c.begin(), c.end()); snprintf(b, sizeof b, "area%d:%.2f,%.2f", i, p[old].first, p[old].second); g.key = b;
+                g.name = "Road " + std::to_string(i + 1) + (part ? std::string(1, (char)('a' + std::min(part, 25))) : ""); part++;
+                for (int k : c) g.pts.push_back({p[k].first, p[k].second});
+                found.push_back(g);
+            }
             Json line = Json::Arr();
             for (int k : c) { Json q = Json::Arr(); q.Push(std::round(p[k].first * 100) / 100); q.Push(std::round(p[k].second * 100) / 100); float y = f[(size_t)k * 6 + 3]; q.Push(std::isfinite(y) ? std::round(y * 100.0) / 100 : 0.0); line.Push(q); }
             runs.Push(line);
@@ -183,10 +192,32 @@ bool Survey::Features(uint64_t s) {
         r.Set("runs", runs); roads.Push(r);
     }
     o.Set("ready", true); o.Set("materials", mats); o.Set("roads", roads);
-    std::string d = o.Dump(); std::lock_guard<std::mutex> l(mu); features.swap(d); return true;
+    std::string d = o.Dump(); staked.swap(found); std::lock_guard<std::mutex> l(mu); features.swap(d); return true;
 }
 
-bool Survey::TakeNav(uint32_t* seen, NavData* out) { (void)seen; (void)out; return false; }
+// ---- for the board: 1 m samples, the trees and the sticks, and only when something that matters has changed
+void Survey::MakeNav() {
+    auto g = std::make_shared<NavGrid>(); int k = std::max(1, (int)std::lround(1.0 / step));   // (only this thread writes what is read here)
+    g->w = sw / k; g->h = sh / k; g->step = step * k; g->x0 = x0; g->z0 = z0; size_t n = (size_t)g->w * g->h; g->y.resize(n); g->water.resize(n);
+    for (int z = 0; z < g->h; z++) for (int x = 0; x < g->w; x++) {
+        int sx = x * k, sz = z * k; const uint8_t* t = tiles.data() + ((size_t)(sz / T) * tw + sx / T) * TILE_BYTES; int c = (sz % T) * T + sx % T; uint16_t q; memcpy(&q, t + c * 2, 2);
+        g->y[(size_t)z * g->w + x] = H_OFF + q * H_STEP; g->water[(size_t)z * g->w + x] = t[T * T * 3 + c] * W_STEP;
+    }
+    for (size_t i = 0; i + 1 < trees.size(); i += 2) g->trees.push_back({trees[i], trees[i + 1]});
+    NavData now; { std::lock_guard<std::mutex> l(mu); now = nav; }
+    bool same = now.grid && now.grid->w == g->w && now.grid->h == g->h && now.grid->x0 == g->x0 && now.grid->z0 == g->z0 && now.grid->trees.size() == g->trees.size();
+    for (size_t i = 0; same && i < n; i++) same = std::fabs(now.grid->y[i] - g->y[i]) < 0.25f && std::fabs(now.grid->water[i] - g->water[i]) < 0.25f;
+    for (size_t i = 0; same && i < g->trees.size(); i++) same = Dist(now.grid->trees[i], g->trees[i]) < 0.5;
+    bool roads = now.grid && now.roads.size() == staked.size();
+    for (size_t i = 0; roads && i < staked.size(); i++) { roads = now.roads[i].key == staked[i].key && now.roads[i].pts.size() == staked[i].pts.size(); for (size_t j = 0; roads && j < staked[i].pts.size(); j++) roads = Dist(now.roads[i].pts[j], staked[i].pts[j]) < 0.05; }
+    if (same && roads) return;
+    if (!same) now.grid = g;
+    now.roads = staked; std::lock_guard<std::mutex> l(mu); nav = now; navVer++;
+}
+bool Survey::TakeNav(uint32_t* seen, NavData* out) {
+    navAskedAt = NowMs(); if (navVer == *seen) return false;
+    std::lock_guard<std::mutex> l(mu); *seen = navVer; *out = nav; return true;
+}
 
 bool Survey::Handle(const std::string& path, const std::string& query, std::string* type, std::string* body, int* code) {
     bool terrain = path == "/api/terrain", tree = path == "/api/trees";

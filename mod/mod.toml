@@ -2,14 +2,14 @@
 # on the job; the board drives the haulers (keeping right, taking turns on one-lane roads, queueing at busy spots) and
 # Steady Loader drives the loader. Installed as mods\fleet_board\ with fleet_board.dll next to this file.
 name = "Fleet Board"
-version = "1.0"
+version = "1.5"
 author = "Kyle"
 description = "Manage your machines from a browser: dig here, load there, dump there, with as many haulers as you like."
 loader = "2.0"
 enabled = true
 needs = ["fleet_board.dll"]
 events = ["tick"]
-game = ["5c25db8fe242"]
+game = ["5c25db8fe242", "3c3449b46d64", "25c710534b58"]
 
 [[setting]]
 name = "open the board"

@@ -1,5 +1,7 @@
 // Fleet Board tests: the JSON code, routing and one-lane rules, and whole haul cycles in the simulator.
 #include "sim.h"
+#include "../src/nav.h"
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -13,10 +15,12 @@ static Json Cmd(Board& b, const char* j) { Json c; Json::Parse(j, c); return b.C
 static void TestJson() {
     printf("json\n");
     Json j; std::string e;
-    CHECK(Json::Parse(R"({"a":[1,2.5,-3e2,true,null,"x\"yé😀"],"b":{}})", j, &e), "%s", e.c_str());
+    const char* text = R"({"a":[1,2.5,-3e2,true,null,"x\"yé😀"],"b":{}})";
+    CHECK(Json::Parse(text, j, &e), "%s", e.c_str());
     CHECK(j["a"][2].Num() == -300, "num");
     CHECK(j["a"][(size_t)5].Str() == "x\"y\xc3\xa9\xf0\x9f\x98\x80", "unicode %s", j["a"][(size_t)5].Str().c_str());
-    CHECK(j.Dump() == R"({"a":[1,2.5,-300,true,null,"x\"y)" "\xc3\xa9\xf0\x9f\x98\x80" R"("],"b":{}})", "round trip %s", j.Dump().c_str());
+    std::string back = R"({"a":[1,2.5,-300,true,null,"x\"y)" "\xc3\xa9\xf0\x9f\x98\x80" R"("],"b":{}})";
+    CHECK(j.Dump() == back, "round trip %s", j.Dump().c_str());
     CHECK(!Json::Parse("{\"a\":1,}", j, &e), "trailing comma refused");
     CHECK(!Json::Parse("[1 2]", j, &e), "missing comma refused");
     CHECK(!Json::Parse(std::string(200, '['), j, &e), "deep nesting refused");
@@ -68,8 +72,10 @@ static void TestCommands() {
 
 // whole cycles: run the quarry for `minutes`, check every tick
 struct RunResult { int loads = 0; double minClear = 1e9; std::string closest; int laneConflicts = 0; int blocked = 0; };
-static RunResult RunQuarry(int trucks, double minutes, double slip, std::function<void(sim::World&)> each = nullptr) {
+static std::shared_ptr<NavGrid> Land(int n, std::function<double(double, double)> y, std::function<double(double, double)> water = nullptr);
+static RunResult RunQuarry(int trucks, double minutes, double slip, std::function<void(sim::World&)> each = nullptr, bool ground = false) {
     sim::World w; w.slip = slip; w.Quarry(trucks);
+    if (ground) { w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(700, [](double, double) { return 0.0; }); w.board.SetNav(d); }
     RunResult res;
     // the one-lane cut: (-80,-40) .. (-200,-110). A truck is "in" it within 3.5 m of its line and 8 m from its ends.
     std::vector<V2> cut{{-80, -40}, {-120, -80}, {-160, -100}, {-200, -110}};
@@ -96,10 +102,16 @@ static RunResult RunQuarry(int trucks, double minutes, double slip, std::functio
         for (auto& kv : w.board.Runs()) if (kv.second.st == Run::Blocked && !blockedSeen.count(kv.first)) { blockedSeen.insert(kv.first); res.blocked++; printf("    blocked: %s at %.0f s: %s\n", kv.first.c_str(), w.t, kv.second.why.c_str()); }
     }
     for (auto& kv : w.board.Runs()) res.loads += kv.second.loads;
+if (res.loads < 3) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("    %s: %s, %s; at %.0f,%.0f h %.0f, s %.0f of %.0f\n", kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length()); if (getenv("FLEET_DBG")) { for (auto& q : kv.second.path.pts) printf("%.0f,%.0f%s ", q.p.x, q.p.z, q.road ? q.two ? "=" : "-" : ""); printf("\n"); } }
     return res;
 }
 
 static void TestHaul() {
+    for (int n : {1, 4}) {
+        printf("haul over known ground: %d trucks, 40 minutes\n", n); RunResult g = RunQuarry(n, 40, 0.88, nullptr, true);
+        printf("    %d loads, closest %.2f m (%s), %d lane conflicts\n", g.loads, g.minClear, g.closest.c_str(), g.laneConflicts);
+        CHECK(g.loads >= (n == 1 ? 7 : 15), "%d loads", g.loads); CHECK(g.minClear > 0.4, "closest %.2f m (%s)", g.minClear, g.closest.c_str()); CHECK(g.laneConflicts == 0 && g.blocked == 0, "%d conflicts, %d stuck", g.laneConflicts, g.blocked);
+    }
     printf("haul: one truck, 15 minutes\n");
     RunResult r = RunQuarry(1, 15, 0.88);
     printf("    %d loads, closest %.2f m (%s)\n", r.loads, r.minClear, r.closest.c_str());
@@ -218,9 +230,330 @@ static void TestHandLoading() {
     CHECK(off < 1.5 && hd < 8, "stands where the place is: %.2f m, %.1f deg", off, hd);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// finding the way over real ground
+static std::shared_ptr<NavGrid> Land(int n, std::function<double(double, double)> y, std::function<double(double, double)> water) {
+    auto g = std::make_shared<NavGrid>(); g->w = g->h = n; g->step = 1; g->x0 = g->z0 = -n / 2.0;
+    for (int z = 0; z < n; z++) for (int x = 0; x < n; x++) { double X = g->x0 + x, Z = g->z0 + z; g->y.push_back((float)y(X, Z)); g->water.push_back(water ? (float)water(X, Z) : 0); }
+    return g;
+}
+static double Flat(double, double) { return 0; }
+static Json StateOf(Board& b) { Json s; Json::Parse(b.State(true), s); return s; }
+static Json RoadOf(Board& b, int id) { Json s = StateOf(b); for (size_t i = 0; i < s["roads"].Size(); i++) if ((int)s["roads"][i]["id"].Num() == id) return s["roads"][i]; return Json(); }
+// runs until the machine is parked or blocked (or the time is up); `each` every tick
+static Run Drive(sim::World& w, const std::string& n, double seconds, std::function<void()> each = nullptr) {
+    for (int k = 0; k < seconds * 60; k++) { w.Step(1.0 / 60); if (each) each(); Run s = w.board.Runs().at(n).st; if (s == Run::Parked || s == Run::Blocked || s == Run::Idle) return s; }
+    return w.board.Runs().at(n).st;
+}
+
+static void TestStakedRoads() {
+    printf("grade-stick roads and drawn roads are one system\n");
+    sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {-100, -60}, 90);
+    NavData d; d.grid = Land(300, Flat); d.roads = {{"a", "Road 1", {{-100, -50}, {-60, -50}, {-20, -50}}}, {"b", "Road 2", {{-20, -20}, {20, 0}, {100, 0}}}};
+    w.board.SetNav(d); w.Step(1.0 / 60);
+    Json s = StateOf(w.board);
+    CHECK(s["roads"].Size() == 2 && s["roads"][(size_t)0]["id"].Num() == -1 && s["roads"][1]["id"].Num() == -2 && s["roads"][1]["src"].Str() == "game", "listed: %s", s["roads"].Dump().c_str());
+    CHECK(s["links"].Size() >= 1, "the 30 m gap between them is bridged");
+    CHECK(Cmd(w.board, R"({"op":"road.set","id":-2,"name":"Haul road","oneLane":false})")["ok"].Bool(), "name and lanes can be set");
+    CHECK(!Cmd(w.board, R"({"op":"road.set","id":-2,"pts":[[0,0],[9,9]]})")["ok"].Bool(), "its points cannot");
+    CHECK(!Cmd(w.board, R"({"op":"road.del","id":-2})")["ok"].Bool(), "nor can it be deleted");
+    w.Step(1.0 / 60); CHECK(RoadOf(w.board, -2)["name"].Str() == "Haul road" && !RoadOf(w.board, -2)["oneLane"].Bool(true), "set: %s", RoadOf(w.board, -2).Dump().c_str());
+    std::string plan = w.board.PlanJson(), err; Board b2; CHECK(b2.LoadPlan(plan, &err), "%s", err.c_str()); CHECK(b2.PlanJson() == plan, "plan round trip with staked roads");
+    b2.PlanOnOwnThread(false); NavData r = d; std::swap(r.roads[0], r.roads[1]); b2.SetNav(r); CHECK(RoadOf(b2, -2)["name"].Str() == "Haul road", "the name comes back with the sticks, whatever their order");
+    // drawn by hand over the sticks, and a drawn road that ends near one
+    size_t edges = w.board.TheNet()->edges.size();
+    CHECK(Cmd(w.board, R"({"op":"road.set","pts":[[-100,-49],[-60,-51],[-21,-50]]})")["ok"].Bool(), "draw over"); w.Step(1.0 / 60);
+    CHECK(w.board.TheNet()->edges.size() <= edges + 2, "a road drawn over a staked one adds no second road (%zu -> %zu)", edges, w.board.TheNet()->edges.size());
+    CHECK(Cmd(w.board, R"({"op":"road.set","pts":[[60,7],[60,80]]})")["ok"].Bool(), "draw near"); w.Step(1.0 / 60);
+    CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":60,"z":75})")["ok"].Bool(), "goto");
+    Run e = Drive(w, "hauler_2", 200); auto* h = w.Find("hauler_2"); const Path& p = w.board.Runs().at("hauler_2").path; double on = 0; for (size_t i = 0; i + 1 < p.pts.size(); i++) if (p.pts[i].road) on += p.pts[i + 1].s - p.pts[i].s;
+    printf("    %.0f m, %.0f%% by road\n", p.Length(), 100 * on / p.Length());
+    CHECK(e == Run::Parked && Dist(h->p, {60, 75}) < 1.5, "over staked road, gap, staked road, drawn road: %s %.1f m off", RunName(e), Dist(h->p, {60, 75}));
+    CHECK(on > 0.7 * p.Length(), "by road: %.0f of %.0f m", on, p.Length());
+}
+
+static void TestGoto() {
+    printf("sent to a point: hinge, front wheels, tracks; round a lake and a cliff\n");
+    auto water = [](double x, double z) { return std::hypot(x, z) < 30 ? 3.0 : 0.0; };
+    auto hill = [](double x, double z) { return x > 40 && z > 20 && z < 24 ? 5.0 : 0.0; };   // a wall on the way round one side
+    struct K { const char* n; Obs::Steer s; Geometry g; }; K ks[] = {{"hauler_2", Obs::Steer::Hinge, {1.9, 3.0, 40 * DEG, 10.5}}, {"truck_2", Obs::Steer::Wheels, {4.2, 0, 35 * DEG, 9}}, {"dozer_2", Obs::Steer::Tracks, {1.5, 1.5, 0.5, 6}}, {"large_loader_2", Obs::Steer::Hinge, {1.76, 1.76, 40 * DEG, 9}}};
+    for (auto& k : ks) for (int way = 0; way < 2; way++) {
+        sim::World w; w.board.PlanOnOwnThread(false); auto& m = w.Add(k.n, {0, -60}, way ? 180 : 0); m.steer = k.s; m.geom = k.g; m.geomKnown = m.canDrive = true;
+        NavData d; d.grid = Land(260, hill, water); for (int i = 0; i < 20; i++) const_cast<NavGrid&>(*d.grid).trees.push_back({-70 + i * 2.0, 10});
+        w.board.SetNav(d); w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, way ? R"({"op":"machine.goto","name":"X"})" : R"({"op":"machine.goto","name":"nobody","x":1,"z":1})")["ok"].Bool() == false, "unknown machine refused");
+        char c[200]; snprintf(c, sizeof c, way ? R"({"op":"machine.goto","name":"%s","x":0,"z":60,"h":90})" : R"({"op":"machine.goto","name":"%s","x":0,"z":60})", k.n); Json r = Cmd(w.board, c); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str());
+        Json dest = StateOf(w.board)["machines"]; bool shown = false; for (size_t i = 0; i < dest.Size(); i++) if (dest[i]["run"]["dest"]["z"].Num() == 60) shown = true;
+        CHECK(shown, "the destination is in the state: %s", dest.Dump().c_str());
+        double wet = 1e9, tree = 1e9; auto* x = w.Find(k.n); auto look = [&] { wet = std::min(wet, Len(x->p) - 30); for (V2 t : d.grid->trees) tree = std::min(tree, Dist(t, x->p)); };
+        Run e = Drive(w, k.n, 200, look); double off = Dist(x->p, {0, 60}), hd = std::fabs(Wrap(x->hf - PI / 2)) / DEG;
+        printf("    %s%s: %s, %.2f m off%s, %.1f m from the water, %.1f m from a tree, %.0f s\n", k.n, way ? " facing 90" : "", RunName(e), off, way ? (", " + std::to_string((int)hd) + " deg off").c_str() : "", wet, tree, w.t);
+        CHECK(e == Run::Parked && off < (way ? 1.5 : 2.2) && (!way || hd < 10), "%s arrives (%s)", k.n, w.board.Runs().at(k.n).why.c_str()); CHECK(wet > 1 && tree > 1.8, "clear of water and trees");
+        for (int i = 0; i < 60 * 5; i++) w.Step(1.0 / 60);
+        CHECK(std::fabs(x->v) < 0.01 && x->in.brake == 1, "stays braked");
+        snprintf(c, sizeof c, R"({"op":"machine.goto","name":"%s","x":60,"z":60})", k.n); Cmd(w.board, c); for (int i = 0; i < 60 * 8; i++) w.Step(1.0 / 60);
+        CHECK(x->v > 0.5 || k.s == Obs::Steer::Tracks, "a second order takes it on");
+        w.seated = k.n; for (int i = 0; i < 30; i++) w.Step(1.0 / 60); CHECK(!w.board.Runs().at(k.n).controlling, "hands off when the player is in it"); w.seated.clear();
+        w.Step(1.0 / 60); Cmd(w.board, R"({"op":"stopall"})"); for (int i = 0; i < 60 * 4; i++) w.Step(1.0 / 60); CHECK(std::fabs(x->v) < 0.05, "stop all stops it");
+    }
+}
+
+static void TestHardGround() {
+    printf("no way there, no room to turn, a tip with the edge behind it, a person on the way\n");
+    {   // an island
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, -80}, 0); NavData d; d.grid = Land(260, Flat, [](double x, double z) { double r = std::hypot(x, z); return r > 20 && r < 40 ? 4.0 : 0.0; }); w.board.SetNav(d); w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":0})"); Run e = Drive(w, "hauler_2", 20); std::string why = w.board.Runs().at("hauler_2").why; printf("    %s\n", why.c_str());
+        CHECK(e == Run::Blocked && why.find("no way") != std::string::npos && Dist(w.Find("hauler_2")->p, {0, -80}) < 0.5, "an island: stays put and says so");
+    }
+    {   // nose against a wall in a blind alley 10 m wide
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, 0}, 0);
+        NavData d; d.grid = Land(260, [](double x, double z) { return (std::fabs(x) > 6 && std::fabs(x) < 14 && z > -16 && z < 10) || (std::fabs(x) < 14 && z > 4 && z < 10) ? 6.0 : 0.0; }); w.board.SetNav(d); w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":60,"z":40})"); double zmin = 0; auto* x = w.Find("hauler_2"); Run e = Drive(w, "hauler_2", 200, [&] { zmin = std::min(zmin, x->p.z); });
+        printf("    out of a blind alley: backs to z %.0f, %s\n", zmin, w.board.Runs().at("hauler_2").why.c_str()); CHECK(e == Run::Parked && Dist(x->p, {60, 40}) < 1.5, "backs out and goes");
+    }
+    for (int k = 0; k < 2; k++) {   // the same alley, longer: a bank that takes more throttle to back up (0), something holding it short of where it meant to back to (1)
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, 0}, 0); auto* x = w.Find("hauler_2"); if (k) x->wallZ = -25.2; else x->bank = 1.15;
+        NavData d; d.grid = Land(260, [](double x, double z) { return (std::fabs(x) > 6 && std::fabs(x) < 14 && z > -12 && z < 10) || (std::fabs(x) < 14 && z > 4 && z < 10) ? 6.0 : 0.0; }); w.board.SetNav(d); w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":60,"z":40})"); double zmin = 0; bool blocked = false; Run e = Drive(w, "hauler_2", 200, [&] { zmin = std::min(zmin, x->p.z); blocked |= w.board.Runs().at("hauler_2").st == Run::Blocked; });
+        printf("    %s: backs to z %.1f, %s, %.0f s%s\n", k ? "held short" : "up a bank", zmin, w.board.Runs().at("hauler_2").why.c_str(), w.t, blocked ? ", was blocked on the way" : "");
+        CHECK(e == Run::Parked && Dist(x->p, {60, 40}) < 1.5 && !blocked, "backs out and goes all the same");
+    }
+    for (int side = 0; side < 2; side++) {   // a tip: high ground to the east of x = 0, a 4 m drop behind the truck
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {60, side ? 50.0 : -50.0}, 90); NavData d; d.grid = Land(260, [](double x, double) { return x < 0 ? -4.0 : 0.0; }); w.board.SetNav(d); w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":7.5,"z":0,"h":90})"); auto* x = w.Find("hauler_2"); double rear = 1e9; Run e = Drive(w, "hauler_2", 200, [&] { rear = std::min(rear, (x->p - Dir(x->hf) * 1.9 - Dir(x->HR()) * 3.0).x); });
+        double off = Dist(x->p, {7.5, 0}), hd = std::fabs(Wrap(x->hf - PI / 2)) / DEG; printf("    backs in to the edge: %s, %.2f m and %.1f deg off, rear axle no closer than %.1f m\n", w.board.Runs().at("hauler_2").why.c_str(), off, hd, rear);
+        CHECK(e == Run::Parked && off < 1.5 && hd < 10 && rear > 1, "backs in");
+    }
+    {   // the threaded worker, a person in the way
+        sim::World w; w.Add("hauler_2", {0, -60}, 0); w.Add("walker", {0, 0}, 0); NavData d; d.grid = Land(260, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
+        for (int i = 0; i < 200 && !w.board.Ground(); i++) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); w.Step(1.0 / 60); }
+        CHECK(w.board.Ground() != nullptr, "the ground arrives from the other thread"); Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60})");
+        double moved = 0, near = 1e9; auto* x = w.Find("hauler_2"); auto* p = w.Find("walker"); V2 at = x->p;
+        for (int i = 0; i < 400; i++) { w.Step(1.0 / 60); p->p = {0, 0}; p->pause = 9; if (w.board.Runs().at("hauler_2").planning) { moved = std::max(moved, Dist(at, x->p)); std::this_thread::sleep_for(std::chrono::milliseconds(1)); } }
+        for (int i = 0; i < 60 * 40; i++) { w.Step(1.0 / 60); p->p = {0, 0}; p->pause = 9; near = std::min(near, Dist(p->p, x->p)); }
+        printf("    waits %.1f m short of the person: %s\n", near, w.board.Runs().at("hauler_2").why.c_str()); CHECK(moved < 0.05, "braked while the way is worked out"); CHECK(near > 7 && near < 30, "stops for a person: %.1f", near);
+    }
+}
+
+static void TestChanges() {
+    printf("the ground and the roads change under a truck on its way\n");
+    sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {-100, 0}, 90); auto* x = w.Find("hauler_2");
+    NavData d; d.grid = Land(300, Flat); d.roads = {{"a", "Road 1", {{-100, 0}, {-50, 0}, {0, 0}, {50, 0}, {100, 0}}}}; w.board.SetNav(d); w.Step(1.0 / 60);
+    Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":100,"z":0,"h":90})"); for (int i = 0; i < 60 * 8; i++) w.Step(1.0 / 60);
+    int plans = w.board.Runs().at("hauler_2").planId; d.roads.push_back({"b", "Road 2", {{40, -60}, {40, -5}}}); w.board.SetNav(d); for (int i = 0; i < 60; i++) w.Step(1.0 / 60);
+    CHECK(w.board.Runs().at("hauler_2").planId == plans && x->v > 2, "a road added elsewhere does not stop it (%.1f m/s)", x->v);
+    d.grid = Land(300, [](double X, double Z) { return X > 20 && X < 40 && std::fabs(Z) < 25 ? -8.0 : 0.0; }); w.board.SetNav(d); for (int i = 0; i < 60 * 8; i++) w.Step(1.0 / 60);
+    CHECK(w.board.Runs().at("hauler_2").planId > plans, "a pit dug across the road: a new route");
+    double in = 1e9; Run e = Drive(w, "hauler_2", 200, [&] { in = std::min(in, std::max(std::fabs(x->p.x - 30) - 10, std::fabs(x->p.z) - 25)); });
+    printf("    round the pit, %.1f m clear of its edge: %s\n", in, w.board.Runs().at("hauler_2").why.c_str()); CHECK(e == Run::Parked && in > 1 && Dist(x->p, {100, 0}) < 1.5, "gets there round the pit");
+    // a job with a loader that Steady Loader never answers for: Send works, and the board says why
+    w.Add("large_loader_2", {60, 67}, 0); x = w.Find("hauler_2"); w.Step(1.0 / 60); Json r = Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_2","x":60,"z":70,"h":0})"); int job = (int)r["job"].Num();
+    int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":-60,"z":-60,"h":180})")["id"].Num(); char c[200];
+    snprintf(c, sizeof c, R"({"op":"job.set","id":%d,"dump":%d,"addTruck":"hauler_2"})", job, dump); Cmd(w.board, c); snprintf(c, sizeof c, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(w.board, c)["ok"].Bool(), "start");
+    for (int i = 0; i < 60 * 200 && w.board.Runs().at("hauler_2").st != Run::Loading; i++) w.Step(1.0 / 60);
+    for (int i = 0; i < 10; i++) w.Step(1.0 / 60);
+    auto& q = w.board.Runs().at("hauler_2"); printf("    %s\n", q.why.c_str()); CHECK(q.st == Run::Loading && q.why.find("Send") != std::string::npos, "waits for Send: %s", q.why.c_str());
+    CHECK(Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})")["ok"].Bool(), "send"); for (int i = 0; i < 60 * 250 && !w.board.Runs().at("hauler_2").loads; i++) w.Step(1.0 / 60);
+    CHECK(w.board.Runs().at("hauler_2").loads == 1, "tipped: %s", w.board.Runs().at("hauler_2").why.c_str());
+    // sent off its job
+    Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":100})"); CHECK(StateOf(w.board)["jobs"][(size_t)0]["trucks"].Size() == 0, "taken off its job"); CHECK(Drive(w, "hauler_2", 200) == Run::Parked, "goes there");
+    Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":-100})"); for (int i = 0; i < 200; i++) w.Step(1.0 / 60); CHECK(Cmd(w.board, R"({"op":"machine.stop","name":"hauler_2"})")["ok"].Bool(), "stop"); for (int i = 0; i < 300; i++) w.Step(1.0 / 60);
+    CHECK(std::fabs(x->v) < 0.05 && !w.board.Runs().count("hauler_2"), "machine.stop ends it");
+}
+
+// two trucks, a loader, a dump close by and no roads: they used to meet head-on and each wait for the other
+static void TestTwoTrucks() {
+    for (int ground = 0; ground < 2; ground++) for (int order = 0; order < 2; order++) for (double slip : {0.88, 1.0}) for (int still1 = 0; still1 < 3; still1++) {
+        sim::World w; w.slip = slip; w.board.PlanOnOwnThread(false); w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"}); if (still1) { w.loaders[0].still = true; w.m[0].p = {0, -3.5}; w.bucketSeconds = 2; }
+        w.Add(order ? "hauler_3" : "hauler_2", {40, -30}, -90); w.Add(order ? "hauler_2" : "hauler_3", {56, -30}, -90); w.Add("dozer_1", {-30, 20}, 45);
+        if (ground) { NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); }
+        if (still1 == 2) for (auto& m : w.m) m.glue = true, m.engineDelay = 1.4;
+        w.Step(1.0 / 60); int job = (int)Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})")["job"].Num(), dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":-60,"z":-60,"h":-135})")["id"].Num();
+        char c[200]; snprintf(c, sizeof c, R"({"op":"job.set","id":%d,"dump":%d,"trucks":["hauler_2","hauler_3"]})", job, dump); Cmd(w.board, c); snprintf(c, sizeof c, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(w.board, c)["ok"].Bool(), "start");
+        double still = 0, worst = 0, clear = 1e9; std::string near; int dbg = getenv("FLEET_DBG") ? 1 : 0;
+        for (int i = 0; i < 60 * 60 * 20; i++) {
+            w.Step(1.0 / 60); bool any = false; for (auto& m : w.m) if (m.kind == Kind::Hauler && (std::fabs(m.v) > 0.1 || w.board.Runs().at(m.name).st == Run::Loading || m.bed > 0)) any = true;
+            still = any ? 0 : still + 1.0 / 60; worst = std::max(worst, still); if (i % 6 == 0) { std::string who; double cl = w.MinClearance(&who); if (cl < clear) { clear = cl; near = who + " at " + std::to_string((int)w.t) + " s"; } }
+            if (dbg && (still > 25 || (i > 60 * 400 && w.board.Runs().at("hauler_2").loads + w.board.Runs().at("hauler_3").loads < 4))) { dbg = 0; for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("    t %.0f %s: %s, %s; at %.0f,%.0f h %.0f, s %.0f of %.0f by %s goal %d\n", w.t, kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str(), kv.second.holdsGoal); for (auto& q : kv.second.path.pts) printf("%.0f,%.0f ", q.p.x, q.p.z); printf("\n"); } }
+        }
+        int loads = 0; for (auto& kv : w.board.Runs()) loads += kv.second.loads;
+        printf("two trucks, no roads, ground %s, order %d, slip %.2f, loader %s: %d loads in 20 minutes, longest standstill %.0f s, closest %.2f m\n", ground ? "known" : "unknown", order, slip, still1 == 2 ? "stands, as in glue_test" : still1 ? "stands" : "moves", loads, worst, clear);
+        CHECK(loads >= 12 && worst < 60, "no jam"); CHECK(clear > 0.4, "never touch: %.2f %s", clear, near.c_str());
+    }
+}
+
+// what stands beyond a route's end does not hold a truck up unless it is close to that end
+static void TestBeyondEnd() {
+    printf("something beyond the route's end\n");
+    for (int ground = 0; ground < 2; ground++) for (const char* who : {"hauler_9", "truck_9", "excavator_9", "walker"}) for (double D : {10.0, 30.0, 140.0}) {
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, -80}, 0); bool person = !strcmp(who, "walker"); auto& o = w.Add(who, {0, D}, person ? 180 : 90); o.pause = 1e9;   // (hauler and truck stand across the line)
+        if (ground) { NavData d; d.grid = Land(400, Flat); w.board.SetNav(d); } w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":0,"h":0})")["ok"].Bool(), "goto"); Run e = Drive(w, "hauler_2", 90); auto* x = w.Find("hauler_2"); double off = Dist(x->p, {0, 0});
+        if (person && D < 12) { printf("    someone %.0f m beyond it, ground %s: stops %.1f m before the end\n", D, ground ? "known" : "unknown", off); CHECK(Dist(x->p, w.Find(who)->p) > 12, "keeps its distance: %.1f", Dist(x->p, w.Find(who)->p)); w.Find(who)->p = {40, 0}; e = Drive(w, "hauler_2", 60); off = Dist(x->p, {0, 0}); CHECK(e == Run::Parked && off < 1.5, "goes on when they have gone"); }
+        else CHECK(e == Run::Parked && off < 1.5, "%s %.0f m beyond the end, ground %d: %s, %.1f m off (%s)", who, D, ground, RunName(e), off, w.board.Runs().at("hauler_2").why.c_str());
+    }
+    for (double from : {25.0, 40.0, 60.0}) {   // someone walks to the place while the truck comes
+        sim::World w; w.Add("hauler_2", {0, -60}, 0); auto& p = w.Add("walker", {0, from}, 180); p.walkTo = {0, 0}; w.Step(1.0 / 60); Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":0,"h":0})"); double near = 1e9;
+        for (int i = 0; i < 60 * 60; i++) { w.Step(1.0 / 60); auto *x = w.Find("hauler_2"), *q = w.Find("walker"); if (Dist(q->p, {0, 0}) < 0.5) q->pause = 1e9; if (std::fabs(x->v) > 0.2) near = std::min(near, Dist(x->p, q->p)); }
+        printf("    someone walks there from %.0f m: never nearer than %.1f m to the moving truck\n", from, near); CHECK(near > 8, "%.1f m", near);
+    }
+}
+
+// two pits 400 m apart without roads: five trucks on one of them, and a tightly parked row sent to both
+static void TestPits() {
+    for (int ground = 0; ground < 2; ground++) for (int row = 0; row < 3; row++) {
+        sim::World w; w.board.PlanOnOwnThread(false);
+        w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"}); w.Add("large_loader_5", {400, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_5"});
+        for (int i = 0; i < 5; i++) w.Add("hauler_" + std::to_string(row == 2 ? 6 - i : i + 2), {200.0, -60.0 - (row ? 13 : 30) * i}, 0);
+        if (ground) { auto g = std::make_shared<NavGrid>(*Land(700, Flat)); g->x0 = -200; g->z0 = -500; NavData d; d.grid = g; w.board.SetNav(d); }
+        w.Step(1.0 / 60); auto cmd = [&](const std::string& j) { Json c; Json::Parse(j, c); Json r = w.board.Command(c); CHECK(r["ok"].Bool(), "%s: %s", j.c_str(), r.Dump().c_str()); return r; }; auto N = [](int i) { return std::to_string(i); };
+        int a = (int)cmd(R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})")["job"].Num(), b = (int)cmd(R"({"op":"dig.here","loader":"large_loader_5","x":400,"z":0,"h":0})")["job"].Num();
+        int d1 = (int)cmd(R"({"op":"place.set","kind":"dump","x":-60,"z":-220,"h":-90})")["id"].Num(), d2 = (int)cmd(R"({"op":"place.set","kind":"dump","x":340,"z":-220,"h":-90})")["id"].Num();
+        cmd("{\"op\":\"job.set\",\"id\":" + N(a) + ",\"dump\":" + N(d1) + "}"); cmd("{\"op\":\"job.set\",\"id\":" + N(b) + ",\"dump\":" + N(d2) + "}");
+        for (int i = 0; i < 5; i++) cmd("{\"op\":\"job.set\",\"id\":" + N(row && i % 2 ? b : a) + ",\"addTruck\":\"hauler_" + N(i + 2) + "\"}");
+        cmd("{\"op\":\"job.start\",\"id\":" + N(a) + "}"); if (row) cmd("{\"op\":\"job.start\",\"id\":" + N(b) + "}");
+        double clear = 1e9; std::string near; std::map<std::string, int> idle; int least = 99, loads = 0;
+        for (int i = 0; i < 60 * 60 * 25; i++) { w.Step(1.0 / 60); if (i % 10 == 0) { std::string who; double c = w.MinClearance(&who); if (c < clear) { clear = c; near = who + " at " + std::to_string((int)w.t) + " s"; } } }
+        for (auto& kv : w.board.Runs()) { loads += kv.second.loads; least = std::min(least, kv.second.loads); }
+        printf("two pits, no roads, ground %s, %s: %d loads in 25 minutes, the least by one truck %d, closest %.2f m (%s)\n", ground ? "known" : "unknown", row == 2 ? "a tight row, last one first" : row ? "a tight row" : "five on one pit", loads, least, clear, near.c_str());
+        if (least < 2) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("    %s: %s, %s; at %.0f,%.0f h %.0f, s %.0f of %.0f, blocked by %s\n", kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str()); }
+        CHECK(least >= 2 && loads >= 15, "every truck hauls"); CHECK(clear > 0.3, "never touch: %.2f %s", clear, near.c_str());
+    }
+}
+
+// a mine and a tip with nothing but one long one-lane road between them, both ways, in a cutting: no going round, no passing.
+// bays: places beside it where the ground is wide enough for two
+static void TestLongLane() {
+    const char* only = getenv("FLEET_LANE");
+    struct C { int trucks; double len; int bays; bool known, staked; }; std::vector<C> cs{{2, 600, 0, true, true}, {3, 600, 0, true, true}, {4, 600, 0, true, true}, {4, 600, 0, false, false}, {4, 1000, 0, true, true}, {3, 1000, 0, true, false}, {4, 1000, 2, true, true}, {4, 300, 0, true, false}};
+    for (size_t ci = 0; ci < cs.size(); ci++) {
+        if (only && atoi(only) != (int)ci) continue;
+        const C c = cs[ci]; const double X1 = -60, X0 = X1 - c.len, MIN = 60;   // the road runs from X1 (the mine) west to X0 (the tip), with a bend in it
+        auto line = [&](double x) { return 25 * std::sin((x - X1) / c.len * PI * 2); };
+        auto bay = [&](double x) { for (int b = 1; b <= c.bays; b++) if (std::fabs(x - (X1 - c.len * b / (c.bays + 1))) < 32) return true; return false; };
+        sim::World w; w.board.PlanOnOwnThread(false);
+        w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"});
+        for (int i = 0; i < c.trucks; i++) w.Add("hauler_" + std::to_string(i + 2), {20.0 + 16 * (i % 4), -45.0 - 16 * (i / 4)}, -90);
+        std::vector<V2> pts; for (double x = X1; x >= X0 - 0.1; x -= 20) pts.push_back({x, line(x)});
+        if (c.known) {
+            auto g = std::make_shared<NavGrid>(); g->w = (int)(c.len + 300); g->h = 260; g->step = 1; g->x0 = X0 - 120; g->z0 = -130;
+            for (int z = 0; z < g->h; z++) for (int x = 0; x < g->w; x++) {
+                double X = g->x0 + x, Z = g->z0 + z, d = std::fabs(Z - line(X)); bool yard = X > X1 - 5 || X < X0 + 5; double half = bay(X) ? 8.5 : 4.2;
+                g->y.push_back(yard ? 0.f : (float)Cl((d - half) * 2, 0, 12)); g->water.push_back(0);
+            }
+            NavData d; d.grid = g; if (c.staked) d.roads.push_back({"long", "Long road", pts}); w.board.SetNav(d);
+        }
+        w.Step(1.0 / 60); auto cmd = [&](const std::string& j) { Json q; Json::Parse(j, q); Json r = w.board.Command(q); CHECK(r["ok"].Bool(), "%s: %s", j.c_str(), r.Dump().c_str()); return r; }; auto N = [](double i) { char b[40]; snprintf(b, sizeof b, "%g", i); return std::string(b); };
+        if (!c.staked) { std::string q; for (auto& p : pts) q += (q.empty() ? "[" : ",[") + N(p.x) + "," + N(p.z) + "]"; cmd("{\"op\":\"road.set\",\"name\":\"Long road\",\"oneLane\":true,\"pts\":[" + q + "]}"); }
+        int a = (int)cmd(R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})")["job"].Num(), t = (int)cmd("{\"op\":\"place.set\",\"kind\":\"dump\",\"x\":" + N(X0 - 70) + ",\"z\":40,\"h\":0}")["id"].Num();
+        std::string q; for (int i = 0; i < c.trucks; i++) q += (i ? ",\"hauler_" : "\"hauler_") + N(i + 2) + "\""; cmd("{\"op\":\"job.set\",\"id\":" + N(a) + ",\"dump\":" + N(t) + ",\"buckets\":2,\"trucks\":[" + q + "]}"); cmd("{\"op\":\"job.start\",\"id\":" + N(a) + "}");
+        double clear = 1e9, quiet = 0, worst = 0, worstAt = 0; std::string near; int both = 0, most = 0, stuck = 0, total = 0; std::set<std::string> seen; bool said = false;
+        for (int i = 0; i < 60 * 60 * MIN; i++) {
+            w.Step(1.0 / 60); if (i % 10) continue;
+            std::string who; double cl = w.MinClearance(&who); if (cl < clear) { clear = cl; near = who + " at " + std::to_string((int)w.t) + " s"; }
+            bool moving = false; std::vector<std::pair<double, int>> on; int in = 0;
+            for (auto& x : w.m) if (x.kind == Kind::Hauler) { if (std::fabs(x.v) > 0.3) moving = true; if (x.p.x < X1 - 15 && x.p.x > X0 + 15 && std::fabs(x.p.z - line(x.p.x)) < 12) { in++; if (!bay(x.p.x)) on.push_back({x.p.x, Dir(x.hf).x < 0 ? -1 : 1}); } }
+            most = std::max(most, in); std::sort(on.begin(), on.end());
+            for (size_t k = 0; k + 1 < on.size(); k++) if (on[k].second > 0 && on[k + 1].second < 0) { bool between = false; for (double x = on[k].first; x < on[k + 1].first; x += 4) between |= bay(x); if (!between) both++; }   // nose to nose with no bay between them
+            quiet = moving ? 0 : quiet + 10 / 60.0; if (quiet > worst) worst = quiet, worstAt = w.t;
+            for (auto& kv : w.board.Runs()) if (kv.second.st == Run::Blocked && seen.insert(kv.first).second) { stuck++; printf("    blocked: %s at %.0f s: %s\n", kv.first.c_str(), w.t, kv.second.why.c_str()); }
+            if (quiet > 180 && !said) { said = true; printf("    JAM at %.0f s\n", w.t); for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      %s: %s, %s; at %.0f,%.0f h %.0f, s %.0f of %.0f, blocked by '%s'\n", kv.first.c_str(), RunName(kv.second.st), (kv.second.why + " | " + kv.second.waitingFor).c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str()); } }
+        }
+        int least = 99; for (auto& kv : w.board.Runs()) { total += kv.second.loads; least = std::min(least, kv.second.loads); }
+        printf("long one-lane road %zu: %d trucks, %.0f m, %d bays, ground %s, %s: %d loads an hour, the least by one truck %d, up to %d on the road at once, all still for at most %.0f s (at %.0f), closest %.2f m (%s)\n", ci, c.trucks, c.len, c.bays, c.known ? "known" : "unknown", c.staked ? "grade sticks" : "drawn", total, least, most, worst, worstAt, clear, near.c_str());
+        CHECK(least >= 2, "every truck hauls: %d", least); CHECK(clear > 0.3, "never touch: %.2f m, %s", clear, near.c_str()); CHECK(!both && !stuck && worst < 120, "%d nose to nose, %d stuck, all still for %.0f s", both, stuck, worst);
+    }
+}
+
+// the ground counts: hills, soft ground, and where places are put
+static void TestTerrain() {
+    printf("terrain\n");
+    auto plan = [](std::shared_ptr<NavGrid> g, V2 a, V2 b, bool full, std::vector<RoadIn> roads = {}) { auto c = MakeCostGrid(*g); auto n = BuildNet(roads, c.get()); RouteAsk q; q.from = a; q.h = HeadingOf(b - a); q.to = b; q.hasH = false; q.radius = 9; q.loaded = full; RouteAnswer r = PlanRoute(q, *n, *c); CHECK(r.ok, "a way: %s", r.why.c_str()); return r.ok ? LookAt(r.path, *c) : RouteLook{}; };
+    // a 6 m step up: a short 30% ramp straight on, a long 8% one off to the side, a bank nothing climbs between
+    auto step = Land(400, [](double x, double z) { double len = std::fabs(x) < 14 ? 20 : x > 40 && x < 75 ? 75 : 3; return 6 * Cl((z + len / 2) / len, 0, 1); });
+    RouteLook e = plan(step, {0, -70}, {0, 70}, false), f = plan(step, {0, -70}, {0, 70}, true), dn = plan(step, {0, 70}, {0, -70}, false);
+    printf("    up a step: empty %.0f m, steepest %.0f%%; loaded %.0f m, steepest %.0f%%; empty down again %.0f m\n", e.len, 100 * e.up, f.len, 100 * f.up, dn.len); CHECK(f.up < 0.2 && f.len > dn.len + 10, "loaded it takes the gentle ramp"); CHECK(dn.len < 155, "down it goes straight");
+    // a wet hollow right across the straight line, firm ground round its end
+    auto wet = Land(400, [](double x, double z) { return std::fabs(z) < 20 && x < 30 ? -0.6 : 0.0; }, [](double x, double z) { return std::fabs(z) < 15 && x < 25 ? 0.15 : 0.0; });
+    RouteLook w = plan(wet, {0, -70}, {0, 70}, true); printf("    past a shallow swamp, loaded: %.0f m, %.0f m of it soft\n", w.len, w.bog); CHECK(w.bog < 4, "goes round the soft ground");
+    // a road over a gentle hill is still the way, rather than a level field beside it
+    auto hill = Land(400, [](double x, double z) { return 5 * std::exp(-(x * x) / 1500 - (z * z) / 1200); }); RouteLook rd = plan(hill, {0, -90}, {0, 90}, true, {{{{0, -90}, {0, -45}, {0, 0}, {0, 45}, {0, 90}}, 1}}); printf("    a built road over a hill: %.0f%% by road\n", 100 * rd.road / rd.len); CHECK(rd.road > 0.8 * rd.len, "keeps to the road");
+    // where places are put: east of x = 0 the ground falls away 25% to the side, west it is level
+    auto side = MakeCostGrid(*Land(300, [](double x, double) { return x > 0 ? -0.25 * x : 0.0; })); Spot s = FindSpot(*side, PlaceKind::Load, {8, 0}, 0, 24);
+    printf("    load spot on a side slope: %s; better at %.0f,%.0f\n", s.notes.empty() ? "good" : s.notes[0].c_str(), s.p.x, s.p.z); CHECK(s.level == 2 && s.better && s.p.x < 1 && CheckSpot(*side, PlaceKind::Load, s.p, s.h).level < 2, "a truck would never be filled there; a better spot is offered");
+    CHECK(CheckSpot(*side, PlaceKind::Load, {-30, 0}, 0).level == 0, "level ground is good"); CHECK(CheckSpot(*side, PlaceKind::Dump, {20, 0}, 0).level == 2, "no tipping on a side slope");
+    auto tr = Land(300, Flat); tr->trees.push_back({0.5, -4}); Spot t = FindSpot(*MakeCostGrid(*tr), PlaceKind::Dump, {0, 0}, 0, 24); CHECK(t.level == 2 && t.better, "a tree in the dump spot: level %d", t.level);
+    // a loader told to dig where one side of its dig is a slope: the truck's spot goes to the level side. And for real, by the page's commands
+    for (int good = -1; good <= 1; good += 2) {
+        sim::World k; k.board.PlanOnOwnThread(false); k.Add("large_loader_2", {0, -20}, 0); NavData d; d.grid = Land(300, [good](double x, double z) { return x * good < -1 && z < -5 ? 0.28 * (x * good + 1) : 0.0; }); k.board.SetNav(d); k.Step(1.0 / 60);
+        Json r = Cmd(k.board, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})"); CHECK(r["ok"].Bool(), "dig.here"); for (int i = 0; i < 4; i++) StateOf(k.board); Json st = StateOf(k.board); int at = -1; for (size_t i = 0; i < st["places"].Size(); i++) if (st["places"][i]["kind"].Str() == "load") at = (int)i; const Json& L = st["places"][(size_t)at];
+        // (the truck's body trails behind its front, so the front is on the one side and the body over the line)
+        printf("    dig with level ground on the %s: load spot at %.0f,%.0f facing %.0f, ground %d\n", good > 0 ? "east" : "west", L["x"].Num(), L["z"].Num(), L["h"].Num(), (int)L["ground"]["level"].Num(-1)); CHECK(L["ground"].Has("level"), "the page is told"); CHECK(L["ground"]["level"].Num() < 2, "its spot can be used");
+        char c[160]; snprintf(c, sizeof c, R"({"op":"place.set","id":%d,"x":%d,"z":-17})", (int)L["id"].Num(), -good * 25); Cmd(k.board, c); for (int i = 0; i < 4; i++) StateOf(k.board); snprintf(c, sizeof c, R"({"op":"place.better","id":%d})", (int)L["id"].Num()); Json b = Cmd(k.board, c); CHECK(b["ok"].Bool(), "moved off the slope: %s", b["error"].Str().c_str()); CHECK(!Cmd(k.board, c)["ok"].Bool(), "and then it stays");
+    }
+    // a dump spot at a feeder is never offered another place; the same spot without one is
+    for (bool feeder : {true, false}) {
+        sim::World k; k.board.PlanOnOwnThread(false); if (feeder) k.Add("feeder", {20, -12}, 0); k.Add("hauler_2", {-60, 0}, 0); NavData d; d.grid = Land(300, [](double x, double) { return x > 0 ? -0.25 * x : 0.0; }); k.board.SetNav(d); k.Step(1.0 / 60);
+        int id = (int)Cmd(k.board, R"({"op":"place.set","kind":"dump","x":14,"z":0,"h":0})")["id"].Num(); char c[80]; snprintf(c, sizeof c, R"({"op":"place.better","id":%d})", id); CHECK(Cmd(k.board, c)["ok"].Bool() == !feeder, "dump spot %s", feeder ? "stays at its feeder" : "may move");
+    }
+    // driving it, with slopes that pull: a full truck up the gentle ramp and an empty one down again
+    for (bool full : {true, false}) {
+        sim::World k; k.board.PlanOnOwnThread(false); k.hills = MakeCostGrid(*step); auto& a = k.Add("hauler_2", full ? V2{0, -70} : V2{0, 70}, full ? 0 : 180); if (full) a.kg = 10400; NavData d; d.grid = step; k.board.SetNav(d); k.Step(1.0 / 60);
+        Cmd(k.board, full ? R"({"op":"machine.goto","name":"hauler_2","x":0,"z":70})" : R"({"op":"machine.goto","name":"hauler_2","x":0,"z":-70})"); double back = 0, fast = 0; Run end = Drive(k, "hauler_2", 200, [&] { back = std::min(back, k.Find("hauler_2")->v); fast = std::max(fast, k.Find("hauler_2")->v); });
+        printf("    driven %s: %s after %.0f s, fastest %.1f m/s, rolled back at %.2f m/s at most\n", full ? "up, full" : "down, empty", RunName(end), k.t, fast, -back); CHECK(end == Run::Parked && back > -0.4 && fast < 7, "arrives without rolling back or running away");
+    }
+}
+
+// Kyle's own site, if its data is at hand (FLEET_REAL: a dump of the survey and the sticks)
+static void TestRealGround() {
+    const char* file = getenv("FLEET_REAL"); FILE* f = file ? fopen(file, "rb") : nullptr; if (!f) { printf("real ground: no data here, skipped\n"); return; }
+    printf("real ground\n"); int w = 0, h = 0, k = 0, nr = 0; double st, x0, z0; size_t got = fread(&w, 4, 1, f); got = fread(&h, 4, 1, f); got = fread(&st, 8, 1, f); got = fread(&x0, 8, 1, f); got = fread(&z0, 8, 1, f); (void)got;
+    std::vector<float> Y(w * h), W(w * h); got = fread(Y.data(), 4, w * h, f); got = fread(W.data(), 4, w * h, f); got = fread(&k, 4, 1, f); std::vector<float> t(k * 2); got = fread(t.data(), 4, k * 2, f);
+    auto g = std::make_shared<NavGrid>(); g->w = w / 2; g->h = h / 2; g->step = 2 * st; g->x0 = x0; g->z0 = z0; for (int z = 0; z < g->h; z++) for (int x = 0; x < g->w; x++) { g->y.push_back(Y[z * 2 * w + x * 2]); g->water.push_back(W[z * 2 * w + x * 2]); }
+    for (int i = 0; i < k; i++) g->trees.push_back({t[i * 2], t[i * 2 + 1]});
+    NavData d; d.grid = g; got = fread(&nr, 4, 1, f); for (int i = 0; i < nr; i++) { int q[3]; got = fread(q, 4, 3, f); std::vector<float> p(q[2] * 2); got = fread(p.data(), 4, q[2] * 2, f); GameRoad r; r.key = "k" + std::to_string(i); r.name = "Road " + std::to_string(i + 1); for (int j = 0; j < q[2]; j++) r.pts.push_back({p[j * 2], p[j * 2 + 1]}); d.roads.push_back(r); }
+    fclose(f);
+    sim::World s; s.Add("hauler_2", {374.6, -524.5}, -73); s.board.SetNav(d); double worst = 0, slow = 0; int nslow = 0; auto ms = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    auto step = [&] { double a = ms(); s.Step(1.0 / 60); a = ms() - a; worst = std::max(worst, a); if (a > 3) slow += a, nslow++; };
+    for (int i = 0; i < 500 && !s.board.Ground(); i++) { step(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    printf("    ground and roads ready in %.0f ms on their own thread\n", s.board.NavMs());
+    auto* x = s.Find("hauler_2"); const CostGrid& c = *s.board.Ground(); double tree, wet, along, cross; V2 last;
+    auto built = [&](V2 p) { double b = 1e9; for (auto& r : d.roads) for (size_t i = 0; i + 1 < r.pts.size(); i++) b = std::min(b, Dist(p, r.pts[i] + (r.pts[i + 1] - r.pts[i]) * SegT(r.pts[i], r.pts[i + 1], p))); return b; };
+    auto look = [&] { int i = c.At(x->p); V2 u = Dir(x->hf); tree = std::min(tree, (double)c.treeD[i]); wet = std::max(wet, (double)c.water[i]); along = std::max(along, std::fabs(c.gx[i] * u.x + c.gz[i] * u.z)); cross = std::max(cross, std::fabs(c.gx[i] * u.z - c.gz[i] * u.x)); };
+    auto go = [&](const char* cmd, const char* what) {
+        tree = 99; wet = along = cross = 0; CHECK(Cmd(s.board, cmd)["ok"].Bool(), "goto"); double t0 = s.t; Run e = Run::ToPark; int at = 0; double len = 0, near = 0; last = x->p;
+        for (int i = 0; i < 60 * 900; i++) { step(); look(); double m = Dist(last, x->p); len += m; if (built(x->p) < 4) near += m; last = x->p; e = s.board.Runs().at("hauler_2").st; if (s.board.Runs().at("hauler_2").planning) std::this_thread::sleep_for(std::chrono::milliseconds(2)); if (e == Run::Parked || e == Run::Blocked) break; at++; }
+        printf("    %s: %s after %.0f s, %.0f m driven, %.0f%% within 4 m of the built roads, slope along %.2f across %.2f, water %.2f m, nearest tree %.1f m\n", what, s.board.Runs().at("hauler_2").why.c_str(), s.t - t0, len, 100 * near / len, along, cross, wet, tree);
+        CHECK(e == Run::Parked, "arrives"); CHECK(wet < 0.7 && tree > 1.5 && along < 0.6, "dry, clear of trees, not too steep");
+        return near / len;
+    };
+    double share = go(R"({"op":"machine.goto","name":"hauler_2","x":290.7,"z":202.6})", "Hauler 2 to the feeder"); CHECK(share > 0.7, "by the roads that were built: %.2f", share);
+    // a round from the mine's load spot, with hills that pull: up full, back empty
+    if (getenv("FLEET_ROUND")) {
+        s.hills = std::shared_ptr<const CostGrid>(s.board.Ground(), [](const CostGrid*) {}); x->p = {378.6, -531.1}; x->hf = -73.3 * DEG; x->g = 0; x->v = 0;
+        for (bool full : {true, false}) {
+            x->kg = full ? 10400 : 0; for (int i = 0; i < 30; i++) step(); double back = 0, top = 0, dnf = 0, lean = 0, stood = 0, t0 = s.t; Run e = Run::ToPark;
+            Cmd(s.board, full ? R"({"op":"machine.goto","name":"hauler_2","x":290.7,"z":202.6})" : R"({"op":"machine.goto","name":"hauler_2","x":378.6,"z":-531.1,"h":-73.3})");
+            for (int i = 0; i < 60 * 900; i++) { step(); if (s.board.Runs().at("hauler_2").planning) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); t0 = s.t; } int k = c.At(x->p); V2 u = Dir(x->hf); double up = c.gx[k] * u.x + c.gz[k] * u.z, cr = std::fabs(c.gx[k] * u.z - c.gz[k] * u.x);
+                top = std::max(top, x->v); if (s.t - t0 > 20) back = std::min(back, x->v); if (up < -0.15) dnf = std::max(dnf, x->v); lean = std::max(lean, cr * x->v * x->v); if (std::fabs(x->v) < 0.1) stood += 1.0 / 60; e = s.board.Runs().at("hauler_2").st; if (e == Run::Parked || e == Run::Blocked) break; }
+            printf("    %s: %s after %.0f s, stood %.0f s, top %.1f m/s, down hills over 15%% at up to %.1f m/s, lean x speed2 %.1f, rolled back at %.2f m/s: %s\n", full ? "full, mine to sell site" : "empty, back to the mine", RunName(e), s.t - t0, stood, top, dnf, lean, -back, s.board.Runs().at("hauler_2").why.c_str());
+            CHECK(e == Run::Parked && back > -0.6, "a round over the real hills");
+        }
+    }
+    { Json st0 = StateOf(s.board); printf("    %zu roads, %zu joins in the state\n", st0["roads"].Size(), st0["links"].Size()); CHECK((int)st0["roads"].Size() == nr && st0["links"].Size() > 5, "all roads listed"); }
+    go(R"({"op":"machine.goto","name":"hauler_2","x":378.594,"z":-531.0651,"h":-73.3})", "and to Load 1"); CHECK(Dist(x->p, {378.594, -531.0651}) < 1.5, "at Load 1");
+    go(R"({"op":"machine.goto","name":"hauler_2","x":314.4651,"z":204.1144,"h":88.95})", "and to Dump 1, on its ramp"); CHECK(Dist(x->p, {314.4651, 204.1144}) < 1.5 && std::fabs(Wrap(x->hf - 88.95 * DEG)) < 10 * DEG, "at Dump 1, the right way round");
+    // (wall-clock time: a busy computer can take the thread away for a moment. Planning in the tick would cost 100 ms and more each time)
+    printf("    longest tick %.2f ms, %d over 3 ms\n", worst, nslow); CHECK(slow < 80, "the game's tick is not held up: %.0f ms in slow ticks", slow);
+}
+
 int main(int argc, char** argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
+    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

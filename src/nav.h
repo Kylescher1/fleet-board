@@ -1,0 +1,84 @@
+// Fleet Board: finding the way. The road net (drawn roads and grade-stick roads, joined up by themselves) and the
+// planner that drives on and off it over the real ground: no deep water, no cliffs, no trees, turns a machine can make.
+// Everything here works on copies and is run on the board's own planning thread, never in the game's tick.
+#pragma once
+#include "board.h"
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <thread>
+
+namespace fb {
+
+enum class Load { Any, Empty, Full };   // Any: no one truck, the same both ways (what the road net is joined up with)
+// ---- the ground, as a driver sees it: one entry a NavGrid sample
+struct CostGrid {
+    int w = 0, h = 0; double step = 1, x0 = 0, z0 = 0;
+    std::vector<float> y, gx, gz, water, treeD, ledgeD;   // slope over 4 m; metres to the nearest tree and ledge (8 at most)
+    std::vector<float> bog, rough;                        // 0..1: standing in water, or low ground right beside it; bumps and steps of the ground in m, over 2 m
+    bool In(V2 p, double margin) const { return p.x > x0 + margin && p.z > z0 + margin && p.x < x0 + (w - 1) * step - margin && p.z < z0 + (h - 1) * step - margin; }
+    int At(V2 p) const { return (int)std::lround((p.z - z0) / step) * w + (int)std::lround((p.x - x0) / step); }
+    double Y(V2 p) const { return In(p, 0) ? y[At(p)] : 0; }
+    // how dear a metre is here going along `dir` (a unit vector): 1 on a good road, 3 and more off the roads, < 0: not at all
+    double Mul(V2 p, V2 dir, bool road, Load load = Load::Any) const;   // `dir` is the way it drives: up is dearer than down, and all of it dearer with a load on
+    bool Line(V2 a, V2 b, bool road, double* cost = nullptr, Load load = Load::Any) const;   // the straight stretch from a to b can be driven
+};
+std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& g);
+
+// ---- the road net
+struct RoadIn { std::vector<V2> pts; int lanes = 1; };     // lanes 0: look at the ground (wide enough to pass, or not)
+struct Net {
+    struct Node { V2 p; std::vector<int> edges; };
+    struct Edge { int a, b; double len; bool oneLane; int sec = -1; int road = -1; double cost = 0; int lanes = 1; };   // road -1: an automatic join
+    struct Info { std::vector<int> secs; double bad = 0; bool oneLane = true; };   // per road: section per stretch, metres nothing can drive
+    std::vector<Node> nodes; std::vector<Edge> edges; int nSec = 0; std::vector<std::vector<int>> secEnds;
+    std::vector<std::vector<V2>> links; std::vector<Info> info;
+    std::vector<std::pair<V2, V2>> dropped;                // stretches of road nothing can drive
+    std::vector<uint8_t> onRoad;                           // per CostGrid sample: 1 on a road's strip
+};
+std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* g);
+bool NetStillGood(const Net& n, const CostGrid& g);        // new ground: every stretch is as drivable as it was
+void MakeSpans(Path& p, const Net& n);                      // the one-lane sections on a path, from its points' tags
+bool Retag(Path& p, const Net& n, double fromS);            // the same path on another net; false: it needs a new one
+
+// ---- a route
+struct RouteAsk {
+    std::string name; int id = 0;
+    V2 from; double h = 0; V2 to; double toH = 0; bool hasH = true;
+    double radius = 8; double laneOffset = 2.2; bool canBack = true; double wb = 4.9;   // wb: front axle to rear axle
+    bool loaded = false;                                   // with a full body: gentle climbs, little side slope, firm ground
+    std::vector<std::pair<V2, double>> avoid;              // machines standing about (points of their bodies): keep this far from them where it can
+    bool backFirst = false;                                // a tip: back in whenever that can be done (what is tipped comes out behind)
+    bool noBackOut = false;                                // somebody is behind it: forwards if that can be done at all
+    bool mustBack = false;                                 // stuck: first back away from here, whatever lies ahead
+    bool hard = false;                                     // and never closer than 3.4 m
+};
+struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; };
+RouteAnswer PlanRoute(const RouteAsk& q, const Net& net, const CostGrid& g);   // drives in forward, or backs in when only that can be done
+
+// what a route is like, for the log and the page
+struct RouteLook { double len = 0, climb = 0, up = 0, down = 0, cross = 0, bog = 0, road = 0; };   // metres driven, climbed; steepest; metres on boggy ground, by road
+RouteLook LookAt(const Path& p, const CostGrid& g);
+
+// ---- is this a good place to dig, load, tip or park? (read from the ground; the machine's front stands at p, facing h)
+struct Spot { int level = 0; double score = 0; std::vector<std::string> notes; bool better = false; V2 p; double h = 0; };   // level 0 good, 1 poor, 2 bad; better: p, h is a better one close by
+Spot CheckSpot(const CostGrid& g, PlaceKind k, V2 p, double h);                 // the place as it is
+Spot PlanLoad(const CostGrid& g, const Net* n, V2 dig, double h);               // where a truck should stand for a loader digging at `dig`, facing h
+Spot FindSpot(const CostGrid& g, PlaceKind k, V2 p, double h, double reach);    // and a better one within `reach`, when it is not good
+
+// ---- the planning thread
+class NavWorker {
+public:
+    explicit NavWorker(bool ownThread); ~NavWorker();
+    void Post(std::function<void()> job);                  // on the thread, in order (or at once, without a thread)
+private:
+    void Loop();
+    std::mutex mu; std::condition_variable cv; std::deque<std::function<void()>> q; bool stop = false, threaded; std::thread th;
+};
+// what the thread hands back to the board
+struct NavOut {
+    std::mutex mu;
+    bool fresh = false; std::shared_ptr<const CostGrid> grid; std::shared_ptr<const Net> net; int netId = 0; double ms = 0;
+    std::vector<RouteAnswer> routes;
+};
+}  // namespace fb

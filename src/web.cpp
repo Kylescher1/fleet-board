@@ -64,8 +64,17 @@ bool WebServer::Start(Board* board, const WebConfig& c) {
             else Say("web: the plan file %s could not be read (%s): starting empty, the file is kept as .bad", cfg.planFile.c_str(), err.c_str()), WriteFileAtomic(cfg.planFile + ".bad", text);
         }
     }
+    port = 0;
+    if (!Open()) {
+        if (!cfg.wait) { Say("web: port %d is taken (another program, or a second game?): set another \"port\" in mod_configs\\fleet_board.ini", cfg.port); return false; }
+        Say("web: port %d is in use: trying again until it is free (a game that just closed keeps it a minute or two; if it stays so, set another \"port\" in mod_configs\\fleet_board.ini)", cfg.port);
+    }
+    run = true; th = std::thread([this] { Loop(); });
+    return true;
+}
+bool WebServer::Open() {
     sock_t s = socket(AF_INET, SOCK_STREAM, 0);
-    if (s == INVALID_SOCKET) { Say("web: no socket"); return false; }
+    if (s == INVALID_SOCKET) return false;
     int yes = 1;
 #ifdef _WIN32
     // on Windows SO_REUSEADDR would let a second game take the same port without an error: ask for it alone
@@ -75,14 +84,10 @@ bool WebServer::Start(Board* board, const WebConfig& c) {
 #endif
     sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons((unsigned short)cfg.port);
     a.sin_addr.s_addr = htonl(cfg.lan ? INADDR_ANY : INADDR_LOOPBACK);
-    if (bind(s, (sockaddr*)&a, sizeof a) || listen(s, 16)) {
-        Say("web: port %d is taken (another program, or a second game?): set another \"port\" in mod_configs\\fleet_board.ini", cfg.port);
-        CLOSESOCK(s); return false;
-    }
+    if (bind(s, (sockaddr*)&a, sizeof a) || listen(s, 16)) { CLOSESOCK(s); return false; }
     socklen_t al = sizeof a; getsockname(s, (sockaddr*)&a, &al); port = ntohs(a.sin_port);
-    ls = (intptr_t)s; run = true;
-    th = std::thread([this] { Loop(); });
-    Say("web: the board is at http://127.0.0.1:%d/%s", port, cfg.lan ? " (and on this computer's network address)" : "");
+    ls = (intptr_t)s;
+    Say("web: the board is at http://127.0.0.1:%d/%s", port.load(), cfg.lan ? " (and on this computer's network address)" : "");
     return true;
 }
 void WebServer::Stop() {
@@ -90,12 +95,16 @@ void WebServer::Stop() {
     run = false;
     if (th.joinable()) th.join();
     if (ls != -1) CLOSESOCK((sock_t)ls);
-    ls = -1;
-    if (b && !cfg.planFile.empty() && b->Dirty()) WriteFileAtomic(cfg.planFile, b->PlanJson());
+    bool had = ls != -1; ls = -1;
+    if (had && b && !cfg.planFile.empty() && b->Dirty()) WriteFileAtomic(cfg.planFile, b->PlanJson());
 }
 
 void WebServer::Loop() {
     using clk = std::chrono::steady_clock; auto t0 = clk::now();
+    for (int k = 0; run && ls == -1; k++) {   // waiting for the port. Until it is ours the plan is not ours to write: a second game may have it
+        std::this_thread::sleep_for(std::chrono::milliseconds(100)); if (k % 10 != 9 || !run || !Open()) continue;
+        std::string text; if (!cfg.planFile.empty() && !b->Dirty() && ReadFile(cfg.planFile, text)) b->LoadPlan(text, nullptr);
+    }
     while (run) {
         fd_set rs; FD_ZERO(&rs); FD_SET((sock_t)ls, &rs);
         timeval tv{0, 250000};
