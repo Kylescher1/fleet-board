@@ -190,6 +190,8 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     for (auto it = badSpots.begin(); it != badSpots.end();) if (now > it->until || it->t > now + 1) { Log(0, "the bad ground at %.0f, %.0f (%s) is no longer avoided: its time is up", it->p.x, it->p.z, it->what.c_str()); it = badSpots.erase(it); } else ++it;
     SiteTick();   // an ore site: on to its next dig point when this one is dug
 
+    BringLoaders();   // a job's loader that is far from its dig
+
     std::vector<Controls> out;
     for (auto& kv : runs) {
         TruckRun& r = kv.second;
@@ -322,7 +324,7 @@ void Board::StopRun(TruckRun& r, const char* why) {
     ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
     if (r.controlling) r.releaseOnce = true;
     r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.giveWay.clear(); r.ask = r.planning = r.backing = r.backingIn = false; r.lastFail.clear(); r.turnSince = -1; r.upAt = -1;
-    r.freeing = r.strict = r.stuckBlocked = false; r.unstuck = r.blockedN = 0; r.pushT = -1;
+    r.freeing = r.strict = r.stuckBlocked = false; r.unstuck = r.blockedN = 0; r.pushT = -1; r.bring = 0;
 }
 void Board::ReleaseGoal(TruckRun& r) {
     if (!r.holdsGoal) return;
@@ -1228,6 +1230,49 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
 // the loader link
 // a bigger body takes more buckets: the job's number is for the game's own hauler
 int Board::BucketsFor(const Job& j, const std::string& truck) const { const MachineView* m = Mach(truck); return std::max(1, (int)std::lround(j.buckets * (m ? m->o.bodySize : 1))); }
+// Steady Loader finds its way about a pile, not across a site: from hundreds of metres off it looks, gives up, shuffles 5 m
+// and looks again. So a job's loader that is far from its dig is driven there by the board, over the roads, like any machine
+// sent to a point; once it is there (or near and held up) its orders go to Steady Loader.
+bool Board::LoaderFar(const Job& j) const {
+    if (!j.active || j.paused || j.draining || !host || j.loader.empty() || (seated == j.loader && !set.driveWhileSeated)) return false;
+    auto l = loaders.find(j.loader); if (l == loaders.end() || l->second.repT < 0 || now - l->second.repT > 3) return false;   // no Steady Loader: its driver sees to it
+    const MachineView* m = Mach(j.loader); const Place* dig = FindPlace(j.dig); if (!m || !dig || now - m->seen > 1 || !m->o.drivable || !m->o.headingKnown) return false;
+    const Place* lp = FindPlace(j.load); return Dist(m->o.p, dig->p) > std::max(45.0, lp ? Dist(lp->p, dig->p) + 25 : 0.0);   // (further than its own work takes it)
+}
+// where it is handed over: in the open behind the dig line, clear of the truck at the load place
+Dest Board::BringTo(const Job& j, const Place& dig, int tryN) const {
+    const Place* lp = FindPlace(j.load); std::vector<V2> good;
+    for (double b : {12.0, 8.0, 16.0, 21.0, 26.0, 32.0}) {
+        V2 p = dig.p - Dir(dig.h) * b; if (lp && Dist(p, lp->p) < 9) continue;
+        if (ground && (!ground->In(p, 5) || ground->Mul(p, Dir(dig.h), false, Load::Empty) < 0)) continue;
+        good.push_back(p);
+    }
+    Dest d; d.p = good.empty() ? dig.p - Dir(dig.h) * 12 : good[(size_t)tryN % good.size()]; d.name = dig.name; return d;
+}
+void Board::BringLoaders() {
+    for (auto& kv : runs) {
+        TruckRun& r = kv.second; if (!r.bring) continue;
+        const Job* j = FindJob(r.bring); const Place* dig = j ? FindPlace(j->dig) : nullptr; const MachineView* m = Mach(r.name);
+        if (!j || !dig || j->loader != r.name || !j->active || j->paused || j->draining || !host) { StopRun(r, "job stopped"); continue; }
+        if (!m || now - m->seen > 1) continue;
+        if (Dist(r.bringDig, dig->p) > 1) { StopRun(r, "its dig was moved"); continue; }   // (looked at afresh below)
+        const bool far = LoaderFar(*j), held = r.st == Run::Blocked;
+        if (r.st == Run::Parked || (held && !far)) {
+            StopRun(r, "Steady Loader takes over"); loaders[r.name].orderVersion++; Log(0, "%s: at %s, Steady Loader takes over", r.name.c_str(), dig->name.c_str()); continue;
+        }
+        if (held && r.bringTry < 5 && now - r.t0 > 3) {   // no way to that spot: another one
+            r.dest = BringTo(*j, *dig, ++r.bringTry); r.resume = Run::Idle; StartLeg(r, *m, Run::ToPark, -1, "to its dig,");
+        }
+    }
+    for (auto& j : jobs) {
+        if (!LoaderFar(j)) continue;
+        auto it = runs.find(j.loader); if (it != runs.end() && (it->second.bring || it->second.controlling || (it->second.st != Run::Idle && it->second.st != Run::Parked))) continue;
+        const Place* dig = FindPlace(j.dig); TruckRun& r = runs[j.loader]; r.name = j.loader; StopRun(r, ""); r.job = 0; r.releaseOnce = false; r.loaded = false;
+        r.bring = j.id; r.bringTry = 0; r.bringDig = dig->p; r.dest = BringTo(j, *dig, 0); loaders[j.loader].orderVersion++;
+        Log(0, "%s: %.0f m from %s, the board drives it there first", j.loader.c_str(), Dist(Mach(j.loader)->o.p, dig->p), dig->name.c_str());
+        StartLeg(r, *Mach(j.loader), Run::ToPark, -1, "to its dig,");
+    }
+}
 int Board::LoaderOrder(const char* loader, FleetLoaderOrder* out) {
     if (!loader || !out) return 0;
     std::lock_guard<std::mutex> l(mu);
@@ -1245,7 +1290,8 @@ int Board::LoaderOrder(const char* loader, FleetLoaderOrder* out) {
             if (it != runs.end() && it->second.st == Run::Loading && !it->second.loaded) { loaderNeeded = true; break; }
         }
     }
-    out->active = j->active && !j->paused && loaderNeeded && host && !(seated == loader && !set.driveWhileSeated);
+    auto br = runs.find(loader); const bool brought = (br != runs.end() && br->second.bring) || LoaderFar(*j);   // the board drives it there first
+    out->active = j->active && !j->paused && loaderNeeded && host && !brought && !(seated == loader && !set.driveWhileSeated);
     snprintf(out->job, sizeof out->job, "%s", j->name.c_str());
     out->dig_x = dig->p.x; out->dig_z = dig->p.z; out->dig_heading = dig->h; out->has_grade = dig->hasGrade; out->grade_y = dig->grade;
     if (const Place* lp = FindPlace(j->load)) { out->load_x = lp->p.x; out->load_z = lp->p.z; out->load_heading = lp->h; }
@@ -1279,6 +1325,7 @@ std::string Board::LoaderStatus(const Job& j) const {
     auto it = loaders.find(j.loader);
     if (it == loaders.end() || it->second.repT < 0) return "the Steady Loader mod is not installed or not on: nothing digs by itself. Load the trucks yourself and press Send";
     if (now - it->second.repT > 3) return "the Steady Loader mod has stopped answering: load the trucks yourself and press Send";
+    if (auto b = runs.find(j.loader); b != runs.end() && b->second.bring) return "on its way to its dig: " + b->second.why;
     std::string s = it->second.rep.state;
     if (it->second.rep.problem[0]) s += std::string(": ") + it->second.rep.problem;
     return s;

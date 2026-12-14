@@ -210,7 +210,8 @@ void World::Step(double dt) {
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t1); tickCpu = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6; lastControls = cs;
 #endif
     for (auto& c : cs) if (SimM* x = Find(c.name)) { x->in = c; x->driven = true; }
-    for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) { Physics(x, dt, slip, hills.get(), *this); if (jolts && hills) Jolts(x, t, *hills); }
+    auto boards = [&](const SimM& x) { auto r = board.Runs().find(x.name); return (r != board.Runs().end() && r->second.controlling) || std::fabs(x.v) > 0.01; };   // a loader the board drives somewhere (or that rolls out after it), not its stand-in
+    for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty() || boards(x)) { Physics(x, dt, slip, hills.get(), *this); if (jolts && hills) Jolts(x, t, *hills); }
     for (auto& x : m) if (x.kind == Kind::Dozer) Blade(*this, x, dt);
     if (!ruts.d.empty()) for (auto& x : m) if ((x.kind == Kind::Hauler || x.kind == Kind::Truck) && std::fabs(x.v) > 0.05) Wear(x, dt);
 }

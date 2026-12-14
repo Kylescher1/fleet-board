@@ -285,6 +285,35 @@ static void TestStakedRoads() {
     CHECK(on > 0.7 * p.Length(), "by road: %.0f of %.0f m", on, p.Length());
 }
 
+// a job started with its loader across the site: the board drives it to its dig, then Steady Loader takes over
+static void TestLoaderFar() {
+    printf("a job's loader that stands far from its dig\n");
+    for (int way = 0; way < 2; way++) {
+        sim::World w; w.board.PlanOnOwnThread(false); auto& m = w.Add("large_loader_2", {0, -100}, 90); m.steer = Obs::Steer::Hinge; m.geom = {1.76, 1.76, 40 * DEG, 8}; m.geomKnown = m.canDrive = true;
+        w.Add("hauler_2", {40, 60}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"}); w.loaders[0].still = true;
+        NavData d; d.grid = Land(260, Flat); w.board.SetNav(d); for (int i = 0; i < 30; i++) w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":100,"h":0})")["ok"].Bool(), "dig");
+        Json st = StateOf(w.board); int id = (int)st["jobs"][(size_t)0]["id"].Num(); auto& L = *w.Find("large_loader_2"); char b[200];
+        Cmd(w.board, R"({"op":"place.set","kind":"dump","x":80,"z":0,"h":90})"); st = StateOf(w.board); int dump = 0; for (size_t i = 0; i < st["places"].Size(); i++) if (st["places"][i]["kind"].Str() == "dump") dump = (int)st["places"][i]["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"job.set","id":%d,"dump":%d,"trucks":["hauler_2"]})", id, dump); Json rs = Cmd(w.board, b); CHECK(rs["ok"].Bool(), "job.set: %s", rs.Dump().c_str());
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", id); Json r = Cmd(w.board, b); CHECK(r["ok"].Bool(), "start: %s", r.Dump().c_str());
+        FleetLoaderOrder o; bool early = false, stopped = true; double t0 = w.t;
+        auto order = [&] { w.board.LoaderOrder("large_loader_2", &o); return o.active != 0; };
+        while (w.t - t0 < 200) {
+            if (order()) { if (Dist(L.p, {0, 100}) > 45) early = true; break; }
+            w.Step(1.0 / 60);
+            if (way && stopped && w.t - t0 > 15) {   // stopped on the way: it stops, and goes on when the job does
+                stopped = false; snprintf(b, sizeof b, R"({"op":"job.stop","id":%d})", id); Cmd(w.board, b); for (int i = 0; i < 300; i++) w.Step(1.0 / 60);
+                CHECK(std::fabs(L.v) < 0.05 && Dist(L.p, {0, 100}) > 60 && !w.board.Runs().count("large_loader_2"), "stopping the job stops its loader on the way (%.2f m/s)", L.v);
+                snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", id); Cmd(w.board, b);
+            }
+        }
+        printf("    handed over %.1f m from its dig after %.0f s\n", Dist(L.p, {0, 100}), w.t - t0);
+        CHECK(order() && !early && Dist(L.p, {0, 100}) < 35, "driven there first, then Steady Loader's (%.1f m off, %s)", Dist(L.p, {0, 100}), StateOf(w.board)["jobs"][(size_t)0]["loaderStatus"].Str().c_str());
+        for (int i = 0; i < 300; i++) w.Step(1.0 / 60);
+        CHECK(order() && !w.board.Runs().count("large_loader_2"), "and it stays Steady Loader's");
+    }
+}
 static void TestGoto() {
     printf("sent to a point: hinge, front wheels, tracks; round a lake and a cliff\n");
     auto water = [](double x, double z) { return std::hypot(x, z) < 30 ? 3.0 : 0.0; };
@@ -2731,9 +2760,9 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestSpotter(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestSpotter(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestSpotter(); TestTeam();
-    TestStakedRoads(); TestGoto(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
+    TestStakedRoads(); TestGoto(); TestLoaderFar(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
     if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
     if (!quick && !smoke) TestLongLane();
     if (!quick && !smoke) TestHaul();
