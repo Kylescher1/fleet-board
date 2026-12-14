@@ -27,6 +27,8 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_map>
 
 using namespace fb;
 
@@ -67,17 +69,24 @@ bool CallPos(uintptr_t m, double c[4]) {
     __try { (*(void* (***)(double*, uintptr_t))m)[POS_SLOT](c, m); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 #else
-// MinGW (the test build): no __try, so check the memory first
+// MinGW (the test build): no __try, so check the memory first (small per-tick cache avoids VirtualQuery thrashing and stale unmaps)
+struct MemRegion { uintptr_t lo = 0, hi = 0; bool w = false; };
+MemRegion memCache[8];
+int memCacheCount = 0;
+void ClearMemCache() { memCacheCount = 0; }
 bool Usable(uintptr_t a, size_t n, bool write) {
-    static uintptr_t lo = 0, hi = 0; static bool w = false;   // the last region looked at
-    if (a < 0x10000) return false;
-    if (a >= lo && a + n <= hi && (!write || w)) return true;
+    if (a < 0x10000 || a + n < a) return false;
+    for (int i = 0; i < memCacheCount; i++) {
+        if (a >= memCache[i].lo && a + n <= memCache[i].hi && (!write || memCache[i].w)) return true;
+    }
     MEMORY_BASIC_INFORMATION mb;
     if (!VirtualQuery((void*)a, &mb, sizeof mb) || mb.State != MEM_COMMIT || (mb.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
     uintptr_t b = (uintptr_t)mb.BaseAddress, e = b + mb.RegionSize;
     bool canW = mb.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY);
     if (a + n > e || (write && !canW)) return false;
-    lo = b; hi = e; w = canW; return true;
+    int slot = memCacheCount < 8 ? memCacheCount++ : 0;
+    memCache[slot] = {b, e, canW};
+    return true;
 }
 bool ReadRaw(uintptr_t a, void* out, size_t n) { if (!Usable(a, n, false)) return false; memcpy(out, (const void*)a, n); return true; }
 bool WriteRaw(uintptr_t a, const void* in, size_t n) { if (!Usable(a, n, true)) return false; memcpy((void*)a, in, n); return true; }
@@ -165,20 +174,42 @@ void Start() {
 
 // ---- one step
 struct Seen { uintptr_t m; int idx; };
+Snapshot reuseSnap;
+std::unordered_map<std::string, Seen> reuseByName;
+unsigned idleSkipTick = 0;
+
 void OnTick(uintptr_t site) {
     if (!site || failed) return;
     if (!started) Start();
     if (failed || !board) return;
-    if (ml->KeyPressed(MOD, "open the board")) ShellExecuteA(nullptr, "open", Url().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (ml->KeyPressed(MOD, "open the board")) {
+        std::string url = Url();
+        std::thread([url] { ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }).detach();
+    }
     if (ml->KeyPressed(MOD, "stop everything")) {
         Json c = Json::Obj(); c.Set("op", "stopall"); board->Command(c);
         ml->Toast("Fleet Board: everything stopped");
     }
 
-    Snapshot snap;
+    // Idle throttling: when no jobs/tests/recording are active and no browser has polled recently (e.g. guests or closed tab),
+    // skip scanning game memory altogether. When watching the map with no active jobs, scan at 15 Hz instead of 60 Hz.
+    bool active = board->HasActiveWork() || board->WatchingLab();
+    if (!active) {
+        if (!board->BrowserActive()) { idleSkipTick = 0; return; }
+        if ((idleSkipTick++ & 3) != 0) return;
+    } else {
+        idleSkipTick = 0;
+    }
+#ifndef _MSC_VER
+    ClearMemCache();
+#endif
+
+    reuseSnap.m.clear();
+    reuseSnap.seated.clear();
+    reuseSnap.host = true;
     int myPlayer = 0;
-    if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { myPlayer = p; snap.host = (p == 0); } }
-    if (!known) { board->Tick(snap); return; }   // a game build this glue does not know: the page still works, empty
+    if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { myPlayer = p; reuseSnap.host = (p == 0); } }
+    if (!known) { board->Tick(reuseSnap); return; }   // a game build this glue does not know: the page still works, empty
 
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
     if (!Rd(site + SITE_MACHINES, b) || !Rd(site + SITE_MACHINES + 8, e) || e < b || (e - b) / 8 > 5000) return;
@@ -187,24 +218,25 @@ void OnTick(uintptr_t site) {
     int seat = RdOr<int>(site + SITE_SEAT, -1);
     int64_t figures = RdOr<int64_t>(site + SITE_FIGURES, (int64_t)n);
     if (figures < 0 || figures > (int64_t)n) figures = (int64_t)n;
-    snap.t = RdOr<int>(site + SITE_TICK, 0) / 60.0;
+    reuseSnap.t = RdOr<int>(site + SITE_TICK, 0) / 60.0;
 
-    std::vector<Seen> idx; idx.reserve(n);
-    std::map<std::string, Seen> byName;
+    reuseByName.clear();
+    bool watchingLab = board->WatchingLab();
     for (size_t i = 0; i < (size_t)figures; i++) {
         uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
         std::string nm = Name(m); if (nm.empty()) continue;
+        if ((int)i == seat) reuseSnap.seated = nm;
+        if (IsPart(nm)) continue;   // skip buckets/pipes/blades before calling virtual CallPos or reading ctl
         Obs o; o.name = nm; o.kind = KindFromName(nm);
-        if ((int)i == seat) snap.seated = nm;
         bool posOk = false;
-        if (StartsWith(nm, "large_loader") && !IsPart(nm)) {
+        if (StartsWith(nm, "large_loader")) {
             Pose f, r;
             if (ReadPose(m, LOADER_FRONT, f) && ReadPose(m, LOADER_REAR, r)) {
                 o.p = {f.P[0], f.P[2]}; o.y = f.P[1]; posOk = true;
                 o.headingKnown = true; o.h = Yaw(f); o.g = Wrap(Yaw(f) - Yaw(r));
                 float kg; if (Rd(m + LOADER_KG, kg) && std::isfinite(kg) && kg >= 0 && kg < 1e5) { o.kgKnown = true; o.kg = kg; }
             }
-        } else if (StartsWith(nm, "hauler") && !IsPart(nm)) {
+        } else if (StartsWith(nm, "hauler")) {
             Pose f, r, bd;
             if (ReadPose(m, HAULER_FRONT, f) && ReadPose(m, HAULER_REAR, r)) {
                 o.p = {f.P[0], f.P[2]}; o.y = f.P[1]; posOk = true;
@@ -221,20 +253,20 @@ void OnTick(uintptr_t site) {
             if (!CallPos(m, c) || !std::isfinite(c[0]) || !std::isfinite(c[2])) continue;
             o.p = {c[0], c[2]}; o.y = c[1];
         }
-        if (i < nctl) { o.nctl = 16; ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }
-        byName[nm] = Seen{m, (int)i};
-        snap.m.push_back(o);
+        if (watchingLab && i < nctl && board->IsWatchingLab(nm)) { o.nctl = 16; ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }
+        reuseByName.emplace(nm, Seen{m, (int)i});
+        reuseSnap.m.push_back(std::move(o));
     }
     // the player on foot: the game's figure position is not reliable, the loader's is
     if (seat < 0 || seat >= figures) {
         double xyz[3];
-        if (ml->PlayerPos(site, xyz)) { Obs o; o.name = "walker_you"; o.kind = Kind::Person; o.p = {xyz[0], xyz[2]}; o.y = xyz[1]; snap.m.push_back(o); }
+        if (ml->PlayerPos(site, xyz)) { Obs o; o.name = "walker_you"; o.kind = Kind::Person; o.p = {xyz[0], xyz[2]}; o.y = xyz[1]; reuseSnap.m.push_back(std::move(o)); }
     }
 
-    std::vector<Controls> out = board->Tick(snap);
-    if (!snap.host || !driveMachines) return;
+    std::vector<Controls> out = board->Tick(reuseSnap);
+    if (!reuseSnap.host || !driveMachines) return;
     for (const Controls& c : out) {
-        auto it = byName.find(c.name); if (it == byName.end() || it->second.idx >= (int)nctl) continue;
+        auto it = reuseByName.find(c.name); if (it == reuseByName.end() || it->second.idx >= (int)nctl) continue;
         if (it->second.idx == seat) continue;   // never fight the player's own hands
         uintptr_t a = cb + CTL_STRIDE * (size_t)it->second.idx;
         float drive = (float)Cl(c.drive, -1, 1), steer = (float)Cl(c.steer, -1, 1), brake = (float)Cl(c.brake, 0, 1), park = (float)Cl(c.park, 0, 1);

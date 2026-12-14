@@ -25,6 +25,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--nojob")) nojob = true;
     }
     signal(SIGINT, OnSig); signal(SIGTERM, OnSig);
+#ifdef SIGPIPE
+    signal(SIGPIPE, SIG_IGN);
+#endif
     sim::World w;
     w.board.SetLog(Say);
     if (empty) {

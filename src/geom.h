@@ -14,7 +14,9 @@ inline V2 operator+(V2 a, V2 b) { return {a.x + b.x, a.z + b.z}; }
 inline V2 operator-(V2 a, V2 b) { return {a.x - b.x, a.z - b.z}; }
 inline V2 operator*(V2 a, double k) { return {a.x * k, a.z * k}; }
 inline double Dot(V2 a, V2 b) { return a.x * b.x + a.z * b.z; }
-inline double Len(V2 a) { return std::hypot(a.x, a.z); }
+inline double LenSq(V2 a) { return a.x * a.x + a.z * a.z; }
+inline double DistSq(V2 a, V2 b) { return LenSq(a - b); }
+inline double Len(V2 a) { return std::sqrt(a.x * a.x + a.z * a.z); }
 inline double Dist(V2 a, V2 b) { return Len(a - b); }
 inline double HeadingOf(V2 d) { return std::atan2(d.x, d.z); }   // Dir(HeadingOf(d)) == d / |d|
 // closest point on segment ab to p: t in [0,1]

@@ -7,6 +7,7 @@
 #include "geom.h"
 #include "json.h"
 #include "fleet_link.h"
+#include <atomic>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -117,7 +118,7 @@ struct MachineView {                 // what the board keeps about each machine 
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
 };
-struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
+struct LogLine { int seq; double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
 
 class Board {
 public:
@@ -125,12 +126,21 @@ public:
     // ---- the game side (main thread)
     std::vector<Controls> Tick(const Snapshot& snap);
     // ---- the browser side (any thread)
-    std::string State(bool full);                     // JSON for /api/state
+    std::string State(bool full, int sinceLogSeq = -1); // JSON for /api/state (sinceLogSeq >= 0 sends only newer log lines)
     std::string Trails();                             // JSON for /api/trails
     Json Command(const Json& cmd);                    // /api/cmd: {"op": ...}; returns {"ok":true,...} or {"ok":false,"error":...}
     std::string PlanJson();                           // the plan (places, roads, jobs, settings) for saving
     bool LoadPlan(const std::string& text, std::string* err);
     bool Dirty() { std::lock_guard<std::mutex> l(mu); bool d = dirty; dirty = false; return d; }
+    // lock-free hot-path hints for game.cpp (avoid 60 Hz memory scans/ctl reads when idle)
+    bool HasActiveWork() const { return activeWork.load(std::memory_order_relaxed); }
+    bool BrowserActive() const;
+    bool WatchingLab() const { return labWatching.load(std::memory_order_relaxed); }
+    bool IsWatchingLab(const std::string& name) {
+        if (!labWatching.load(std::memory_order_relaxed)) return false;
+        std::lock_guard<std::mutex> l(mu);
+        return labWatch == name;
+    }
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
@@ -149,6 +159,20 @@ private:
     std::map<std::string, TruckRun> runs; std::map<std::string, LoaderRun> loaders;
     std::deque<LogLine> log; int logSeq = 0; void (*logFn)(const char*) = nullptr;
     int nextId = 1; bool dirty = false; std::string labWatch; double lastSetOff = -100;
+    std::atomic<bool> activeWork{false};
+    std::atomic<bool> labWatching{false};
+    std::atomic<int64_t> lastBrowserMs{0};
+    void TouchBrowser();
+    void UpdateWorkFlags();
+    // pre-sampled 40 m lookahead per active truck, built once per tick for fast crossing checks
+    struct PathSample {
+        int count = 0;
+        V2 pts[21];
+        V2 dirs[21];
+        double minX = 0, maxX = 0, minZ = 0, maxZ = 0;
+    };
+    std::map<std::string, PathSample> samples;
+    void BuildPathSamples();
     // a short hand test of one machine's controls (the controls lab): what it does, and what changed
     struct Test { std::string what; double t0 = 0, until = 0; Controls c; V2 p0; double h0 = 0, g0 = 0, bed0 = 0; bool bedKnown = false, hKnown = false, done = false; };
     std::map<std::string, Test> tests;
@@ -157,7 +181,7 @@ private:
     struct Node { V2 p; std::vector<int> edges; };
     struct Edge { int a, b; double len; bool oneLane; int sec = -1; };
     struct SecLock { int entry = -1; std::set<std::string> users; std::map<std::string, std::pair<int, double>> waiting; double lastEnter = -1; };
-    std::vector<Node> nodes; std::vector<Edge> edges; int nSec = 0; std::vector<std::vector<int>> secEnds; bool graphDirty = true;
+    std::vector<Node> nodes; std::vector<Edge> edges; int nSec = 0; std::vector<std::vector<int>> secEnds; std::vector<std::vector<int>> roadSecs; bool graphDirty = true;
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
 
     void Log(int level, const char* fmt, ...);
@@ -170,7 +194,7 @@ private:
     void ReleaseGoal(TruckRun& r); void ReleaseLeaving(TruckRun& r);
     void StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const char* why);
     void StepTruck(TruckRun& r, const MachineView& m, Controls& c);
-    double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax);
+    double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax, double* outLat = nullptr);
     double ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what);
     void SpeedTo(TruckRun& r, double vNow, double want, Controls& c);
     void StopRun(TruckRun& r, const char* why);

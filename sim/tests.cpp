@@ -22,6 +22,15 @@ static void TestJson() {
     CHECK(!Json::Parse(std::string(200, '['), j, &e), "deep nesting refused");
     CHECK(Json(0.1 + 0.2).Dump() == "0.3", "short numbers %s", Json(0.1 + 0.2).Dump().c_str());
     CHECK(j["missing"]["deeper"].Num(7) == 7, "missing keys read as defaults");
+    // strict JSON numbers & surrogate validation
+    CHECK(!Json::Parse("nan", j, &e), "nan refused");
+    CHECK(!Json::Parse("inf", j, &e), "inf refused");
+    CHECK(!Json::Parse("0x10", j, &e), "hex refused");
+    CHECK(!Json::Parse("+5", j, &e), "leading plus refused");
+    CHECK(!Json::Parse("\"\\uD800\\u0041\"", j, &e), "invalid surrogate pair refused");
+    CHECK(Json::Parse("1.234567890123456789012345678901234567890123456789", j, &e) && std::fabs(j.Num() - 1.2345678901234567) < 1e-12, "long decimal parsed");
+    CHECK(Json(1e20).Dump().find("1e") != std::string::npos || Json(1e20).Dump() == "1e+20", "large number formatted cleanly (%s)", Json(1e20).Dump().c_str());
+    CHECK(Json(-0.00001).Dump() == "0", "negative tiny rounds to 0 not -0 (%s)", Json(-0.00001).Dump().c_str());
 }
 
 static void TestCommands() {
@@ -64,6 +73,19 @@ static void TestCommands() {
     CHECK(b.LoaderOrder("large_loader_2", &o) && !o.active, "stopped");
     CHECK(!Cmd(b, R"({"op":"road.set","pts":[[0,0]]})")["ok"].Bool(), "one-point road refused");
     CHECK(!Cmd(b, R"({"op":"frobnicate"})")["ok"].Bool(), "unknown op");
+    // incremental logSeq state & lock-free trails serialization
+    {
+        Json sFull, sInc, sAfter;
+        CHECK(Json::Parse(b.State(true), sFull), "full state valid JSON");
+        int seq = (int)sFull["logSeq"].Num();
+        CHECK(seq > 0 && sFull["log"].Size() > 0, "full state has logs");
+        CHECK(Json::Parse(b.State(false, seq), sInc), "incremental state valid JSON");
+        CHECK(sInc["logDelta"].Bool() && sInc["log"].Size() == 0, "no duplicate logs when unchanged");
+        Cmd(b, R"({"op":"stopall"})");
+        CHECK(Json::Parse(b.State(false, seq), sAfter), "incremental state after log valid JSON");
+        CHECK(sAfter["log"].Size() >= 1 && (int)sAfter["logSeq"].Num() > seq, "only new logs emitted");
+        Json tr; CHECK(Json::Parse(b.Trails(), tr), "trails valid JSON");
+    }
 }
 
 // whole cycles: run the quarry for `minutes`, check every tick

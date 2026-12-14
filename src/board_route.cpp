@@ -18,27 +18,45 @@ V2 Path::At(double s) const {
     if (pts.empty()) return {};
     if (s <= 0) return pts.front().p;
     if (s >= pts.back().s) return pts.back().p;
-    size_t i = 1;
-    while (i < pts.size() && pts[i].s < s) i++;
+    auto it = std::lower_bound(pts.begin() + 1, pts.end(), s, [](const PathPt& pt, double val) { return pt.s < val; });
+    size_t i = (size_t)(it - pts.begin());
+    if (i >= pts.size()) return pts.back().p;
     const PathPt &a = pts[i - 1], &b = pts[i];
     double k = b.s - a.s > 1e-9 ? (s - a.s) / (b.s - a.s) : 0;
     return a.p + (b.p - a.p) * k;
 }
 double Path::Project(V2 p, double from, double to, double* lateral) const {
-    double best = DBL_MAX, bs = from, blat = 0;
-    for (size_t i = 0; i + 1 < pts.size(); i++) {
+    double best2 = DBL_MAX, bs = from;
+    size_t bestIdx = 0;
+    V2 bestQ{};
+    bool found = false;
+    size_t i0 = 0;
+    if (from > 0 && pts.size() > 4) {
+        auto it = std::lower_bound(pts.begin(), pts.end(), from, [](const PathPt& pt, double val) { return pt.s < val; });
+        size_t idx = (size_t)(it - pts.begin());
+        i0 = idx > 0 ? idx - 1 : 0;
+    }
+    for (size_t i = i0; i + 1 < pts.size(); i++) {
         const PathPt &a = pts[i], &b = pts[i + 1];
-        if (b.s < from || a.s > to) continue;
-        double t = SegT(a.p, b.p, p); V2 q = a.p + (b.p - a.p) * t; double d = Dist(p, q);
+        if (a.s > to) break;
+        if (b.s < from) continue;
+        double t = SegT(a.p, b.p, p);
+        V2 q = a.p + (b.p - a.p) * t;
         double s = a.s + (b.s - a.s) * t;
-        if (s < from || s > to) { s = Cl(s, from, to); q = At(s); d = Dist(p, q); }
-        if (d < best) {
-            best = d; bs = s;
-            V2 dir = b.p - a.p; double l = Len(dir);
-            blat = l > 1e-9 ? ((p - q).x * dir.z - (p - q).z * dir.x) / l : 0;   // + = left of the path
+        if (s < from || s > to) { s = Cl(s, from, to); q = At(s); }
+        double d2 = DistSq(p, q);
+        if (d2 < best2) {
+            best2 = d2; bs = s; bestIdx = i; bestQ = q; found = true;
         }
     }
-    if (lateral) *lateral = best == DBL_MAX ? 0 : blat;
+    if (lateral) {
+        if (!found) *lateral = 0;
+        else {
+            V2 dir = pts[bestIdx + 1].p - pts[bestIdx].p;
+            double l = Len(dir);
+            *lateral = l > 1e-9 ? ((p - bestQ).x * dir.z - (p - bestQ).z * dir.x) / l : 0;   // + = left of the path
+        }
+    }
     return bs;
 }
 
@@ -78,6 +96,23 @@ void Board::BuildGraph() {
                 } else if (std::find(secEnds[sec].begin(), secEnds[sec].end(), n) == secEnds[sec].end()) secEnds[sec].push_back(n);
             }
         }
+    }
+    // cache each road segment's section id once here so State(true) does not rescan all edges every 2.5 s
+    roadSecs.clear();
+    roadSecs.reserve(roads.size());
+    for (const auto& r : roads) {
+        std::vector<int> secs;
+        if (r.pts.size() > 1) secs.reserve(r.pts.size() - 1);
+        for (size_t i = 0; i + 1 < r.pts.size(); i++) {
+            int s = -1;
+            for (const auto& e : edges) {
+                V2 A = nodes[e.a].p, B = nodes[e.b].p;
+                if ((DistSq(A, r.pts[i]) < 6.25 && DistSq(B, r.pts[i + 1]) < 6.25) ||
+                    (DistSq(B, r.pts[i]) < 6.25 && DistSq(A, r.pts[i + 1]) < 6.25)) { s = e.sec; break; }
+            }
+            secs.push_back(s);
+        }
+        roadSecs.push_back(std::move(secs));
     }
 }
 
