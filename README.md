@@ -74,6 +74,16 @@ In the **Jobs** tab, under **Road works**:
 
 The dozer follows the same safety rules as the trucks. It keeps its distance from anything ahead. While someone stands within 6 m of it, nothing moves, not even the blade. STOP ALL stops it too.
 
+### Clear trees off a road with a dozer
+
+Road works lists each road's condition, plus warnings read from the survey:
+- **🌲 N:** trees standing on the road.
+- **wet N m:** water or soft wet ground on it. That needs fill brought in, since a dozer can't build it up on its own.
+
+**+ Clear trees** sets a dozer on the road with the most trees:
+- It drives through each stand of trees along the road with its blade down, from 8 m before the stand to 4 m past it.
+- Once it has been over them all, it reads the survey again and goes back over anything still standing, up to twice more. Anything left after that is reported.
+
 ### Feed a loader's dig face with a dozer
 
 **+ Feed a dig face** (Road works) keeps a loader supplied:
