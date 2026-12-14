@@ -86,7 +86,8 @@ struct Job {
     int buckets = 2;                 // buckets per truck
     double truckKg = 0;              // or: send a truck on once its body holds this much (0: off; needs a known load)
     std::vector<std::string> trucks;
-    bool active = false, paused = false;
+    bool active = false, paused = false, draining = false;
+    double activeS = 0;              // total seconds the job has been actively running (not paused)
 };
 struct Settings {
     double maxSpeed = 20;            // km/h on the board's routes
@@ -139,6 +140,8 @@ struct TruckRun {
     double iv = 0;                   // speed controller's integral
     bool controlling = false, releaseOnce = false, yielding = false, noRoom = false; std::string waitingFor, blockedBy; double blockedSince = 0; double ownLoaderSince = -1; bool ownLoaderSaid = false;
     double cycleStart = -1, lastCycle = 0, upAt = -1;
+    // fleet analytics counters (seconds spent in each phase while job is active and unpaused)
+    double tDriving = 0, tWaitLoad = 0, tWaitDump = 0, tWaitLane = 0, tBlocked = 0;
     double kgTop = 0, kgLow = 0, kgFellAt = 0, jerkAt = -1; int jerks = 0; V2 jerkP; bool onEdge = false; int inTries = 0;   // emptying the body
     Dest dest;                       // where it goes when goal is -1 (machine.goto)
     Run resume = Run::Idle;          // blocked: what it was doing
@@ -200,6 +203,7 @@ public:
     // ---- the browser side (any thread)
     std::string State(bool full);                     // JSON for /api/state
     std::string Trails();                             // JSON for /api/trails
+    std::string StatsCsv();                           // CSV export for /api/stats.csv
     Json Command(const Json& cmd);                    // /api/cmd: {"op": ...}; returns {"ok":true,...} or {"ok":false,"error":...}
     std::string PlanJson();                           // the plan (places, roads, jobs, settings) for saving
     bool LoadPlan(const std::string& text, std::string* err);
@@ -248,7 +252,7 @@ private:
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
 
     void Log(int level, const char* fmt, ...);
-    Place* FindPlace(int id); const Place* FindPlace(int id) const; Job* FindJob(int id); Job* JobOfTruck(const std::string& t); Job* JobOfLoader(const std::string& l);
+    Place* FindPlace(int id); const Place* FindPlace(int id) const; int NearestPark(V2 p) const; Job* FindJob(int id); Job* JobOfTruck(const std::string& t); Job* JobOfLoader(const std::string& l);
     const MachineView* Mach(const std::string& n) const;
     int BucketsFor(const Job& j, const std::string& truck) const;
     void BuildGraph();

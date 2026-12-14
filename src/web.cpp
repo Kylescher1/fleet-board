@@ -183,6 +183,7 @@ void WebServer::Handle(intptr_t sk) {
     if (method == "GET" && path == "/api/state") { Reply(c, 200, J, b->State(query.find("full=1") != std::string::npos)); return; }
     if (method == "GET" && path == "/api/trails") { Reply(c, 200, J, b->Trails()); return; }
     if (method == "GET" && path == "/api/plan") { Reply(c, 200, J, b->PlanJson(), "Content-Disposition: attachment; filename=\"fleet_plan.json\"\r\n"); return; }
+    if (method == "GET" && path == "/api/stats.csv") { Reply(c, 200, "text/csv; charset=utf-8", b->StatsCsv(), "Content-Disposition: attachment; filename=\"fleet_stats.csv\"\r\n"); return; }
     if (method == "POST" && (path == "/api/cmd" || path == "/api/plan")) {
         if (!marked) { Reply(c, 403, "text/plain", "missing the X-Fleet-Board header"); return; }
         if (path == "/api/plan") {

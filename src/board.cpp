@@ -86,6 +86,11 @@ void Board::Log(int level, const char* fmt, ...) {
 }
 Place* Board::FindPlace(int id) { for (auto& p : places) if (p.id == id) return &p; return nullptr; }
 const Place* Board::FindPlace(int id) const { for (auto& p : places) if (p.id == id) return &p; return nullptr; }
+int Board::NearestPark(V2 p) const {
+    int best = 0; double bd = 1e30;
+    for (const auto& pl : places) if (pl.kind == PlaceKind::Park) { double d = Dist(pl.p, p); if (d < bd) { bd = d; best = pl.id; } }
+    return best;
+}
 Job* Board::FindJob(int id) { for (auto& j : jobs) if (j.id == id) return &j; return nullptr; }
 Job* Board::JobOfTruck(const std::string& t) { for (auto& j : jobs) for (auto& n : j.trucks) if (n == t) return &j; return nullptr; }
 Job* Board::JobOfLoader(const std::string& l) { for (auto& j : jobs) if (!l.empty() && j.loader == l) return &j; return nullptr; }
@@ -95,7 +100,7 @@ const MachineView* Board::Mach(const std::string& n) const { auto it = mach.find
 // the tick
 std::vector<Controls> Board::Tick(const Snapshot& snap) {
     std::lock_guard<std::mutex> l(mu);
-    double dt = Cl(snap.t - now, 0, 0.5); (void)dt;
+    double dt = Cl(snap.t - now, 0, 0.5);
     now = snap.t; seated = snap.seated;
     if (host != snap.host) { host = snap.host; Log(1, host ? "this game drives the site again" : "a guest's game: the board watches, the host's game drives"); }
     for (const Obs& o : snap.m) {
@@ -128,6 +133,20 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             r.controlling = false; continue;
         }
         StepTruck(r, *m, c);
+        // accumulate fleet analytics counters while the truck's job is active and unpaused
+        if (dt > 0 && r.job > 0) {
+            if (const Job* jb = FindJob(r.job); jb && jb->active && !jb->paused) {
+                if (r.st == Run::Blocked) r.tBlocked += dt;
+                else if (r.st == Run::Loading) r.tWaitLoad += dt;
+                else if (r.st == Run::Tipping || r.st == Run::Lowering) r.tWaitDump += dt;
+                else if (r.yielding) r.tWaitLane += dt;
+                else if (!r.waitingFor.empty()) {
+                    if (r.st == Run::ToLoad && !r.holdsGoal) r.tWaitLoad += dt;
+                    else if (r.st == Run::ToDump && !r.holdsGoal) r.tWaitDump += dt;
+                    else r.tBlocked += dt;
+                } else if (r.st == Run::ToLoad || r.st == Run::ToDump) r.tDriving += dt;
+            }
+        }
         // the body comes down before it goes anywhere: after a tip that was broken off, or when somebody left it up
         if (r.controlling && m->o.kind == Kind::Hauler && m->o.bedKnown && m->o.bedDeg > 1.5 && r.st != Run::Tipping && r.st != Run::Lowering && r.why != "paused") {
             c.tip = -1; if (m->o.bedDeg > 6) { c.drive = 0; c.brake = 1; r.lastMoveT = now; r.why = "lowering the body first"; }
@@ -158,6 +177,24 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             t.done = true;
         }
         it = tests.erase(it);
+    }
+    // Advance job active time & complete draining jobs once every truck has finished dumping and parked/stopped
+    for (auto& jb : jobs) {
+        if (!jb.active || jb.paused) continue;
+        jb.activeS += dt;
+        if (!jb.draining) continue;
+        bool anyBusy = false;
+        for (const auto& tn : jb.trucks) {
+            auto it = runs.find(tn);
+            if (it == runs.end()) continue;
+            const TruckRun& r = it->second;
+            if (r.st != Run::Idle && r.st != Run::Parked) { anyBusy = true; break; }
+        }
+        if (!anyBusy) {
+            jb.active = false; jb.draining = false;
+            if (!jb.loader.empty()) loaders[jb.loader].orderVersion++;
+            Log(1, "%s: all trucks finished and parked", jb.name.c_str());
+        }
     }
     for (auto it = runs.begin(); it != runs.end();)   // runs of trucks taken off every job, once their brakes are on
         if (it->second.job == 0 && !it->second.releaseOnce && (it->second.st == Run::Idle || it->second.st == Run::Parked) && !it->second.controlling) it = runs.erase(it); else ++it;
@@ -455,6 +492,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
     switch (r.st) {
     case Run::Idle:
         if (!j) { r.controlling = false; return; }
+        if (j->draining && !r.loaded) { r.controlling = false; r.why = "finished for the shift"; return; }
         // trucks set off one at a time, a few seconds apart, so a row of them does not all pull out at once
         if (now - lastSetOff < 4) { c.brake = 1; r.why = "waiting to set off"; return; }
         lastSetOff = now;
@@ -706,7 +744,11 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 if (r.cycleStart >= 0) r.lastCycle = now - r.cycleStart;
                 r.cycleStart = now;
                 Log(0, "%s: load %d dumped%s", r.name.c_str(), r.loads, r.lastCycle > 0 ? "" : "");
-                if (j) StartLeg(r, m, Run::ToLoad, j->load, "empty, to");
+                if (j && j->draining) {
+                    int pk = NearestPark(m.o.p);
+                    if (pk) StartLeg(r, m, Run::ToPark, pk, "finished load, to park at");
+                    else StopRun(r, "finished for the shift");
+                } else if (j) StartLeg(r, m, Run::ToLoad, j->load, "empty, to");
             }
         }
         return; }
@@ -733,7 +775,15 @@ int Board::LoaderOrder(const char* loader, FleetLoaderOrder* out) {
     LoaderRun& lr = loaders[loader]; lr.name = loader; lr.job = j->id;
     memset(out, 0, sizeof *out);
     out->version = FLEET_LINK_VERSION; out->order_version = lr.orderVersion;
-    out->active = j->active && !j->paused && host && !(seated == loader && !set.driveWhileSeated);
+    bool loaderNeeded = true;
+    if (j->draining) {
+        loaderNeeded = false;
+        for (const auto& t : j->trucks) {
+            auto it = runs.find(t);
+            if (it != runs.end() && it->second.st == Run::Loading && !it->second.loaded) { loaderNeeded = true; break; }
+        }
+    }
+    out->active = j->active && !j->paused && loaderNeeded && host && !(seated == loader && !set.driveWhileSeated);
     snprintf(out->job, sizeof out->job, "%s", j->name.c_str());
     out->dig_x = dig->p.x; out->dig_z = dig->p.z; out->dig_heading = dig->h; out->has_grade = dig->hasGrade; out->grade_y = dig->grade;
     if (const Place* lp = FindPlace(j->load)) { out->load_x = lp->p.x; out->load_z = lp->p.z; out->load_heading = lp->h; }
@@ -820,7 +870,7 @@ Json Board::JobJ(const Job& j) const {
     Json o = Json::Obj(); o.Set("id", j.id); o.Set("name", j.name); o.Set("loader", j.loader);
     o.Set("dig", j.dig); o.Set("load", j.load); o.Set("dump", j.dump); o.Set("buckets", j.buckets); o.Set("truckKg", j.truckKg);
     Json t = Json::Arr(); for (auto& n : j.trucks) t.Push(n); o.Set("trucks", t);
-    o.Set("active", j.active); o.Set("paused", j.paused);
+    o.Set("active", j.active); o.Set("paused", j.paused); o.Set("draining", j.draining);
     return o;
 }
 Json Board::SettingsJ() const {
@@ -844,7 +894,7 @@ std::string Board::PlanJson() {
     Json o = Json::Obj(); o.Set("fleetBoardPlan", 1); o.Set("nextId", nextId);
     Json a = Json::Arr(); for (auto& p : places) a.Push(PlaceJ(p)); o.Set("places", a);
     Json b = Json::Arr(); for (auto& r : roads) b.Push(RoadJ(r)); o.Set("roads", b);
-    Json c = Json::Arr(); for (auto& jb : jobs) { Json x = JobJ(jb); x.Set("active", false); x.Set("paused", false); c.Push(x); } o.Set("jobs", c);
+    Json c = Json::Arr(); for (auto& jb : jobs) { Json x = JobJ(jb); x.Set("active", false); x.Set("paused", false); x.Set("draining", false); c.Push(x); } o.Set("jobs", c);
     Json g = Json::Arr();   // what was set for roads staked out in the game
     for (auto& kv : prefs) if (kv.second.lanes || !kv.second.name.empty()) { Json x = Json::Obj(); x.Set("key", kv.first); x.Set("id", kv.second.id); x.Set("name", kv.second.name); x.Set("lanes", kv.second.lanes); g.Push(x); }
     o.Set("stakedRoads", g);
@@ -902,8 +952,39 @@ std::string Board::State(bool full) {
     Json js = Json::Arr();
     for (auto& jb : jobs) {
         Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb));
-        int loads = 0; for (auto& t : jb.trucks) { auto it = runs.find(t); if (it != runs.end()) loads += it->second.loads; }
-        x.Set("loads", loads); js.Push(x);
+        int loads = 0;
+        double td = 0, tl = 0, tu = 0, tw = 0, tb = 0;
+        for (auto& t : jb.trucks) {
+            auto it = runs.find(t);
+            if (it != runs.end()) {
+                loads += it->second.loads;
+                td += it->second.tDriving; tl += it->second.tWaitLoad;
+                tu += it->second.tWaitDump; tw += it->second.tWaitLane; tb += it->second.tBlocked;
+            }
+        }
+        x.Set("loads", loads);
+        double tot = td + tl + tu + tw + tb;
+        Json st = Json::Obj();
+        st.Set("totalS", std::round(tot));
+        st.Set("activeS", std::round(jb.activeS));
+        st.Set("loadsPerHr", jb.activeS >= 60 ? loads * 3600.0 / jb.activeS : 0.0);
+        int dp = tot > 1 ? (int)std::lround(100 * td / tot) : 0;
+        int lp = tot > 1 ? (int)std::lround(100 * tl / tot) : 0;
+        int up = tot > 1 ? (int)std::lround(100 * tu / tot) : 0;
+        int wp = tot > 1 ? (int)std::lround(100 * tw / tot) : 0;
+        int bp = tot > 1 ? (int)std::lround(100 * tb / tot) : 0;
+        st.Set("drivePct", dp); st.Set("loadPct", lp); st.Set("dumpPct", up); st.Set("lanePct", wp); st.Set("blockedPct", bp);
+        std::string advice;
+        if (tot >= 60) {
+            if (wp >= 25) advice = "High one-lane wait (" + std::to_string(wp) + "%) — consider widening narrow sections or adding a passing loop";
+            else if (bp >= 20) advice = "Frequent stops/blocks (" + std::to_string(bp) + "%) — check tight bends or parked machines";
+            else if (lp >= 45) advice = "Trucks spend " + std::to_string(lp) + "% loading/waiting at load — the loader is the bottleneck";
+            else if (up >= 35) advice = "Trucks spend " + std::to_string(up) + "% tipping/waiting at dump — consider a second dump spot";
+            else if (dp >= 65) advice = "Haul flow looks healthy (" + std::to_string(dp) + "% moving)";
+        }
+        st.Set("advice", advice);
+        x.Set("stats", st);
+        js.Push(x);
     }
     o.Set("jobs", js);
     Json sec = Json::Arr();
@@ -952,6 +1033,29 @@ std::string Board::Trails() {
     }
     return o.Dump();
 }
+std::string Board::StatsCsv() {
+    std::lock_guard<std::mutex> l(mu);
+    std::string out = "job,truck,loads,last_cycle_s,driving_s,wait_load_s,wait_dump_s,wait_lane_s,blocked_s,drive_pct\n";
+    auto csvEsc = [](const std::string& s) {
+        std::string r = "\"";
+        for (char ch : s) { if (ch == '"') r += "\"\""; else r += ch; }
+        r += '"'; return r;
+    };
+    for (const auto& jb : jobs) {
+        for (const auto& t : jb.trucks) {
+            auto it = runs.find(t);
+            if (it == runs.end()) continue;
+            const TruckRun& r = it->second;
+            double tot = r.tDriving + r.tWaitLoad + r.tWaitDump + r.tWaitLane + r.tBlocked;
+            int dp = tot > 1 ? (int)std::lround(100 * r.tDriving / tot) : 0;
+            char b[200];
+            snprintf(b, sizeof b, ",%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%d\n",
+                     r.loads, r.lastCycle, r.tDriving, r.tWaitLoad, r.tWaitDump, r.tWaitLane, r.tBlocked, dp);
+            out += csvEsc(jb.name) + "," + csvEsc(t) + b;
+        }
+    }
+    return out;
+}
 
 Json Board::Command(const Json& cmd) {
     std::lock_guard<std::mutex> l(mu);
@@ -965,7 +1069,7 @@ void Board::JobChanged(Job& j) {
     for (auto& t : j.trucks) {
         for (auto& o : jobs) if (&o != &j) o.trucks.erase(std::remove(o.trucks.begin(), o.trucks.end(), t), o.trucks.end());
         TruckRun& r = runs[t]; if (r.name.empty()) r.name = t;
-        if (r.job != j.id) { StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = false; }
+        if (r.job != j.id) { StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = false; r.tDriving = r.tWaitLoad = r.tWaitDump = r.tWaitLane = r.tBlocked = 0; }
     }
     for (auto it = runs.begin(); it != runs.end();) {
         TruckRun& r = it->second;
@@ -1086,15 +1190,40 @@ Json Board::CommandLocked(const Json& c) {
         jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [&](const Job& x) { return x.id == id; }), jobs.end());
         return Ok();
     }
-    if (op == "job.start" || op == "job.stop" || op == "job.pause" || op == "job.resume") {
+    if (op == "job.start" || op == "job.stop" || op == "job.pause" || op == "job.resume" || op == "job.drain") {
         Job* j = FindJob((int)c["id"].Num()); if (!j) return Err("no such job");
         if (op == "job.start") {
             if (!j->load || !j->dump) return Err("set a load place and a dump place first");
             if (j->trucks.empty() && j->loader.empty()) return Err("add a truck or a loader first");
             if (!j->loader.empty() && !j->dig) return Err("set the loader's dig place first");
-            j->active = true; j->paused = false; Log(1, "%s started", j->name.c_str());
-        } else if (op == "job.stop") { j->active = false; j->paused = false; Log(1, "%s stopped", j->name.c_str()); }
+            if (!j->active) {
+                j->activeS = 0;
+                for (const auto& tn : j->trucks) {
+                    auto it = runs.find(tn);
+                    if (it != runs.end()) {
+                        it->second.tDriving = it->second.tWaitLoad = it->second.tWaitDump = it->second.tWaitLane = it->second.tBlocked = 0;
+                        if (it->second.st == Run::Parked) StopRun(it->second, "job started");
+                    }
+                }
+            }
+            j->active = true; j->paused = false; j->draining = false; Log(1, "%s started", j->name.c_str());
+        } else if (op == "job.stop") { j->active = false; j->paused = false; j->draining = false; Log(1, "%s stopped", j->name.c_str()); }
         else if (op == "job.pause") { if (j->active) { j->paused = true; Log(1, "%s paused", j->name.c_str()); } }
+        else if (op == "job.drain") {
+            if (!j->active) return Err("job is not running");
+            j->draining = true; j->paused = false;
+            Log(1, "%s: finishing current loads and parking", j->name.c_str());
+            for (const auto& tn : j->trucks) {
+                auto it = runs.find(tn); const MachineView* m = Mach(tn);
+                if (it == runs.end()) continue;
+                TruckRun& r = it->second;
+                if (r.st == Run::ToDump || r.st == Run::Tipping || r.st == Run::Lowering || r.st == Run::ToPark || r.st == Run::Parked) continue;
+                if (r.st == Run::Loading && (r.loaded || r.bucketsIn > 0)) { r.sendNow = true; continue; }
+                int pk = m ? NearestPark(m->o.p) : 0;
+                if (pk && m) StartLeg(r, *m, Run::ToPark, pk, "finishing up, to park at");
+                else StopRun(r, "finished for the shift");
+            }
+        }
         else { j->paused = false; Log(1, "%s goes on", j->name.c_str()); }
         if (!j->loader.empty()) loaders[j->loader].orderVersion++;
         return Ok();
@@ -1176,7 +1305,7 @@ Json Board::CommandLocked(const Json& c) {
         return Ok();
     }
     if (op == "stopall") {
-        for (auto& j : jobs) { j.active = false; j.paused = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
+        for (auto& j : jobs) { j.active = false; j.paused = false; j.draining = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
         for (auto& kv : runs) if (kv.second.st != Run::Idle) StopRun(kv.second, "everything stopped");
         for (auto& kv : tests) kv.second.until = 0;
         WorksStopAll();

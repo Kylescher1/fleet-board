@@ -818,12 +818,45 @@ static void TestGrading() {
     CHECK(D().blade < b0 - 0.2, "the blade went down (%.2f to %.2f)", b0, D().blade);
 }
 
+static void TestDrainAndStats() {
+    printf("drain bot and fleet analytics\n");
+    sim::World w;
+    w.Add("hauler_2", {0, 0}, 0);
+    int load = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":0,"z":40,"h":0})")["id"].Num();
+    int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":0,"z":90,"h":0})")["id"].Num();
+    int park = (int)Cmd(w.board, R"({"op":"place.set","kind":"park","name":"Yard","x":30,"z":90,"h":90})")["id"].Num();
+    (void)park;
+    char b[200]; snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump);
+    int job = (int)Cmd(w.board, b)["id"].Num();
+    snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(w.board, b)["ok"].Bool(), "start job");
+    // Drive to load, send it loaded toward dump
+    for (int k = 0; k < 60 * 40 && w.board.Runs().at("hauler_2").st != Run::Loading; k++) w.Step(1.0 / 60);
+    CHECK(w.board.Runs().at("hauler_2").st == Run::Loading, "reached load");
+    CHECK(Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})")["ok"].Bool(), "send loaded");
+    for (int k = 0; k < 60 * 5; k++) w.Step(1.0 / 60);
+    CHECK(w.board.Runs().at("hauler_2").st == Run::ToDump, "heading to dump before drain");
+    // Trigger Finish & Park (job.drain): truck must finish dumping and then drive to Yard and park
+    snprintf(b, sizeof b, R"({"op":"job.drain","id":%d})", job);
+    CHECK(Cmd(w.board, b)["ok"].Bool(), "job.drain accepted");
+    for (int k = 0; k < 60 * 120; k++) {
+        w.Step(1.0 / 60);
+        if (w.board.Runs().at("hauler_2").st == Run::Parked) break;
+    }
+    CHECK(w.board.Runs().at("hauler_2").loads == 1, "finished dumping current load (%d)", w.board.Runs().at("hauler_2").loads);
+    CHECK(w.board.Runs().at("hauler_2").st == Run::Parked, "parked at Yard after dump (%s)", RunName(w.board.Runs().at("hauler_2").st));
+    Json st = StateOf(w.board);
+    CHECK(!st["jobs"][(size_t)0]["active"].Bool() && !st["jobs"][(size_t)0]["draining"].Bool(), "job auto-completed after all trucks parked");
+    CHECK(st["jobs"][(size_t)0]["stats"]["totalS"].Num() > 10, "analytics accumulated active seconds");
+    std::string csv = w.board.StatsCsv();
+    CHECK(csv.find("hauler_2") != std::string::npos && csv.find("job,truck,loads") == 0, "StatsCsv header and row present");
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "lanelayouts") TestLaneLayouts(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
-    TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "drain") TestDrainAndStats(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "lanelayouts") TestLaneLayouts(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat(); TestDrainAndStats();
     TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
     if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); }
     if (!quick && !smoke) TestLongLane();
