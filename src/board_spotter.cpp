@@ -16,8 +16,11 @@ namespace fb {
 static Json SErr(const std::string& e) { Json o = Json::Obj(); o.Set("ok", false); o.Set("error", e); return o; }
 static Json SOk() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 
+void Board::SpotterReset() {   // site reloaded or switched: board time starts again, and nothing seen before applies
+    spotT = -1; autoStoppedAt = -1e9; misses.clear(); missAt.clear(); still.clear(); onRoads.clear();
+}
 void Board::SpotterTick() {
-    if (spotT >= 0 && now - spotT < 0.1) return;
+    if (spotT >= 0 && now >= spotT && now - spotT < 0.1) return;   // (time gone backwards: look again at once)
     spotT = now;
     onRoads.clear();
     std::vector<const MachineView*> people, moving;
@@ -31,7 +34,11 @@ void Board::SpotterTick() {
         }
         else if (std::fabs(m.o.v) > 0.5 && kv.first != "walker_you") moving.push_back(&m);
     }
-    auto drivenByBoard = [&](const std::string& n) { auto r = runs.find(n); return r != runs.end() && r->second.controlling; };
+    auto drivenByBoard = [&](const std::string& n) {   // on a job or a goto, grading or feeding (board_works.cpp), or in a controls-lab test
+        auto r = runs.find(n); if (r != runs.end() && r->second.controlling) return true;
+        auto g = grades.find(n); if (g != grades.end() && g->second.controlling) return true;
+        auto t = tests.find(n); return t != tests.end() && now < t->second.until;
+    };
     for (const MachineView* p : people) {
         for (const MachineView* m : moving) {
             if (m->o.name == seated && p->o.name == "walker_you") continue;   // (the player is in it, not beside it)
@@ -89,7 +96,7 @@ Json Board::SpotterJ() const {
 
 Json Board::SpotterCommand(const Json& c) {
     std::string op = c["op"].Str();
-    if (op == "spotter.clear") { misses.clear(); missTotal = 0; missAt.clear(); return SOk(); }
+    if (op == "spotter.clear") { misses.clear(); missTotal = 0; missAt.clear(); autoStoppedAt = -1e9; return SOk(); }
     if (op == "spotter.set") {
         if (c.Has("near")) spot.near = Cl(c["near"].Num(5), 2, 20);
         if (c.Has("stop")) spot.stop = Cl(c["stop"].Num(2.5), 1, 4);   // (never above the trucks' own 4 m: it would fire before they stop)

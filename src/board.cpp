@@ -104,6 +104,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         for (auto& kv : tests) kv.second.until = 0;
         for (auto& kv : loaders) { kv.second.repT = -1; kv.second.orderVersion++; }
         locks.clear(); goalLock.clear(); mach.clear();
+        SpotterReset();
         lastSetOff = snap.t - 100;
         if (now > 0) Log(1, "site reloaded: active jobs stopped and timers reset");
         now = snap.t;

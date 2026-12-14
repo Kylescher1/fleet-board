@@ -335,6 +335,7 @@ private:
     struct Still { V2 p; double since = 0; }; std::map<std::string, Still> still;   // where each person last moved, and when: a figure that has not moved for 30 s may be a stale one
     std::vector<std::pair<std::string, std::string>> onRoads;   // people standing on a road with board traffic on it: person, road
     void SpotterTick();
+    void SpotterReset();
     Json SpotterJ() const;
     Json SpotterCommand(const Json& c);
 };

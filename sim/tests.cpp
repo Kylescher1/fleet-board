@@ -1243,6 +1243,39 @@ static void TestSpotter() {
         printf("    a figure standing still for 35 s, 3 m from a moving truck: %d near miss(es), %s\n", (int)sp["total"].Num(), sp["stoppedAgo"].t == Json::NUM ? "everything stopped" : "no stop");
         CHECK(sp["stoppedAgo"].t == Json::NUL, "a possibly stale figure does not stop the site");
     }
+    {   // 3c. from the review on #11: Clear removes the stop banner; a site reload (time going back) does not blind the spotter;
+        //      a dozer the board is grading with counts as board-driven
+        sim::World w; w.board.PlanOnOwnThread(false);
+        w.Add("hauler_2", {0, -60}, 0); w.Add("walker_3", {200, 200}, 0); w.Find("walker_3")->pause = 1e9; w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"spotter.set","autoStop":true})");
+        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60})");
+        for (int k = 0; k < 60 * 12; k++) w.Step(1.0 / 60);
+        auto* h = w.Find("hauler_2"); w.Find("walker_3")->p = h->p + Dir(h->hf) * 3.0;
+        for (int k = 0; k < 60 * 3; k++) w.Step(1.0 / 60);
+        CHECK(spotJ(w.board)["stoppedAgo"].t == Json::NUM, "stopped (setup)");
+        CHECK(Cmd(w.board, R"({"op":"spotter.clear"})")["ok"].Bool() && spotJ(w.board)["stoppedAgo"].t == Json::NUL, "Clear also clears the stop");
+        w.t = 1; w.Step(1.0 / 60);   // the site reloads: game time starts again from nothing
+        w.Find("walker_3")->p = {200, 200};
+        for (int k = 0; k < 60 * 2; k++) w.Step(1.0 / 60);
+        // a player-driven pass right after the reload is still seen
+        w.seated = "hauler_2"; w.Find("walker_3")->p = w.Find("hauler_2")->p + V2{3, 25};
+        for (int k = 0; k < 60 * 10; k++) { auto* hh = w.Find("hauler_2"); hh->in.drive = 0.45; hh->in.steer = 0; hh->in.brake = 0; hh->in.park = 0; w.Step(1.0 / 60); }
+        CHECK((int)spotJ(w.board)["total"].Num() >= 1, "after a site reload the spotter still watches (%d)", (int)spotJ(w.board)["total"].Num());
+    }
+    {
+        sim::World w; w.board.PlanOnOwnThread(false);
+        { auto& x = w.Add("dozer_2", {0, -5}, 0); x.steer = Obs::Steer::Tracks; x.geom = {1.5, 1.5, 0.5, 6}; x.geomKnown = x.canDrive = true; }
+        w.Add("walker_3", {200, 200}, 0); w.Find("walker_3")->pause = 1e9;
+        NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
+        Json r = Cmd(w.board, R"({"op":"road.set","pts":[[0,0],[0,80]],"oneLane":false})"); int road = (int)r["id"].Num();
+        char c[200]; snprintf(c, sizeof c, R"({"op":"grade.set","dozer":"dozer_2","road":%d,"width":3})", road); int job = (int)Cmd(w.board, c)["id"].Num();
+        snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", job); Cmd(w.board, c);
+        bool grading = false; for (int k = 0; k < 60 * 120 && !grading; k++) { w.Step(1.0 / 60); if (std::fabs(w.Find("dozer_2")->v) > 0.6 && WorksJob(w.board, job)["st"].Str() == "grading") grading = true; }
+        CHECK(grading, "the dozer grades (setup)");
+        auto* dz = w.Find("dozer_2"); w.Find("walker_3")->p = {1.0, dz->p.z + 30};   // standing on the road it grades, 30 m ahead
+        bool warned = false; for (int k = 0; k < 60 * 2 && !warned; k++) { w.Step(1.0 / 60); if (spotJ(w.board)["onRoads"].Size()) warned = true; }
+        CHECK(warned, "a person on a road a board-driven dozer is grading is reported: %s", spotJ(w.board).Dump().c_str());
+    }
     {   // 4. settings: kept within bounds and saved with the plan
         Board b; CHECK(Cmd(b, R"({"op":"spotter.set","near":7,"stop":9,"autoStop":false})")["ok"].Bool(), "set");
         Json s; Json::Parse(b.PlanJson(), s); CHECK(s["spotter"]["near"].Num() == 7 && s["spotter"]["stop"].Num() == 4 && !s["spotter"]["autoStop"].Bool(), "bounded and saved: %s", s["spotter"].Dump().c_str());
