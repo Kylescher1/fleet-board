@@ -125,11 +125,9 @@ struct P {
         else if (Lit("null")) j = Json();
         else {
             const char* q = p;
-            bool neg = false;
-            if (q < e && *q == '-') { neg = true; q++; }
+            if (q < e && *q == '-') q++;
             if (q >= e || *q < '0' || *q > '9') { ok = Fail("unexpected character"); }
             else {
-                const char* intStart = q;
                 if (*q == '0') q++;
                 else while (q < e && *q >= '0' && *q <= '9') q++;
                 bool fracOk = true;
@@ -147,29 +145,8 @@ struct P {
                 if (!fracOk) { ok = Fail("bad number"); }
                 else {
                     double v = 0;
-                    const char* d = intStart;
-                    int sig = 0, exp10 = 0;
-                    while (d < q && *d >= '0' && *d <= '9') {
-                        if (sig < 18) { v = v * 10.0 + (*d - '0'); if (v != 0) sig++; }
-                        else exp10++;
-                        d++;
-                    }
-                    if (d < q && *d == '.') {
-                        d++;
-                        while (d < q && *d >= '0' && *d <= '9') {
-                            if (sig < 18) { v = v * 10.0 + (*d - '0'); exp10--; if (v != 0) sig++; }
-                            d++;
-                        }
-                    }
-                    if (d < q && (*d == 'e' || *d == 'E')) {
-                        d++; int esign = 1, ev = 0;
-                        if (d < q && (*d == '+' || *d == '-')) { if (*d == '-') esign = -1; d++; }
-                        while (d < q && *d >= '0' && *d <= '9') { if (ev < 10000) ev = ev * 10 + (*d - '0'); d++; }
-                        exp10 += esign * ev;
-                    }
-                    if (exp10 != 0) v *= std::pow(10.0, exp10);
-                    if (neg) v = -v;
-                    if (!std::isfinite(v)) { ok = Fail("number out of range"); }
+                    auto res = std::from_chars(p, q, v);
+                    if (res.ec != std::errc() || res.ptr != q || !std::isfinite(v)) { ok = Fail("number out of range"); }
                     else { p = q; j = Json(v); }
                 }
             }
