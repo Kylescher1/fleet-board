@@ -14,6 +14,7 @@
 #pragma once
 #include "board.h"
 #include "survey.h"
+#include "team.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -30,6 +31,7 @@ struct WebConfig {
     void (*log)(const char*) = nullptr;
     bool wait = false;                // the port is in use: keep trying (Windows holds it a minute or two after a game that just closed)
     Survey* survey = nullptr;         // the ground, trees and staked roads for the map (nullptr: none)
+    std::string teamFile;             // who may do what, as the host set it on the page (team.h; "" = not kept)
 };
 class WebServer {
 public:
@@ -45,7 +47,7 @@ private:
     };
     void Loop();
     bool Open();
-    void Handle(intptr_t sock);
+    void Handle(intptr_t sock, const std::string& peer);
     void ReapClients();
     void Say(const char* fmt, ...);
     Board* b = nullptr; WebConfig cfg; std::thread th; std::atomic<bool> run{false};
@@ -55,6 +57,7 @@ private:
     intptr_t ls = -1; std::atomic<int> port{0};
     double lastSave = 0, nextSaveTry = 0;
     int saveFails = 0;
+    Team team;                        // several people on one board (team.h)
 };
 const char* BuiltInPage();            // web_page.cpp (made from web/index.html by tools/embed.py)
 }  // namespace fb

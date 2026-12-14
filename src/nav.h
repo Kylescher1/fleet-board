@@ -25,6 +25,16 @@ struct CostGrid {
 };
 std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& g);
 
+// ---- the ride: what the ground under a wheel does to a truck going over it (potholes, ruts, bumps, sharp changes of grade)
+// How sharply the ground bends under a wheel at p going along u (a unit vector), in 1/m: over a tyre's length (a pothole's
+// edge, a rut, a ridge, a step) or over the wheelbase (the foot or the crest of a ramp). Taken at v m/s it jolts the body
+// up or down by about Bend x v^2 m/s^2: a full body spills, a hard one stalls it.
+double Bend(const CostGrid& g, V2 p, V2 u);
+double RideSpeed(double bend, bool loaded);            // no faster than this (m/s) over ground that bends so; loaded: slower
+double RideJolt(const CostGrid& g, V2 p, V2 u, double off = 0);   // the worse of the two wheel tracks of a truck whose middle is `off` m right of p
+// a road-condition survey may know better than the heights (potholes smaller than their samples): when set, its say is added
+extern double (*RoadBend)(V2 p, V2 u);                  // extra bend (1/m) at p along u; nullptr: none
+
 // ---- the road net
 struct RoadIn { std::vector<V2> pts; int lanes = 1; };     // lanes 0: look at the ground (wide enough to pass, or not)
 struct Net {
@@ -56,9 +66,11 @@ struct RouteAsk {
     bool noBackOut = false;                                // somebody is behind it: forwards if that can be done at all
     bool mustBack = false;                                 // stuck: first back away from here, whatever lies ahead
     bool hard = false;                                     // and never closer than 3.4 m
+    double wander = 0, wanderMax = 0;                      // this trip's line: wander (-1..1) x wanderMax m right of the usual one (left when < 0), where there is room
 };
 struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; };
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& net, const CostGrid& g);   // drives in forward, or backs in when only that can be done
+double WanderOf(const std::string& truck, int trip);       // -1..1: spread evenly over the trips, and each truck from another start
 
 // what a route is like, for the log and the page
 struct RouteLook { double len = 0, climb = 0, up = 0, down = 0, cross = 0, bog = 0, road = 0; };   // metres driven, climbed; steepest; metres on boggy ground, by road
@@ -84,5 +96,29 @@ struct NavOut {
     std::mutex mu;
     bool fresh = false; std::shared_ptr<const CostGrid> grid; std::shared_ptr<const Net> net; int netId = 0; double ms = 0;
     std::vector<RouteAnswer> routes;
+};
+// ---- for the tick's hot loops (board.cpp): the same answers as Path::At and plain distances, found with less work
+// Path::At for s that never go down: it walks on from where the last one stopped, so a row of samples costs one pass over
+// the path, not one pass each. The very same points as At: every point it has walked past lies before this s as well.
+struct PathWalk {
+    const Path& P; size_t i = 1;
+    explicit PathWalk(const Path& p) : P(p) {}
+    V2 At(double s) {
+        const auto& pts = P.pts;
+        if (pts.empty()) return {};
+        if (s <= 0) return pts.front().p;
+        if (s >= pts.back().s) return pts.back().p;
+        while (i < pts.size() && pts[i].s < s) i++;
+        const PathPt &a = pts[i - 1], &b = pts[i];
+        double k = b.s - a.s > 1e-9 ? (s - a.s) / (b.s - a.s) : 0;
+        return a.p + (b.p - a.p) * k;
+    }
+};
+// a box round some points: what is further than d from it on x or z is further than d from every one of them
+struct Box {
+    double x0 = 1e300, z0 = 1e300, x1 = -1e300, z1 = -1e300;
+    void Add(V2 p) { x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); z0 = std::min(z0, p.z); z1 = std::max(z1, p.z); }
+    bool Far(V2 p, double d) const { return p.x < x0 - d || p.x > x1 + d || p.z < z0 - d || p.z > z1 + d; }
+    bool Apart(const Box& o, double d) const { return o.x0 - x1 > d || x0 - o.x1 > d || o.z0 - z1 > d || z0 - o.z1 > d; }
 };
 }  // namespace fb

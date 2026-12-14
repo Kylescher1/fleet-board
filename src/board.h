@@ -8,6 +8,7 @@
 #include "json.h"
 #include "fleet_link.h"
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -17,7 +18,7 @@
 
 namespace fb {
 
-enum class Kind { Loader, Hauler, Truck, Dozer, Excavator, Person, Other };
+enum class Kind { Loader, Hauler, Truck, Dozer, Excavator, Person, Other, Roller };   // Roller: the game's "compactor"
 const char* KindName(Kind k);
 Kind KindFromName(const std::string& machineName);         // "large_loader_2" -> Loader, "walker_3" -> Person ...
 bool IsPart(const std::string& machineName);                // "large_loader_2_bucket", "delivered_pipe": not shown as machines
@@ -33,7 +34,9 @@ struct Obs {
     bool bedKnown = false; double bedDeg = 0;  // a dump body's tip angle
     bool kgKnown = false; double kg = 0;       // load: a loader's bucket, a truck's body
     bool drivable = false;           // the glue can write this machine's controls and knows its pose well enough
-    int nctl = 0; float ctl[16] = {};          // its raw control inputs as the game holds them (the controls lab)
+    int nctl = 0; float ctl[57] = {};          // its raw control inputs as the game holds them (the controls lab): the whole row, 0xE4 bytes
+    bool bladeCtl = false; int bladeInput = -1;   // a dozer: the glue writes its blade to this input ("dozer blade input"; -1: none)
+    bool bladeKnown = false; double bladeY = 0;   // the height of its blade (the "<name>_blade" part's place; its offset from the cutting edge is found by resting it on the ground)
     // how it steers, from the glue: Hinge = articulated (hauler, large loader), Wheels = front wheels, Tracks = turns on the spot
     enum class Steer { Hinge, Wheels, Tracks } steer = Steer::Hinge;
     double bodySize = 1;             // how much its body holds, against the game's own hauler
@@ -41,6 +44,7 @@ struct Obs {
     double axleBack = 0;             // a truck that tips: its rearmost axle, metres behind its place when it stands straight (0: not known)
     bool geomKnown = false; double lf = 0, lr = 0, maxSteer = 0, len = 0;   // Wheels: lf = wheelbase, lr = 0, maxSteer rad. Else as Geometry
     std::string whyNot;              // not drivable: why, in words for the page ("" when it is)
+    bool remote = false;             // multiplayer: another player's game runs it, so its place comes over the network (late, in steps, or not at all)
 };
 struct Snapshot {
     double t = 0;                    // seconds (site ticks / 60)
@@ -55,8 +59,9 @@ struct NavGrid {                     // w x h samples, row after row along x: sa
     std::vector<float> y, water;     // ground height; water depth in m
     std::vector<V2> trees;           // standing trees
 };
-struct GameRoad { std::string key, name; std::vector<V2> pts; };   // one unbroken run of grade sticks; key keeps it apart from the others
-struct NavData { std::shared_ptr<const NavGrid> grid; std::vector<GameRoad> roads; };
+struct GameRoad { std::string key, name; std::vector<V2> pts; std::vector<double> grade; };   // one unbroken run of grade sticks; key keeps it apart from the others. grade: each stick's height (may be empty)
+struct FineGround;                   // roadcond.h: the game's heights at full resolution along the roads
+struct NavData { std::shared_ptr<const NavGrid> grid; std::vector<GameRoad> roads; std::shared_ptr<const FineGround> fine; };
 // ---- what the board asks of a machine this tick. Values as the game's inputs take them.
 struct Controls {
     std::string name;
@@ -65,16 +70,23 @@ struct Controls {
     double brake = 0, park = 0;      // 0..1
     double tip = 0;                  // dump body: +1 up, -1 down, 0 hold
     double blade = 0;                // a dozer's blade: +1 up, -1 down, 0 hold (board_works.cpp)
+    int aux = -1; double auxV = 0;   // one more raw input, by its number in the machine's row (the controls lab's), set to auxV. -1: none.
+                                     // Only ever one the user found in the controls lab (a roller's drum vibration: Settings::vibInput)
 };
 
 // ---- the plan: what Kyle sets up in the browser
-enum class PlaceKind { Dig, Load, Dump, Park };
+enum class PlaceKind { Dig, Load, Dump, Park, FillSite };
 const char* PlaceKindName(PlaceKind k);
+struct FillSpot { V2 p; int tips = 0; int gen = -1; int fails = 0; };   // a fill site's tip spot: p where the load lands; tips: loads tipped there; gen: the ground then; fails: no way there
 struct Place {
     int id = 0; PlaceKind kind = PlaceKind::Dump; std::string name;
     V2 p; double h = 0;              // dig: where the bucket meets the pile, facing into it. Others: where a truck's front
                                      // stands, facing the way it drives in (it leaves the same way, forward)
     bool hasGrade = false; double grade = 0;   // dig: the grade height to cut to (else: the ground where it starts)
+    // fill site (board_fill.cpp): an area the loads are spread over. p: its middle; h: the way trucks face at its spots, towards
+    // where they come from (they back up to a spot, the load goes out behind). autoH: h follows the job's load spot until it is set
+    std::vector<V2> area; double spacing = 10; bool hasTarget = false; double target = 0; bool autoH = true;
+    std::vector<FillSpot> spots;
 };
 struct Road {
     int id = 0; std::string name; std::vector<V2> pts;
@@ -89,6 +101,54 @@ struct Job {
     std::vector<std::string> trucks;
     bool active = false, paused = false, draining = false;
     double activeS = 0;              // total seconds the job has been actively running (not paused)
+    int site = 0;                    // an ore site the loader works through (DigSite): the board moves the dig place from point to point
+};
+// an ore site: an area the loader digs out one dig point after another (board_site.cpp). The points are made from the outline:
+// rows across the way it digs, the row at the edge it comes from first, each row walked from one end to the other and back
+struct DigSite {
+    int id = 0; std::string name; std::vector<V2> pts;   // the outline, plan view
+    double h = 0;                    // the way the loader faces as it digs into it
+    double step = 6;                 // m between dig points
+    double depth = 1.5;              // a point is dug out when the ground over it has come down this much since it was started,
+    bool hasGrade = false; double grade = 0;   // or down to this height when one is set (the dig place cuts to it too)
+    int loads = 8;                   // or, whatever the ground says, after this many truckloads from it (where the ground is not known)
+    std::vector<V2> cells;           // the dig points in the order they are dug (where the bucket meets the face: each one's cell is ahead of it)
+    std::vector<char> done; int cur = -1;   // progress: cur is the point being dug (-1: none yet; cells.size(): all dug)
+    double y0 = NAN; int loadsAt = 0;       // the ground over the current point when it was started; truckloads taken from it
+    V2 loadFor; double loadForH = 0; bool loadForSet = false;   // the dig point the load spot was last put for: it keeps its place against that
+    int lastSum = -1;                // (not saved) the job's truckloads counted so far
+    double oldH = 0, oldStep = 6;    // (not saved) the heading and spacing the cells were made with
+};
+// a roll job: a roller drives a stretch of road slowly, back and forth, in overlapping strips across its width, N passes each.
+// The stretch is done a piece (a bay) at a time; between passes it pulls aside for trucks that wait to get by.
+struct RollJob {
+    int id = 0; std::string name, roller;
+    int road = 0;                    // the road (below 0: staked in the game)
+    double from = 0, to = -1;        // the stretch, metres along the road from its first point (to -1: to its end)
+    int passes = 4;                  // passes over every strip
+    double speed = 4;                // km/h while rolling
+    double width = 0;                // m of road to roll across (0: from its lanes: 4.5 one lane, 8 two)
+    double drum = 2.0;               // m: the drum's width. NOT KNOWN for the game's compactor: a cautious guess, so strips overlap more rather than leave gaps
+    double overlap = 0.3;            // m strips overlap
+    double bayLen = 40;              // m rolled at a time: trucks wait one pass at most
+    bool vibrate = false;            // drum vibration during passes (only with Settings::vibInput set)
+    bool active = false, paused = false;
+    // the work, worked out at Start (not saved)
+    struct Work {
+        std::vector<V2> pts; double s0 = 0, len = 0; int dir = 1;   // the road, and the stretch on it: u = 0..len from s0, along dir
+        double W = 0; std::vector<double> strips; std::vector<double> bayU; int bays = 0;   // strip offsets (left +), bay starts (u)
+        std::vector<std::vector<int>> cnt;   // passes done, per bay and strip
+        int bay = 0, k = 0;          // the bay, and the pass in it (strip k / passes; forward when k is even)
+        int phase = 0;               // 0 to the start, 1 wants the bay, 2 a pass, 3 aside, 4 stands aside, 5 back from aside, 6 on to the next bay
+        bool atEnd = false;          // its front is at the bay's far end (else at its start)
+        double off = 0;              // how far left of the road's line it is now
+        double asideOff = 0, asideLen = 0; bool asideSide = false;   // where it stands aside: how far left, how far into the bay, from its far end
+        std::vector<V2> line; bool back = false;   // what it drives now (the front's line forwards, the rear axle's backwards)
+        bool zone = false; std::set<int> secs; const void* secsOn = nullptr;   // it has the bay; the one-lane sections in it
+        std::map<std::string, double> waiting;   // trucks that wait for it, when they last did
+        double since = -1, lastMoveT = 0; V2 lastMoveP; bool noRoom = false, done = false, finish = false; int traversals = 0;
+        std::string why;
+    } w;
 };
 struct Settings {
     double maxSpeed = 20;            // km/h on the board's routes
@@ -99,6 +159,7 @@ struct Settings {
     double tipSeconds = 9;           // when the body angle is unknown: how long to tip and to lower
     double tipDeg = 48;              // body angle that counts as tipped
     double laneOffset = 2.2;         // m: keep right of the road's line on two-lane roads
+    double wander = 0.6;             // m: each trip's line up to this much to the side of the last, where there is room, so wheels do not all run in the same ruts (0: off)
     bool driveWhileSeated = false;   // false: a machine you sit in is yours, the board leaves it alone
     // road works (board_works.cpp)
     double gradeSpeed = 5;           // km/h: a dozer on a grading pass
@@ -106,6 +167,34 @@ struct Settings {
     double bladeWidth = 3.6;         // m: one pass's width (passes overlap by 15%)
     double gradeEveryTrips = 40;     // a road counts as worn out after this many haul trips over its whole length
     double feedBelow = 1.5;          // m: a dozer feeds a dig face while the pile there stands lower than this (ground known)
+    // rollers (roll jobs)
+    int vibInput = -1;               // the roller's drum vibration: its raw input's number in the controls lab (0..56). -1: NOT KNOWN, nothing written.
+                                     // Not known for the game's compactor: find it in the controls lab before setting this
+    double vibValue = 1;             // what that input is set to while it rolls a pass (0 between passes)
+    double rollYield = 60;           // s: the longest a roller stands aside for trucks before it takes its stretch back (they then wait one pass)
+    std::vector<std::string> rollers;   // machines the user marked as rollers (besides the game's compactors), for the page's lists
+    double bladeRate = 0.3;          // m/s: how fast a dozer's blade moves at full input (regrading, where its height cannot be read)
+    int bladeOk = -1;                // the dozer blade input that was checked in the controls lab (-1: none; regrading will not start before)
+};
+// ---- regrading a road: a dozer smooths a stretch of it in passes (regrade.cpp)
+struct Regrade {
+    int id = 0; std::string name, machine;
+    int road = 0; double s0 = 0, s1 = -1;      // the road (its id; below 0: staked out in the game) and the stretch along it, m (s1 < 0: to its end)
+    double width = 0;                          // m across (0: 4.5 on a one-lane road, 8 on two lanes)
+    bool crown = false; double crownPct = 2;   // crowned: falls this many % from the middle to each edge; else flat across
+    double tol = 0.08; int maxRounds = 5;      // done when every point is within tol of the target; gives up after this many rounds
+    bool active = false;
+    // the run (not saved)
+    enum class Ph { Off, ToStart, Homing, Pass, Survey, Done, Failed } ph = Ph::Off;
+    std::string why; int round = 0, pass = 0, passes = 0; double t0 = 0, worstHi = 0, worstLo = 0, firstHi = 0, firstLo = 0, delta = 0, shortM3 = 0;
+    std::vector<V2> line; double L = 0;        // the road's centre line over the stretch and a little beyond; station 0 = the stretch's start
+    double lead = 0, over = 0;                 // metres of line before the stretch and after it
+    std::vector<double> prof;                  // the target on the centre line, a value a metre from -lead to L + over
+    std::vector<double> lanes;                 // the lanes' offsets, left +
+    struct PassPlan { int lane = 0; int dir = 1; }; std::vector<PassPlan> plan;
+    double W = 0;                              // the width worked to (from width, or the road)
+    double rel = 0, calY = 0, calB = 0; bool homed = false, calFlat = false; double asideT = -1;   // asideT: when it stepped off the road for a truck it was in the way of   // calFlat: the read blade height was set from flat ground (it then holds)
+    const void* gridSeen = nullptr; bool passOn = false;
 };
 
 
@@ -125,20 +214,24 @@ struct Path {
     // Each leg is the front axle's line with its heading and the curve it is steered on (1/m, + left) at each point
     struct Leg { std::vector<V2> p; std::vector<float> h, k; bool rev = false; };
     std::vector<Leg> turn;
+    std::vector<std::pair<double, double>> ride;   // planned paths: (s, v): no faster than v from 6 m before s to 6 m past it, for the ground under the wheels (potholes, ruts, bumps)
     double Length() const { return pts.empty() ? 0 : pts.back().s; }
     V2 At(double s) const;
     double Project(V2 p, double from, double to, double* lateral = nullptr) const;   // nearest s within [from, to]
 };
 
 struct Dest { V2 p; double h = 0; bool hasH = false; std::string name; };   // a point on the map a machine was sent to
-enum class Run { Idle, ToLoad, Loading, ToDump, Tipping, Lowering, ToPark, Parked, Blocked };
+enum class Run { Idle, ToLoad, Loading, ToDump, Tipping, Lowering, ToPark, Parked, Blocked, Rolling };
 const char* RunName(Run r);
+bool IsRoller(const Obs& o);           // the game's compactor (a mod's or marked one: see Settings::rollers)
 
+void ReadRegrade(Regrade& g, const Json& j);   // the settable fields, from a regrade.set command or a saved plan
 struct TruckRun {
     std::string name; int job = 0; Run st = Run::Idle; std::string why;   // why: the line the browser shows
     Path path; double s = 0; int goal = 0;   // the place the path ends at
     double t0 = 0, stuckT = 0, lastMoveT = 0; V2 lastMoveP; bool loaded = false, sendNow = false;
     int bucketsIn = 0, loads = 0; double kgAtLoad = 0;
+    int trips = 0;                   // legs to a new place: each one's line wanders to another side (WanderOf)
     std::map<int, V2> exits;         // and where it comes off each: a section stays its own until all of it is off, whatever way it takes from there
     std::set<int> held;              // section locks it holds
     bool holdsGoal = false;          // it has the load/dump place's turn
@@ -157,6 +250,7 @@ struct TruckRun {
     // looking ahead while it drives: something that stands on its route further on. A way round it from a little ahead is asked for,
     // and taken only if it is clear and not much longer; meanwhile it drives on along the old one
     bool peeking = false; int peekId = 0; double peekAt = 0, peekS = 0; int peekLate = 0; std::string peekFor, noRound; std::map<std::string, double> peekNo;
+    double vCap = 0;                 // no faster than this, m/s (0: the settings' speeds): a dozer grading
     bool ask = false; int planId = 0; bool planning = false; std::string legWhy, lastFail;   // a route is wanted, or being worked out: it stands braked
     bool mustBack = false; V2 stuckAt; double behindT = 0, noBackUntil = 0, swapT = 0;   // stuck: backs away from there and finds another way
     // stuck at run time (Unstick): how often on this leg, since when it pushes without moving, how long it has tried without headway; backing up its own track (freeLine, for
@@ -166,6 +260,7 @@ struct TruckRun {
     int backTries = 0;               // how often it stalled backing out and looked for another way
     bool backing = false, backingIn = false; double backS = 0; V2 backP; double backH = 0;
     int turnGoes = 0; double turnSince = -1, turnT = 0, turnG = 0;   // a turn in several goes: how often it was planned again, since when it has been at it (-1: not turning)
+    int roll = 0;                    // a roller on a roll job: its id
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
 struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };
@@ -179,9 +274,12 @@ struct MachineView {                 // what the board keeps about each machine 
     double prevH = 0, hRate = 0;     // how fast it turns (rad/s, left +): a loader or digger that swings round
     V2 vel;                          // which way and how fast it goes (m/s), from where it went: people walking, say
     double movedT = -100;            // when it last moved or turned
+    V2 restP; double restSince = -1;   // a person: where they have stood, not a centimetre off, and since when
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
     V2 stillP; double stillSince = -1;   // where it has stood (within a metre) since when
     V2 workP; double workSince = -1, workR = 0;   // and the ground it has kept to (within 7 m) since when, as far out as it went
+    // another player's machine (Obs::remote): the last news of it, i.e. when its place last changed, and how it went then
+    struct Remote { V2 p; double h = 0, t = -1; V2 vel; bool moving = false, aged = false, gone = false, said = false; double jumpT = -100; } rem;
 };
 // ---- road works: dozers grade roads in passes; the board keeps an eye on how worn each road is (board_works.cpp)
 struct GradeJob {
@@ -197,6 +295,8 @@ struct GradeJob {
     double below = 60;
     bool active = false;
 };
+int PassCount(double width, double tool, double overlap);           // passes side by side that cover a strip (board_works.cpp)
+double PassOffset(double width, double tool, int pass, int passes);  // pass k's offset left of the road's line, the first on the right
 enum class Grade { Idle, Raise, ToStart, Lower, Pass, Lift, Done, Waiting, Back, Full };   // Back, Full: feeding only
 const char* GradeName(Grade g);
 struct GradeRun {
@@ -211,11 +311,18 @@ struct GradeRun {
     std::vector<Path> plan;          // clearing: one pass through each stand of trees, worked out when it starts
     int rounds = 0;                  // clearing: how often it went over the road again for trees still standing
 };
+// another player's machine whose news stops while it moves is kept clear of where it may have gone for REMOTE_AGE s.
+// After that (and for one that stands) it counts as standing where it was last seen, so trucks go round it and on.
+constexpr double REMOTE_FROZEN = 1.5, REMOTE_AGE = 8, REMOTE_LEAD = 1.5, REMOTE_JUMP = 12;   // s, s, s, m/s (no machine goes faster)
+// a person whose place has not changed at all for this long may be a figure left behind (a player who got into a machine,
+// or left): the page says so, and the host may have the trucks pass it by for IGNORE_FOR, only while it stays put
+constexpr double STALE_AFTER = 60, IGNORE_FOR = 120;
 struct RoadWear {
     double metres = 0;               // driven by haul trucks over it since it was last graded (a loaded truck counts twice)
     double slow = 1; int slowN = 0;  // trucks' speed against what their route planned for it (1: as planned), a running mean
     double rough = -1;               // mean bumps of the ground along it from the survey, m (-1: no ground known)
     const void* roughOf = nullptr;   // the ground `rough` was read from
+    double surface = -1; int spots = 0;   // the road condition's own score from the heights (roadcond.h; 0 smooth .. 100 wrecked; -1: not known), and its bad spots
     double graded = -1;              // when a dozer last finished it (board time; -1 never)
     int jobs = 0;                    // grading jobs finished on it
     int trees = 0; double wet = 0;   // trees standing on it; metres of it in water or soft wet ground (from the survey)
@@ -223,9 +330,11 @@ struct RoadWear {
     const void* treesOf = nullptr;   // the survey those were read from
     double shape = 0;                // the road's line when bumps, wet and trees were read (moved or redrawn: read again)
 };
-struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
+struct LogLine { double t; int level; std::string text; std::string who; };   // level 0 info, 1 notice, 2 problem; who: the person whose command it came from
+struct Actor { std::string id, name; };   // who sent a command: the web server knows them (web.h, Team); "" = this computer's own tools
 
 struct Net; struct CostGrid; class NavWorker; struct NavOut; struct RouteAnswer;   // nav.h
+struct RoadConds; struct RoadFixAsk; struct CondOut;           // roadcond.h
 class Board {
 public:
     Board(); ~Board();
@@ -237,9 +346,11 @@ public:
     std::string State(bool full);                     // JSON for /api/state
     std::string Trails();                             // JSON for /api/trails
     std::string StatsCsv();                           // CSV export for /api/stats.csv
-    Json Command(const Json& cmd);                    // /api/cmd: {"op": ...}; returns {"ok":true,...} or {"ok":false,"error":...}
+    Json Command(const Json& cmd, const Actor& who = Actor());   // /api/cmd: {"op": ...}; returns {"ok":true,...} or {"ok":false,"error":...}
+                                                      // with "ver" (as State gave it) an edit of a place, road or job someone else changed since is refused: {"stale":true}
     std::string PlanJson();                           // the plan (places, roads, jobs, settings) for saving
-    bool LoadPlan(const std::string& text, std::string* err);
+    bool LoadPlan(const std::string& text, std::string* err, const Actor& who = Actor());
+    void Note(int level, const std::string& text, const std::string& who = "");   // a line in the log from outside the board (someone joined)
     bool Dirty() { std::lock_guard<std::mutex> l(mu); bool d = dirty; dirty = false; return d; }
     bool DriveWhileSeated() { std::lock_guard<std::mutex> l(mu); return set.driveWhileSeated; }
     bool IsDirty() { std::lock_guard<std::mutex> l(mu); return dirty; }
@@ -247,6 +358,12 @@ public:
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
+    // ---- road condition (roadcond.h), any thread
+    std::shared_ptr<const RoadConds> RoadCond();      // the latest, worked out off the tick when the ground or the roads change (null: not yet)
+    std::vector<std::vector<V2>> RoadLines();          // every road's line (staked and drawn): where the survey reads the fine ground
+    // what "road.fix" (the page's roll / regrade button) does: called under the board's lock, so it must not call back into
+    // the board's public methods. Returns the command's answer ({"ok":true,...}). Not set: the answer says nothing does it yet
+    void SetRoadFixHook(std::function<Json(const RoadFixAsk&)> fn) { std::lock_guard<std::mutex> l(mu); fixHook = std::move(fn); }
     // the controls lab: the machine whose raw inputs the browser watches
     void SetLog(void (*fn)(const char*)) { logFn = fn; }
 
@@ -254,28 +371,33 @@ public:
     const std::map<std::string, TruckRun>& Runs() const { return runs; }
     const Net* TheNet() const { return net.get(); } const CostGrid* Ground() const { return ground.get(); } double NavMs() const { return navMs; }
     double Now() const { return now; }
+    double StateLockedMs() const { return stateLockedMs; }   // the CPU time the last State() held the lock
 
 private:
-    std::mutex mu;
+    std::mutex mu; double stateLockedMs = 0;
     double now = 0; bool host = true; std::string seated;
     std::map<std::string, MachineView> mach;
-    std::vector<Place> places; std::vector<Road> roads; std::vector<Job> jobs; Settings set;
+    std::vector<Place> places; std::vector<Road> roads; std::vector<Job> jobs; Settings set; std::vector<RollJob> rolls;
     std::map<std::string, TruckRun> runs; std::map<std::string, LoaderRun> loaders;
     std::deque<LogLine> log; int logSeq = 0; void (*logFn)(const char*) = nullptr;
     int nextId = 1; bool dirty = false; std::string labWatch; double lastSetOff = -100;
     // a short hand test of one machine's controls (the controls lab): what it does, and what changed
-    struct Test { std::string what; double t0 = 0, until = 0; Controls c; V2 p0; double h0 = 0, g0 = 0, bed0 = 0; bool bedKnown = false, hKnown = false, done = false; };
+    struct Test { std::string what; double t0 = 0, until = 0; Controls c; V2 p0; double h0 = 0, g0 = 0, bed0 = 0, blade0 = 0; bool bedKnown = false, hKnown = false, bladeKnown = false, done = false; int nctl0 = 0; float ctl0[57] = {}; };
     std::map<std::string, Test> tests;
     std::string StartTest(const std::string& name, const std::string& what);
     // road graph (rebuilt when roads change)
     struct SecLock { int entry = -1; std::set<std::string> users; struct Wait { int entry; double since, asked; }; std::map<std::string, Wait> waiting; double lastEnter = -1; };
     std::shared_ptr<const Net> net; bool graphDirty = true;   // graphDirty: the roads changed, the net is out of date
     // the ground and the grade-stick roads (SetNav). With them, nets and routes are made on the worker's thread
-    struct StakedRoad { std::string key, name; int id = 0; std::vector<V2> pts; };
+    struct StakedRoad { std::string key, name; int id = 0; std::vector<V2> pts; std::vector<double> grade; };
     struct RoadPref { int id = 0; std::string name; int lanes = 0; };   // what was set for a grade-stick road; lanes 0: from the ground
     std::vector<StakedRoad> staked; std::map<std::string, RoadPref> prefs; int lastStaked = 0;
     std::shared_ptr<const NavGrid> navGrid; bool gridDirty = false, netBusy = false; int netId = 0; double navMs = 0;
     std::shared_ptr<const CostGrid> ground; std::shared_ptr<NavOut> navOut; std::unique_ptr<NavWorker> worker; bool ownThread = true;
+    // road condition: worked out on the worker's thread, at most every 2 s, when the ground, the fine ground or the roads changed
+    std::shared_ptr<const FineGround> fineGround; std::shared_ptr<const RoadConds> conds; std::shared_ptr<CondOut> condOut;
+    bool condDirty = false, condBusy = false; double condAt = -1e9; int condVer = 0; std::function<Json(const RoadFixAsk&)> fixHook;
+    void PumpCond(); Json CondJ() const; Json RoadFix(const Json& c);
     void PumpNav(); void InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g); void AskRoute(TruckRun& r, const MachineView& m, const V2* from = nullptr, double fromH = 0);
     // what stands about that a route should keep clear of: points along each body, how far to keep from them where it can and at least
     // (ahead: only what has stood a few seconds, for looking ahead along a route)
@@ -293,6 +415,13 @@ private:
     double BehindLimit(const MachineView& m, std::string& what) const;
     std::string FreeRoadName() const; void RoadsChanged();
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
+    // people the trucks pass by for a while, at the host's word: only one that has not moved at all for a long time (a figure
+    // the game left behind, it may be), and only while it stays exactly where it was (it moves: it counts again at once)
+    struct Ignore { double until = 0; V2 at; };
+    std::map<std::string, Ignore> ignored;
+    double StillFor(const MachineView& o) const { return o.o.kind == Kind::Person && o.restSince >= 0 ? now - o.restSince : 0; }
+    bool Ignored(const std::string& name, const MachineView& o) const;
+    std::string PersonWhat(const std::string& name, const MachineView& o, const char* where) const;   // "a person (walker_2) 6 m ahead"
 
     void Log(int level, const char* fmt, ...);
     Place* FindPlace(int id); const Place* FindPlace(int id) const; int NearestPark(V2 p) const; Job* FindJob(int id); Job* JobOfTruck(const std::string& t); Job* JobOfLoader(const std::string& l);
@@ -317,6 +446,9 @@ private:
     void Unstick(TruckRun& r, const MachineView& m, Controls& c, const char* how); bool Freeing(TruckRun& r, const MachineView& m, Controls& c);
     void LearnBad(const TruckRun& r, V2 at, const char* what); void ForgetChanged(const CostGrid& was, const CostGrid& now);
     bool Predict(const std::string& name, const MachineView& o, double t, V2& p, double& h, double& g) const;   // where it will be in t s
+    void RemoteNews(MachineView& mv, const Obs& o);                          // another player's machine: lag, freezes, jumps
+    double RemoteSwept(const MachineView& o, std::vector<V2>& body) const;   // adds where it may be by now; returns the extra room to keep
+    std::string RemoteNote(const TruckRun& r) const;                         // what the card says about one it waits for
     void BackTo(TruckRun& r, double v, double want, double most, Controls& c);
     void SpeedTo(TruckRun& r, double vNow, double want, Controls& c);
     void StopRun(TruckRun& r, const char* why);
@@ -326,6 +458,11 @@ private:
     Json PlaceJ(const Place& p) const; Json RoadJ(const Road& r) const; Json JobJ(const Job& j) const; Json SettingsJ() const;
     void ReadSettings(const Json& j);
     Json CommandLocked(const Json& cmd);
+    // several people at once: every place, road and job has a version, so that an edit made on an old view of it is refused
+    struct Ver { int v = 0; std::string sig, name; bool gone = false; std::deque<std::pair<int, Actor>> by; };   // by: the latest changes, version and who
+    std::map<std::string, Ver> vers; int planSeq = 0; Actor actor;   // actor: whose command runs now
+    void Revise(); Json Stale(const Json& c); void Tell(const Json& c, const Json& r, const std::string& oldName);
+    const Ver* VerOf(const std::string& key) const { auto it = vers.find(key); return it == vers.end() ? nullptr : &it->second; }
     std::string LoaderStatus(const Job& j) const;
 
     // ---- road works (board_works.cpp)
@@ -354,10 +491,69 @@ private:
     Spotter spot; std::deque<NearMiss> misses; int missTotal = 0; std::map<std::string, double> missAt; double spotT = -1, autoStoppedAt = -1e9;
     struct Still { V2 p; double since = 0; }; std::map<std::string, Still> still;   // where each person last moved, and when: a figure that has not moved for 30 s may be a stale one
     std::vector<std::pair<std::string, std::string>> onRoads;   // people standing on a road with board traffic on it: person, road
-    void SpotterTick();
+    void SpotterTick(std::vector<Controls>& out);
     void SpotterReset();
     Json SpotterJ() const;
     Json SpotterCommand(const Json& c);
+    // ore sites (board_site.cpp)
+    std::vector<DigSite> sites;
+    DigSite* FindSite(int id); Job* JobOfSite(int id);
+    void SiteCells(DigSite& s, const V2* from);                   // the dig points, from the outline, heading and step (from: the loader)
+    double SiteGround(const DigSite& s, int i) const;             // the mean ground height over a point's cell (NAN: not known)
+    void SiteGo(Job& j, DigSite& s, const char* why);             // the job's dig place (and when it has gone far, its load spot) to the current point
+    void SiteTick();                                              // dug down, or enough loads: on to the next point
+    std::string SetJobSite(Job& j, int id);
+    Json SiteJ(const DigSite& s, bool progress) const;
+    Json SiteCommand(const std::string& op, const Json& c);       // site.set, site.del, site.skip, site.reset
+    void SitesToPlan(Json& plan) const; void SitesFromPlan(const Json& plan);
+    // fill sites (board_fill.cpp). A truck bound for one goes to one of its spots: the goal SPOT0 + site * 1024 + spot
+    static constexpr int SPOT0 = 1 << 24;
+    static bool IsSpot(int goal) { return goal >= SPOT0; }
+    static int SiteOf(int goal) { return goal >= SPOT0 ? (goal - SPOT0) / 1024 : 0; }
+    int groundGen = 0;
+    mutable std::map<std::string, double> fillStand;   // since when a truck that has just tipped stands waiting for something else               // counts new ground: a spot tipped on older ground may be looked at again (filling to a height)
+    bool LaySpots(Place& site, const std::vector<FillSpot>& old);   // its spots over the area (false: too many); tips kept where spots stay
+    void AimSite(Place& site, const Job* j);   // h towards where the trucks come from, while it is not set by hand
+    void FillForJob(const Job& j);   // a job has just been given it: it faces that job's load spot
+    FillSpot* SpotOf(int goal); const FillSpot* SpotOf(int goal) const;
+    bool SpotPlace(int goal, Place& out) const;          // where a truck stands to tip there, and the way it faces
+    const Place* PlaceOrSpot(int id, Place& tmp) const;   // a place, or the stand of a fill spot
+    bool SpotOpen(const Place& site, const FillSpot& s) const;   // it wants a load
+    int PickSpot(const TruckRun& r, const Place& site) const;    // the next spot for this truck (a goal), 0: the site is full
+    bool FillWait(const TruckRun& r, std::string* who) const;    // another tips too close to its spot: it waits its turn
+    void SpotTipped(int goal); void SpotFailed(int goal);
+    void FillRelaid(int site, const std::vector<FillSpot>& old);   // its spots were laid again: trucks on their way pick again
+    std::string FillFull(const Place& site) const;
+    Json FillState(const Place& site) const; void FillPlaceJ(const Place& p, Json& o) const; void FillFromJ(Place& x, const Json& q);
+    Json FillCommand(const std::string& op, const Json& c);
+
+    // ---- roll jobs (board_roll.cpp), on the road works' hooks
+    RollJob* FindRoll(int id); RollJob* RollOf(const std::string& roller);
+    std::string RollPlan(RollJob& rj, const MachineView& m);   // works out the strips and bays; "" or why not
+    void StepRoll(TruckRun& r, const MachineView& m, Controls& c);
+    void EndRoll(RollJob& rj, const char* why);
+    void RollSecs(RollJob& rj); bool RollTake(RollJob& rj, bool force); void RollRelease(RollJob& rj);
+    bool RollClear(const RollJob& rj) const; bool RollWanted(RollJob& rj);
+    double RollHold(TruckRun& r, std::string& why);            // a truck: where it waits short of a bay being rolled (1e9: nowhere)
+    std::vector<V2> RollLine(const RollJob& rj, double ua, double ub, double offA, double offB, double shiftBack) const;
+    std::vector<V2> RollZone(const RollJob& rj) const; double RollHalf(const RollJob& rj) const;
+    Json RollJ(const RollJob& rj, bool full) const;
+    Json RollCommand(const std::string& op, const Json& c);
+
+    // regrading (regrade.cpp)
+    std::vector<Regrade> regrades;
+    Regrade* FindRegrade(int id); Regrade* RegradeOf(const std::string& machine);
+    bool RegradeSetup(Regrade& g, std::string& err);
+    void RegradeEval(Regrade& g, bool plan);
+    double RegradeTarget(const Regrade& g, double s, double lat) const;
+    double GroundAt(V2 p) const;
+    void StepRegrade(Regrade& g, TruckRun& r, const MachineView& m, Controls& c, double dt);
+    void StopRegrade(Regrade& g, const char* why);
+    bool RegradeLeg(Regrade& g, TruckRun& r, const MachineView& m);
+    Json RegradeJ(const Regrade& g, bool run) const;
+    bool RegradeCommand(const std::string& op, const Json& c, Json& out);
+    std::map<std::string, double> bladeParts;   // "<dozer>_blade" parts seen this tick: their height
+    double lastTick = 0;
 };
 
 // the lengths a driver needs per machine kind (from the game's machine files; hauler.toml, large_loader.toml)

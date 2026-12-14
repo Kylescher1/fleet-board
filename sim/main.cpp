@@ -1,8 +1,11 @@
 // fleet_sim: the board on a simulated site, with the same web page and API the game mod serves.
-//   ./build/fleet_sim [--port 8787] [--speed 1] [--trucks 3] [--empty] [--nojob]
+//   ./build/fleet_sim [--port 8787] [--speed 1] [--trucks 3] [--empty] [--nojob] [--lan]
+// --lan: other devices on the network can open it too (as "allow other devices" in the game)
 // --empty: machines only, no places, roads or job (to try setting a site up from the page).
+// --surface: flat ground under the quarry, with a pothole, ruts and a heap on the Pit road (the Road surface layer).
 #include "../sim/sim.h"
 #include "../src/web.h"
+#include "../src/roadcond.h"
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -24,18 +27,33 @@ static bool Real(sim::World& w, const char* bin, const char* state) {
     w.hills = MakeCostGrid(*g); w.board.SetNav(d); std::string err; w.board.LoadPlan(txt, &err); return true;
 }
 
+// --surface: the quarry on flat ground with a damaged Pit road (a pothole, ruts, a heap), to try the Road surface layer on
+static void Surface(sim::World& w) {
+    using namespace fb; auto y = [](double x, double z) {
+        double v = 0, d = std::hypot(x + 35, z + 15); if (d < 0.8) v -= 0.16 * 0.5 * (1 + std::cos(3.14159 * d / 0.8));
+        if (x > -58 && x < -42) for (double o : {-16.2, -13.8}) if (std::fabs(z - o) < 0.35) v -= 0.1;
+        d = std::hypot(x + 70, z + 27); if (d < 1.3) v += 0.45 * 0.5 * (1 + std::cos(3.14159 * d / 1.3));
+        return v; };
+    auto g = std::make_shared<NavGrid>(); g->w = g->h = 700; g->step = 1; g->x0 = g->z0 = -350; g->y.assign(700 * 700, 0); g->water.assign(700 * 700, 0);
+    for (int k = 0; k < 700; k++) for (int i = 0; i < 700; i++) g->y[(size_t)k * 700 + i] = (float)y(-350.0 + i, -350.0 + k);
+    NavData d; d.grid = g; d.fine = ReadStrips(w.board.RoadLines(), 6, 2800, 2800, 0.25, -350, -350, [&](int k, int i0, int n, float* out) { for (int i = 0; i < n; i++) out[i] = (float)y(-350 + (i0 + i) * 0.25, -350 + k * 0.25); return true; });
+    w.board.SetNav(d);
+}
+
 static std::atomic<bool> g_run{true};
 static void OnSig(int) { g_run = false; }
 static void Say(const char* s) { printf("%s\n", s); fflush(stdout); }
 
 int main(int argc, char** argv) {
-    int port = 8787, trucks = 3; double speed = 1; bool empty = false, nojob = false; const char *real = nullptr, *state = nullptr;
+    int port = 8787, trucks = 3; double speed = 1; bool empty = false, nojob = false, lan = false, surface = false; const char *real = nullptr, *state = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--speed") && i + 1 < argc) speed = atof(argv[++i]);
         else if (!strcmp(argv[i], "--trucks") && i + 1 < argc) trucks = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--empty")) empty = true;
         else if (!strcmp(argv[i], "--nojob")) nojob = true;
+        else if (!strcmp(argv[i], "--lan")) lan = true;
+        else if (!strcmp(argv[i], "--surface")) surface = true;
         else if (!strcmp(argv[i], "--real") && i + 2 < argc) real = argv[++i], state = argv[++i];
     }
     signal(SIGINT, OnSig); signal(SIGTERM, OnSig);
@@ -49,8 +67,10 @@ int main(int argc, char** argv) {
         w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"});
         for (int i = 0; i < trucks; i++) w.Add("hauler_" + std::to_string(i + 2), {75.0 + 16 * i, -30.0}, -90);
         w.Add("walker", {-140, -70}, 0); w.Add("dozer_2", {-60, 25}, 30);
-    } else w.Quarry(trucks, !nojob);
-    fb::WebServer web; fb::WebConfig cfg; cfg.port = port; cfg.log = Say;
+        w.AddRoller("compactor", {-50, 40}, 0);
+    } else { w.Quarry(trucks, !nojob); w.AddRoller("compactor", {-182, -124}, -60); }   // a roller, parked beside the dump road
+    if (surface && !real) Surface(w);
+    fb::WebServer web; fb::WebConfig cfg; cfg.port = port; cfg.lan = lan; cfg.log = Say;
     // the page from disk when run from the source folder, so it can be edited and reloaded
     if (FILE* f = fopen("web/index.html", "rb")) { fclose(f); cfg.pageFile = "web/index.html"; }
     if (!web.Start(&w.board, cfg)) return 1;

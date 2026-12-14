@@ -14,7 +14,8 @@
 //   - the metres haul trucks have driven over it since it was last graded (loaded: counted twice), against its length
 //     times `gradeEveryTrips`;
 //   - how fast trucks on it really go against what their route planned for there (a rough road slows them down);
-//   - the mean bumps of the ground along it, from the survey, when the ground is known.
+//   - what its surface is like: the road condition's score (roadcond.h: potholes, ruts, heaps, washboard and side slope
+//     found in the surveyed heights, at 0.25 m along the roads); without it, the mean bumps of the 1 m ground along it.
 // Its CONDITION (0 worn out .. 100 just graded) is a mix of the three. A job set to UPKEEP waits once it is done and
 // starts again by itself when the road's condition falls below its mark.
 //
@@ -35,6 +36,7 @@
 // (`bladeSeconds` up, 1.6 times that down, so that it surely meets the ground whatever height it starts from) and then held; the controls lab's "blade down" and "blade up" tests show what the input does.
 #include "board.h"
 #include "nav.h"
+#include "roadcond.h"
 #include <algorithm>
 #include <cmath>
 
@@ -59,14 +61,31 @@ static double DistToLine(const std::vector<V2>& p, V2 q) {
 
 bool Board::RoadLine(int id, std::vector<V2>& pts, std::string* name, bool* oneLane) const {
     if (id > 0) for (auto& r : roads) if (r.id == id) { pts = r.pts; if (name) *name = r.name; if (oneLane) *oneLane = r.oneLane; return pts.size() >= 2; }
-    if (id < 0) for (auto& r : staked) if (r.id == id) {
-        pts = r.pts; if (oneLane) *oneLane = true;
+    size_t k = 0;   // (net->info has the staked roads first, in this order)
+    if (id < 0) for (auto& r : staked) if (k++, r.id == id) {
+        pts = r.pts;
+        if (oneLane) {   // as set on the board, or else as the board's road graph took it
+            auto p = prefs.find(r.key); int lanes = p == prefs.end() ? 0 : p->second.lanes;
+            *oneLane = lanes != 2; if (lanes == 0 && net && !graphDirty && k - 1 < net->info.size()) *oneLane = net->info[k - 1].oneLane;
+        }
         if (name) { auto it = prefs.find(r.key); *name = it != prefs.end() && !it->second.name.empty() ? it->second.name : !r.name.empty() ? r.name : "staked road " + std::to_string(-id); }
         return pts.size() >= 2;
     }
     return false;
 }
 GradeJob* Board::FindGradeJob(int id) { for (auto& j : gradeJobs) if (j.id == id) return &j; return nullptr; }
+
+// passes side by side over a strip `width` wide round a road's line, for a tool (blade, drum) `tool` wide whose passes
+// overlap by `overlap` at least; and pass k's offset to the left of the line: the outer passes reach the strip's edges,
+// the first one on the right. (A dozer's grading passes, and a roller's strips: board_roll.cpp)
+int PassCount(double width, double tool, double overlap) {
+    if (width <= tool + 0.05) return 1;
+    return 1 + (int)std::ceil((width - tool) / std::max(0.1, tool - overlap) - 1e-6);
+}
+double PassOffset(double width, double tool, int pass, int passes) {
+    double step = passes > 1 ? std::max(0.0, width - tool) / (passes - 1) : 0;
+    return -step * (passes - 1) / 2 + step * pass;
+}
 
 // the strip is `width` wide round the road's line, its passes spread evenly over it (they overlap by 15% at least);
 // pass k runs `off` to the left of the line as the road is drawn,
@@ -82,7 +101,7 @@ Path Board::PassPath(const GradeJob& j, int pass, int passes) const {
         P.direct = true; return P;
     }
     if (!RoadLine(j.road, line)) return P;
-    double step = passes > 1 ? std::max(0.0, j.width - set.bladeWidth) / (passes - 1) : 0, off = -step * (passes - 1) / 2 + step * pass;   // the outer passes' blades reach the strip's edges
+    double off = PassOffset(j.width, set.bladeWidth, pass, passes);
     std::vector<V2> pts;
     for (size_t i = 0; i < line.size(); i++) {
         V2 a = line[i > 0 ? i - 1 : 0], b = line[std::min(i + 1, line.size() - 1)];
@@ -140,7 +159,7 @@ double Board::PileAt(const GradeJob& j) const {
 double Board::Condition(int road, const RoadWear& w, double len, Json* parts) const {
     double traffic = Cl(w.metres / std::max(1.0, len * set.gradeEveryTrips), 0, 1);
     double slow = w.slowN >= 20 ? Cl((0.9 - w.slow) / 0.4, 0, 1) : 0;
-    double rough = w.rough >= 0 ? Cl((w.rough - 0.04) / 0.16, 0, 1) : -1;
+    double rough = w.surface >= 0 ? Cl((w.surface - 10) / 50, 0, 1) : w.rough >= 0 ? Cl((w.rough - 0.04) / 0.16, 0, 1) : -1;   // surface 10: good, 60: bad
     double bad = rough >= 0 ? 0.45 * traffic + 0.2 * slow + 0.35 * rough : 0.7 * traffic + 0.3 * slow;
     if (parts) { parts->Set("traffic", traffic); parts->Set("slow", slow); parts->Set("rough", rough >= 0 ? Json(rough) : Json()); }
     return 100 * (1 - Cl(bad, 0, 1));
@@ -179,6 +198,8 @@ void Board::WearTick() {
             w.wet = wet;
         }
         if (navGrid && w.treesOf != navGrid.get()) { int n = 0; TreePasses(l.id, 7, &n); w.trees = n; w.treesOf = navGrid.get(); }
+        const RoadCondition* c = conds ? conds->Find(l.id) : nullptr;
+        if (c && c->known) { w.surface = c->score; w.spots = (int)c->spots.size(); } else { w.surface = -1; w.spots = 0; }
     }
     for (auto& kv : mach) {
         const MachineView& m = kv.second;
@@ -217,10 +238,12 @@ void Board::StopGrade(GradeRun& g, const char* why) {
     g.controlling = false; g.st = Grade::Idle; g.why = why; g.tr.path = Path(); g.tr.s = 0;
 }
 void Board::WorksStopAll() {
+    for (auto& rj : rolls) if (rj.active) EndRoll(rj, "everything stopped");
     for (auto& j : gradeJobs) j.active = false;
     for (auto& kv : grades) if (kv.second.st != Grade::Idle) StopGrade(kv.second, "everything stopped");
 }
 void Board::WorksRelease(const std::string& machine, const char* why) {
+    if (RollJob* rj = RollOf(machine)) EndRoll(*rj, why);   // a roller (board_roll.cpp)
     auto it = grades.find(machine); if (it == grades.end()) return;
     GradeJob* j = FindGradeJob(it->second.job); if (j) j->active = false;
     if (it->second.st != Grade::Idle) { StopGrade(it->second, why); if (j) Log(1, "%s stopped: %s", j->name.c_str(), why); }
@@ -287,7 +310,7 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
 
     switch (g.st) {
     case Grade::Idle: case Grade::Done: case Grade::Waiting: {   // (re)starting: the passes it takes for the width
-        g.passes = std::max(1, (int)std::ceil((j.width - set.bladeWidth) / (set.bladeWidth * 0.85) - 1e-6) + 1);
+        g.passes = PassCount(j.width, set.bladeWidth, set.bladeWidth * 0.15);
         g.pass = 0; g.metres = 0; g.pushes = 0; g.rounds = 0; g.plan.clear();
         if (j.clear) {
             int n = 0; g.plan = TreePasses(j.road, j.width, &n); g.passes = (int)g.plan.size();
@@ -435,6 +458,7 @@ Json Board::WorksJ() const {
         Json x = Json::Obj(), parts = Json::Obj(); x.Set("road", id); x.Set("name", name); x.Set("len", len);
         x.Set("cond", Condition(id, w, len, &parts)); x.Set("parts", parts);
         x.Set("trips", w.metres / std::max(1.0, len)); x.Set("slow", w.slowN >= 20 ? Json(w.slow) : Json()); x.Set("rough", w.rough >= 0 ? Json(w.rough) : Json());
+        x.Set("surface", w.surface >= 0 ? Json(std::round(w.surface)) : Json()); x.Set("spots", w.spots);
         x.Set("graded", w.graded >= 0 ? Json(now - w.graded) : Json()); x.Set("timesGraded", w.jobs);
         x.Set("trees", w.treesOf ? Json(w.trees) : Json()); x.Set("wet", w.roughOf ? Json(w.wet) : Json());
         Json wa = Json::Arr(); for (auto& e : w.wetAt) { auto xz = [](V2 v) { Json a = Json::Arr(); a.Push(v.x); a.Push(v.z); return a; }; Json q = Json::Obj(); q.Set("from", xz(e.first)); q.Set("to", xz(e.second)); wa.Push(q); }
@@ -450,6 +474,12 @@ Json Board::WorksJ() const {
 void Board::WorksLoad(const Json& plan) {
     for (auto& kv : grades) if (kv.second.st != Grade::Idle) StopGrade(kv.second, "plan replaced");
     gradeJobs.clear(); grades.clear(); wear.clear(); wearPrev.clear();
+    for (auto& rj : rolls) if (rj.active) EndRoll(rj, "plan replaced");
+    rolls.clear();
+    for (size_t i = 0; i < plan["rolls"].Size(); i++) {   // roll jobs (board_roll.cpp), by way of roll.set
+        const Json& q = plan["rolls"][i]; Json c2 = q; c2.Set("id", Json()); c2.Set("keepId", (int)q["id"].Num());
+        RollCommand("roll.set", c2);
+    }
     for (size_t i = 0; i < plan["gradeJobs"].Size(); i++) {
         const Json& q = plan["gradeJobs"][i]; GradeJob x;
         x.id = (int)q["id"].Num(); x.name = q["name"].Str().substr(0, 40); x.dozer = q["dozer"].Str(); x.road = (int)q["road"].Num();
@@ -462,6 +492,7 @@ void Board::WorksLoad(const Json& plan) {
 
 Json Board::WorksCommand(const Json& c) {
     std::string op = c["op"].Str();
+    if (op.rfind("roll.", 0) == 0 || op == "machine.mark") return RollCommand(op, c);   // rollers (board_roll.cpp)
     if (op == "grade.set") {   // {id?, name?, dozer?, road?, width?, upkeep?, below?}
         GradeJob* j = c.Has("id") ? FindGradeJob((int)c["id"].Num()) : nullptr;
         if (c.Has("id") && !j) return WErr("no such grading job");

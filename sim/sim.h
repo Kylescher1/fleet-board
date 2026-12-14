@@ -5,6 +5,7 @@
 #pragma once
 #include "../src/board.h"
 #include "../src/nav.h"
+#include <functional>
 #include <random>
 
 namespace sim {
@@ -20,6 +21,13 @@ struct SimM {
     bool glue = false;                            // moves as in tools/glue_test's fake game: speed follows the pedal, and it brakes at once
     bool driven = false;                          // the board wrote to it this tick
     double blade = 0.5, cut = 0;                  // a dozer's blade over the ground (m, < 0: cutting), and the metres it cut
+    // another player's machine (multiplayer): the board hears where it is every newsEvery s, as long as news is on
+    bool remote = false, news = true; double newsEvery = 0.1, newsT = -1, newsH = 0, newsG = 0; V2 newsP;
+    double vmax = 9;                              // top speed, m/s (a roller: slow)
+    bool bladeCtl = true, bladeSeen = true;       // the glue has its blade input set; its blade's height is read (as the "_blade" part's)
+    double carried = 0; bool earthBlade = false;  // what the blade carries (m3); its blade moves the earth (World::earth), which then also moves it
+    // over rough ground (World::jolts): what it spilt and how often it stalled hitting a hole or a bump too fast
+    int spills = 0, stalls = 0; double spiltKg = 0, worstJolt = 0, joltT = -1, stallT = -1;
     // walkers
     V2 walkTo; double pause = 0;
     Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }
@@ -47,9 +55,29 @@ public:
     // that holds a wheel back with `drag` m/s^2 (going back out in its own tracks, less than half as much)
     struct Rock { V2 p; double r; }; std::vector<Rock> rocks;
     struct Mud { V2 p; double r, drag; }; std::vector<Mud> mud;
+    // with hills set and this on, the ground jolts a hauler as it goes over it: the bend of the ground under each wheel
+    // (a pothole, a rut, a bump, the foot of a ramp) times its speed squared. Full, a jolt over 4 m/s^2 spills a tenth of
+    // the load; over 9 (full) or 14 (empty) it stalls for 3 s
+    bool jolts = false;
     std::mt19937 rng{7};
+    // the earth a dozer's blade moves (sim only): cut where the ground is above its edge, up to what it can carry, and dropped
+    // where the ground is below it. The board sees it in a survey (Resurvey) every `surveyEvery` seconds after it changed, as in the game
+    std::shared_ptr<NavGrid> earth; double surveyEvery = 10, lastSurvey = -1e9; bool earthDirty = false;
+    double bladeRate = 0.35, bladeCap = 3.0, bladeMin = -0.4, bladeMax = 1.2;   // m/s, m3, m below and above the tracks
+    double cutM3 = 0, fillM3 = 0;
+    void Resurvey();
+    double EarthY(V2 p) const;
+    // wheel wear (off unless RutArea is called): every tyre that rolls over the ground presses it down perPass m (a full
+    // body: twice that), across its width. Only for showing what lines that wander do: the board is never told of it
+    struct Ruts { double cell = 0.25, x0 = 0, z0 = 0, perPass = 0.002; int w = 0, h = 0; std::vector<float> d; } ruts;
+    void RutArea(V2 lo, V2 hi);
+    void Wear(const SimM& x, double dt);
+    double RutMax(std::function<bool(V2)> skip = nullptr, V2* at = nullptr) const;   // the deepest rut (m), outside what skip() leaves out
+    double tickCpu = 0;          // the CPU time (ms) the board's last Tick took (the benchmark)
+    std::vector<Controls> lastControls;   // what the board asked for in the last tick (the benchmark's trace)
 
     SimM& Add(const std::string& name, V2 p, double hDeg);
+    SimM& AddRoller(const std::string& name, V2 p, double hDeg, Obs::Steer steer = Obs::Steer::Hinge);   // the game's compactor (hinge), or a front-wheel steered one
     SimM* Find(const std::string& n) { for (auto& x : m) if (x.name == n) return &x; return nullptr; }
     void Step(double dt);        // one tick: snapshot -> board -> controls -> physics
     Snapshot Snap() const;

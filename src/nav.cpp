@@ -37,14 +37,19 @@ std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& n) {
     }
     // swamp: the game has no mud of its own, but ground that hardly stands above water close by is soft. Every sample
     // learns its nearest water (two sweeps) and that water's level.
-    {
-        std::vector<int> near(N, -1); auto D = [&](size_t i, int s) { return std::hypot((double)((int)(i % w) - s % w), (double)((int)(i / w) - s / w)) * n.step; };
+    if (std::any_of(g.water.begin(), g.water.end(), [](float d) { return d > 0.05f; })) {
+        std::vector<int> near(N, -1);
+        // Compare squared cell distances during propagation. Only the final falloff needs metres.
+        auto dist2 = [w](int i, int s) {
+            long long dx = i % w - s % w, dz = i / w - s / w;
+            return dx * dx + dz * dz;
+        };
         for (size_t i = 0; i < N; i++) if (g.water[i] > 0.05f) near[i] = (int)i;
-        auto take = [&](size_t i, size_t j) { if (near[j] >= 0 && (near[i] < 0 || D(i, near[j]) < D(i, near[i]))) near[i] = near[j]; };
+        auto take = [&](size_t i, size_t j) { if (near[j] >= 0 && near[j] != near[i] && (near[i] < 0 || dist2((int)i, near[j]) < dist2((int)i, near[i]))) near[i] = near[j]; };
         for (int z = 1; z < h - 1; z++) for (int x = 1; x < w - 1; x++) { size_t i = (size_t)z * w + x; take(i, i - 1); take(i, i - w); take(i, i - w - 1); take(i, i - w + 1); }
         for (int z = h - 2; z > 0; z--) for (int x = w - 2; x > 0; x--) { size_t i = (size_t)z * w + x; take(i, i + 1); take(i, i + w); take(i, i + w + 1); take(i, i + w - 1); }
         for (size_t i = 0; i < N; i++) if (near[i] >= 0) {
-            double rise = n.y[i] - (n.y[near[i]] + g.water[near[i]]), d = D(i, near[i]);
+            double rise = n.y[i] - (n.y[near[i]] + g.water[near[i]]), d = std::sqrt((double)dist2((int)i, near[i])) * n.step;
             g.bog[i] = (float)(Cl(1 - d / 7, 0, 1) * Cl(1.3 - rise / 0.5, 0, 1)); if (g.water[i] > 0.05f) g.bog[i] = 1;
         }
     }
@@ -89,6 +94,28 @@ bool CostGrid::Line(V2 a, V2 b, bool road, double* cost, Load load) const {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// the ride
+double (*RoadBend)(V2 p, V2 u) = nullptr;
+namespace {
+constexpr double TRACK = 1.1;            // a wheel's track from the middle of a hauler
+constexpr double TOP = 5.5;              // m/s: what the ride is counted against (the board's road speed, about)
+double YB(const CostGrid& g, V2 p) {     // the ground between the samples
+    double fx = Cl((p.x - g.x0) / g.step, 0, g.w - 1.001), fz = Cl((p.z - g.z0) / g.step, 0, g.h - 1.001); int x = (int)fx, z = (int)fz; fx -= x; fz -= z;
+    const float* y = &g.y[(size_t)z * g.w + x];
+    return (y[0] * (1 - fx) + y[1] * fx) * (1 - fz) + (y[g.w] * (1 - fx) + y[g.w + 1] * fx) * fz;
+}
+}  // namespace
+double Bend(const CostGrid& g, V2 p, V2 u) {
+    if (!g.In(p, 3.5)) return 0;
+    double y0 = YB(g, p), tyre = std::fabs(YB(g, p + u) + YB(g, p - u) - 2 * y0), base = std::fabs(YB(g, p + u * 2.5) + YB(g, p - u * 2.5) - 2 * y0) / 6.25;
+    return std::max(tyre, base) + (RoadBend ? RoadBend(p, u) : 0);
+}
+double RideSpeed(double bend, bool loaded) { return std::sqrt((loaded ? 2.4 : 5.0) / std::max(1e-3, bend - 0.04)); }   // a jolt of 0.25 g full (it spills at about 0.4), 0.5 g empty
+double RideJolt(const CostGrid& g, V2 p, V2 u, double off) {   // (and as far again either way: it does not keep to its line to the inch)
+    V2 r{-u.z, u.x}; double j = 0; for (double w : {-TRACK, TRACK}) for (double e : {-0.35, 0.0, 0.35}) j = std::max(j, Bend(g, p + r * (off + w + e), u)); return j;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // the way over open ground, in squares of 2 m: the cost from one or more places to everywhere
 namespace {
 struct Soft { V2 p; double r; };          // round the start and the end a machine may stand where it would not be sent
@@ -126,9 +153,9 @@ struct Field {
                 int nx = x + DX[m], nz = z + DZ[m]; if (nx < 0 || nz < 0 || nx >= w || nz >= h) continue;
                 int j = nz * w + nx; if (d[j] <= c) continue;
                 bool dia = m > 3; V2 dir = dia ? V2{DX[m] * S, DZ[m] * S} : V2{(double)DX[m], (double)DZ[m]};
-                double mu = Mul(P(j), dir); if (mu < 0 || Mul((P(i) + P(j)) * 0.5, dir) < 0) continue;
+                double mu = Mul(P(j), dir); if (mu < 0) continue;
                 float nd = c + (float)(mu * cell * (dia ? 1.41421 : 1));
-                if (nd < d[j]) { d[j] = nd; prev[j] = i; src[j] = src[i]; q.push({nd, j}); }
+                if (nd < d[j] && Mul((P(i) + P(j)) * 0.5, dir) >= 0) { d[j] = nd; prev[j] = i; src[j] = src[i]; q.push({nd, j}); }
             }
         }
     }
@@ -512,6 +539,66 @@ static void MarkAvoid(Field& f, const RouteAsk& q, std::vector<uint8_t>& extra) 
 }
 // where along a road line something stands so close that it cannot be driven past on it (hard distances only): from, to; -1 none
 static bool Blocked(const RouteAsk& q, V2 p) { for (auto& a : q.avoid) if (a.Hard() > 0 && Dist(p, a.first) < a.Hard()) return true; return false; }
+// The line over rough ground: where a stretch has a pothole or a rut under a wheel track and there is room beside it (the
+// rest of its own lane on two lanes, a verge that carries it, open ground), the line moves over by up to 1.2 m for it,
+// so the wheels go either side of the hole or past it; in over 8 m, held until the back wheels are past, out over 8 m.
+static void RideLine(Path& P, const CostGrid& g, const Net& n, const RouteAsk& q, double runIn) {
+    double L = P.Length(), from = 12, to = L - std::max(12.0, runIn + 4); if (to - from < 4 || P.pts.size() < 2) return;
+    Load load = q.loaded ? Load::Full : Load::Empty; const double A = q.loaded ? 2.4 : 5.0, RAMP = 8;
+    auto seg = [&](double s) { size_t k = 0; while (k + 2 < P.pts.size() && P.pts[k + 1].s <= s) k++; return k; };
+    auto frame = [&](double s, V2& c, V2& u, V2& r) { c = P.At(s); u = Unit(P.At(s + 1) - P.At(s - 1)); r = {-u.z, u.x}; };
+    auto lineQ = [&](size_t k, double s) { const PathPt &a = P.pts[k], &b = P.pts[k + 1]; double t = b.s > a.s ? Cl((s - a.s) / (b.s - a.s), 0, 1) : 0; return a.q + (b.q - a.q) * t; };
+    auto room = [&](double s, double o) {   // the truck's body has ground to stand on with its middle o m right of the line
+        V2 c, u, r; frame(s, c, u, r); size_t k = seg(s); const PathPt& a = P.pts[k];
+        if (a.road && a.two && Dot(c - lineQ(k, s), r) + o < 1.3) return false;   // not over the middle of a two-lane road
+        for (double e : {o - 1.5, o, o + 1.5}) { V2 x = c + r * e; bool rd = !n.onRoad.empty() && g.In(x, 1) && n.onRoad[g.At(x)]; if (g.Mul(x, u, rd, load) < 0) return false; }
+        return true;
+    };
+    auto jolt = [&](double s, double o) { V2 c, u, r; frame(s, c, u, r); return RideJolt(g, c, u, o); };
+    auto bad = [&](double j) { return j - 0.04 > A / (TOP * TOP); };
+    // the stretches where the line as it is jolts: runs of rough metres, joined when they are close
+    std::vector<std::pair<double, double>> runs;
+    for (double s = from; s <= to; s += 1) if (bad(jolt(s, 0))) { if (!runs.empty() && s - runs.back().second < 2 * RAMP + 8) runs.back().second = s; else runs.push_back({s, s}); }
+    struct Shift { double a, b, o; }; std::vector<Shift> shifts;   // held at o from a to b
+    for (auto& rn : runs) {
+        double a = rn.first - 2, b = rn.second + 6; if (a - RAMP < from - 4 || b + RAMP > to) continue;
+        double worst0 = 0; for (double s = rn.first - 1; s <= rn.second + 1; s += 0.5) worst0 = std::max(worst0, jolt(s, 0));
+        double bestO = 0, best = worst0;
+        for (double o : {0.4, -0.4, 0.8, -0.8, 1.2, -1.2}) {
+            if (double w0 = q.wander * q.wanderMax; w0 * o > 0 && std::fabs(w0 + o) > 1.2 + 1e-9) continue;   // with this trip's wander (Net's line already has it): 1.2 m to one side in all
+            double w = 0; for (double s = rn.first - 1; s <= rn.second + 1 && w < best; s += 0.5) w = std::max(w, jolt(s, o)); if (w + 0.02 * std::fabs(o) >= best + 0.02 * std::fabs(bestO)) continue;
+            bool ok = true; for (double s = a - RAMP; ok && s <= b + RAMP; s += 1) ok = room(s, s < a ? o * (s - a + RAMP) / RAMP : s > b ? o * (b + RAMP - s) / RAMP : o);
+            if (ok) { best = w; bestO = o; }
+        }
+        if (bestO != 0 && RideSpeed(best, q.loaded) > RideSpeed(worst0, q.loaded) + 0.5) shifts.push_back({a, b, bestO});
+    }
+    if (shifts.empty()) return;
+    auto off = [&](double s) { for (auto& h : shifts) { if (s < h.a - RAMP || s > h.b + RAMP) continue; return s < h.a ? h.o * (s - h.a + RAMP) / RAMP : s > h.b ? h.o * (h.b + RAMP - s) / RAMP : h.o; } return 0.0; };
+    // the points as they were, moved over, and more of them where the line moves
+    std::vector<PathPt> out; const double off0 = P.sOffRoad;
+    auto put = [&](PathPt t, double s) { V2 c, u, r; frame(s, c, u, r); t.p = t.p + r * off(s); out.push_back(t); };
+    for (size_t i = 0; i < P.pts.size(); i++) {
+        const PathPt& a = P.pts[i]; put(a, a.s); if (i + 1 >= P.pts.size()) break;
+        const PathPt& b = P.pts[i + 1];
+        for (auto& h : shifts) for (double s = h.a - RAMP; s <= h.b + RAMP + 1e-6; s += 2) {
+            if (s <= a.s + 0.4 || s >= b.s - 0.4) continue;
+            PathPt m = a; m.p = P.At(s); m.q = lineQ(i, s); m.node = -1; m.v = 99; m.s = s; put(m, s);
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const PathPt& x, const PathPt& y) { return x.s < y.s; });
+    double s = 0; for (size_t i = 0; i < out.size(); i++) { if (i) s += Dist(out[i - 1].p, out[i].p); if (off0 >= 0 && out[i].s == off0) P.sOffRoad = s; out[i].s = s; }
+    P.pts.swap(out);
+}
+// how fast over the ground under the wheels, along the line it drives
+static void RideCaps(Path& P, const CostGrid& g, bool loaded) {
+    P.ride.clear(); double L = P.Length();
+    for (double s = 0; s <= L; s += 1) {
+        double v = 99;
+        for (double t = s; t < s + 1 && t <= L; t += 0.25) { V2 u = Unit(P.At(t + 1) - P.At(t - 1)); v = std::min(v, RideSpeed(RideJolt(g, P.At(t), u), loaded)); }
+        if (v < TOP + 2) P.ride.push_back({s, std::max(1.5, v)});
+    }
+}
+
 static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& g) {
     double t0 = NowMs(); RouteAnswer A; A.name = q.name; A.id = q.id;
     auto done = [&](const char* why) { A.why = why; A.ok = !why[0]; A.ms = NowMs() - t0; return A; };
@@ -535,10 +622,23 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     int E2 = (int)n.edges.size() * 2; std::vector<double> d(E2, DBL_MAX); std::vector<int> prev(E2, -1); using Q = std::pair<double, int>; std::priority_queue<Q, std::vector<Q>, std::greater<Q>> pq;
     auto tail = [&](int x) { return x & 1 ? n.edges[x / 2].b : n.edges[x / 2].a; }; auto head = [&](int x) { return x & 1 ? n.edges[x / 2].a : n.edges[x / 2].b; };
     auto way = [&](int x) { return HeadingOf(n.nodes[head(x)].p - n.nodes[tail(x)].p); };
+    // a rough stretch costs the time it takes slowed down for it: as if it were that much longer (what the line can miss of it, beside it, not counted)
+    auto rideCost = [&](V2 a, V2 b, double lane) {
+        double L = Dist(a, b); if (L < 1) return 0.0; V2 u = Unit(b - a), r{-u.z, u.x}; int k = (int)L; std::vector<double> v(k + 1, TOP);
+        for (int i = 0; i <= k; i++) {
+            V2 p = a + u * (i + 0.5 * (L - k)); double j = RideJolt(g, p, u, lane);
+            if (RideSpeed(j, q.loaded) < TOP) for (double o : {-1.2, -0.6, 0.6, 1.2}) {
+                if (lane > 0 && lane + o < 1.3) continue; bool ok = true; for (double e : {-1.5, 1.5}) ok = ok && g.Mul(p + r * (lane + o + e), u, true) >= 0;
+                if (ok) j = std::min(j, RideJolt(g, p, u, lane + o)); }
+            v[i] = std::min(TOP, RideSpeed(j, q.loaded));
+        }
+        double c = 0; for (int i = 0; i <= k; i++) { double w = TOP; for (int d = std::max(0, i - 6); d <= std::min(k, i + 6); d++) w = std::min(w, v[d]); c += TOP / w - 1; }
+        return c * L / (k + 1);
+    };
     std::vector<double> ec(E2);   // each stretch both ways: up it loaded is not what down it empty is
     for (int x = 0; x < E2; x++) {
         const Net::Edge& e = n.edges[x / 2]; V2 a = n.nodes[tail(x)].p, b = n.nodes[head(x)].p; double c;
-        if (!g.Line(a, b, true, &c, q.loaded ? Load::Full : Load::Empty)) c = e.len * OFF * 1.5;
+        if (!g.Line(a, b, true, &c, q.loaded ? Load::Full : Load::Empty)) c = e.len * OFF * 1.5; else c += rideCost(a, b, e.oneLane ? 0 : q.laneOffset);
         ec[x] = e.road < 0 ? c * 1.3 : c; int near = 0; for (auto& v : q.avoid) if (Dist(v.first, a + (b - a) * SegT(a, b, v.first)) < std::max(3.5, v.Hard())) near++;
         ec[x] += 150 * std::min(near, 3);   // (a body is many points: as dear as a few)
     }
@@ -646,6 +746,55 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     }
     for (size_t i = 1; i < N; i++) amt[i] = std::min(amt[i], amt[i - 1] + 0.2 * std::max(1.0, Dist(raw[i].p, raw[i - 1].p)));
     for (size_t i = N - 1; i-- > 0;) amt[i] = std::min(amt[i], amt[i + 1] + 0.2 * std::max(1.0, Dist(raw[i].p, raw[i + 1].p)));
+    // wander: each trip's line a little to one side of the last (q.wander, from WanderOf), so that the wheels do not all run in
+    // the same two ruts. Only where there is room: the truck's body (1.4 m each side) and 0.6 m more on ground as good and about
+    // as level as under the usual line; on a one-lane road that room on both sides, whichever way this trip goes. Never closer to
+    // oncoming traffic than 0.3 m from the road's line, not within 25 m of the end (the place and its run-in are driven exactly),
+    // not right at the start or near machines that stand about, and in and out at 6 cm a metre at most.
+    if (q.wander != 0 && q.wanderMax > 0) {
+        constexpr double HALF = 1.4, MARGIN = 0.6, RATE = 0.06;
+        double sg = q.wander > 0 ? 1 : -1, u = std::min(1.0, std::fabs(q.wander)); std::vector<double> wv(N, 0);
+        auto dirAt = [&](size_t i) { return Unit(raw[std::min(i + 1, N - 1)].p - raw[i ? i - 1 : 0].p); };
+        auto rdAt = [&](size_t i) { return raw[i].road || (i && raw[i - 1].road); };
+        auto body = [&](size_t i, double lat, double* tilt) {   // room for the body with its line `lat` right of the road's
+            V2 a = raw[i].p + sh[i] * (lat - HALF - MARGIN), b = raw[i].p + sh[i] * (lat + HALF + MARGIN), d = dirAt(i);
+            for (double k = 0; k <= 1.001; k += 0.25) if (g.Mul(a + (b - a) * k, d, rdAt(i)) < 0) return false;
+            if (tilt) *tilt = std::fabs(g.Y(b) - g.Y(a));
+            return true;
+        };
+        for (size_t i = 0; i < N; i++) {
+            double e = Cl((ss[i] - 6) / 12, 0, 1) * Cl((ss.back() - ss[i] - 25) / 15, 0, 1); if (e <= 0) continue;
+            bool near = false; for (auto& a : q.avoid) if (Dist(raw[i].p, a.first) < a.second + 3) near = true; if (near) continue;
+            double most = q.wanderMax, t0 = 0, t = 0;
+            if (sg < 0 && amt[i] > 0.3) most = std::min(most, std::max(0.0, amt[i] - HALF - 0.3));   // towards those who come the other way
+            bool one = raw[i].sec >= 0 || (i && raw[i - 1].sec >= 0);
+            if (one && !(body(i, amt[i] - q.wanderMax, nullptr) && body(i, amt[i] + q.wanderMax, nullptr))) continue;   // a narrow one-lane road: its one line
+            if (!body(i, amt[i], &t0)) continue;
+            for (double f : {1.0, 0.5}) { double w = u * most * e * f; if (w > 0.02 && body(i, amt[i] + sg * w, &t) && t <= t0 + 0.15) { wv[i] = w; break; } }
+        }
+        auto smooth = [&] {
+            for (size_t i = 1; i < N; i++) wv[i] = std::min(wv[i], wv[i - 1] + RATE * Dist(raw[i].p, raw[i - 1].p));
+            for (size_t i = N - 1; i-- > 0;) wv[i] = std::min(wv[i], wv[i + 1] + RATE * Dist(raw[i].p, raw[i + 1].p));
+        };
+        smooth();
+        // and between the points: the body's sides on drivable ground all along, wherever the usual line's are
+        for (int round = 0; round < 6; round++) {
+            bool bad = false;
+            for (size_t i = 0; i + 1 < N; i++) {
+                if (wv[i] <= 0 && wv[i + 1] <= 0) continue;
+                V2 a0 = raw[i].p + sh[i] * amt[i], b0 = raw[i + 1].p + sh[i + 1] * amt[i + 1], a1 = a0 + sh[i] * (sg * wv[i]), b1 = b0 + sh[i + 1] * (sg * wv[i + 1]);
+                V2 d = Unit(b1 - a1), side{-d.z, d.x}; bool rd = rdAt(i + 1); int k = std::max(1, (int)std::ceil(Dist(a1, b1) / 2)); bool ok = true;
+                for (int j = 0; j <= k && ok; j++) {
+                    double f = (double)j / k; V2 p1 = a1 + (b1 - a1) * f, p0 = a0 + (b0 - a0) * f;
+                    for (double o : {-HALF, HALF}) if (g.Mul(p1 + side * o, d, rd) < 0 && g.Mul(p0 + side * o, d, rd) >= 0) ok = false;
+                }
+                if (!ok) { wv[i] = wv[i + 1] = 0; bad = true; }
+            }
+            if (!bad) break;
+            smooth();
+        }
+        for (size_t i = 0; i < N; i++) amt[i] += sg * wv[i];
+    }
     double s = 0;
     for (size_t i = 0; i < N; i++) {
         PathPt t; t.q = raw[i].p; t.p = raw[i].p + sh[i] * amt[i]; t.sec = raw[i].sec; t.road = raw[i].road; t.two = raw[i].two; t.node = raw[i].node;
@@ -668,6 +817,7 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
         auto slow = [&](double over, double per) { if (over > 0) P.pts[i].v = std::min(P.pts[i].v, std::max(2.0, 6.0 - ld * per * over)); };
         slow(-up - 0.10, 22); slow(cr - 0.08, 28); slow(g.rough[j] - 0.12, 20); if (g.bog[j] > 0.5) P.pts[i].v = std::min(P.pts[i].v, q.loaded ? 3.0 : 4.0);
     }
+    RideLine(P, g, n, q, q.hasH ? run : 0); RideCaps(P, g, q.loaded);
     P.planned = true; P.back = back; P.direct = !onNet; MakeSpans(P, n); return done("");
 }
 
@@ -871,10 +1021,50 @@ static bool Loops(const Path& p, const Net& n, const CostGrid& g, double h) {
         V2 a = p.At(s), d = p.At(s + 2) - a; if (Len(d) < 0.5) continue; double w = HeadingOf(d); if (!n.onRoad.empty() && g.In(a, 1) && n.onRoad[g.At(a)] == 0) off += 2; turn = std::max(turn, std::fabs(Wrap(w - h))); was = w; }
     (void)was; return turn > 75 * DEG && off > 10;
 }
+double WanderOf(const std::string& truck, int trip) {   // the golden ratio's steps: each trip's line falls in the widest gap left by those before
+    uint32_t h = 2166136261u; for (unsigned char c : truck) h = (h ^ c) * 16777619u;
+    double x = (h % 1000) / 1000.0 + trip * 0.6180339887498949; return 2 * (x - std::floor(x)) - 1;
+}
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& n, const CostGrid& g) {
     double t0 = NowMs(); RouteAnswer A = PlanOnce(q, n, g);
     if (!q.canBack) {   // tracks: no room for even its tight loop, so it turns on the spot first, as little as it can (the follower pivots it)
-        if (!A.ok && q.radius <= 3.6) for (int i = 1; i <= 6 && !A.ok; i++) for (int sd : {1, -1}) { RouteAsk b = q; b.h = Wrap(q.h + sd * i * 30 * DEG); RouteAnswer B = PlanOnce(b, n, g); if (B.ok) { A = std::move(B); break; } }
+        if (!A.ok && q.radius <= 3.6) {
+            // A pivot sweeps the tail across the cutting. If that would cross a wall,
+            // back straight to the first clearing using the normal rear obstacle checks.
+            const double tail = q.wb + 2.6;
+            const V2 reverse = Dir(q.h) * -1;
+            auto room = [&](V2 p) {
+                if (!g.In(p, tail + 1)) return false;
+                int i = g.At(p);
+                if (g.ledgeD[i] < tail + 1 || g.treeD[i] < tail + 1) return false;
+                for (const auto& a : q.avoid)
+                    if (a.Hard() > 0 && Dist(a.first, p) < tail + a.Hard()) return false;
+                return true;
+            };
+            RouteAsk b = q;
+            double back = 0;
+            if (!room(q.from)) {
+                A.why = "no room to pivot or back out safely";
+                if (!q.noBackOut) {
+                    // The reverse leg holds no lane locks. Never back onto a road.
+                    for (double s = 0; s <= 160 + tail; s += 0.5) {
+                        V2 p = q.from + reverse * s;
+                        if (g.Mul(p, reverse, false) < 0 || Blocked(q, p) ||
+                            (!n.onRoad.empty() && n.onRoad[g.At(p)])) break;
+                        if (s <= tail) continue;
+                        V2 pivot = q.from + reverse * (s - tail);
+                        if (room(pivot)) { b.from = pivot; back = s - tail; break; }
+                    }
+                }
+            }
+            if (back > 0 || room(q.from)) {
+                for (int i = 1; i <= 6 && !A.ok; i++) for (int sd : {1, -1}) {
+                    b.h = Wrap(q.h + sd * i * 30 * DEG);
+                    RouteAnswer B = PlanOnce(b, n, g);
+                    if (B.ok) { B.path.back = back; A = std::move(B); break; }
+                }
+            }
+        }
         A.ms = NowMs() - t0; return A;
     }
     RouteAsk q2 = q; q2.from = q.from - Dir(q.h) * A.path.back;   // (after the straight back, if any)

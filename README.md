@@ -4,7 +4,7 @@ A live map of your Dirt Town site in your web browser. You can:
 
 - **send a machine** to any point, any place you made, or the sell site,
 - tell a loader **"dig here"**,
-- set a **load spot** and a **dump spot**,
+- set a **load spot** and a **dump spot**, or a **fill site** to spread the loads over an area,
 - put **haulers** on the job.
 
 The board drives the machines you send and the haulers on jobs. They find their own way along your roads. On jobs the board keeps trucks right, makes them take turns on one-lane roads, queues them at busy spots and stops them for people. **Steady Loader** drives the loader.
@@ -26,7 +26,15 @@ It is a code mod for the Dirt Town Mod Loader, in its own folder (`mods\fleet_bo
    If your game is installed somewhere else, run `build.bat "D:\path\to\Dirt Town\mods"`.
 3. Start the game and load a site. A note at the top shows the board's address. Press **F5**, or open <http://127.0.0.1:8787/>.
 
-The mod is made for game build **5c25db8fe242**. On any other build the loader will not load it, because `mod.toml` names that build.
+The supported Dirt Town builds are `5c25db8fe242`, `3c3449b46d64` and `25c710534b58`. The list in `mod/mod.toml` must match the builds in `src/builds.h`.
+
+### Multiplayer performance
+
+The host runs the fleet and plans its routes. Guests can join without installing Fleet Board. To update the board everyone uses, update the host's DLL and web page together while the game is closed.
+
+If the game slows down around a busy dig face, compare the same camera view with the board visible and then minimized. The hidden page skips terrain downloads and map drawing. If the slowdown persists, check the game's `dirttown.log`. Compare `fps` in the `tick cost` lines with `all_ms`, `grains_ms` and `scene_ms` in the following `gpu cost` lines. A guest's log measures that guest's rendering and simulation. Use the host's log to check the host.
+
+With Python 3, run `python3 tools/game_perf.py dirttown.log` on a local copy of the log. Pass two log files to compare runs. The table shows medians of reporting intervals, so a short stall can disappear in the average. Use the same site, workload and camera view for both runs.
 
 ## Use
 
@@ -47,6 +55,34 @@ Sending only drives the machine there: it doesn't load or tip.
 1. **Dig here** (D): press on the map where the bucket should meet the pile, drag towards the pile, and let go. The board makes a job for that loader. It also adds a load spot 17 m back and 4.8 m to the side, which you can drag somewhere better.
 2. **Dump spot** (U): press where a hauler's front should stop to tip, and drag the way it drives in. The load goes out behind it.
 3. **Jobs** tab: add trucks (or right-click a hauler on the map), then press **Start**.
+
+### Dig out an ore site
+
+Instead of one dig point, give the loader a whole area to dig out.
+
+1. **Ore site** (A): pick the loader if there is more than one, then press and drag a rectangle over the ore, or click round it corner by corner and double-click (or press Enter) to finish. The board makes the loader's job if it has none.
+2. The board lays dig points over the area, 6 m apart, in rows across the way the loader faces. It starts with the row at the edge nearest the loader and works each row from one end to the other, then the next row back the other way. Steady Loader is given one point at a time, as if you had pressed **Dig here** there.
+3. A point is done when the ground over it has come down 1.5 m since it was started (or down to the **Cut to** height, if you set one), as the map reads it from the game. Where the ground isn't read, or doesn't come down, a point is done after 8 truckloads from it. The board then moves on to the next one.
+4. The load spot keeps its place next to the dig point. It moves with the dig only once the loader has gone more than 12 m, so the trucks aren't sent somewhere new every few metres. A truck already driving to it is sent to the new spot, but not while it is on a one-lane road.
+5. Add a dump spot and trucks, and press **Start**, as for any job. When the last point is dug, the job stops.
+
+The map shows the area, the point being dug (outlined) and the points that are done (filled in). The site's card in **Places** lets you change the spacing, the depth, the cut-to height, the number of truckloads, and the way it is dug (**Turn 90°**). **Next point** skips a point that can't be dug. **Start over** digs it all again. The **Dug by** list moves the site to another job or loader. To change the outline, draw the site again.
+
+Ore sites are saved in `plan.json` with how far they have got. Plans saved before ore sites still load.
+
+### Fill sites: spread the loads over an area
+
+A dump spot puts every load on the same heap. A **fill site** (I) spreads them over an area instead:
+
+- **Mark it:** press and drag a box, or click its corners one by one and double-click the last (Enter also finishes, Esc takes back a corner). In a job's **Dump spot** step, press **Mark a fill site**, or pick a fill site that is there.
+- The board lays **tip spots** over the area, 10 m apart (*Apart* on its card, 4 to 40 m). Each truck gets the next free spot. It backs up to the spot facing the arrow, which points towards the job's load spot, so the load goes out behind it. Drag the round handle to turn the arrow yourself, or press *Auto* to go back to the load spot.
+- **Order:** the far side first, so no truck drives over a fresh heap. Where the ground is surveyed, the lowest ground goes first.
+- **Fill to** a height: a spot takes loads until the surveyed ground there is up to that height. It takes another load only after the survey has seen the last one. Leave it empty for one load on each spot.
+- **On the map:** the next spot is green, spots with a load are brown, spots a truck is going to or tipping at are blue, and spots it could not reach (twice) are grey. When the site is selected, the truck outline shows where the next truck will stand.
+- **Several trucks at once:** two trucks only tip at the same site when their spots are at least 25 m apart (2.5 times the spacing if that is more). The next truck waits its turn otherwise.
+- **Full:** when every spot has had its load, or is up to the height, a loaded truck waits and the log says so. Mark more area, set a higher target, or press **Start over** on the card. The plan file keeps which spots have had a load.
+- **Keep it clear of the end of a one-lane road.** Trucks wait for their spot on the site itself. On ground that has not been surveyed, a truck coming off the road can get stuck behind one that waits to go onto it.
+- Moving the site moves its spots with it. Changing the area, the spacing or the way trucks face lays the spots again. Spots that already had a load keep it.
 
 ### Roads
 
@@ -70,7 +106,17 @@ In the **Jobs** tab, under **Road works**:
 **Road condition** is shown for every road. It is worked out from three things:
 - how much haul traffic has gone over the road since it was last graded (loaded trucks count double; **Settings → gradeEveryTrips** sets what "worn out" means);
 - how much slower trucks run on it than their route planned;
-- the bumps in the ground along it, when the ground is known.
+- what its surface is like: the potholes, ruts, heaps, washboard and side slope found in the ground along it (see **Road surface** below). Without that, the bumps in the 1 m ground along it.
+
+### Road surface
+
+The map layer **Road surface** colours each road by how rough it is, in 10 m stretches (green good, yellow fair, orange poor, red bad), and marks its bad spots:
+- **potholes** (dips in the road), **ruts** (long grooves along the wheel tracks), **heaps** (spilled load), **ridges**, **washboard** (regular little waves along the road) and too much **side slope** (over 6%);
+- each with how deep or high it is, its size, and for potholes and heaps how many m³ it takes to fill or clear.
+
+The layer's card lists the worst spots. **Show** goes there. **Regrade** starts the road's grading job, if it has one (see above). **Roll** is a placeholder: there is no roller job yet. The same results feed the road's condition under **Road works**.
+
+How fine it can see: the game holds a height every 0.25 m. For each road (drawn or staked), the board reads that full resolution in a 12 m strip along the road, so ruts from 0.5 m wide, potholes of half a metre and washboard with waves of 0.5 m or more show. A road the strips do not cover yet falls back to the 1 m map heights. Then ruts that run between two samples do not show at all, and washboard shows with the wrong wavelength. The card says when that happens. Spots shallower or lower than 5 cm are left out. For staked roads, each stretch also says how far its middle lies above or below the grade sticks.
 
 The dozer follows the same safety rules as the trucks. It keeps its distance from anything ahead. While someone stands within 6 m of it, nothing moves, not even the blade. STOP ALL stops it too.
 
@@ -90,17 +136,71 @@ Road works lists each road's condition, plus warnings read from the survey:
 - The dozer starts on the far side of the pile, a set distance back (**From … m back**, default 25 m). It pushes material towards the dig face with its blade down, and stops 11 m short of the face, so it never enters the loader's room. Then it lifts the blade, turns round, goes back, and does the next lane over, round and round.
 - With the ground known, it waits while the pile at the face already stands 1.5 m or more over the loader's ground (**Settings → feedBelow**), and starts again when the loader has dug it down.
 
+### Roll a road
+
+A roller drives a road slowly, forward one pass and backwards the next (it never turns round), in strips across the road that overlap a little, until every strip has had its passes. The game's own roller is the **compactor**: the board knows it as a roller. Any other machine the board drives can be marked as one (right-click it: "Count it as a roller").
+
+1. Right-click the roller and choose **Roll a road with it**, or press **Roll this road** on a road's card.
+2. In the **Jobs** tab, under **Road works**, **Rolling roads**: pick the road, and if you want only part of it, the stretch (metres along it). Set the passes, the speed (4 km/h), and the width if it is not the usual (4.5 m for one lane, 8 m for two).
+3. Press **Roll**. The roller drives to the nearer end and works along the road a piece at a time (40 m). The map shows each piece, paler until it has had all its passes, and green when it has.
+
+Trucks still use the road. While the roller works on a piece, trucks wait short of it; on a one-lane road the roller holds the road as a truck would. At the end of each pass, if a truck is waiting, the roller pulls aside off the road's edge and lets the trucks by. So a truck waits for one pass at most. After 60 s aside (Settings, Rollers) it takes its piece back as soon as no truck is on it. Where there is no room beside the road (a cutting), trucks wait until each piece is done. The roller stops for people and machines like anything else the board drives.
+
+- **Drum width:** not known for the game's compactor. 2 m is a cautious guess, so strips overlap more rather than leave gaps. Set it on the job once you have measured it.
+- **Vibration:** the compactor's vibration input is not known, so the board writes nothing for it. Find it in the controls lab (sit in the compactor, switch vibration on and off, see which line turns red), then pick that line under Settings, Rollers. The job's **Vibration** box then sets it during passes.
+- "Done" means every strip has had its passes. The game's compaction is not read.
+- It is a road works job, as grading is (src/board_roll.cpp on the hooks of src/board_works.cpp): its strips are laid out as the dozer's passes are, STOP ALL, **Stop**, sending the roller elsewhere or loading a plan end it, and the plan keeps it. Unlike the dozer, it never turns round: it backs up along every other pass.
+
+### Regrade a road
+
+A dozer can smooth a road: it cuts heaps and ridges down, carries the earth on its blade to the potholes and ruts, and fills them.
+
+This is not the same as **Grade a road** above. Grading drives the blade down for a set time and holds it there. Regrading measures the road and cuts and fills it to a target line.
+
+1. **First, once:** check the dozer's blade in the controls lab (see *Check the driving* below) and press **The blade works** there. Until then the board will not start a regrade, and says why. Changing `dozer blade input` asks for the check again.
+2. Select the dozer. Under **Regrade a road**, pick the road and, if you want, the stretch along it (metres from its start; empty: to its end). Tick **crowned** for a road that falls 2% to each side; otherwise it is graded flat across. Set the tolerance (8 cm) and how many rounds it may take (5).
+3. Press **Regrade it**.
+
+What it does:
+
+- **The target** is the road's surveyed line, smoothed along its length. A median over 17 m takes out the potholes, ruts and heaps, and a mean over 21 m then smooths it. Hills stay. The line is lowered only as far as is needed for the cuts to give the holes enough earth, and never more than 15 cm. If even that is not enough, the log says how much earth is short.
+- **Lanes:** passes side by side as for grading: blade widths (**bladeWidth**, 3.6 m) overlapping by 15% at least. That makes 2 lanes on a one-lane road (4.5 m) and 3 on a two-lane road (8 m). The width can be set in the plan.
+- **A round** is one pass along each lane that is still out of tolerance. The direction turns about on every pass, so earth goes both ways. Before each pass the dozer sets its blade down on the ground where it stands. Where the blade's height can be read, this sets the reading once, on flat ground; where it can only be counted from time, this finds it again before every pass. It then drives the lane at grading speed (**Grading speed** in Settings, 5 km/h) and holds the cutting edge at the target under it. It starts and ends 4 m outside the stretch, and lifts the blade gently at the end so that what is left on it is spread thin. Where its blade's height is read and the ground under its tracks steps up or down, it slows down and moves the blade against the step as it comes.
+- **After each round** it waits for the survey (a few seconds) and looks again. It is done when every point across the road is within the tolerance. Otherwise it does another round, up to the limit.
+- **Traffic:** on a pass the dozer is driven like a truck. It takes its turn on one-lane roads, stops for whatever is ahead of it, and does not move while a person is within 4 m. Trucks treat it the same way. If it stands in the way of a truck that it is itself waiting for, it drives 6 m off the side of the road, waits 20 s, and goes back to its pass.
+- **Another way:** the game's dozer may have its own automatic blade that follows grade sticks (unconfirmed). Staking the road and letting the game cut it is an alternative the board does not use.
+
+- **The road's wear:** when it is done, the road's wear as the grading jobs count it starts again from nothing, as after a grading job, and its card shows the road's condition.
+
 ### Safety
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
 - **Getting into a machine** takes it back from the board until you get out. You can change this in Settings.
-- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them. Someone who has stood still on a truck's way for a few seconds is driven round, 5 m clear.
-- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them.
+- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them. Someone who has stood still on a truck's way for a few seconds is driven round, 5 m clear. A truck that waits for someone says who and how far: "waiting: a person (walker_2) 6 m ahead". The person's card lists the trucks that wait for them.
   - "Ahead" is anyone within 4.3 m of the route, so a truck stops 12 m short rather than driving up beside someone and freezing there.
   - Someone walking towards or across the route counts where they will be over the next 4 s as well as where they are: the truck slows early and stops well short.
   - Once stopped for a person it does not creep up to them. It waits until they are clear of the route, or walking away and more than 4 m off, and then a moment longer.
   - It also waits while someone walks about within 6.5 m of the truck, unless they are walking away from it.
-- **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.
+- **Players in machines:** in multiplayer, a player who gets into a machine leaves their figure standing where they got in. On the host's game the board does not count that figure while the player drives, unless it moves. A figure the game says has left the site is not counted either.
+- **A figure that never moves:** if someone has not moved at all for a minute, the truck's line and the person's card say "not moved for 1 min". It may be a figure the game left behind. On the host's board, that person's card has **Ignore for 2 minutes**, but only if you are sure nobody stands there. The trucks then pass it by. If it moves even a little, they keep away from it again at once. People who walk about, or who moved in the last minute, can't be ignored.
+- **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's own board just watches. To manage the site together, guests open the host's board (see below).
+  Machines other players drive reach the host late, in steps, or not at all, so the board keeps more room from them
+  and, while one moves, also from where it is heading. If news of a moving one stops, the board keeps clear of where
+  it may have got to for 8 s; after that it counts it as standing where it was last seen, and trucks go round it. A
+  sudden leap is logged and is not taken for speed. A machine that leaves the site holds nobody up after a second.
+  A truck held up by one says so on its card, with how long it has waited and how long there has been no news.
+
+### Several people on one board
+
+Anyone who can open the board's page is a person on it: a page asks for a name once (kept in that browser), and the button at the top shows who is here. Everything shows live on every page, and the log says who did what: *Ana moved Dump 2*, *STOP: every job stopped … (Bea)*.
+
+- **The host** is the browser on the game's own computer (`127.0.0.1`). It always manages.
+- **Others** watch or manage, as the host sets it in **Settings → People**: *Others can: watch / manage*, and per person if you like. Watchers see everything but change nothing: the board itself refuses their changes, whatever their page does.
+- **Join PIN** (optional, in the same place): other devices then see nothing until they type it. Five wrong tries in a row wait half a minute.
+- **STOP ALL** works for everyone who can see the board, watchers too, unless the host sets *STOP ALL works for: managers only*.
+- **Two people editing the same thing:** each change is checked against the version the editor saw. If someone else changed that place, road or job in between, the later edit is refused with a message (*Ana changed Dump 2 while you were at it: your change was not made*), and the page shows Ana's version. A place you are dragging stays in your hand while others change things; the others see *Ana · moving Dump 2* in People.
+- **Guests in a multiplayer game:** a guest's own mod only watches; nothing is sent over the game's network. To manage, the host sets `allow other devices = true` in `mod_configs\fleet_board.ini` and restarts the game; **Settings → People** on the host's board then shows the address to share, such as `http://192.168.1.20:8787/`. The guest opens it in a browser. That works on the same home network, or across the internet over a VPN such as Tailscale or ZeroTier. Use the IP address, not a computer name: the board answers only to addresses. The first time, Windows may ask whether to let the game through its firewall: allow it on private networks.
+- Who may do what is kept in `mods\fleet_board\team.json`, beside the plan. Loading a plan does not change it.
 
 ### Safety spotter
 
@@ -116,7 +216,7 @@ The ground is read live from the game: relief, contours (the closer you zoom, th
 
 - Only ore that lies open shows, not ore still buried.
 - A staked road's line runs through its grade sticks, so it sits where you put the sticks: beside the road if you staked its edge.
-- The survey (`src/survey.cpp`) only reads, on a thread of its own, and only while a page is open.
+- The survey (`src/survey.cpp`) only reads, on a thread of its own, and only while a page is open (and, for the roads' full-resolution strips, while the board is running).
 - `tools/live_preview` shows the page under work on the running game without installing anything.
 
 ## First time in the game: check the driving (5 minutes)
@@ -129,6 +229,17 @@ Some things could not be checked without the game. The board has a **controls la
 | **Steer left** | The hinge angle goes **up** (left is +). | Same as above. |
 | **Tip body** | The body goes up. | Drive the hauler yourself and tip it. In the lab, note the line that turns red when the body moves, for example `+08`. Set `hauler tip input` to that, or set `hauler tip reversed = true` if the body went down. |
 
+**A dozer's blade** (needed before it can regrade). None of its inputs except the tracks are known. `dozer blade input` defaults to `+08`, the large loader's lift, which is only a guess for the dozer.
+
+1. Select the dozer and open **Controls lab**. It shows all 57 of the machine's control inputs, live.
+2. Get in, press **Start over**, then raise and lower the blade a few times with the game's own keys. Touch nothing else. Note the line that turned red, for example `+08`.
+3. If that line is not `+08`, set `dozer blade input` to it in `mod_configs\fleet_board.ini` and restart the game.
+4. Get out, keep 10 m clear, and press **Blade up**, then **Blade down**. Watch the blade.
+   - The log says which input the board moved.
+   - If the game lists the blade as a part of its own, the log also gives its height before and after, and says whether it went the right way.
+   - If **Blade up** lowers it, set `dozer blade reversed = true`.
+5. When the blade goes up on **Blade up** and down on **Blade down**, press **The blade works**. The board remembers that input with the plan; regrading may now start.
+
 Each test lasts 2–3 seconds and then puts the brakes on. A test refuses to run for the machine you sit in, a truck running a job, or a machine with anything else within 10 m.
 
 Dozers: select one, open **Controls lab**, and press **Blade down**. The blade should go down. If it doesn't, find the input that moves it as for the tip (above) and set `dozer blade input`. If it went up instead, set `dozer blade reversed = true`.
@@ -140,7 +251,7 @@ Dozers: select one, open **Controls lab**, and press **Blade down**. The blade s
 | open the board | F5 | opens the page in your browser (behind the game when that is full screen: Alt+Tab to it) |
 | stop everything | Ctrl+End | same as STOP ALL |
 | port | 8787 | the page is at `http://127.0.0.1:<port>/` |
-| allow other devices | false | `true`: a phone or tablet on your home network can open `http://<PC's IP>:<port>/` |
+| allow other devices | false | `true`: a phone, a tablet or another player on your network can open `http://<PC's IP>:<port>/` (Settings → People shows the address). Off, the board listens on this computer only |
 | drive machines | true | `false`: watch only |
 | hauler tip input | +08 | the control input that tips a hauler's body (see above) |
 | hauler tip reversed | false | |
@@ -153,6 +264,7 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
 ## How the trucks are driven
 
 - **Routes:** routes follow your roads, staked and drawn alike, shortest first, and cross the gaps between them. A truck that would arrive facing the wrong way makes a turn-round on the way in. Trucks keep right by 2.2 m on two-lane roads and on open ground.
+- **Varying the line:** on every trip a truck drives up to 0.6 m (Settings: *Vary the line by*; 0 turns it off) to one side of its usual line, a different amount each trip, so that in soft ground the wheels don't all wear the same two ruts. It does so only where the ground has room for the truck and 0.6 m more and is about as level as under the usual line: within its lane on two-lane roads (never closer to oncoming traffic than 0.3 m from the road's line), on open ground and in yards, and on one-lane roads only where they are wide enough for any of those lines. It never does on a narrow one-lane road, near machines standing about, in the first metres of a trip, or in the last 25 m into a load or dump spot, and it moves over at most 6 cm a metre. Only routes made over the surveyed ground wander (not the simple routes used when the map is not known). Whether the game's ground actually ruts under wheels is not known yet: Fleet Board only reads the ground, and it has never been measured. In the simulator, with a made-up wear model (2 mm per tyre per pass, twice that loaded), two trucks for 40 minutes left ruts 0.28 m deep with it instead of 0.49 m without.
 - **One-lane roads:** a one-lane road is split into sections. Trucks going one way hold a section; trucks the other way wait before it, and after 45 s the other way gets its turn. Two sections with less than 40 m between them are taken together, so nobody gets stuck between them. A passing place shorter than that has no room to wait in clear of both ends.
   - The first and last metres of a one-lane road count as part of it, even where a route joins it a little way along and drives them as open ground.
   - Where the ground is not surveyed, a truck takes a road that joins both ends unless it is much the longer way, rather than drive straight across. A route over open ground that still runs along or over a one-lane road holds that road for those metres, like any truck on it. Such a truck still goes round one that stands in its way, but never on or into the one-lane road.
@@ -185,6 +297,11 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
   - Trucks meeting head-on keep right and pass: two-lane roads have a lane each way, and routes over open ground keep right away from their ends. A truck coming down the same line is stopped for well short. If two board trucks both end up waiting, the rule above sorts them out by name.
 - **Tight places:** where there is no room to loop round (a dead-end cutting, a narrow bench, a load bay with its wall ahead, the end of a road), a truck turns in several goes: forward on full lock, back on the other lock, and again, as few times as the room allows, keeping its whole body off walls, drops and trees. It stops at each change of direction, and if it ends a go well off the plan, or its body gets close to a wall or a drop, it stops and works out the rest again from where it stands. After 6 of those, or 4 minutes of turning, it gives up and its card says "can't turn round here"; like any blocked truck it tries again 30 s later. Machines that turn on their tracks don't need this. Where backing out along the road is shorter, it does that instead.
 - **Steering:** the board steers like an articulated machine (pure pursuit through the hinge) and slows for bends and stops.
+- **Rough roads:** the board reads potholes, ruts, bumps and sharp changes of grade from the surveyed heights under both wheel tracks: how sharply the ground bends over a tyre's length and over the wheelbase.
+  - A truck slows down before a rough spot and stays slow until its back wheels are over it. A loaded truck slows down more than an empty one, so it doesn't spill or stall.
+  - If there is room beside a pothole or rut, the truck's line moves up to 1.2 m so the wheels straddle it or pass it. On a two-lane road the line stays in the truck's own lane; elsewhere it can use a verge that carries the truck.
+  - Routes count a rough stretch as the time it costs to drive it slowly. If a smooth road isn't much longer, a loaded truck takes it.
+  - The survey samples every metre, so holes smaller than about 1.5 m don't show. A road-condition survey can add what it finds through `RoadBend` in `src/nav.h`.
 
 ## Steady Loader
 
@@ -200,27 +317,50 @@ Without the board, Steady Loader runs as before.
 
 **Checked here (Linux, no game):**
 
-- 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 30 loads in 40 minutes.
-- Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground (600 m drawn, 4 trucks), trucks now come back from the dump by the road, taking their turn: 23 loads an hour, no hauler nose to nose with another.
-- Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground, trucks coming back from the dump "straight across" can still drive onto a one-lane road without taking their turn.
+- 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 27 loads in 40 minutes.
+- Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 26 loads an hour. With unsurveyed ground (600 m drawn, 4 trucks), trucks now come back from the dump by the road, taking their turn: 23 loads an hour, no hauler nose to nose with another.
 - Getting stuck on what the survey does not show (`FLEET_ONLY=stuck`): a stump, a 6 m bank, a wet 30% ramp, mud, a truck wedged between two rocks, and a person behind a truck that wants to back out. Every truck gets there, pushes at a standstill for 4 s at most at a time, and does not get stuck a second time at a stump it has learned; the wedged one stands blocked and pushed for 64 s in half an hour (746 s before). Two trucks that only twitched in each other's way for 448 s (`FLEET_ONLY=twitch`) now get past within 67 s.
 - Things standing in the way (`FLEET_ONLY=standing`), each one there from the start and put there while the truck drives: a broken-down hauler on a two-lane haul road, a dozer parked across a yard, a person standing on the road and a feeder at the roadside. The truck drives round each without stopping, losing 1 to 5 s on 55 s drives and keeping 2.3 m or more from a machine's body and 5 m from the person. Before, it lost 14 to 20 s behind the dozer and the feeder, waited without end behind the person and behind a hauler that broke down after it set off, and came within 0.6 m of the hauler. A hauler in a cutting with no room beside it: the truck waits behind it and says so. A loader working beside the way loses it 0 to 2 s.
+- Rolling (`FLEET_ONLY=roller`), in the quarry while 3 haulers keep hauling over the same road: the two-lane Dump road (72 m, articulated roller, 2 passes) was done in 28 minutes, 20 of 20 strip passes, with 19 loads hauled meanwhile; the one-lane Narrow cut (143 m) in 53 minutes with 2 passes (24 of 24, 34 loads), and in 18 minutes with 1 pass and a front-wheel roller over known ground (12 of 12, 15 loads). No contacts (closest 1.0 m), never two trucks both ways in the cut, no truck stood longer than 125 s.
+- Turning in tight places (`FLEET_ONLY=turns`). All ten machines reached the goal without crossing the walls in the simulator. In the 9 m cutting the dozer backed out 120 m to turn, taking 114 s in all. A blocked exit or an intervening road prevents that reverse.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
+- Two people at once in Chromium against the simulator, one on its own computer and one over the network address: each sees the other's changes within a second, the watcher's changes are refused by the board, STOP ALL works for the watcher, an edit made on an old view is refused with a message, and a place being dragged is not pulled away by someone else's change. The server's side of it (roles, PIN, refused commands, versions, who did what) has its own checks: `FLEET_ONLY=team ./build/tests`.
+- Ore sites in the simulator: a job on a site goes on to the next point after its truckloads and when the ground (a changed survey) has come down, passes over points already down to the cut-to height, moves its load spot along, and its trucks keep hauling. The page's ore site tool (rectangle and corners), card, right-click menu and Undo were checked in Chromium.
+- Fill sites in the simulator (`FLEET_ONLY=fill ./build/tests`): a job that tips over a fill site with 2 and 3 haulers, over surveyed and unsurveyed ground, 25 minutes each: 25 to 33 loads, every load on a spot of its own, no hauler stuck, and none touching another (closest 0.4 m over unsurveyed ground). A small site with 3 haulers fills every spot, and then the trucks wait. Also the commands, their checks, and saving and loading the plan.
+- **Page smoke test** (`tools/page_smoke.js`): starts `build/fleet_sim` on an empty site, opens the page in a real browser and, with the mouse, draws a road, digs, places a dump spot, puts two haulers on the job and starts it. It then checks that both trucks move on the page, that STOP ALL stops the job, and that the page logged no console errors. Run it with `make build/fleet_sim && node tools/page_smoke.js`. It needs Node and Playwright, and uses Playwright's Chromium or else Chrome.
+- **Soak test** (`FLEET_ONLY=soak ./build/tests`, not part of `make test`): a simulated hour on a mixed site. The ground is surveyed, hilly and has trees. Two jobs (3 and 4 haulers) share a two-lane staked trunk, with a 260 m one-lane staked road and a one-lane cutting. On the same site the player drives a truck of their own, an excavator is parked on a verge, and people walk about and across the roads. During the hour a road is switched between one and two lanes, a dump spot and a road point are dragged, a job is paused and resumed, and STOP ALL is pressed and the jobs started again. It reports loads per job per hour, the longest standstill, Blocked trucks, the closest truck-truck and truck-person approaches against the gaps under *Safety*, one-lane "both ways at once" moments and a timestamped list of the worst events. Knobs: `FLEET_SOAK_MIN` (minutes, default 60), `FLEET_SOAK_SEED` (default 1), `FLEET_SOAK_TOP`, `FLEET_SOAK_THREAD=1` (routes on their own thread, as in the game), `FLEET_SOAK_LOG=1`. An hour takes 2–3 minutes of CPU. The same seed does not always give the same run: the planner gives up a back-out search after 2 s of wall-clock time (`src/nav.cpp`), so a busy computer changes the routes. On this version it still fails, and the failures are known: jams at the dump spots and at the junction where the spurs meet the trunk, and a few trucks that drive on past someone walking within 4 m.
 - The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):
   - it reads positions, headings, hinges, body angle and the loader's bucket;
   - it drives haulers through their control inputs;
   - it does the load hand-over through the Steady Loader link;
-  - it tips and brings the trucks back.
+  - it tips and brings the trucks back;
+  - in a multiplayer game (`tools/glue_test/ghost.sh`), a guest gets into a dozer and leaves their figure 7 m in front of a hauler. Before this fix the hauler waited the whole 57 s until the guest got out. Now it drives off within 4 s, and the figure counts again once the guest is out and walking.
 
 **Measured in your game earlier:** the site and machine offsets, the control inputs (drive, steer, brake, park), and the loader's and hauler's frames.
 
+- Road surface: potholes, ruts, a heap, washboard and side slope on synthetic ground are each found, and nothing is found on a smooth road (`FLEET_ONLY=roadcond`). Reading the full-resolution strips is checked only against a stand-in for the game's memory.
+
+- Rough roads in the simulator (`FLEET_ONLY=rough`): a full truck runs over washboard, a hump, a field of holes, a dip and a step. Before this change it spilt 7 times (5.4 t) in 54 s. Now it spills nothing, worst jolt 3.6 m/s² against 11.7, in 72 s; the same trip on smooth ground takes 56 s. On a two-lane road with holes in its lane, the line moves 1 m and it loses 2 s, with no spills (before: 4 spills). With washboard on the shorter of two roads, a full truck now takes the smooth one, 12% longer. The simulator's jolt is the ground's bend times speed squared; a full truck spills above 4 m/s² and stalls above 9.
+
 **Not checked:**
+
+- The road strips read from the game's height field (`gSurface`, the offsets the map already uses). Whether ruts that trucks wear into Dirt Town's ground are deep enough, and whether the 5 cm threshold suits real roads.
+
+- How hard a jolt the game's haulers take before they spill or stall. The limits here are guesses, so check them on a rough road.
 
 - That the game obeys inputs written to a machine nobody sits in. The lab's **Creep** test shows this.
 - Which input tips the body.
+- Ore sites in the game: whether the survey's ground over a point comes down as Steady Loader digs there (by about the depth the site asks), and whether 6 m between points and 1.5 m down suit a large loader. Until that is seen, the truckloads decide.
 - Where a hauler keeps its load.
-- The MSVC build. It was compiled here with MinGW only.
+- **Regrading:**
+  - which input moves a dozer's blade, and which way;
+  - whether the game lists the blade as a `<dozer>_blade` part with a height. If it does not, the board counts the blade's height from how long it holds the input, at **Blade speed** (Settings, 0.3 m/s);
+  - that the blade cuts and carries earth as the simulator's simple model does;
+  - that a survey of the ground notices a few centimetres of change. It does now for 4 samples that changed by 4 cm or more; before, it needed 25 cm.
+- Rolling with the game's compactor: that it takes the board's inputs, backs up straight along its strip, and how wide its drum is. Its vibration input is not known.
+- The MSVC build. It was compiled here with MinGW only. (The several-people code in `src/web.cpp` was not compiled for Windows at all here.)
+- A guest of a real multiplayer game opening the host's board over the network, and the Windows firewall's question.
 - Nothing is left to check about the map's direction: north is up (the game's -z) and east is +x, as the game's own mission texts name the ore and the pillars. *Settings → flip it* is there if it ever looks mirrored.
 
 **Known limits:**
@@ -232,8 +372,14 @@ Without the board, Steady Loader runs as before.
 
 ```
 make test                 # the simulator checks (make && ./build/tests quick: without the long haul runs)
-./build/fleet_sim         # the board on a simulated quarry: http://127.0.0.1:8787/ (--trucks N, --speed X, --nojob)
+./build/fleet_sim         # the board on a simulated quarry: http://127.0.0.1:8787/ (--trucks N, --speed X, --nojob, --surface: a damaged Pit road, --lan: others on the network too)
+FLEET_ONLY=team ./build/tests   # several people: roles, PIN, refused commands, versions, who did what
+FLEET_ONLY=soak ./build/tests   # an hour on a mixed site (FLEET_SOAK_MIN, FLEET_SOAK_SEED): see "What has been checked"
+node tools/page_smoke.js  # the page in a browser against build/fleet_sim (Node + Playwright)
 make dll                  # cross-build fleet_board.dll with MinGW
+# Dashboard smoke test with Chrome installed and fleet_sim running on --port 18919
+npm install --prefix build --ignore-scripts playwright-core@1.66.0
+NODE_PATH="$PWD/build/node_modules" node tools/page_test.cjs
 ```
 
 `src/web_page.cpp` is made from `web/index.html` by `tools/embed.py` (make does it). The DLL serves `web\index.html` from disk when it is there, so you can edit the page while the game runs.

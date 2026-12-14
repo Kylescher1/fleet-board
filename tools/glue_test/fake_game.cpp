@@ -27,8 +27,14 @@ static int SetSetting(const char*, const char*, const char*) { return 1; }
 static void Toast(const char* t) { printf("[toast] %s\n", t); fflush(stdout); }
 static uintptr_t Controlled(uintptr_t) { return 0; }
 static int PlayerPos(uintptr_t, double xyz[3]) { memcpy(xyz, g_player, sizeof g_player); return 1; }
-static int Session(int* p) { if (p) *p = 0; return 0; }
-static int Simulator(uintptr_t, uintptr_t) { return 0; }
+// FB_GHOST=1: a multiplayer game this game hosts, with a guest (player 1) whose figure is left standing when they get into
+// a machine (the bug: trucks waited behind players on foot who were not there)
+static bool g_ghost = getenv("FB_GHOST") != nullptr;
+// FB_MP=1: a multiplayer game this one hosts, where player 1's game runs hauler_9 (see Remote below)
+static bool g_mp = getenv("FB_MP") != nullptr; static uintptr_t g_remote = 0;
+static int Session(int* p) { if (p) *p = 0; return g_ghost || g_mp ? 1 : 0; }
+int32_t* g_owner = nullptr; uintptr_t* g_list = nullptr; size_t g_n = 0;   // whose game runs each machine
+static int Simulator(uintptr_t, uintptr_t m) { if (g_mp) return m == g_remote ? 1 : 0; for (size_t i = 0; i < g_n; i++) if (g_list[i] == m) return g_owner[i]; return -2; }
 // the step's one call of the function that resets the run flags (exe+0xEE84C0): ML_TICK first, then the reset
 static uint8_t g_run[64]; static void (*g_hook)(uintptr_t) = nullptr;
 static void ResetPart(uintptr_t site) { ((void (*)(uintptr_t))g_tick)(site); memset(g_run, 0, sizeof g_run); }
@@ -86,6 +92,7 @@ static void Write(Mach& k) {
         Pose(k.mem, 0x11A0, rx, 1, rz, hr, k.bed * DEG);
     }
 }
+static void Figure(Mach& k, double x, double z) { double P[3] = {x, 0, z}; memcpy(k.mem + 0x10A0, P, 24); k.x = x; k.z = z; }   // a figure on foot: its place at +0x10A0
 static Mach& Add(const char* name, double x, double z, double hdeg) {
     Mach k; k.mem = (uint8_t*)calloc(1, 0x1600); k.name = name; k.x = x; k.z = z; k.h = hdeg * DEG; k.g = 0; k.v = 0; k.bed = 0;
     *(void***)k.mem = vtable;
@@ -98,6 +105,9 @@ int main(int argc, char** argv) {
     for (auto& v : vtable) v = (void*)&PosFn;
     Add("large_loader_2", 0, -3.5, 0); Add("large_loader_2_bucket", 0, -0.5, 0);
     Add("hauler_2", 40, -30, -90); Add("hauler_3", 56, -30, -90); Add("dozer_1", -30, 20, 45);
+    size_t figs = ms.size();   // the players' figures stand after the machines here: the host's, then the guest's
+    if (g_ghost) { Figure(Add("walker", 80, 60, 0), 80, 60); Figure(Add("walker_2", 33, -30, 0), 33, -30); }
+    if (g_mp) g_remote = (uintptr_t)Add("hauler_9", 20, -75, 0).mem;   // last in the list, so that it can leave it
     uint8_t* site = (uint8_t*)calloc(1, 0x25000);
     uintptr_t* list = (uintptr_t*)calloc(ms.size(), 8); for (size_t i = 0; i < ms.size(); i++) list[i] = (uintptr_t)ms[i].mem;
     uint8_t* ctl = (uint8_t*)calloc(ms.size(), 0xE4);
@@ -105,18 +115,28 @@ int main(int argc, char** argv) {
     put(0x15770, (uintptr_t)list); put(0x15778, (uintptr_t)(list + ms.size()));
     put(0x15978, (uintptr_t)ctl); put(0x15980, (uintptr_t)(ctl + 0xE4 * ms.size()));
     put(0x15E60, (uintptr_t)g_run); put(0x15E68, (uintptr_t)(g_run + ms.size()));
-    put(0x156A0, ms.size()); int seat = -1; memcpy(site + 0x15B5C, &seat, 4);
+    put(0x156A0, g_ghost ? figs : ms.size()); int seat = -1; memcpy(site + 0x15B5C, &seat, 4);
+    // the owners list, right behind the player's number (0x15C14): the host runs everything, the guest their own figure
+    g_owner = (int32_t*)calloc(ms.size(), 4); g_list = list; g_n = ms.size(); if (g_ghost) g_owner[figs + 1] = 1;
+    put(0x15C18, (uintptr_t)g_owner); put(0x15C20, (uintptr_t)(g_owner + ms.size()));
+    size_t dozer = 4, guest = figs + 1; int phase = 0;
     DllMain(nullptr, DLL_PROCESS_ATTACH, nullptr);
     TickFn tick = (TickFn)g_tick; auto order = &FleetBoardLoaderOrder; auto report = &FleetBoardLoaderReport;
     if (!tick || !order || !report) { printf("missing tick %p order %p report %p\n", (void*)tick, (void*)order, (void*)report); return 1; }
     int ticks = (int)(seconds * 60); double loadingSince = -1; std::string loadingTruck; int dumps = 0; bool wasUp[8] = {};
     for (int t = 0; t < ticks; t++) {
         memcpy(site + 0x173A4, &t, 4);
+        if (g_ghost) {   // the guest: on foot in front of hauler_2 (0-3 s), in dozer_1 (3-60 s, the figure stays put), out again beside it
+            double s = t / 60.0; Mach& w = ms[guest];
+            if (s < 3) Figure(w, 33 + 0.4 * sin(s * 3), -30);
+            else if (s < 60) { if (phase == 0) { phase = 1; g_owner[dozer] = 1; printf("t=%.0f the guest gets into dozer_1; their figure stays at (%.1f, %.1f)\n", s, w.x, w.z); } }
+            else { if (phase == 1) { phase = 2; g_owner[dozer] = 0; printf("t=%.0f the guest gets out beside dozer_1\n", s); } Figure(w, -27 + 0.5 * sin(s), 22); }
+        }
         memset(ctl, 0, ms.size() * 0xE4); for (size_t i = 0; i < ms.size(); i++) ((float*)(ctl + 0xE4 * i))[15] = 1;   // the game clears the inputs each frame
         if (g_hook) g_hook((uintptr_t)site); else ResetPart((uintptr_t)site);
         double dt = 1 / 60.0;
         for (size_t i = 0; i < ms.size(); i++) {
-            Mach& k = ms[i]; if (k.name.rfind("hauler", 0) != 0) continue;
+            Mach& k = ms[i]; if (k.name.rfind("hauler", 0) != 0 || (uintptr_t)k.mem == g_remote) continue;
             float* c = (float*)(ctl + 0xE4 * i);
             double drive = c[0], steer = c[1], tip = c[2], brake = c[4];
             // nobody in it: the engine runs only while its flag is set, and without it drive and tip are dropped
@@ -131,6 +151,19 @@ int main(int argc, char** argv) {
             if (k.bed > 35 && !wasUp[i]) { wasUp[i] = true; dumps++; printf("t=%.0f %s tipped (%.0f deg)\n", t / 60.0, k.name.c_str(), k.bed); }
             if (k.bed < 2) wasUp[i] = false;
             Write(k);
+        }
+        // player 1's hauler_9 as this game hears of it: news ten times a second; it drives north across the yard at 3 m/s,
+        // the news stops at 12 s (it drives on), comes back at 20 s where it got to (a jump), stops for good at 40 s (its
+        // player left, the machine stays) and at 100 s it is gone from the site
+        if (g_mp) {
+            Mach& k = ms.back(); double ts = t / 60.0; static double tz = -75; static bool gone = false;
+            if (ts > 5 && ts < 45) tz += 3.0 / 60;
+            bool news = t % 6 == 0 && ts < 40 && !(ts > 12 && ts < 20);
+            if (news) { k.z = tz; Write(k); }
+            if (ts >= 100 && !gone) {
+                put(0x15778, (uintptr_t)(list + 5)); put(0x15980, (uintptr_t)(ctl + 0xE4 * 5)); put(0x156A0, 5);
+                printf("t=%.0f hauler_9 left the site\n", ts); gone = true;
+            }
         }
         // Steady Loader, as the link expects it: load the truck that stands ready, 2 s a bucket
         if (t % 6 == 0) {

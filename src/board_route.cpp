@@ -19,17 +19,19 @@ V2 Path::At(double s) const {
     if (pts.empty()) return {};
     if (s <= 0) return pts.front().p;
     if (s >= pts.back().s) return pts.back().p;
-    size_t i = 1;
-    while (i < pts.size() && pts[i].s < s) i++;
+    auto it = std::lower_bound(pts.begin() + 1, pts.end(), s, [](const PathPt& p, double at) { return p.s < at; });
+    size_t i = it - pts.begin();
     const PathPt &a = pts[i - 1], &b = pts[i];
     double k = b.s - a.s > 1e-9 ? (s - a.s) / (b.s - a.s) : 0;
     return a.p + (b.p - a.p) * k;
 }
 double Path::Project(V2 p, double from, double to, double* lateral) const {
     double best = DBL_MAX, bs = from, blat = 0;
-    for (size_t i = 0; i + 1 < pts.size(); i++) {
+    // Include the segment ending exactly at 'from' to preserve tie breaking at bends.
+    auto start = std::lower_bound(pts.begin(), pts.end(), from, [](const PathPt& pt, double at) { return pt.s < at; });
+    if (start != pts.begin()) --start;
+    for (size_t i = start - pts.begin(); i + 1 < pts.size() && pts[i].s <= to; i++) {
         const PathPt &a = pts[i], &b = pts[i + 1];
-        if (b.s < from || a.s > to) continue;
         double t = SegT(a.p, b.p, p); V2 q = a.p + (b.p - a.p) * t; double d = Dist(p, q);
         double s = a.s + (b.s - a.s) * t;
         if (s < from || s > to) { s = Cl(s, from, to); q = At(s); d = Dist(p, q); }
@@ -49,26 +51,28 @@ void Board::SetNav(NavData d) {
     std::lock_guard<std::mutex> l(mu);
     bool same = d.roads.size() == staked.size();
     for (size_t i = 0; same && i < staked.size(); i++) {
-        const GameRoad& a = d.roads[i]; const StakedRoad& b = staked[i]; same = a.key == b.key && a.pts.size() == b.pts.size() && a.name == b.name;
+        const GameRoad& a = d.roads[i]; const StakedRoad& b = staked[i]; same = a.key == b.key && a.pts.size() == b.pts.size() && a.name == b.name && a.grade.size() == b.grade.size();
         for (size_t k = 0; same && k < a.pts.size(); k++) same = Dist(a.pts[k], b.pts[k]) < 0.05;
+        for (size_t k = 0; same && k < a.grade.size(); k++) same = std::fabs(a.grade[k] - b.grade[k]) < 0.02 || (std::isnan(a.grade[k]) && std::isnan(b.grade[k]));
     }
     if (!same) {
         staked.clear();
         for (auto& r : d.roads) {
             if (r.pts.size() < 2) continue;
             RoadPref& p = prefs[r.key]; if (!p.id) p.id = -(++lastStaked);   // the number stays with the sticks
-            staked.push_back(StakedRoad{r.key, r.name, p.id, r.pts});
+            staked.push_back(StakedRoad{r.key, r.name, p.id, r.pts, r.grade});
         }
         RoadsChanged();
     }
-    if (d.grid && d.grid != navGrid) { navGrid = d.grid; gridDirty = true; }
+    if (d.grid && d.grid != navGrid) { navGrid = d.grid; gridDirty = true; condDirty = true; }
+    if (d.fine != fineGround) { fineGround = d.fine; condDirty = true; }
 }
 void Board::RoadsChanged() {
-    graphDirty = true;
+    graphDirty = true; condDirty = true;
     if (ground) return;   // (with the ground known, routes that the change touches are found again when the new net is there)
     for (auto& kv : runs) { TruckRun& r = kv.second; if (r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark) { ReleaseLocks(r, true); r.resume = r.st; r.st = Run::Blocked; r.t0 = now - 29.5; r.why = "roads changed: a new route"; } }
 }
-void Board::PlanOnOwnThread(bool on) { std::lock_guard<std::mutex> l(mu); ownThread = on; worker.reset(); }
+void Board::PlanOnOwnThread(bool on) { std::lock_guard<std::mutex> l(mu); ownThread = on; worker.reset(); condBusy = false; condOut.reset(); }
 
 void Board::PumpNav() {
     std::vector<RouteAnswer> got; std::shared_ptr<const Net> n; std::shared_ptr<const CostGrid> g; bool fresh = false;
@@ -83,6 +87,7 @@ void Board::PumpNav() {
         if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
         if (!a.ok) {
+            if (IsSpot(r.goal)) SpotFailed(r.goal);   // a fill spot it cannot get to: after twice, another
             if (a.why != r.lastFail) Log(2, "%s: cannot get to %s: %s", r.name.c_str(), to.c_str(), a.why.c_str());
             r.lastFail = a.why; r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "cannot get to " + to + ": " + a.why; continue;
         }
@@ -115,12 +120,18 @@ void Board::PumpNav() {
 // a new net, or new ground under the same one. Trucks on their way keep going where their route is still good
 void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g) {
     if (g && ground && g != ground) ForgetChanged(*ground, *g);
+    if (g != ground) groundGen++;
     bool changed = n != net; net = n; ground = g;
+    if (changed) condDirty = true;   // (roads of "auto" lanes may have been found one or two lanes)
     if (changed) { for (auto& kv : runs) kv.second.held.clear(), kv.second.exits.clear(); locks.clear(); }   // sections have other numbers now
     if (!ground) return;
     for (auto& kv : runs) {
         TruckRun& r = kv.second; if (r.planning) { if (changed) { r.planning = false; r.ask = true; } continue; }
         if (r.ask || !(r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark)) continue;
+        if (const Regrade* rg = RegradeOf(r.name); rg && rg->ph == Regrade::Ph::Pass) {   // a pass keeps its lane, whatever its blade does to the ground
+            if (changed) { MakeSpans(r.path, *net); for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) { SecLock& k = locks[sp.sec]; if (k.users.empty()) k.entry = sp.entry; k.users.insert(r.name); r.held.insert(sp.sec); } }
+            continue;
+        }
         bool good = r.path.planned && (!changed || Retag(r.path, *net, r.s));
         double L = r.path.Length();   // and the ground ahead: dug away, flooded, a tree put there?
         for (size_t i = 0; good && i + 1 < r.path.pts.size(); i++) {
@@ -166,7 +177,8 @@ std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
     std::vector<Stand> out; const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
     for (auto& kv : mach) {
         const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1) continue;
-        auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first) continue;   // it moves off by itself
+        auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first
+            && !(!ahead && IsSpot(r.goal) && SiteOf(it->second.goal) == SiteOf(r.goal) && (it->second.st == Run::Tipping || it->second.st == Run::Lowering))) continue;   // it moves off by itself (not one that tips at the same fill site: round it)
         bool own = j && j->loader == kv.first, person = o.o.kind == Kind::Person; if (ahead && own) continue;   // (its own loader: the job's rules)
         double still = o.stillSince < 0 ? 0 : now - o.stillSince; bool stands = still >= 3 && (person || std::fabs(o.o.v) < 0.3);
         if (!ahead && !person && std::fabs(o.o.v) <= 0.3) stands = true;   // (planning: as it is now)
@@ -193,7 +205,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     if (m.o.steer == Obs::Steer::Tracks) { q.radius = 3.5; q.canBack = false; }
     else if (m.o.steer == Obs::Steer::Wheels) q.radius = 1.15 * G.lf / std::sin(G.gmax);
     else q.radius = 1.15 * (G.lf * std::cos(G.gmax) + G.lr) / std::sin(G.gmax);
-    q.radius = Cl(q.radius, 3.5, 20); q.wb = m.o.steer == Obs::Steer::Wheels ? G.lf : G.lf + G.lr; q.laneOffset = set.laneOffset; q.loaded = m.o.kind == Kind::Hauler && (r.loaded || r.st == Run::ToDump); const Job* j = FindJob(r.job);
+    q.radius = Cl(q.radius, 3.5, 20); q.wb = m.o.steer == Obs::Steer::Wheels ? G.lf : G.lf + G.lr; q.laneOffset = set.laneOffset; q.wander = WanderOf(r.name, r.trips); q.wanderMax = set.wander; q.loaded = m.o.kind == Kind::Hauler && (r.loaded || r.st == Run::ToDump || (m.o.kgKnown && m.o.kg > 4000)); const Job* j = FindJob(r.job);
     if (m.o.steer == Obs::Steer::Hinge) q.lr = std::min(G.lr, q.wb - 0.5);   // (for turning in tight places: how its back half swings in)
     if (r.st == Run::ToDump && gp.kind == PlaceKind::Dump) { r.onEdge = TipEdge(m, gp, nullptr); q.to = gp.p; q.backFirst = true; }
     for (const Stand& st : Standing(r, false)) for (V2 p : st.pts) q.avoid.push_back({p, st.soft, st.hard});
@@ -262,6 +274,7 @@ bool Board::TakePeek(TruckRun& r, RouteAnswer& a) {
 
 bool Board::GoalOf(const TruckRun& r, Place& out) const {
     if (r.goal == -1) { out = Place(); out.kind = PlaceKind::Park; out.id = -1; out.name = r.dest.name; out.p = r.dest.p; out.h = r.dest.h; return true; }
+    if (IsSpot(r.goal)) return SpotPlace(r.goal, out);   // a fill site's spot
     const Place* p = FindPlace(r.goal); if (!p) return false;
     out = *p; return true;
 }
@@ -489,12 +502,17 @@ double Board::HoldBefore(const TruckRun& r, size_t idx) const {
     if (r.s > at) return best;
     const double from = std::max(r.s, idx ? r.path.spans[idx - 1].s1 + len + 2 : 0.0);
     std::vector<V2> theirs;   // where those who come out of it go
-    for (auto& kv : runs) if (kv.first != r.name) for (auto& q : kv.second.path.spans) if (q.sec == sp.sec && q.entry != sp.entry && kv.second.s < q.s1 + 60)
-        for (double s = q.s1; s < std::min(q.s1 + 70, kv.second.path.Length()); s += 2) theirs.push_back(kv.second.path.At(s));
+    Box box;   // (speed only: a point further than 4.2 m from the box round theirs is further from every one of them)
+    for (auto& kv : runs) if (kv.first != r.name) for (auto& q : kv.second.path.spans) if (q.sec == sp.sec && q.entry != sp.entry && kv.second.s < q.s1 + 60) {
+        PathWalk w(kv.second.path);
+        for (double s = q.s1; s < std::min(q.s1 + 70, kv.second.path.Length()); s += 2) { theirs.push_back(w.At(s)); box.Add(theirs.back()); }
+    }
     if (theirs.empty()) return std::max(from, at - 14);   // nobody comes yet: well back all the same, for when somebody does
     for (double s = at - 14; s >= std::max(from, at - 60); s -= 2) {   // (out of the way of the first metres they come out by, too)
-        double d = 1e9; for (double k : {-2.0, 1.0, 4.0, 7.0, 10.0}) { V2 p = r.path.At(s - k); for (auto& q : theirs) d = std::min(d, Dist(p, q)); }
-        if (d > 4.2) return s;
+        // clear when every one of the five points is more than 4.2 m from every one of theirs (the nearest of all, as it was, over 4.2)
+        bool clear = true;
+        for (double k : {-2.0, 1.0, 4.0, 7.0, 10.0}) { V2 p = r.path.At(s - k); if (box.Far(p, 4.2 + 0.01)) continue; for (auto& q : theirs) if (!(Dist(p, q) > 4.2)) { clear = false; break; } if (!clear) break; }
+        if (clear) return s;
     }
     return std::max(from, at - 14);
 }

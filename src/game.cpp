@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -224,6 +225,7 @@ void Start() {
     std::string page = dir + "web\\index.html";
     if (GetFileAttributesA(page.c_str()) != INVALID_FILE_ATTRIBUTES) wc.pageFile = page;
     wc.planFile = dir + "plan.json";
+    wc.teamFile = dir + "team.json";   // who may do what, as the host set it on the page
     if (known) { survey = new Survey(); survey->Start(nullptr, &LogLine); wc.survey = survey; }
     web = new WebServer();
     wc.wait = true;
@@ -235,6 +237,8 @@ void Start() {
         char tip[16] = "none"; if (tipOffset >= 0) snprintf(tip, sizeof tip, "+%02X", tipOffset);
         ml->Log(MOD, "board at %s; hauler tip input %s%s, hauler load setting %s, drive machines %s", Url().c_str(), tip,
                 tipReversed ? " (reversed)" : "", haulerKgOffset < 0 ? "not read" : "read", driveMachines ? "on" : "off (watch only)");
+        char bl[16] = "none"; if (bladeOffset >= 0) snprintf(bl, sizeof bl, "+%02X", bladeOffset);
+        ml->Log(MOD, "dozer blade input %s%s (not seen in the game yet: check it in the controls lab before regrading)", bl, bladeReversed ? " (reversed)" : "");
     }
 }
 
@@ -269,18 +273,18 @@ std::string Row(const float* r) {
 // ---- one step
 struct Seen { uintptr_t m; int idx; const Spec* spec; V2 p; float row[16]; ModTruck* mod = nullptr; double h = 0, g = 0, v = 0; };
 // the other players' figures. Those nobody uses stand somewhere too: one counts as a person once it has moved.
-struct Figure { double x = 0, z = 0; bool moved = false; };
+// A player who gets into a machine leaves their figure standing where they got in (it is still in the list, at its last
+// place): while that player drives, it is not a person, unless it moves (sx, sz: where it stood when they got in).
+struct Figure { double x = 0, z = 0; bool moved = false, seated = false; double sx = 0, sz = 0; };
 std::map<uintptr_t, Figure> figuresSeen;
-uintptr_t lastSite = 0;
+uintptr_t lastSite = 0; double lastSiteTime = 0;
 bool ownTick = false;   // the step comes from the board's own hooks, not from the loader's event
-bool saidLost = false, saidOwners = false; uint32_t navSeen = 0;
+bool saidLost = false, saidOwners = false; uint32_t navSeen = 0, roadLinesTick = 0;
 void OnTick(uintptr_t site) {
     if (!site || failed) return;
     if (!started) Start();
     if (failed || !board) return;
-    if (survey) survey->SetSite(site);
-    bool siteChanged = (lastSite != 0 && site != lastSite);
-    if (site != lastSite) { lastSite = site; figuresSeen.clear(); drives.clear(); saidLost = saidOwners = false; navSeen = 0; }
+    if (survey && ++roadLinesTick % 120 == 1) survey->SetRoadLines(board->RoadLines());   // the drawn roads, for the fine ground along them
     if (ml->KeyPressed(MOD, "open the board")) {
         std::string url = Url();
         std::thread([url] {
@@ -308,11 +312,8 @@ void OnTick(uintptr_t site) {
     ClearMemCache();
 #endif
     Snapshot snap;
-    snap.reset = siteChanged;
     int myPlayer = 0; bool session = false;   // session: playing with others
     if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { session = true; myPlayer = p; snap.host = (p == 0); } }
-    // Host always needs NavGrid for AI routing; guests only pull NavGrid while a browser dashboard is actively open (so road wear, trees/wet warnings, and pile height still show on a guest's dashboard, with zero work when closed)
-    if (survey && (snap.host || survey->Wanted())) { NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd)); }
     if (!known) { board->Tick(snap); return; }   // a game build this glue does not know: the page still works, empty
 
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
@@ -322,10 +323,24 @@ void OnTick(uintptr_t site) {
     int seat = RdOr<int>(site + build->seat, -1);
     // build->figures is the list's first figure on foot (one for each player). Machines delivered later stand AFTER the
     // figures, so the whole list is read and the figures are picked out by name.
-    int64_t me = RdOr<int64_t>(site + build->figures, -1);
+    const int64_t figs = RdOr<int64_t>(site + build->figures, -1);
+    int64_t me = figs;
     if (me >= 0) me += RdOr<int>(site + build->player, 0);
     bool onFoot = seat < 0 || seat == me, placed = false;
-    snap.t = RdOr<int>(site + build->tick, 0) / 60.0;
+    int tick = 0;
+    if (!Rd(site + build->tick, tick)) return;
+    snap.t = tick / 60.0;
+    snap.reset = lastSite && (site != lastSite || snap.t < lastSiteTime - 0.5);
+    if (site != lastSite || snap.reset) {
+        lastSite = site; figuresSeen.clear(); drives.clear(); modTrucks.clear();
+        saidLost = saidOwners = false; navSeen = 0;
+        if (survey) survey->SetSite(site);
+    }
+    lastSiteTime = snap.t;
+    // Guests need navigation only while a dashboard is open. Tick discards old routes on reset.
+    if (!snap.reset && survey && (snap.host || survey->Wanted())) {
+        NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd));
+    }
 
     // playing with others: whose game runs each machine. From the game's own list: a loader that does not know this build
     // cannot say (it answers -2 for every machine). Not exactly one entry a machine: not what we think it is, so no answer
@@ -336,9 +351,19 @@ void OnTick(uintptr_t site) {
         if (o > 255) o = -1;
         return o < 0 ? (l < 0 ? -1 : l) : l >= 0 && l != o ? -1 : o;   // both known: they must agree
     };
-    if (session && !saidOwners) { saidOwners = true; ml->Log(MOD, myPlayer ? "multiplayer: you are a guest (player %d): the board only watches, the host's board drives" : owners ? "multiplayer: you are the host (player %d): the board drives every machine no other player is using" : "multiplayer: you are the host (player %d), but this build does not say whose machine is whose: the board drives none", myPlayer); }
+    if (session && !saidOwners) { saidOwners = true; ml->Log(MOD, myPlayer ? "multiplayer: you are a guest (player %d): the board only watches, the host's board drives" : owners ? "multiplayer: you are the host (player %d): the board drives every machine no other player is using" : ml->version >= 5 && ml->Simulator ? "multiplayer: you are the host (player %d): the mod loader says whose machine is whose; the board drives those it says are yours" : "multiplayer: you are the host (player %d), but this build does not say whose machine is whose: the board drives none", myPlayer); }
     if (!session) saidOwners = false;
 
+    // the other players who drive a machine now: its game is theirs (sdk: "its driver's, the host's when nobody drives it").
+    // The host's game also runs every empty machine, so this tells only of guests, and only on the host's game, which drives
+    std::set<int> driving;
+    if (session && snap.host) for (size_t i = 0; i < n; i++) {
+        uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
+        std::string nm = Name(m); if (nm.empty() || StartsWith(nm, "walker") || IsPart(nm)) continue;
+        int who = ownerOf(i, m); if (who > 0 && who != myPlayer) driving.insert(who);
+    }
+
+    snap.m.reserve(n + 1);
     std::map<std::string, Seen> byName;
     for (size_t i = 0; i < n; i++) {
         uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
@@ -348,8 +373,16 @@ void OnTick(uintptr_t site) {
             Obs o; o.kind = Kind::Person; o.p = {c[0], c[2]}; o.y = c[1];
             if ((int64_t)i == me) { if (!onFoot) continue; o.name = "walker_you"; placed = true; }
             else {
+                // a figure the game says is not on the site (a player who left, say) is nobody, wherever it was last
+                if (session && ml->version >= 5 && ml->Simulator && ml->Simulator(site, m) == -2) { figuresSeen.erase(m); continue; }
                 auto r = figuresSeen.emplace(m, Figure{c[0], c[2], false}); Figure& f = r.first->second;
                 if (std::hypot(c[0] - f.x, c[2] - f.z) > 0.5) f.moved = true;
+                // its player drives a machine: the figure only marks where they got in. Should it move all the same, it is somebody
+                int64_t k = figs >= 0 ? (int64_t)i - figs : -1;
+                if (k > 0 && k < 256 && driving.count((int)k)) {
+                    if (!f.seated) { f.seated = true; f.sx = c[0]; f.sz = c[2]; }
+                    if (std::hypot(c[0] - f.sx, c[2] - f.sz) < 0.5) continue;
+                } else f.seated = false;
                 int who = session ? ownerOf(i, m) : -1;   // the spare figures never move; but one that another player's game runs is a person, standing still or not
                 if (!f.moved && !(session && who != myPlayer && who >= 0)) continue;
                 o.name = nm;
@@ -402,11 +435,17 @@ void OnTick(uintptr_t site) {
             if (!atOk) continue;
             o.p = {at[0], at[2]}; o.y = at[1];
         }
-        if (i < nctl) { o.nctl = 16; ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }
+        // another player's game runs it: its place here is what came over the network, so the board allows for lag, freezes and jumps
+        if (session) { int who = ownerOf(i, m); o.remote = who >= 0 && who != myPlayer; }
+        if (i < nctl) { o.nctl = (int)(CTL_STRIDE / 4); ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }   // the whole row (57 inputs)
+        if (sp && !strcmp(sp->name, "dozer")) { o.bladeCtl = bladeOffset >= 0; o.bladeInput = bladeOffset; }
+        // Only build the write-back table for machines we still own this frame.
+        // A pending stop or lab input can outlive a multiplayer ownership change.
+        if (!snap.host || !o.drivable) { snap.m.push_back(std::move(o)); continue; }
         Seen sn{m, (int)i, sp, o.p, {}}; memcpy(sn.row, o.ctl, sizeof sn.row);
         if (mt && mt->ok && o.geomKnown) { sn.mod = mt; sn.h = o.h; sn.g = o.g; Drive& d = drives[nm]; if (d.lastT >= 0 && snap.t > d.lastT) sn.v = Dot(o.p - d.last, Dir(o.h)) / (snap.t - d.lastT); d.last = o.p; d.lastT = snap.t; }
         byName[nm] = sn;
-        snap.m.push_back(o);
+        snap.m.push_back(std::move(o));
     }
     // (the loader's PlayerPos answers 0, 0, 0 for a player on foot in this build, so it is only good when it does not)
     if (onFoot && !placed) {
@@ -423,7 +462,7 @@ void OnTick(uintptr_t site) {
     if (!snap.host || !driveMachines) return;
     const bool allowSeated = board->DriveWhileSeated();
     for (Controls c : out) {
-        if (lost) { c.drive = 0; c.steer = 0; c.tip = 0; c.brake = 1; }
+        if (lost) { c.drive = 0; c.steer = 0; c.tip = 0; c.blade = 0; c.brake = 1; }
         auto it = byName.find(c.name); if (it == byName.end() || it->second.idx >= (int)nctl) continue;
         if (it->second.idx == seat && !allowSeated) continue;   // never fight the player's own hands unless driveWhileSeated is enabled
         const Seen& sn = it->second; if (!sn.spec && !sn.mod) continue;   // only machines whose inputs are known
@@ -449,10 +488,15 @@ void OnTick(uintptr_t site) {
         double blade = 0;   // a dozer's blade (board_works.cpp): +1 up, -1 down, 0 hold
         // the game's own dozer only: other tracked machines' inputs are their own
         if (!sn.mod && bladeOffset >= 0 && !strcmp(sn.spec->name, "dozer")) { blade = Cl(bladeReversed ? -c.blade : c.blade, -1, 1); put(bladeOffset, blade); }
+        // one more input the user found in the controls lab (a roller's drum vibration: the board's vibInput setting). Never one of
+        // the inputs above: the board refuses those numbers, and so does this (nor a hauler's tip or a dozer's blade input)
+        double aux = 0;
+        if (!sn.mod && c.aux >= 0 && (size_t)c.aux < CTL_STRIDE / 4 && c.aux != 0 && c.aux != 1 && c.aux != 4 && c.aux != 5 && c.aux != 12 && c.aux != 13
+            && !(4 * c.aux == tipOffset && StartsWith(c.name, "hauler")) && !(4 * c.aux == bladeOffset && !strcmp(sn.spec->name, "dozer"))) { aux = Cl(c.auxV, -1, 1); put(4 * (uintptr_t)c.aux, aux); }
 
         // its engine: on for as long as there is work, and a little longer
         Drive& d = drives[c.name];
-        if (drive != 0 || tip != 0 || blade != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
+        if (drive != 0 || tip != 0 || blade != 0 || aux != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
         if (snap.t - d.lastWork < IDLE_OFF) { run.push_back(sn.idx); runSite = site; }
         // did it answer? Said once for each machine, with what is needed to find out why when it did not
         bool asked = std::fabs(drive) > 0.15 && c.brake < 0.5;

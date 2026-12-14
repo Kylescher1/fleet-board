@@ -45,7 +45,7 @@ static bool ReadFile(const std::string& path, std::string& out) {
 }
 static bool WriteFileAtomic(const std::string& path, const std::string& text) {
     std::string tmp = path + ".tmp";
-    { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); if (!f) return false; f << text; if (!f) return false; }
+    { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); if (!f) return false; f << text; f.close(); if (!f) return false; }
 #ifdef _WIN32
     return MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 #else
@@ -55,7 +55,7 @@ static bool WriteFileAtomic(const std::string& path, const std::string& text) {
 
 bool WebServer::Start(Board* board, const WebConfig& c) {
     Stop();
-    b = board; cfg = c;
+    b = board; cfg = c; team.Use(b, cfg.lan, cfg.teamFile);
 #ifdef _WIN32
     WSADATA wd; if (WSAStartup(MAKEWORD(2, 2), &wd)) { Say("web: no network (WSAStartup failed)"); return false; }
 #endif
@@ -156,8 +156,11 @@ void WebServer::Loop() {
             }
         }
         if (n <= 0 || !run || ls == -1 || !FD_ISSET((sock_t)ls, &rs)) continue;
-        sock_t c = accept((sock_t)ls, nullptr, nullptr);
+        sockaddr_in pa{}; socklen_t pl = sizeof pa;
+        sock_t c = accept((sock_t)ls, (sockaddr*)&pa, &pl);
         if (c == INVALID_SOCKET) continue;
+        unsigned ip = ntohl(pa.sin_addr.s_addr); char pt[20]; snprintf(pt, sizeof pt, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+        std::string peer = pt;   // who is at the other end (team.h)
         int nodelay = 1;
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof nodelay);
 #ifdef _WIN32
@@ -191,8 +194,8 @@ void WebServer::Loop() {
         auto cl = std::make_unique<Client>();
         cl->sock = (intptr_t)c;
         Client* raw = cl.get();
-        cl->th = std::thread([this, raw, c] {
-            Handle((intptr_t)c);
+        cl->th = std::thread([this, raw, c, peer] {
+            Handle((intptr_t)c, peer);
             {
                 std::lock_guard<std::mutex> lk(clientMu);
                 raw->sock = -1;
@@ -220,7 +223,7 @@ static bool SendAll(sock_t c, const char* data, size_t len) {
     return true;
 }
 static bool Reply(sock_t c, int code, const char* type, const std::string& body, const char* extra = "", bool keepAlive = false) {
-    const char* msg = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 413 ? "Too Large" : "Error";
+    const char* msg = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 413 ? "Too Large" : "Error";
     char h[512];
     int hl = snprintf(h, sizeof h,
         "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: %s\r\nX-Content-Type-Options: nosniff\r\n%s\r\n",
@@ -255,7 +258,7 @@ static bool WaitReadable(sock_t c, const std::atomic<bool>& run, int totalMs) {
     return false;
 }
 
-void WebServer::Handle(intptr_t sk) {
+void WebServer::Handle(intptr_t sk, const std::string& peer) {
     sock_t c = (sock_t)sk;
     std::string bufIn;
     char buf[8192];
@@ -270,7 +273,7 @@ void WebServer::Handle(intptr_t sk) {
         std::string head = bufIn.substr(0, headEnd);
         bufIn.erase(0, headEnd + 4);
         std::istringstream hs(head); std::string method, target, ver; hs >> method >> target >> ver;
-        std::string line, host, conn; size_t clen = 0; bool marked = false;
+        std::string line, host, conn, token, doing; size_t clen = 0; bool marked = false;
         std::getline(hs, line);
         while (std::getline(hs, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -280,8 +283,12 @@ void WebServer::Handle(intptr_t sk) {
             else if (k == "host") host = v;
             else if (k == "connection") conn = Lower(v);
             else if (k == "x-fleet-board") marked = true;
+            else if (k == "x-fleet-token") token = v;
+            else if (k == "x-fleet-doing") doing = v.substr(0, 200);
         }
-        if (clen > 2 * 1024 * 1024) { Reply(c, 413, "text/plain", "too large"); return; }
+        std::string path = target, query; size_t q = target.find('?'); if (q != std::string::npos) { path = target.substr(0, q); query = target.substr(q + 1); }
+        size_t most = path == "/api/plan" ? 2 * 1024 * 1024 : path == "/api/cmd" ? 256 * 1024 : 4096;   // no more than each kind of request needs
+        if (clen > most) { Reply(c, 413, "text/plain", "too large"); return; }
         while (bufIn.size() < clen) {
             if (!WaitReadable(c, run, 2000)) { Reply(c, 400, "text/plain", "incomplete body"); return; }
             int k = recv(c, buf, sizeof buf, 0); if (k <= 0) { Reply(c, 400, "text/plain", "incomplete body"); return; }
@@ -293,17 +300,20 @@ void WebServer::Handle(intptr_t sk) {
         bool keepAlive = (ver == "HTTP/1.1" && conn.find("close") == std::string::npos) ||
                          (ver == "HTTP/1.0" && conn.find("keep-alive") != std::string::npos);
 
-        std::string path = target, query; size_t q = target.find('?'); if (q != std::string::npos) { path = target.substr(0, q); query = target.substr(q + 1); }
         if (!HostOk(host, cfg.lan)) { Reply(c, 403, "text/plain", "Fleet Board answers only on this computer's own address"); return; }
         const char* J = "application/json; charset=utf-8";
 
+        TeamReq tq{method, path, query, body, peer, token, doing, marked}; TeamOut to; Actor who;
         bool ok = false;
         if (method == "GET" && (path == "/" || path == "/index.html")) {
             std::string page;
             if (cfg.pageFile.empty() || !ReadFile(cfg.pageFile, page)) page = BuiltInPage();
             ok = Reply(c, 200, "text/html; charset=utf-8", page, "", keepAlive);
+        } else if (!team.Check(tq, to, who)) {   // several people at once (team.h): who this is, and whether they may
+            ok = Reply(c, to.code, to.type.c_str(), to.body, "", keepAlive);
         } else if (method == "GET" && path == "/api/state") {
             std::string resp; { std::lock_guard<std::mutex> lk(boardApiMu); resp = b->State(query.find("full=1") != std::string::npos); }
+            resp = team.WithState(std::move(resp), tq, port);
             ok = Reply(c, 200, J, resp, "", keepAlive);
         } else if (method == "GET" && path == "/api/trails") {
             std::string resp; { std::lock_guard<std::mutex> lk(boardApiMu); resp = b->Trails(); }
@@ -318,7 +328,7 @@ void WebServer::Handle(intptr_t sk) {
             if (!marked) { Reply(c, 403, "text/plain", "missing the X-Fleet-Board header"); return; }
             if (path == "/api/plan") {
                 std::string err; bool loaded = false;
-                { std::lock_guard<std::mutex> lk(boardApiMu); loaded = b->LoadPlan(body, &err); }
+                { std::lock_guard<std::mutex> lk(boardApiMu); loaded = b->LoadPlan(body, &err, who); }
                 Json o = Json::Obj(); o.Set("ok", loaded); if (!loaded) o.Set("error", err);
                 ok = Reply(c, loaded ? 200 : 400, J, o.Dump(), "", keepAlive);
             } else {
@@ -327,7 +337,7 @@ void WebServer::Handle(intptr_t sk) {
                     Json o = Json::Obj(); o.Set("ok", false); o.Set("error", "bad JSON: " + err);
                     ok = Reply(c, 400, J, o.Dump(), "", keepAlive);
                 } else {
-                    Json r; { std::lock_guard<std::mutex> lk(boardApiMu); r = b->Command(cmd); }
+                    Json r; { std::lock_guard<std::mutex> lk(boardApiMu); r = b->Command(cmd, who); }
                     ok = Reply(c, 200, J, r.Dump(), "", keepAlive);
                 }
             }

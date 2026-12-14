@@ -28,6 +28,22 @@ jobs:
       - name: Build simulator, tests, and fake_game glue
         run: make all build/fake_game
 
+      - name: Check dashboard startup and terrain updates in Chrome
+        run: |
+          npm install --prefix build --no-audit --no-fund --ignore-scripts playwright-core@1.66.0
+          ./build/fleet_sim --port 18919 &
+          sim_pid=$!
+          trap 'kill "$sim_pid"' EXIT
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:18919/api/state >/dev/null
+          NODE_PATH="$PWD/build/node_modules" node tools/page_test.cjs
+
+      - name: Check Steady Loader departures and return trips
+        run: |
+          g++ -std=c++17 -O2 -Isteady-loader/src steady-loader/test/sim.cpp -o build/loader-sim
+          for seed in 5 13 34 137 150 164 176; do
+            SIMFROM=$seed ./build/loader-sim 1
+          done
+
       - name: Cross-compile Windows fleet_board.dll (MinGW)
         run: make dll
 

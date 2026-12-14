@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <chrono>
+#include <ctime>
 
 namespace fb {
 
@@ -12,7 +14,7 @@ namespace fb {
 const char* KindName(Kind k) {
     switch (k) {
     case Kind::Loader: return "loader"; case Kind::Hauler: return "hauler"; case Kind::Truck: return "truck";
-    case Kind::Dozer: return "dozer"; case Kind::Excavator: return "excavator"; case Kind::Person: return "person";
+    case Kind::Dozer: return "dozer"; case Kind::Excavator: return "excavator"; case Kind::Person: return "person"; case Kind::Roller: return "roller";
     default: return "other";
     }
 }
@@ -24,26 +26,28 @@ Kind KindFromName(const std::string& n0) {
     if (Has(n, "loader")) return Kind::Loader;
     if (Has(n, "hauler") || Has(n, "dumper") || Has(n, "articulated")) return Kind::Hauler;
     if (Has(n, "dozer")) return Kind::Dozer;
+    if (Has(n, "compactor")) return Kind::Roller;   // the game's own roller (game.cpp SPECS); no other name for one is known
     if (Has(n, "excavator") || Has(n, "r9350") || Has(n, "digger") || Has(n, "rock_claw")) return Kind::Excavator;
     if (Has(n, "truck") || Has(n, "hooklift") || Has(n, "tipper") || Has(n, "maz")) return Kind::Truck;
     return Kind::Other;
 }
+bool IsRoller(const Obs& o) { return o.kind == Kind::Roller; }
 bool IsPart(const std::string& n) {
     return Has(n, "_bucket") || Has(n, "pipe") || Has(n, "station") || Has(n, "_blade") || Has(n, "_ripper");
 }
 const char* PlaceKindName(PlaceKind k) {
-    switch (k) { case PlaceKind::Dig: return "dig"; case PlaceKind::Load: return "load"; case PlaceKind::Dump: return "dump"; default: return "park"; }
+    switch (k) { case PlaceKind::Dig: return "dig"; case PlaceKind::Load: return "load"; case PlaceKind::Dump: return "dump"; case PlaceKind::FillSite: return "fill"; default: return "park"; }
 }
 static bool PlaceKindFrom(const std::string& s, PlaceKind& k) {
     if (s == "dig") k = PlaceKind::Dig; else if (s == "load") k = PlaceKind::Load; else if (s == "dump") k = PlaceKind::Dump;
-    else if (s == "park") k = PlaceKind::Park; else return false;
+    else if (s == "park") k = PlaceKind::Park; else if (s == "fill") k = PlaceKind::FillSite; else return false;
     return true;
 }
 const char* RunName(Run r) {
     switch (r) {
     case Run::Idle: return "idle"; case Run::ToLoad: return "to load"; case Run::Loading: return "loading";
     case Run::ToDump: return "to dump"; case Run::Tipping: return "tipping"; case Run::Lowering: return "lowering";
-    case Run::ToPark: return "to park"; case Run::Parked: return "parked"; default: return "blocked";
+    case Run::ToPark: return "to park"; case Run::Parked: return "parked"; case Run::Rolling: return "rolling"; default: return "blocked";
     }
 }
 // lf: front axle to the hinge, lr: hinge to the rear axle(s), gmax: full lock, len: nose to tail.
@@ -54,6 +58,7 @@ Geometry GeometryOf(Kind k) {
     case Kind::Loader: return {1.76, 1.76, 40 * DEG, 9.0};
     case Kind::Hauler: return {1.90, 3.00, 40 * DEG, 10.5};
     case Kind::Truck: return {4.20, 0.0, 35 * DEG, 9.5};   // a rigid truck: lr 0 makes the same formula a wheelbase
+    case Kind::Roller: return {1.51, 1.48, 36 * DEG, 6.0};  // the game's compactor (game.cpp SPECS)
     default: return {2.0, 2.0, 35 * DEG, 6.0};
     }
 }
@@ -74,15 +79,27 @@ static double GammaFor(double k, const Geometry& G) {
     return 0.5 * (lo + hi);
 }
 
+// the CPU time this thread has had (ms): what the state costs, whatever else the computer is doing (Windows: the clock)
+static double ThreadCpuMs() {
+#ifdef _WIN32
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#else
+    timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
+#endif
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 Board::Board() { Log(0, "Fleet Board ready"); }
 Board::~Board() {}
 
 void Board::Log(int level, const char* fmt, ...) {
     char b[400]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
-    log.push_back({now, level, b}); logSeq++;
+    log.push_back({now, level, b, actor.name}); logSeq++;
     while (log.size() > 300) log.pop_front();
-    if (logFn) logFn(b);
+    if (logFn) { if (actor.name.empty() || !strncmp(b, actor.name.c_str(), actor.name.size())) logFn(b); else logFn((std::string(b) + " (" + actor.name + ")").c_str()); }
+}
+void Board::Note(int level, const std::string& text, const std::string& who) {
+    std::lock_guard<std::mutex> l(mu); Actor was = actor; actor.name = who; Log(level, "%s", text.c_str()); actor = was;
 }
 Place* Board::FindPlace(int id) { for (auto& p : places) if (p.id == id) return &p; return nullptr; }
 const Place* Board::FindPlace(int id) const { for (auto& p : places) if (p.id == id) return &p; return nullptr; }
@@ -104,11 +121,18 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         // site reloaded or switched: stop active jobs/runs/tests and clear stale timestamps & locks
         for (auto& j : jobs) { j.active = false; j.paused = false; j.draining = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
         for (auto& kv : runs) StopRun(kv.second, "site reloaded");
+        for (auto& x : rolls) if (x.active) EndRoll(x, "site reloaded");
+        for (auto& g : regrades) if (g.active) StopRegrade(g, "site reloaded");
         for (auto& j : gradeJobs) j.active = false;
         for (auto& kv : grades) if (kv.second.st != Grade::Idle) StopGrade(kv.second, "site reloaded");
         for (auto& kv : tests) kv.second.until = 0;
         for (auto& kv : loaders) { kv.second.repT = -1; kv.second.orderVersion++; }
         locks.clear(); goalLock.clear(); mach.clear();
+        // Old worker tasks may finish after a reload. Detach their output queue
+        // without waiting on the game thread and rebuild using this site's survey.
+        navOut.reset(); navGrid.reset(); net.reset(); ground.reset(); staked.clear();
+        netBusy = gridDirty = false; graphDirty = true; navMs = 0;
+        checks.clear(); badSpots.clear(); wear.clear(); wearPrev.clear(); wearT = -1;
         SpotterReset();
         lastSetOff = snap.t - 100;
         if (now > 0) Log(1, "site reloaded: active jobs stopped and timers reset");
@@ -116,14 +140,19 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     }
     double dt = Cl(snap.t - now, 0, 0.5);
     now = snap.t; seated = snap.seated;
+    bladeParts.clear();   // a dozer's blade, where the game lists it as a part of its own: its height
+    for (const Obs& o : snap.m) if (o.name.size() > 6 && o.name.compare(o.name.size() - 6, 6, "_blade") == 0) bladeParts[o.name.substr(0, o.name.size() - 6)] = o.y;
     if (host != snap.host) { host = snap.host; Log(1, host ? "this game drives the site again" : "a guest's game: the board watches, the host's game drives"); }
     for (const Obs& o : snap.m) {
         if (IsPart(o.name)) continue;
         MachineView& mv = mach[o.name];
         if (mv.seen < 0) mv.prevP = o.p, mv.prevT = now, mv.prevH = o.h;
+        if (o.remote && o.kind != Kind::Person) RemoteNews(mv, o); else mv.rem = MachineView::Remote();
         mv.o = o; mv.seen = now;
         if (mv.stillSince < 0 || Dist(o.p, mv.stillP) > 1.0) { mv.stillP = o.p; mv.stillSince = now; }
         if (mv.workSince < 0 || Dist(o.p, mv.workP) > 7) { mv.workP = o.p; mv.workSince = now; mv.workR = 0; } else mv.workR = std::max(mv.workR, Dist(o.p, mv.workP));
+        if (o.kind == Kind::Person && (mv.restSince < 0 || Dist(o.p, mv.restP) > 0.05)) { mv.restP = o.p; mv.restSince = now; }
+        if (!o.bladeKnown) if (auto bp = bladeParts.find(o.name); bp != bladeParts.end()) { mv.o.bladeKnown = true; mv.o.bladeY = bp->second; }
         if (now - mv.prevT >= 0.25) {   // speed and way of travel from where it went, for machines the game gives no speed for
             V2 d = o.p - mv.prevP; double dd = Len(d), tt = now - mv.prevT;
             double hh = o.headingKnown ? o.h : (mv.hMotionKnown ? mv.hMotion : HeadingOf(d));
@@ -133,14 +162,33 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             mv.prevP = o.p; mv.prevT = now;
         }
         if (!o.vKnown) mv.o.v = mv.vEst;
+        if (mv.rem.moving) { V2 u = mv.rem.vel; mv.o.v = Len(u) * (Dot(u, Dir(mv.o.h)) >= 0 || !o.headingKnown ? 1 : -1); }   // its news stopped, not it
         if (std::fabs(mv.o.v) > 0.3 || std::fabs(mv.hRate) > 10 * DEG) mv.movedT = now;
         if (!o.headingKnown && mv.hMotionKnown) mv.o.h = mv.hMotion;   // shown on the map; never driven by this
         if (mv.trail.empty() || Dist(mv.trail.back(), o.p) > 3) { mv.trail.push_back(o.p); if (mv.trail.size() > 700) mv.trail.erase(mv.trail.begin(), mv.trail.begin() + 100); }
         if (mv.recording && mv.rec.size() < 5000 && (mv.rec.empty() || Dist(mv.rec.back(), o.p) > 4)) mv.rec.push_back(o.p);
     }
+    // another player's machine: no news while it moved ages out; one that is no longer on the site is gone at once, not
+    // after the 10 s a machine is kept for the map, and nobody waits for it any more
+    for (auto& kv : mach) {
+        MachineView::Remote& R = kv.second.rem; if (R.t < 0) continue;
+        if (now - kv.second.seen > 1) {
+            if (!R.gone) { R.gone = true; Log(1, "%s (another player's) is no longer on the site", kv.first.c_str()); for (auto& rk : runs) if (rk.second.blockedBy == kv.first) rk.second.blockedBy.clear(); }
+        } else if (!R.aged && now - R.t > REMOTE_AGE) {
+            R.aged = true; R.said = R.moving; if (R.moving) Log(1, "%s (another player's): no news of it for %.0f s, taken as standing where it was last seen", kv.first.c_str(), now - R.t);
+            R.moving = false; R.vel = V2();
+        }
+    }
     for (auto it = mach.begin(); it != mach.end();) { if (now - it->second.seen > 10 || it->second.seen > now + 1) it = mach.erase(it); else ++it; }
-    PumpNav();
+    for (auto it = ignored.begin(); it != ignored.end();) {   // the time is up, it moved, or it is gone: counted again
+        const MachineView* p = Mach(it->first); bool moved = p && now - p->seen <= 1 && Dist(p->o.p, it->second.at) > 0.3;
+        if (moved) Log(1, "%s moved: the trucks keep away from it again", it->first.c_str());
+        else if (now >= it->second.until && p) Log(0, "%s: the trucks keep away from it again (2 minutes are up)", it->first.c_str());
+        if (moved || now >= it->second.until || it->second.until > now + IGNORE_FOR + 1 || !p) it = ignored.erase(it); else ++it;
+    }
+    PumpNav(); PumpCond();
     for (auto it = badSpots.begin(); it != badSpots.end();) if (now > it->until || it->t > now + 1) { Log(0, "the bad ground at %.0f, %.0f (%s) is no longer avoided: its time is up", it->p.x, it->p.z, it->what.c_str()); it = badSpots.erase(it); } else ++it;
+    SiteTick();   // an ore site: on to its next dig point when this one is dug
 
     std::vector<Controls> out;
     for (auto& kv : runs) {
@@ -152,7 +200,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
             r.controlling = false; continue;
         }
-        StepTruck(r, *m, c);
+        if (r.roll) StepRoll(r, *m, c); else StepTruck(r, *m, c);
         // accumulate fleet analytics counters while the truck's job is active and unpaused
         if (dt > 0 && r.job > 0) {
             if (const Job* jb = FindJob(r.job); jb && jb->active && !jb->paused) {
@@ -167,6 +215,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
                 } else if (r.st == Run::ToLoad || r.st == Run::ToDump) r.tDriving += dt;
             }
         }
+        if (Regrade* g = RegradeOf(r.name)) StepRegrade(*g, r, *m, c, dt);
         // the body comes down before it goes anywhere: after a tip that was broken off, or when somebody left it up
         if (r.controlling && m->o.kind == Kind::Hauler && m->o.bedKnown && m->o.bedDeg > 1.5 && r.st != Run::Tipping && r.st != Run::Lowering && r.why != "paused") {
             c.tip = -1; if (m->o.bedDeg > 6) { c.drive = 0; c.brake = 1; r.lastMoveT = now; r.why = "lowering the body first"; }
@@ -180,9 +229,10 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         Test& t = it->second; const MachineView* m = Mach(it->first);
         auto rn = runs.find(it->first);
         auto gr = grades.find(it->first);
-        bool stop = !m || !host || (it->first == seated) || (rn != runs.end() && rn->second.controlling) || (gr != grades.end() && gr->second.controlling);
+        bool canTest = m && host && m->o.drivable && it->first != seated && m->seen == now;
+        bool stop = !canTest || (rn != runs.end() && rn->second.controlling) || (gr != grades.end() && gr->second.controlling);
         if (!stop && now < t.until) { out.push_back(t.c); ++it; continue; }
-        Controls z; z.name = it->first; z.brake = 1; z.park = 1; if (m && host) out.push_back(z);
+        Controls z; z.name = it->first; z.brake = 1; z.park = 1; if (!stop) out.push_back(z);
         if (m && !t.done) {
             V2 d = m->o.p - t.p0; double along = t.hKnown ? Dot(d, Dir(t.h0)) : 0;
             std::string r;
@@ -191,8 +241,16 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
                 snprintf(buf, sizeof buf, "moved %.2f m (%.2f m %s)", Len(d), std::fabs(along), along >= 0 ? "forward" : "backward"), r = buf;
             else if (t.what == "left" || t.what == "right")
                 snprintf(buf, sizeof buf, "hinge went from %.1f to %.1f degrees (left is +)", t.g0 / DEG, m->o.g / DEG), r = buf;
+            else if (t.what == "bladeup" || t.what == "bladedown") {
+                if (t.bladeKnown && m->o.bladeKnown) snprintf(buf, sizeof buf, "blade went from %.2f to %.2f m (%s)", t.blade0, m->o.bladeY, (m->o.bladeY - t.blade0) * (t.what == "bladeup" ? 1 : -1) > 0.02 ? "the right way" : std::fabs(m->o.bladeY - t.blade0) < 0.02 ? "it did not move: the wrong input?" : "the WRONG way: set dozer blade reversed");
+                else snprintf(buf, sizeof buf, "the blade's height is not read here: did it go %s? If it went the other way, set dozer blade reversed", t.what == "bladeup" ? "up" : "down");
+                r = buf;
+            }
             else
                 snprintf(buf, sizeof buf, m->o.bedKnown ? "body went from %.1f to %.1f degrees" : "the body angle is not known here", t.bed0, m->o.bedDeg), r = buf;
+            std::string moved;   // which raw inputs changed while it ran: the one the board wrote, or the one the game moved for it
+            for (int i = 0; i < std::min(t.nctl0, m->o.nctl); i++) if (std::fabs(m->o.ctl[i] - t.ctl0[i]) > 0.05) { snprintf(buf, sizeof buf, "%s+%02X %.2f>%.2f", moved.empty() ? "" : ", ", i * 4, t.ctl0[i], m->o.ctl[i]); moved += buf; }
+            if (!moved.empty()) r += "; inputs that moved: " + moved;
             Log(stop && now < t.until ? 1 : 0, "test %s on %s%s: %s", t.what.c_str(), it->first.c_str(), stop && now < t.until ? " (cut short)" : "", r.c_str());
             t.done = true;
         }
@@ -223,7 +281,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             ReleaseLocks(it->second, true); ReleaseGoal(it->second); ReleaseLeaving(it->second);
             it = runs.erase(it);
         } else ++it;
-    SpotterTick();                    // people against moving machines (board_spotter.cpp)
+    SpotterTick(out);                    // people against moving machines (board_spotter.cpp)
     return out;
 }
 
@@ -238,6 +296,7 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
     if (rn != runs.end() && rn->second.st == Run::Parked) { runs.erase(rn); rn = runs.end(); }
     if (rn != runs.end() && (rn->second.controlling || rn->second.st != Run::Idle)) return "it is running a job: stop it first";
     double drive = 0, steer = 0, tip = 0;
+    if ((what == "bladeup" || what == "bladedown") && !m->o.bladeCtl) return "its blade input is set to none: raise and lower the blade yourself in the game, see which line below moves, then set dozer blade input in mod_configs\\fleet_board.ini and restart the game";
     if (what == "creep") drive = 0.35; else if (what == "back") drive = -0.35;
     else if (what == "left") steer = -0.6; else if (what == "right") steer = 0.6;
     else if (what == "tip") tip = 1; else if (what == "lower") tip = -1;
@@ -253,6 +312,7 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
    
     t.c.name = name; t.c.drive = drive; t.c.steer = steer; t.c.tip = tip; t.c.blade = blade;
     t.p0 = m->o.p; t.h0 = m->o.h; t.hKnown = m->o.headingKnown || m->hMotionKnown; t.g0 = m->o.g; t.bed0 = m->o.bedDeg; t.bedKnown = m->o.bedKnown;
+    t.blade0 = m->o.bladeY; t.bladeKnown = m->o.bladeKnown; t.nctl0 = std::min(m->o.nctl, 57); for (int i = 0; i < t.nctl0; i++) t.ctl0[i] = m->o.ctl[i];
     tests[name] = t;
     Log(0, "test %s on %s: %s for %.0f s", what.c_str(), name.c_str(), drive != 0 ? "throttle" : steer != 0 ? "steering" : blade != 0 ? "blade" : "body", t.until - now);
     return "";
@@ -277,7 +337,13 @@ void Board::ReleaseLeaving(TruckRun& r) {
     r.leaving = 0;
 }
 void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const char* why) {
-    const Place* p = goal == -1 ? nullptr : FindPlace(goal);
+    int fullSite = 0;   // to a fill site: to its next spot (or the same one again, while it still wants the load)
+    if (st == Run::ToDump) if (const Place* fs = FindPlace(IsSpot(goal) ? SiteOf(goal) : goal); fs && fs->kind == PlaceKind::FillSite) {
+        const FillSpot* x = IsSpot(goal) ? SpotOf(goal) : nullptr;
+        if (!x || !SpotOpen(*fs, *x)) goal = PickSpot(r, *fs);
+        if (!goal) fullSite = fs->id;
+    }
+    Place spot; const Place* p = goal == -1 ? nullptr : PlaceOrSpot(goal, spot);
     ReleaseLocks(r, true);
     if (goal != r.goal || st == Run::ToPark) {
         // leaving a load or dump place: its turn there is kept until it is clear of the place (it may have to turn
@@ -285,7 +351,13 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
         if (r.holdsGoal && (r.st == Run::Loading || r.st == Run::Lowering || r.st == Run::Tipping)) { ReleaseLeaving(r); r.leaving = r.goal; r.holdsGoal = false; }
         else ReleaseGoal(r);
     }
+    if (fullSite) {   // nowhere left to tip: it waits, and looks again now and then (a new area, a higher target, Start over)
+        const Place* fs = FindPlace(fullSite); std::string full = FillFull(*fs), w = full.empty() ? fs->name + ": the other trucks have its last spots, waiting" : full + ": waiting for more room to tip";
+        if (r.why != w) Log(2, "%s: %s", r.name.c_str(), w.c_str());
+        r.goal = fullSite; r.resume = Run::ToDump; r.st = Run::Blocked; r.t0 = now; r.why = w; r.path = Path(); r.ask = r.planning = false; return;
+    }
     if (!p && goal != -1) { r.st = Run::Idle; r.why = "no place to drive to"; return; }
+    if (goal != r.goal || st != r.st) r.trips++;   // a new trip, a new line (the same leg again keeps its line)
     r.goal = goal; Place gp; GoalOf(r, gp); r.s = 0; r.st = st; r.t0 = now; r.stuckT = 0; r.backing = r.backingIn = false; r.planning = false; r.legWhy = why; r.backTries = 0; r.freeing = false; r.pushT = -1; r.tryT = 0;
     if (ground || navGrid) {   // worked out away from the game's tick; it stands braked until the answer is there
         r.path = Path(); r.ask = true; r.lastMoveT = now; r.lastMoveP = m.o.p; r.iv = 0; r.why = "finding the way to " + gp.name; return;
@@ -338,6 +410,16 @@ bool Board::Predict(const std::string& n, const MachineView& o, double t, V2& p,
     p = o.o.p + Dir(o.o.h + turn / 2) * (o.o.v * t); h = o.o.h + turn; g = o.o.g; return true;
 }
 
+bool Board::Ignored(const std::string& name, const MachineView& o) const {
+    auto it = ignored.find(name);
+    return it != ignored.end() && o.o.kind == Kind::Person && now < it->second.until && Dist(o.o.p, it->second.at) <= 0.3;
+}
+std::string Board::PersonWhat(const std::string& name, const MachineView& o, const char* where) const {
+    std::string s = "a person (" + name; double still = StillFor(o);
+    if (still >= STALE_AFTER) { char b[64]; snprintf(b, sizeof b, ", not moved for %.0f min", std::floor(still / 60)); s += b; }
+    return s + ")" + (where && *where ? " " : "") + (where ? where : "");
+}
+
 // what is in the way ahead on the route: the speed that still stops `keepDist` short of it. Every machine counts
 // with its whole body (nose, hinge, tail), so one swinging round in front of a truck is seen, not just its nose.
 // What moves counts also where it will be in the next seconds: the truck slows in good time to get there after it
@@ -356,9 +438,21 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
     V2 hingeM = m.o.p - Dir(m.o.h) * mine.lf; double hrM = m.o.h - m.o.g;
     const V2 own[4] = {m.o.p + Dir(m.o.h) * 1.5, m.o.p, hingeM, hingeM - Dir(hrM) * (mine.lr + 2.2)};
     bool personHeld = false;
+    // (speed only) the route it looks along, boxed: while its end is further off than that, a body point well clear of the box is
+    // on none of it, and is not beyond the end either, so its Project and At are not needed. Every point At gives in [r.s, r.s + LOOK]
+    // lies on the stretches from the first point at or past r.s back one, to the first at or past r.s + LOOK; the box is only used
+    // where those go forward (a route that doubles back on its own s, if there ever were one, is looked at point by point as before)
+    Box ahead; bool boxed = r.s + LOOK < L - 0.1 && r.path.pts.size() >= 2;
+    if (boxed) {
+        const auto& P = r.path.pts; size_t i0 = 1; while (i0 < P.size() && P[i0].s < r.s) i0++;
+        size_t i1 = i0; while (i1 < P.size() && P[i1].s < r.s + LOOK) i1++;
+        if (i0 >= P.size() || i1 >= P.size() || P[i0 - 1].s > r.s) boxed = false;
+        if (boxed) ahead.Add(P.front().p);   // (At(0) is the front)
+        for (size_t i = i0 - 1; boxed && i <= i1; i++) { if (i > i0 - 1 && P[i].s < P[i - 1].s) boxed = false; ahead.Add(P[i].p); }
+    }
     for (auto& kv : mach) {
         const MachineView& o = kv.second;
-        if (kv.first == r.name || now - o.seen > 1) continue;
+        if (kv.first == r.name || now - o.seen > 1 || Ignored(kv.first, o)) continue;
         bool person = o.o.kind == Kind::Person;
         auto run = runs.find(kv.first); const bool board = run != runs.end() && run->second.controlling;
         const Job* lj = person || board ? nullptr : JobOfLoader(kv.first); const bool jobLoader = lj && lj->active;
@@ -366,6 +460,7 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
         // a machine nobody here drives (a player, say) that is under way or has just moved, or that the player sits in: more room
         const bool unruly = !person && !board && !jobLoader && o.o.kind != Kind::Other && (moving || kv.first == seated || now - o.movedT < 10);
         std::vector<V2> body = BodyAt(o.o, o.o.p, o.o.h, o.o.g);
+        const double extra = o.rem.t >= 0 ? RemoteSwept(o, body) : 0;   // another player's machine: where it may be by now, and more room
         if (person) {   // someone right beside or under any part of the truck: do not move at all
             bool close = false, near = false;   // (and someone walking about close by, not away from it: it waits until they are clear)
             for (const V2& q : own) { double d = Dist(q, o.o.p); if (d < 4) close = true; if (d < 6.5) near = true; }
@@ -373,24 +468,28 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
                 V2 nearest = own[0]; for (const V2& q : own) if (Dist(q, o.o.p) < Dist(nearest, o.o.p)) nearest = q;
                 if (Dot(o.vel, o.o.p - nearest) <= 0.3 * vo * Dist(nearest, o.o.p)) close = true;
             }
-            if (close) { lim = 0; what = "a person"; by = ""; personHeld = true; continue; }
+            if (close) { lim = 0; what = PersonWhat(kv.first, o, "right by it"); by = ""; personHeld = true; continue; }
         }
         // Beyond the route's end the truck does not go: a machine standing there matters only when it is so close that the
         // truck could not stand at the end (3.5 m from its body to our nose; 4 m more when only its middle is known)
         const bool standing = !person && std::fabs(o.o.v) < 0.3;
-        const double keep = mutual && kv.first == r.blockedBy ? 3 : person ? set.keepDist + 4 : unruly ? set.keepDist + (moving ? 4 : 2) : set.keepDist;
+        const double keep = mutual && kv.first == r.blockedBy ? 3 + extra : person ? set.keepDist + 4 : set.keepDist + std::max(extra, unruly ? moving ? 4.0 : 2.0 : 0.0);
         // (people: wide enough that it never drives up beside someone and then has to stand there, 4 m from them)
-        const double keepEnd = standing ? std::min(keep, body.size() > 1 ? 3.5 : 7.5) : keep, wide = person ? 4.3 : unruly ? 3.8 : 3.0;
+        const double keepEnd = standing ? std::min(keep, body.size() > 1 ? 3.5 : 7.5) : keep, wide = person ? 4.3 : 3.0 + std::max(extra, unruly ? 0.8 : 0.0);
         auto hold = [&](double near, double gapKept) {
             double gap = near - 1.5, v = gap < gapKept ? 0 : std::sqrt(2 * 0.9 * (gap - gapKept));   // our nose is about 1.5 m ahead of our position
             if (person && gap < gapKept + 8 && std::fabs(m.o.v) < 0.3) v = 0;   // stopped for someone: it does not creep up to them
-            if (v < lim) { lim = v; what = person ? "a person" : kv.first; by = person ? "" : kv.first; if (person && v < 0.5) personHeld = true; }
+            if (v < lim) {
+                lim = v; by = person ? "" : kv.first; if (person && v < 0.5) personHeld = true;
+                if (person) { char d[32]; snprintf(d, sizeof d, "%.0f m ahead", std::max(0.0, Dist(o.o.p, m.o.p + Dir(m.o.h) * 1.5))); what = PersonWhat(kv.first, o, d); } else what = kv.first;
+            }
         };
         double closing = 0; if (person && o.hMotionKnown) closing = Cl(-Dot(Dir(o.hMotion), endDir) * std::fabs(o.vEst), 0, 3);   // how fast someone comes towards the end
         bool inWay = false;
         for (V2 bp : body) {
-            double s = r.path.Project(bp, r.s, r.s + LOOK), D = Dot(bp - end, endDir); bool beyond = s > L - 0.1 && D > 0;
-            if (s > r.s + 0.2 && s < r.s + LOOK - 0.1) {
+            const bool clear = boxed && ahead.Far(bp, wide + 0.01);   // (then: s within the look, not beyond, and more than `wide` off the route)
+            double s = clear ? r.s : r.path.Project(bp, r.s, r.s + LOOK), D = clear ? 0 : Dot(bp - end, endDir); bool beyond = s > L - 0.1 && D > 0;
+            if (!clear && s > r.s + 0.2 && s < r.s + LOOK - 0.1) {
                 if (!beyond) { if (Dist(bp, r.path.At(s)) <= wide) { hold(s - r.s, keep); inWay = true; } }
                 else if (std::fabs(Dot(bp - end, Left(HeadingOf(endDir)))) <= wide) {
                     if (person && D < 8 + 4 * closing) hold(L - r.s, keep);   // near the end, or on the way to it: as if they stood on it
@@ -432,13 +531,14 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
         double v = gap <= 0 ? 0 : stays ? std::sqrt(2 * 0.9 * gap) : std::min(stop, gap / t2);
         v = std::max(v, std::min(stop, std::fabs(m.o.v) - 1.5));   // (a guess at what comes: no harder than a steady slowing, while it could still stop short of it)
         if (person && std::fabs(m.o.v) < 0.3 && gap < 8) v = 0;
-        if (v < lim) { lim = v; what = person ? "a person" : kv.first + (board ? " (coming the other way)" : moving ? " (moving)" : " (turning)"); by = person ? "" : kv.first; if (person && v < 0.5) personHeld = true; }
+        if (v < lim) { lim = v; what = person ? PersonWhat(kv.first, o, "walking this way") : kv.first + (board ? " (coming the other way)" : moving ? " (moving)" : " (turning)"); by = person ? "" : kv.first; if (person && v < 0.5) personHeld = true; }
     }
     // stopped for someone: it stays stopped a moment after they are clear, so it does not start and stop again as they walk
     if (personHeld) r.personT = now;
     else if (now - r.personT < 1.5 && std::fabs(m.o.v) < 0.3) { lim = 0; what = "a person"; by = ""; }
     // crossings and merges: where another truck's route comes within 3.8 m of ours in the next 40 m, whichever gets
     // there later gives way (equal: the name later in order), stopping short of the crossing
+    bool sampled = false; std::vector<V2> ours, ourOn, theirs, theirsOn; Box ourBox;
     for (auto& kv : runs) {
         const TruckRun& o = kv.second;
         if (kv.first == r.name || o.path.pts.size() < 2 || !(o.st == Run::ToLoad || o.st == Run::ToDump || o.st == Run::ToPark)) continue;
@@ -446,15 +546,21 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
         if (Dist(om->o.p, m.o.p) > 90) continue;
         double vm = std::max(std::fabs(m.o.v), 1.5), vo = std::max(std::fabs(om->o.v), 1.5);
         bool found = false, crosses = false, yields = false;
-        for (double a = 2; a <= 40 && !found; a += 2) {
-            V2 pm = r.path.At(r.s + a);
-            if (r.s + a > r.path.Length()) break;
-            for (double b = 0; b <= 40; b += 2) {
-                if (o.s + b > o.path.Length()) break;
-                V2 po = o.path.At(o.s + b);
+        // (speed only) both routes sampled once, every 2 m and 1 m on from each, the same points At gives; two that are boxed
+        // further apart than 3.8 m have no crossing
+        if (!sampled) {
+            sampled = true; PathWalk w(r.path);
+            for (double a = 2; a <= 40; a += 2) { if (r.s + a > r.path.Length()) break; V2 p = w.At(r.s + a); ours.push_back(p); ourOn.push_back(w.At(r.s + a + 1)); ourBox.Add(p); }
+        }
+        theirs.clear(); theirsOn.clear(); Box theirBox;
+        { PathWalk w(o.path); for (double b = 0; b <= 40; b += 2) { if (o.s + b > o.path.Length()) break; V2 p = w.At(o.s + b); theirs.push_back(p); theirsOn.push_back(w.At(o.s + b + 1)); theirBox.Add(p); } }
+        if (!ours.empty() && !theirs.empty() && !ourBox.Apart(theirBox, 3.8 + 0.01)) for (size_t ia = 0; ia < ours.size() && !found; ia++) {
+            const double a = 2 + 2.0 * ia; const V2 pm = ours[ia];
+            for (size_t ib = 0; ib < theirs.size(); ib++) {
+                const double b = 2.0 * ib; const V2 po = theirs[ib];
                 if (Dist(pm, po) > 3.8) continue;
                 // the same way along the same road is following, not crossing: the body check handles it
-                V2 dm = r.path.At(r.s + a + 1) - pm, dd = o.path.At(o.s + b + 1) - po;
+                V2 dm = ourOn[ia] - pm, dd = theirsOn[ib] - po;
                 if (Len(dm) > 0.1 && Len(dd) > 0.1 && std::fabs(Dot(dm, dd)) / (Len(dm) * Len(dd)) > 0.85) { found = true; break; }   // oncoming in the other lane: not a crossing either
                 double tm = a / vm, to = b / vo;
                 bool yield = to < tm - 0.5 || (std::fabs(to - tm) <= 0.5 && r.name > kv.first);
@@ -477,18 +583,55 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
     return lim;
 }
 
+// ---- machines another player's game runs (multiplayer). Their place reaches this game late and in steps; it can stand
+// still while the machine goes on (a freeze), then leap to where it got to (a jump), or stay put after its player left.
+// The last news is when its place last changed: its speed then is kept while the news stops, for REMOTE_AGE s.
+void Board::RemoteNews(MachineView& mv, const Obs& o) {
+    MachineView::Remote& R = mv.rem;
+    if (R.t < 0 || R.gone || mv.seen < 0) { R = MachineView::Remote(); R.p = o.p; R.h = o.h; R.t = now; return; }   // first news
+    double d = Dist(o.p, R.p), dt = std::max(now - R.t, 1.0 / 60);
+    if (d < 0.03 && !(o.headingKnown && std::fabs(Wrap(o.h - R.h)) > 0.01)) return;   // no news
+    if (d > 4 && (d > REMOTE_JUMP * dt || dt > REMOTE_FROZEN)) {   // faster than any machine goes, or all at once after a freeze: it jumped. How fast that was tells nothing
+        Log(1, "%s (another player's) jumped %.0f m after %.1f s without news", o.name.c_str(), d, now - R.t);
+        R.jumpT = now; R.vel = V2(); R.moving = false; mv.prevP = o.p; mv.prevT = now; mv.vEst = 0;
+    } else {
+        V2 v = (o.p - R.p) * (1 / dt); if (dt > REMOTE_FROZEN) v = V2();   // a little way after a long pause: not how fast it goes
+        R.vel = R.moving ? R.vel * 0.5 + v * 0.5 : v; R.moving = Len(R.vel) > 0.3;
+        if (R.said) Log(1, "%s (another player's): news of it again", o.name.c_str());
+    }
+    R.aged = R.said = false; R.p = o.p; R.h = o.h; R.t = now;
+}
+double Board::RemoteSwept(const MachineView& o, std::vector<V2>& body) const {
+    const MachineView::Remote& R = o.rem; double extra = 0;
+    if (now - R.jumpT < 3) extra += 2;   // it has just jumped: where it is now is not sure either
+    if (!R.moving) return extra;
+    extra += 1;   // its place is a little late at best
+    double sp = Len(R.vel), ahead = std::min(25.0, sp * (std::min(now - R.t, REMOTE_AGE) + REMOTE_LEAD)); V2 u = R.vel * (1 / sp);
+    const size_t n = body.size();
+    for (double a = 2; a < ahead + 2; a += 2) for (size_t i = 0; i < n; i++) body.push_back(body[i] + u * std::min(a, ahead));
+    return extra;
+}
+std::string Board::RemoteNote(const TruckRun& r) const {
+    const MachineView* b = r.blockedBy.empty() ? nullptr : Mach(r.blockedBy); if (!b || b->rem.t < 0) return "";
+    char t[200]; const double quiet = now - b->rem.t, wait = now - r.blockedSince;
+    if (b->rem.aged) snprintf(t, sizeof t, " (another player's; no news of it for %.0f s, so taken as standing there), waiting %.0f s", quiet, wait);
+    else if (b->rem.moving && quiet > REMOTE_FROZEN) snprintf(t, sizeof t, " (another player's; no news of it for %.0f s: kept clear of where it may have gone, for up to %.0f s), waiting %.0f s", quiet, REMOTE_AGE, wait);
+    else snprintf(t, sizeof t, " (another player's), waiting %.0f s", wait);
+    return t;
+}
+
 // what is behind a machine that backs up straight: how fast it may go
 double Board::BehindLimit(const MachineView& m, std::string& what) const {
     Geometry G = GeometryOf(m.o); double lim = 1e9; V2 tail = m.o.p - Dir(m.o.h) * (G.lf + G.lr + 2.2);
     for (auto& kv : mach) {
-        const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || kv.first == tipInto) continue;
+        const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || kv.first == tipInto || Ignored(kv.first, o)) continue;
         bool person = o.o.kind == Kind::Person; std::vector<V2> body{o.o.p};
         if (!person && o.o.headingKnown) { Geometry og = GeometryOf(o.o); for (double k : {0.33, 0.66, 1.0}) body.push_back(o.o.p - Dir(o.o.h) * (k * (og.lf + og.lr + 2.2))); }
         for (V2 b : body) {
             V2 d = b - tail; double back = -Dot(d, Dir(m.o.h)), side = std::fabs(Dot(d, Left(m.o.h)));
             bool beside = person && back > -(G.lf + G.lr + 5) && back < 0 && side < 4.5;   // someone along its side
             if (!beside && !(back > -1 && back < (person ? 16 : 10) && side < (person ? 4.5 : 3.4))) continue;
-            double v = beside ? 0 : std::sqrt(2 * 0.5 * std::max(0.0, back - (person ? 8 : 4))); if (v < lim) { lim = v; what = person ? "a person" : kv.first; }
+            double v = beside ? 0 : std::sqrt(2 * 0.5 * std::max(0.0, back - (person ? 8 : 4))); if (v < lim) { lim = v; what = person ? PersonWhat(kv.first, o, "") : kv.first; }
         }
     }
     return lim;
@@ -711,7 +854,12 @@ double Board::Follow(TruckRun& r, const MachineView& m, double sStop, Controls& 
     double left = sStop - r.s;
     double vCurve = std::sqrt(1.3 / std::max(std::fabs(k), 1e-3));
     double vStop = std::sqrt(2 * 0.9 * std::max(0.0, left - 0.4));
-    if (P.planned) for (const PathPt& q : P.pts) if (q.s > r.s - 6 && q.s < r.s + 40) vmax = std::min(vmax, std::sqrt(q.v * q.v + 2 * 0.8 * std::max(0.0, q.s - r.s - 6)));
+    if (P.planned) {
+        auto it = std::upper_bound(P.pts.begin(), P.pts.end(), r.s - 6, [](double at, const PathPt& pt) { return at < pt.s; });
+        for (; it != P.pts.end() && it->s < r.s + 40; ++it)
+            vmax = std::min(vmax, std::sqrt(it->v * it->v + 2 * 0.8 * std::max(0.0, it->s - r.s - 6)));
+    }
+    for (auto& q : P.ride) if (q.first > r.s - 6 && q.first < r.s + 40) vmax = std::min(vmax, std::sqrt(q.second * q.second + 2 * 0.8 * std::max(0.0, q.first - r.s - 6)));   // rough ground: slow before it, until the back wheels are over it
     double want = std::min({vmax, vCurve, vStop});
     if (hinge && std::fabs(m.o.g - g) > 20 * DEG && std::fabs(v) < 1.0) want = std::min(want, 0.6);   // let the hinge come round
     if (left < 0.4) want = 0;
@@ -761,6 +909,23 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (r.backing) {   // out backwards first, straight, until there is room to turn
             if (r.s == 0) { r.s = 1e-6; r.backP = m.o.p; r.backH = m.o.h; }
             double gone = -Dot(m.o.p - r.backP, Dir(r.backH)), left = r.path.back - gone, v = m.o.v; std::string what; double lim = BehindLimit(m, what);
+            if (m.o.steer == Obs::Steer::Tracks && ground) {
+                // Stop and survey the way out again if the tracks drift, a road
+                // appears or the ground changes during a long straight reverse.
+                V2 reverse = Dir(m.o.h) * -1;
+                bool clear = std::fabs(Dot(m.o.p - r.backP, Left(r.backH))) < 0.6 &&
+                             std::fabs(Wrap(m.o.h - r.backH)) < 5 * DEG;
+                Geometry body = GeometryOf(m.o);
+                double end = body.lf + body.lr + 2.6 + Cl(left, 0, 4);
+                for (double s = 0; clear && s <= end; s += 0.5) {
+                    V2 p = m.o.p + reverse * s;
+                    clear = ground->Mul(p, reverse, false) >= 0 && (!net || net->onRoad.empty() || !net->onRoad[ground->At(p)]);
+                }
+                if (!clear) {
+                    c.brake = 1; r.iv = 0; r.ask = true; r.backing = false;
+                    r.legWhy = "backing line changed, again to"; ReleaseLocks(r, true); return;
+                }
+            }
             double lat = 0, hr = 0, along = 9; if (!r.path.backOut.empty()) { std::string w2; left = BackAlong(r, m, r.path.backOut, c, lat, hr, along, w2); gone = r.backS; }
             if (Dist(m.o.p, r.lastMoveP) > 1.0) { r.lastMoveP = m.o.p; r.lastMoveT = now; }
             if (left < 0.3) { c.brake = 1; if (std::fabs(v) < 0.1) { r.backing = false; r.iv = 0; r.s = 0; r.lastMoveT = now; r.lastMoveP = m.o.p; } return; }
@@ -791,7 +956,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         const bool wasYielding = r.yielding, wasWaiting = !r.waitingFor.empty(); r.yielding = false; r.waitingFor.clear();
         // its turn at the place it leaves is kept until it is clear of it; but not while it stands and waits for a one-lane road
         // a little way off: the next truck may be on that very road, and could not get off it for the place
-        if (r.leaving) { const Place* lp = FindPlace(r.leaving); if (!lp || (Dist(m.o.p, lp->p) > 30 && r.s > 15) || r.s > 60 || ((wasYielding || wasWaiting) && std::fabs(m.o.v) < 0.3 && Dist(m.o.p, lp->p) > GeometryOf(m.o).len + 6)) ReleaseLeaving(r); }
+        if (r.leaving) { Place lpt; const Place* lp = PlaceOrSpot(r.leaving, lpt); if (!lp || (Dist(m.o.p, lp->p) > 30 && r.s > 15) || r.s > 60 || ((wasYielding || wasWaiting) && std::fabs(m.o.v) < 0.3 && Dist(m.o.p, lp->p) > GeometryOf(m.o).len + 6)) ReleaseLeaving(r); }
         // whose turn at the place: one truck at a time at a load or dump place
         if (r.st != Run::ToPark && !r.holdsGoal) {
             auto it = goalLock.find(r.goal);
@@ -818,6 +983,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 } else r.swapT = 0;
             }
             if (free) for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.goal == r.goal && t.st == r.st && t.controlling && !t.holdsGoal && toGo(t) < mineLeft - 12 && t.blockedBy != r.name) free = false; }
+            std::string fillBy; if (free && FillWait(r, &fillBy)) free = false;   // a fill site: another tips too close to its spot
             if (free) { goalLock[r.goal] = r.name; r.holdsGoal = true; }
             else {
                 double hold = GoalHold(r);
@@ -827,7 +993,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                     for (const PathPt& q : r.path.pts) if (q.s > r.s - 1 && q.s < hold && Dist(q.p, tm->o.p) < 17) { hold = q.s; break; }
                 }
                 for (size_t i = r.path.spans.size(); i-- > 0;) { const Span& sp = r.path.spans[i]; if (sp.s1 > hold - 14.5 && sp.s0 < L && r.s < sp.s0) hold = std::min(hold, HoldBefore(r, i)); }   // never on a one-lane road (and clear of those who come off it); one already on it drives on
-                if (hold < sStop) { sStop = std::max(hold, r.s); { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (w == goalLock.end() ? " (one nearer goes first)" : " (" + w->second + " is there)"); } }
+                if (hold < sStop) { sStop = std::max(hold, r.s); { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (w == goalLock.end() ? (fillBy.empty() ? " (one nearer goes first)" : " (" + fillBy + " tips close by)") : " (" + w->second + " is there)"); } }
             }
         }
         // one-lane sections ahead
@@ -880,9 +1046,12 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             }
             break;
         }
+        // a stretch of road being rolled ahead: short of it until the roller has pulled aside (it does, between passes)
+        if (!rolls.empty()) { std::string rw; double at = RollHold(r, rw); if (at < sStop) { sStop = std::max(at, r.s); if (at - r.s < 30) r.waitingFor = rw; } }
         // speed: slower on one-lane stretches, and what is ahead
         double vmax = vmaxRoad;
         for (auto& sp : r.path.spans) if (r.s > sp.s0 - 5 && r.s < sp.s1) vmax = vmaxLane;
+        if (r.vCap > 0) vmax = std::min(vmax, r.vCap);
         std::string what; double vObs = ObstacleLimit(r, m, what);
         LookAhead(r, m);   // something that stands on the route further on: a way round it while it drives
         // held up by a truck that waits for the turn this one has (at the place it leaves, or the place both go to):
@@ -895,6 +1064,9 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 else if (r.holdsGoal && ot.goal == r.goal) {
                     Log(1, "%s: lets %s go first to %s", r.name.c_str(), ot.name.c_str(), gp->name.c_str());
                     r.holdsGoal = false; goalLock[r.goal] = ot.name; ot.holdsGoal = true; r.blockedSince = now;
+                }
+                else if (r.holdsGoal && IsSpot(r.goal) && IsSpot(ot.goal) && SiteOf(ot.goal) == SiteOf(r.goal)) {   // another spot of the same fill site, close to this one's
+                    Log(1, "%s: lets %s go first at %s", r.name.c_str(), ot.name.c_str(), FindPlace(SiteOf(r.goal))->name.c_str()); ReleaseGoal(r); r.blockedSince = now;
                 }
             }
         }
@@ -931,7 +1103,10 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 else { r.ask = true; r.legWhy = "round " + r.blockedBy + ", to"; c.brake = 1; return; }
             }
         }
-        if (vObs < vmax) { vmax = vObs; if (vObs < 0.5 && r.waitingFor.empty()) r.waitingFor = "waiting: " + what + " in the way" + (what == r.noRound ? " (no room to go round it)" : ""); }
+        if (vObs < vmax) {
+            bool person = what.rfind("a person", 0) == 0, noRoom = what == r.noRound || (person && r.noRound == "a person");
+            vmax = vObs; if (vObs < 0.5 && r.waitingFor.empty()) r.waitingFor = "waiting: " + what + (person ? "" : " in the way") + (person ? std::string() : RemoteNote(r)) + (noRoom ? " (no room to go round it)" : "");
+        }
         // held up by its own job's loader: the loader may be waiting for this very truck, so say so plainly
         {
             Job* oj = FindJob(r.job);
@@ -1028,6 +1203,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 if (r.cycleStart >= 0) r.lastCycle = now - r.cycleStart;
                 r.cycleStart = now;
                 Log(0, "%s: load %d dumped%s", r.name.c_str(), r.loads, r.lastCycle > 0 ? "" : "");
+                if (IsSpot(r.goal)) SpotTipped(r.goal);
                 if (j && j->draining) {
                     int pk = NearestPark(m.o.p);
                     if (pk) StartLeg(r, m, Run::ToPark, pk, "finished load, to park at");
@@ -1039,6 +1215,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
     case Run::Parked: {   // its brakes stay on until you get in, or it is given something else to do
         const Job* lj = JobOfLoader(r.name); if (lj && lj->active) { r.st = Run::Idle; r.controlling = false; return; }   // (Steady Loader drives it now)
         c.brake = 1; c.park = 1; return; }
+    case Run::Rolling: c.brake = 1; return;   // (a roller: StepRoll drives it)
     case Run::Blocked:
         c.brake = 1;
         if (now - r.t0 > (r.stuckBlocked ? r.retryIn : 30)) { int goal = r.goal; r.stuckBlocked = false; if (r.unstuck > 2) r.unstuck = 2;   // (stuck: one more go, the careful way)
@@ -1115,12 +1292,13 @@ Json Board::PlaceJ(const Place& p) const {
     o.Set("id", p.id); o.Set("kind", PlaceKindName(p.kind)); o.Set("name", p.name);
     o.Set("x", p.p.x); o.Set("z", p.p.z); o.Set("h", DegOut(p.h));
     o.Set("grade", p.hasGrade ? Json(p.grade) : Json());
+    if (p.kind == PlaceKind::FillSite) FillPlaceJ(p, o);
     return o;
 }
 // is the ground good where each place is? One place at a time, so the game's tick never waits long for it
 const Job* DigOfLoad(const std::vector<Job>& js, int load) { for (auto& j : js) if (j.load == load && j.dig) return &j; return nullptr; }
 bool Board::Better(const Place& p, V2& at, double& h) const {
-    if (!ground) return false;
+    if (!ground || p.kind == PlaceKind::FillSite) return false;
     const Job* j = p.kind == PlaceKind::Load ? DigOfLoad(jobs, p.id) : nullptr; const Place* dig = j && !j->loader.empty() ? FindPlace(j->dig) : nullptr;
     if (dig) {   // it goes with its dig: anywhere else the loader could not serve it
         Spot as = CheckSpot(*ground, p.kind, p.p, p.h), b = PlanLoad(*ground, net.get(), dig->p, dig->h); at = b.p; h = b.h;
@@ -1135,6 +1313,7 @@ void Board::CheckPlaces() {
     for (auto it = checks.begin(); it != checks.end();) it = FindPlace(it->first) ? std::next(it) : checks.erase(it);
     if (!ground) { checks.clear(); return; }
     for (auto& p : places) {
+        if (p.kind == PlaceKind::FillSite) continue;   // (its spots are looked at as trucks are sent to them)
         const Job* j = p.kind == PlaceKind::Load ? DigOfLoad(jobs, p.id) : nullptr; const Place* dig = j ? FindPlace(j->dig) : nullptr; V2 dp = dig ? dig->p : V2{}; double dh = dig ? dig->h : 0;
         Checked& c = checks[p.id]; if (c.on == ground.get() && Dist(c.p, p.p) < 0.01 && c.h == p.h && Dist(c.dig, dp) < 0.01 && c.digH == dh) continue;
         c.on = ground.get(); c.p = p.p; c.h = p.h; c.dig = dp; c.digH = dh; Spot s = CheckSpot(*ground, p.kind, p.p, p.h);
@@ -1156,23 +1335,31 @@ Json Board::JobJ(const Job& j) const {
     o.Set("dig", j.dig); o.Set("load", j.load); o.Set("dump", j.dump); o.Set("buckets", j.buckets); o.Set("truckKg", j.truckKg);
     Json t = Json::Arr(); for (auto& n : j.trucks) t.Push(n); o.Set("trucks", t);
     o.Set("active", j.active); o.Set("paused", j.paused); o.Set("draining", j.draining);
+    if (j.site) o.Set("site", j.site);
     return o;
 }
 Json Board::SettingsJ() const {
     Json o = Json::Obj();
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
-    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("driveWhileSeated", set.driveWhileSeated);
+    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("driveWhileSeated", set.driveWhileSeated);
     o.Set("gradeSpeed", set.gradeSpeed); o.Set("bladeSeconds", set.bladeSeconds); o.Set("bladeWidth", set.bladeWidth); o.Set("gradeEveryTrips", set.gradeEveryTrips); o.Set("feedBelow", set.feedBelow);
+    o.Set("vibInput", set.vibInput); o.Set("vibValue", set.vibValue); o.Set("rollYield", set.rollYield);
+    Json rl = Json::Arr(); for (auto& n : set.rollers) rl.Push(n); o.Set("rollers", rl);
+    o.Set("bladeRate", set.bladeRate); o.Set("bladeOk", set.bladeOk);
     return o;
 }
 void Board::ReadSettings(const Json& j) {
     auto num = [&](const char* k, double& v, double lo, double hi) { if (j.Has(k) && j[k].t == Json::NUM) v = Cl(j[k].n, lo, hi); };
     num("maxSpeed", set.maxSpeed, 3, 50); num("laneSpeed", set.laneSpeed, 3, 50); num("keepDist", set.keepDist, 3, 40);
     num("holdDist", set.holdDist, 6, 60); num("waitDist", set.waitDist, 12, 120); num("tipSeconds", set.tipSeconds, 2, 60);
-    num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5);
+    num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5);
     num("gradeSpeed", set.gradeSpeed, 1, 12); num("bladeSeconds", set.bladeSeconds, 0.5, 10); num("bladeWidth", set.bladeWidth, 1.5, 8); num("gradeEveryTrips", set.gradeEveryTrips, 5, 500); num("feedBelow", set.feedBelow, 0.3, 8);
+    num("bladeRate", set.bladeRate, 0.05, 2); if (j.Has("bladeOk") && j["bladeOk"].t == Json::NUM) set.bladeOk = (int)Cl(j["bladeOk"].n, -1, 0xE0);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
+    if (j.Has("vibInput") && j["vibInput"].t == Json::NUM) { int k = (int)std::lround(j["vibInput"].n); set.vibInput = k < 0 || k > 56 || k == 0 || k == 1 || k == 4 || k == 5 || k == 12 || k == 13 ? -1 : k; }   // never drive, steer, brake, park or the tracks
+    num("vibValue", set.vibValue, -1, 1); num("rollYield", set.rollYield, 10, 600);
+    if (j.Has("rollers") && j["rollers"].t == Json::ARR) { set.rollers.clear(); for (size_t i = 0; i < j["rollers"].Size() && i < 32; i++) if (!j["rollers"][i].Str().empty()) set.rollers.push_back(j["rollers"][i].Str().substr(0, 60)); }
 }
 std::string Board::PlanJson() {
     std::lock_guard<std::mutex> l(mu);
@@ -1184,23 +1371,30 @@ std::string Board::PlanJson() {
     for (auto& kv : prefs) if (kv.second.lanes || !kv.second.name.empty()) { Json x = Json::Obj(); x.Set("key", kv.first); x.Set("id", kv.second.id); x.Set("name", kv.second.name); x.Set("lanes", kv.second.lanes); g.Push(x); }
     o.Set("stakedRoads", g);
     o.Set("gradeJobs", GradeJobsJ());
+    Json rj = Json::Arr(); for (auto& r : rolls) rj.Push(RollJ(r, false)); o.Set("rolls", rj);
+    Json rg = Json::Arr(); for (auto& x : regrades) rg.Push(RegradeJ(x, false)); o.Set("regrades", rg);
     o.Set("settings", SettingsJ());
     { Json sp = Json::Obj(); sp.Set("near", spot.near); sp.Set("stop", spot.stop); sp.Set("autoStop", spot.autoStop); o.Set("spotter", sp); }
+    SitesToPlan(o);
     return o.Dump();
 }
-bool Board::LoadPlan(const std::string& text, std::string* err) {
+bool Board::LoadPlan(const std::string& text, std::string* err, const Actor& who) {
     Json j; if (!Json::Parse(text, j, err)) return false;
     if (!j.Has("fleetBoardPlan")) { if (err) *err = "not a Fleet Board plan"; return false; }
     Json cmd = Json::Obj(); cmd.Set("op", "plan.load"); cmd.Set("plan", j);
-    Json r = Command(cmd);
+    Json r = Command(cmd, who);
     if (!r["ok"].Bool() && err) *err = r["error"].Str();
     return r["ok"].Bool();
 }
 
 std::string Board::State(bool full) {
-    std::lock_guard<std::mutex> l(mu);
     Json o = Json::Obj();
-    o.Set("t", now); o.Set("host", host); o.Set("seated", seated); o.Set("logSeq", logSeq);
+    // the routes and the log, the bulk of it, are copied under the lock and made into JSON after it
+    std::vector<std::pair<size_t, std::vector<V2>>> paths; std::vector<LogLine> lines;
+    {   // the state is put together under the lock; written out as text once the game's tick may run again
+    std::lock_guard<std::mutex> l(mu); const double cpu0 = ThreadCpuMs();
+    Revise();
+    o.Set("t", now); o.Set("host", host); o.Set("seated", seated); o.Set("logSeq", logSeq); o.Set("planSeq", planSeq);   // planSeq: the plan changed, ask for it in full
     Json ms = Json::Arr();
     for (auto& kv : mach) {
         const MachineView& m = kv.second; Json x = Json::Obj();
@@ -1209,36 +1403,43 @@ std::string Board::State(bool full) {
         x.Set("h", m.o.headingKnown || m.hMotionKnown ? Json(DegOut(m.o.h)) : Json()); x.Set("hKnown", m.o.headingKnown);
         x.Set("g", m.o.g / DEG); x.Set("v", m.o.v);
         x.Set("kg", m.o.kgKnown ? Json(m.o.kg) : Json()); x.Set("bed", m.o.bedKnown ? Json(m.o.bedDeg) : Json());
+        if (m.o.kind == Kind::Roller || std::find(set.rollers.begin(), set.rollers.end(), kv.first) != set.rollers.end()) x.Set("roller", true);
         x.Set("drivable", m.o.drivable); x.Set("whyNot", m.o.drivable ? std::string() : !m.o.whyNot.empty() ? m.o.whyNot : std::string("the board cannot drive this kind of machine")); x.Set("rec", m.recording);
         if (m.recording) x.Set("recLen", (int)m.rec.size());
+        if (m.o.kind == Kind::Person) {   // how long they have not moved at all; stale: maybe a figure left behind
+            double still = StillFor(m); x.Set("still", std::floor(still)); x.Set("stale", still >= STALE_AFTER);
+            auto ig = ignored.find(kv.first); if (ig != ignored.end() && Ignored(kv.first, m)) x.Set("ignored", std::ceil(ig->second.until - now));
+        }
+        if (m.rem.t >= 0) { Json q = Json::Obj(); q.Set("quiet", now - m.rem.t); q.Set("moving", m.rem.moving); q.Set("aged", m.rem.aged); q.Set("jumped", now - m.rem.jumpT < 3); x.Set("remote", q); }   // another player's: how long without news
         auto it = runs.find(kv.first);
         if (it != runs.end()) {
             const TruckRun& r = it->second; Json rr = Json::Obj();
             rr.Set("job", r.job); rr.Set("st", RunName(r.st)); rr.Set("why", r.why); rr.Set("loads", r.loads);
             rr.Set("buckets", r.bucketsIn); rr.Set("yield", r.yielding); rr.Set("driving", r.controlling); rr.Set("cycle", r.lastCycle);
+            if (!r.blockedBy.empty()) { rr.Set("waitFor", r.blockedBy); rr.Set("waitSince", r.blockedSince); }
             if (!r.path.pts.empty() && r.st != Run::Loading && r.st != Run::Tipping && r.st != Run::Lowering && r.st != Run::Parked) {
-                Json pp = Json::Arr(); double last = -1e9;
-                for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; Json q = Json::Arr(); q.Push(p.p.x); q.Push(p.p.z); pp.Push(q); }
-                rr.Set("path", pp);
+                std::vector<V2> pp; double last = -1e9;
+                for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; pp.push_back(p.p); }
+                rr.Set("path", Json()); paths.emplace_back(ms.Size(), std::move(pp));   // (filled in below)
             }
             if (r.unstuck > 0 || r.stuckBlocked) { Json q = Json::Arr(); q.Push(r.stuckAt.x); q.Push(r.stuckAt.z); rr.Set("stuckAt", q); }   // where it got stuck
             if (r.st != Run::Idle && r.goal) { rr.Set("dest", DestJ(r)); rr.Set("goto", r.st == Run::ToPark || r.st == Run::Parked || (r.st == Run::Blocked && r.resume == Run::ToPark)); rr.Set("planning", r.ask || r.planning); }
-            x.Set("run", rr);
+            x.Set("run", std::move(rr));
         }
         if (JobOfLoader(kv.first)) {
             auto lit = loaders.find(kv.first);
             Json lr = Json::Obj(); const Job* jb = JobOfLoader(kv.first);
             lr.Set("job", jb->id); lr.Set("status", LoaderStatus(*jb));
             if (lit != loaders.end() && lit->second.repT >= 0) { lr.Set("loading", lit->second.rep.loading); lr.Set("bucketKg", lit->second.rep.bucket_kg); }
-            x.Set("loaderRun", lr);
+            x.Set("loaderRun", std::move(lr));
         }
         if (kv.first == labWatch) { Json c = Json::Arr(); for (int i = 0; i < m.o.nctl; i++) c.Push((double)m.o.ctl[i]); x.Set("ctl", c); }
-        ms.Push(x);
+        ms.Push(std::move(x));
     }
-    o.Set("machines", ms);
+    o.Set("machines", std::move(ms));
     Json js = Json::Arr();
     for (auto& jb : jobs) {
-        Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb));
+        Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
         int loads = 0;
         double td = 0, tl = 0, tu = 0, tw = 0, tb = 0;
         for (auto& t : jb.trucks) {
@@ -1271,30 +1472,33 @@ std::string Board::State(bool full) {
         }
         st.Set("advice", advice);
         x.Set("stats", st);
-        js.Push(x);
+        js.Push(std::move(x));
     }
-    o.Set("jobs", js);
+    o.Set("jobs", std::move(js));
+    { Json rg = Json::Arr(); for (auto& x : regrades) rg.Push(RegradeJ(x, true)); o.Set("regrades", rg); }
     Json sec = Json::Arr();
     for (auto& kv : locks) if (!kv.second.users.empty() || !kv.second.waiting.empty()) {
         Json x = Json::Obj(); x.Set("sec", kv.first); x.Set("entry", kv.second.entry);
-        Json u = Json::Arr(); for (auto& n : kv.second.users) u.Push(n); x.Set("users", u);
-        Json w = Json::Arr(); for (auto& n : kv.second.waiting) w.Push(n.first); x.Set("waiting", w);
-        sec.Push(x);
+        Json u = Json::Arr(); for (auto& n : kv.second.users) u.Push(n); x.Set("users", std::move(u));
+        Json w = Json::Arr(); for (auto& n : kv.second.waiting) w.Push(n.first); x.Set("waiting", std::move(w));
+        sec.Push(std::move(x));
     }
-    o.Set("sections", sec);
+    o.Set("sections", std::move(sec));
     Json bad = Json::Arr();
     for (auto& b : badSpots) { Json x = Json::Obj(); x.Set("id", b.id); x.Set("x", b.p.x); x.Set("z", b.p.z); x.Set("r", b.r); x.Set("hits", b.hits); x.Set("by", b.by); x.Set("what", b.what); x.Set("left", b.until - now); bad.Push(x); }
     o.Set("badSpots", bad);
+    { Json rl = Json::Arr(); for (auto& r : rolls) rl.Push(RollJ(r, true)); o.Set("rolls", rl); }
     if (full) {
         CheckPlaces();
-        Json a = Json::Arr(); for (auto& p : places) { Json x = PlaceJ(p); auto it = checks.find(p.id); if (it != checks.end() && it->second.j.t == Json::OBJ) x.Set("ground", it->second.j); a.Push(x); } o.Set("places", a);
+        auto ver = [&](Json& x, const std::string& key) { if (const Ver* v = VerOf(key)) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); } };
+        Json a = Json::Arr(); for (auto& p : places) { Json x = PlaceJ(p); ver(x, "place:" + std::to_string(p.id)); auto it = checks.find(p.id); if (it != checks.end() && it->second.j.t == Json::OBJ) x.Set("ground", it->second.j); if (p.kind == PlaceKind::FillSite) x.Set("fill", FillState(p)); a.Push(std::move(x)); } o.Set("places", std::move(a));
         // every road, however it was made: staked out in the game (ids below 0) or on the board; the net has them in this order
         Json b = Json::Arr(); size_t k = 0;
         auto add = [&](Json x) {
             Json secs = Json::Arr(); bool known = net && k < net->info.size() && net->info[k].secs.size() + 1 == x["pts"].Size() && !graphDirty;
             if (known) { for (int s : net->info[k].secs) secs.Push(s); x.Set("bad", net->info[k].bad); if (x["src"].Str() == "game") x.Set("oneLane", net->info[k].oneLane); }
             else for (size_t i = 0; i + 1 < x["pts"].Size(); i++) secs.Push(-1);
-            x.Set("secs", secs); b.Push(x); k++;
+            x.Set("secs", std::move(secs)); ver(x, "road:" + std::to_string((int)x["id"].Num())); b.Push(std::move(x)); k++;
         };
         for (auto& r : staked) {
             auto p = prefs.find(r.key); Road q; q.id = r.id; q.name = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; q.pts = r.pts; int lanes = p == prefs.end() ? 0 : p->second.lanes; q.oneLane = lanes != 2;
@@ -1302,25 +1506,36 @@ std::string Board::State(bool full) {
         }
         for (auto& r : roads) { Json x = RoadJ(r); x.Set("src", "board"); x.Set("lanes", r.oneLane ? "one" : "two"); add(x); }
         Json lk = Json::Arr();
-        if (net) for (auto& l : net->links) { Json pts = Json::Arr(); for (V2 p : l) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); pts.Push(q); } Json x = Json::Obj(); x.Set("pts", pts); lk.Push(x); }
-        o.Set("links", lk); o.Set("groundKnown", ground != nullptr);
-        o.Set("roads", b);
+        if (net) for (auto& l : net->links) { Json pts = Json::Arr(); for (V2 p : l) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); pts.Push(std::move(q)); } Json x = Json::Obj(); x.Set("pts", std::move(pts)); lk.Push(std::move(x)); }
+        o.Set("links", std::move(lk)); o.Set("groundKnown", ground != nullptr);
+        o.Set("roads", std::move(b));
+        if (conds) o.Set("roadCond", CondJ());
         o.Set("settings", SettingsJ());
+        Json st = Json::Arr(); for (auto& s : sites) st.Push(SiteJ(s, true)); o.Set("sites", st);
+    }
+    lines.assign(log.begin(), log.end());
+    stateLockedMs = ThreadCpuMs() - cpu0;
+    }
+    auto child = [](Json& j, const char* k) -> Json& { for (auto& kv : j.o) if (kv.first == k) return kv.second; return j; };
+    Json& machines = child(o, "machines");
+    for (auto& p : paths) {
+        Json pp = Json::Arr(); for (V2 q : p.second) { Json a = Json::Arr(); a.Push(q.x); a.Push(q.z); pp.Push(std::move(a)); }
+        child(child(machines.a[p.first], "run"), "path") = std::move(pp);
     }
     Json lg = Json::Arr();
-    for (auto& ln : log) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); lg.Push(x); }
-    o.Set("log", lg);
+    for (auto& ln : lines) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); if (!ln.who.empty()) x.Set("who", ln.who); lg.Push(std::move(x)); }
+    o.Set("log", std::move(lg));
     o.Set("works", WorksJ());
     o.Set("spotter", SpotterJ());
     return o.Dump();
 }
 std::string Board::Trails() {
-    std::lock_guard<std::mutex> l(mu);
+    std::vector<std::pair<std::string, std::vector<V2>>> got;   // copied under the lock; made into JSON once the game's tick may run again
+    { std::lock_guard<std::mutex> l(mu); for (auto& kv : mach) if (kv.second.o.kind != Kind::Person) got.emplace_back(kv.first, kv.second.trail); }
     Json o = Json::Obj();
-    for (auto& kv : mach) {
-        if (kv.second.o.kind == Kind::Person) continue;
-        Json a = Json::Arr(); for (auto& p : kv.second.trail) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); a.Push(q); }
-        o.Set(kv.first, a);
+    for (auto& g : got) {
+        Json a = Json::Arr(); for (auto& p : g.second) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); a.Push(q); }
+        o.Set(g.first, a);
     }
     return o.Dump();
 }
@@ -1348,11 +1563,78 @@ std::string Board::StatsCsv() {
     return out;
 }
 
-Json Board::Command(const Json& cmd) {
+Json Board::Command(const Json& cmd, const Actor& who) {
     std::lock_guard<std::mutex> l(mu);
+    Revise();   // (changes made since the last look are not this person's)
+    actor = who; Json st = Stale(cmd); if (st.t == Json::OBJ) { actor = Actor(); return st; }
+    std::string op = cmd["op"].Str(), kind = op.substr(0, op.find('.')); const Ver* was = VerOf(kind + ":" + std::to_string((int)cmd["id"].Num())); std::string oldName = was ? was->name : "";
+    int seq0 = logSeq; actor = who;
     Json r = CommandLocked(cmd);
     if (r["ok"].Bool() && cmd["op"].Str() != "lab.watch") dirty = true;
+    Revise();
+    if (r["ok"].Bool() && !who.name.empty() && logSeq == seq0) Tell(cmd, r, oldName);
+    actor = Actor();
+    // the new version of what was edited, so that the page's next edit of it is not taken for an old one
+    int id = (int)(r.Has("id") ? r["id"].Num() : cmd["id"].Num());
+    if (r["ok"].Bool() && (kind == "place" || kind == "road" || kind == "job") && id) if (const Ver* v = VerOf(kind + ":" + std::to_string(id))) r.Set("ver", v->v);
     return r;
+}
+
+// ---- several people at once
+// What an edit is about, written down: a change in it is a new version. A job's running or not is left out: that changes as
+// it runs, and starting or stopping is never an edit made on an old view.
+void Board::Revise() {
+    std::set<std::string> seen; bool changed = false;
+    auto see = [&](const std::string& key, const std::string& sig, const std::string& name) {
+        seen.insert(key); Ver& v = vers[key]; v.name = name;
+        if (v.v && v.sig == sig && !v.gone) return;
+        v.v++; v.sig = sig; v.gone = false; v.by.push_back({v.v, actor}); if (v.by.size() > 16) v.by.pop_front(); changed = true;
+    };
+    for (auto& p : places) see("place:" + std::to_string(p.id), PlaceJ(p).Dump(), p.name);
+    for (auto& r : roads) see("road:" + std::to_string(r.id), RoadJ(r).Dump(), r.name);
+    for (auto& r : staked) { auto p = prefs.find(r.key); std::string n = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; see("road:" + std::to_string(r.id), n + "|" + std::to_string(p == prefs.end() ? 0 : p->second.lanes), n); }
+    for (auto& j : jobs) { Json x = JobJ(j); x.Set("active", false); x.Set("paused", false); see("job:" + std::to_string(j.id), x.Dump(), j.name); }
+    for (auto& kv : vers) if (!kv.second.gone && !seen.count(kv.first)) { Ver& v = kv.second; v.gone = true; v.v++; v.by.push_back({v.v, actor}); if (v.by.size() > 16) v.by.pop_front(); changed = true; }
+    if (changed) planSeq++;
+}
+// an edit made on an old view: refused when someone else changed the thing since (the page sends the version it saw)
+Json Board::Stale(const Json& c) {
+    std::string op = c["op"].Str(), kind = op.substr(0, op.find('.'));
+    if (!c.Has("ver") || !c.Has("id") || (kind != "place" && kind != "road" && kind != "job") || op == "job.start" || op == "job.stop" || op == "job.pause" || op == "job.resume") return Json();
+    const Ver* v = VerOf(kind + ":" + std::to_string((int)c["id"].Num())); int saw = (int)c["ver"].Num();
+    if (!v || saw >= v->v) return Json();
+    const Actor* other = nullptr; bool someone = false;
+    for (auto& b : v->by) if (b.first > saw && (b.second.id.empty() || b.second.id != actor.id)) { someone = true; if (!b.second.name.empty()) other = &b.second; }
+    if (!someone) return Json();   // only this person's own changes since: theirs, not lost
+    std::string what = v->name.empty() ? "it" : v->name, by = other ? other->name : "someone else";
+    Json o = Json::Obj(); o.Set("ok", false); o.Set("stale", true); o.Set("ver", v->v); if (other) o.Set("by", other->name);
+    o.Set("error", v->gone ? by + " deleted " + what + " a moment ago: your change was not made"
+                           : by + " changed " + what + " while you were at it: your change was not made. The board shows theirs now; do yours again if it is still wanted");
+    return o;
+}
+// a line in the log for an edit that says nothing itself: "Ana moved Dump 2"
+void Board::Tell(const Json& c, const Json& r, const std::string& oldName) {
+    std::string op = c["op"].Str(), who = actor.name, kind = op.substr(0, op.find('.')); int id = (int)(r.Has("id") ? r["id"].Num() : c["id"].Num());
+    const Ver* v = VerOf(kind + ":" + std::to_string(id)); std::string name = v ? v->name : "";
+    auto say = [&](const std::string& s) { Log(0, "%s %s", who.c_str(), s.c_str()); };
+    bool made = v && v->v == 1;
+    if (op == "place.set" || op == "road.set" || op == "job.set") {
+        if (made) say("added " + name);
+        else if (c.Has("pts")) say("reshaped " + name);
+        else if (c.Has("x")) say("moved " + name);
+        else if (c.Has("h")) say("turned " + name);
+        else if (c.Has("name")) say("renamed " + (oldName.empty() ? std::string("it") : oldName) + " to " + name);
+        else if (c.Has("oneLane")) say("made " + name + (c["oneLane"].t == Json::NUL ? " one or two lanes by its ground" : c["oneLane"].Bool() ? " one lane" : " two lanes"));
+        else if (c.Has("addTruck")) say("put " + c["addTruck"].Str() + " on " + name);
+        else if (c.Has("removeTruck")) say("took " + c["removeTruck"].Str() + " off " + name);
+        else say("changed " + name);
+    }
+    else if (op == "place.del" || op == "road.del" || op == "job.del") say("deleted " + name);
+    else if (op == "place.better") say("moved " + name + " to better ground");
+    else if (op == "truck.send") say("sent " + c["name"].Str() + " on");
+    else if (op == "machine.goto" || op == "truck.park") { const Place* p = FindPlace((int)c["place"].Num()); say("sent " + c["name"].Str() + " to " + (p ? p->name : c["label"].Str().empty() ? std::string("a point on the map") : c["label"].Str())); }
+    else if (op == "settings.set") say("changed the driving settings");
+    else if (op == "machine.test") say("tested " + c["name"].Str() + ": " + c["what"].Str());
 }
 
 void Board::JobChanged(Job& j) {
@@ -1360,11 +1642,12 @@ void Board::JobChanged(Job& j) {
     for (auto& t : j.trucks) {
         for (auto& o : jobs) if (&o != &j) o.trucks.erase(std::remove(o.trucks.begin(), o.trucks.end(), t), o.trucks.end());
         TruckRun& r = runs[t]; if (r.name.empty()) r.name = t;
+        if (r.job != j.id && r.roll) if (RollJob* x = FindRoll(r.roll)) EndRoll(*x, "its roller was put on a haul job");
         if (r.job != j.id) { StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = false; r.tDriving = r.tWaitLoad = r.tWaitDump = r.tWaitLane = r.tBlocked = 0; }
     }
     for (auto it = runs.begin(); it != runs.end();) {
         TruckRun& r = it->second;
-        if (!JobOfTruck(r.name) && r.st != Run::ToPark && r.st != Run::Parked) {
+        if (!JobOfTruck(r.name) && !r.roll && r.st != Run::ToPark && r.st != Run::Parked) {
             StopRun(r, "taken off the job");
             if (r.releaseOnce) { r.job = 0; ++it; } else it = runs.erase(it);
         } else ++it;
@@ -1377,18 +1660,22 @@ static Json Ok() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 
 Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
-    if (op.rfind("grade.", 0) == 0) return WorksCommand(c);   // road works (board_works.cpp)
+    if (op.rfind("grade.", 0) == 0 || op.rfind("roll.", 0) == 0 || op == "machine.mark") return WorksCommand(c);   // road works (board_works.cpp, board_roll.cpp)
     if (op.rfind("spotter.", 0) == 0) return SpotterCommand(c);   // the safety spotter (board_spotter.cpp)
+    if (op.rfind("site.", 0) == 0) return SiteCommand(op, c);   // ore sites: board_site.cpp
+    if (op == "road.fix") return RoadFix(c);
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
     auto nameFree = [&](PlaceKind k) {
         const char* base = k == PlaceKind::Dig ? "Dig" : k == PlaceKind::Load ? "Load" : k == PlaceKind::Dump ? "Dump" : "Park";
         for (int n = 1;; n++) { std::string s = std::string(base) + " " + std::to_string(n); bool used = false; for (auto& p : places) if (p.name == s) used = true; if (!used) return s; }
     };
+    if (op.rfind("fill.", 0) == 0) return FillCommand(op, c);
+    if (op == "place.set") if (const Place* q = c.Has("id") ? FindPlace((int)c["id"].Num()) : nullptr; q ? q->kind == PlaceKind::FillSite : c["kind"].Str() == "fill") return FillCommand(op, c);
     if (op == "place.set") {
         PlaceKind k; V2 p;
         Place* pl = c.Has("id") ? FindPlace((int)c["id"].Num()) : nullptr;
         if (!pl) {
-            if (!PlaceKindFrom(c["kind"].Str(), k)) return Err("kind must be dig, load, dump or park");
+            if (!PlaceKindFrom(c["kind"].Str(), k)) return Err("kind must be dig, load, dump, park or fill");
             if (!readV(c, p)) return Err("x and z are needed");
             places.push_back(Place{nextId++, k, c["name"].Str(nameFree(k)), p, c["h"].Num() * DEG});
             pl = &places.back();
@@ -1429,7 +1716,7 @@ Json Board::CommandLocked(const Json& c) {
         goalLock.erase(id);
         for (auto& kv : runs) {
             if (kv.second.leaving == id) kv.second.leaving = 0;
-            if (kv.second.goal == id) StopRun(kv.second, "its place was deleted");
+            if (kv.second.goal == id || SiteOf(kv.second.goal) == id) StopRun(kv.second, "its place was deleted");
         }
         places.erase(it); return Ok();
     }
@@ -1475,20 +1762,22 @@ Json Board::CommandLocked(const Json& c) {
             j->loader = l;
             if (!prevLoader.empty() && prevLoader != l) loaders[prevLoader].orderVersion++;
         }
-        auto setPlace = [&](const char* k, int& slot, PlaceKind want) {
+        auto setPlace = [&](const char* k, int& slot, PlaceKind want, PlaceKind also) {
             if (!c.Has(k)) return true;
             int id = (int)c[k].Num();
             if (id == 0) { slot = 0; return true; }
-            Place* p = FindPlace(id); if (!p || p->kind != want) return false; slot = id; return true;
+            Place* p = FindPlace(id); if (!p || (p->kind != want && p->kind != also)) return false; slot = id; return true;
         };
-        if (!setPlace("dig", j->dig, PlaceKind::Dig)) return Err("dig must be a dig place");
-        if (!setPlace("load", j->load, PlaceKind::Load)) return Err("load must be a load place");
-        if (!setPlace("dump", j->dump, PlaceKind::Dump)) return Err("dump must be a dump place");
+        if (!setPlace("dig", j->dig, PlaceKind::Dig, PlaceKind::Dig)) return Err("dig must be a dig place");
+        if (!setPlace("load", j->load, PlaceKind::Load, PlaceKind::Load)) return Err("load must be a load place");
+        if (!setPlace("dump", j->dump, PlaceKind::Dump, PlaceKind::FillSite)) return Err("dump must be a dump place or a fill site");
         if (c.Has("buckets")) j->buckets = (int)Cl(c["buckets"].Num(), 1, 20);
         if (c.Has("truckKg")) j->truckKg = Cl(c["truckKg"].Num(), 0, 200000);
         if (c.Has("trucks")) { j->trucks.clear(); for (size_t i = 0; i < c["trucks"].Size() && j->trucks.size() < FLEET_MAX_TRUCKS; i++) { std::string t = c["trucks"][i].Str(); if (!t.empty() && std::find(j->trucks.begin(), j->trucks.end(), t) == j->trucks.end()) j->trucks.push_back(t); } }
         if (c.Has("addTruck")) { std::string t = c["addTruck"].Str(); if (!t.empty() && std::find(j->trucks.begin(), j->trucks.end(), t) == j->trucks.end()) { if (j->trucks.size() >= FLEET_MAX_TRUCKS) return Err("8 trucks per job at most"); j->trucks.push_back(t); } }
+        if (c.Has("site")) { std::string e = SetJobSite(*j, (int)c["site"].Num()); if (!e.empty()) return Err(e); }
         if (c.Has("removeTruck")) { std::string t = c["removeTruck"].Str(); j->trucks.erase(std::remove(j->trucks.begin(), j->trucks.end(), t), j->trucks.end()); }
+        if (c.Has("dump") || c.Has("load")) FillForJob(*j);
         JobChanged(*j);
         Json o = Ok(); o.Set("id", j->id); return o;
     }
@@ -1505,6 +1794,8 @@ Json Board::CommandLocked(const Json& c) {
             if (!j->load || !j->dump) return Err("set a load place and a dump place first");
             if (j->trucks.empty() && j->loader.empty()) return Err("add a truck or a loader first");
             if (!j->loader.empty() && !j->dig) return Err("set the loader's dig place first");
+            if (const Place* f = FindPlace(j->dump); f && f->kind == PlaceKind::FillSite && !FillFull(*f).empty()) return Err(FillFull(*f) + ": mark more area, set a higher target or start it over");
+            if (const DigSite* s = j->site ? FindSite(j->site) : nullptr) if (s->cur >= (int)s->cells.size()) return Err(s->name + " is dug out: press Start over on it, or take it off the job");
             bool fresh = !j->active;
             if (fresh) j->activeS = 0;
             for (const auto& tn : j->trucks) {
@@ -1550,6 +1841,7 @@ Json Board::CommandLocked(const Json& c) {
         double h = c["h"].Num() * DEG;
         Job* j = JobOfLoader(l);
         if (!j) { jobs.push_back(Job{nextId++}); j = &jobs.back(); j->loader = l; j->name = "Job " + std::to_string(j->id); Log(0, "%s: new job %s", l.c_str(), j->name.c_str()); }
+        if (j->site) { Log(1, "%s: digs at one place now, no longer through its ore site", j->name.c_str()); j->site = 0; }   // (board_site.cpp)
         Place* dig = FindPlace(j->dig);
         if (!dig) { places.push_back(Place{nextId++, PlaceKind::Dig, nameFree(PlaceKind::Dig), p, h}); dig = &places.back(); j->dig = dig->id; }
         else { dig->p = p; dig->h = h; }
@@ -1604,6 +1896,7 @@ Json Board::CommandLocked(const Json& c) {
             if (j.loader == n && j.active) { j.active = false; loaders[n].orderVersion++; Log(1, "%s stopped: its loader was sent to %s", j.name.c_str(), to.c_str()); }
         }
         auto t = tests.find(n); if (t != tests.end()) t->second.until = 0;
+        if (Regrade* g = RegradeOf(n)) StopRegrade(*g, "its dozer was sent somewhere else");
         bool full = runs.count(n) && runs[n].loaded;
         WorksRelease(n, "sent elsewhere"); auto gr = grades.find(n); if (gr != grades.end()) gr->second.releaseOnce = false;
         TruckRun& r = runs[n]; r.name = n; StopRun(r, ""); r.job = 0; r.releaseOnce = false; r.loaded = full; r.dest = d;
@@ -1617,6 +1910,7 @@ Json Board::CommandLocked(const Json& c) {
         if (Job* j = JobOfLoader(n)) { j->active = false; loaders[n].orderVersion++; }
         auto t = tests.find(n); if (t != tests.end()) t->second.until = 0;
         WorksRelease(n, "stopped from the board");
+        if (Regrade* g = RegradeOf(n)) StopRegrade(*g, "stopped from the board");
         Log(1, "%s: stopped", n.c_str());
         return Ok();
     }
@@ -1626,11 +1920,22 @@ Json Board::CommandLocked(const Json& c) {
         if (id && n == badSpots.size()) return Err("no such spot");
         Log(1, id ? "a bad spot cleared: routes may go over it again" : "the bad spots cleared: routes may go over them again"); return Ok();
     }
+    if (op == "person.ignore") {   // the trucks pass by a person who has not moved at all for a long time, for 2 minutes ("on": false: no longer)
+        std::string n = c["name"].Str(); const MachineView* m = Mach(n);
+        if (!c["on"].Bool(true)) { if (ignored.erase(n)) Log(1, "%s: the trucks keep away from it again", n.c_str()); return Ok(); }
+        if (!host) return Err("only the host's game drives machines");
+        if (!m || now - m->seen > 1 || m->o.kind != Kind::Person) return Err("no such person on the site");
+        if (StillFor(*m) < STALE_AFTER) return Err("only someone who has not moved at all for a minute or more: this one has moved, so they are there");
+        ignored[n] = Ignore{now + IGNORE_FOR, m->o.p};
+        Log(1, "%s: the trucks pass it by for 2 minutes (it has not moved for %.0f min); if it moves at all, they keep away again", n.c_str(), std::floor(StillFor(*m) / 60));
+        return Ok();
+    }
     if (op == "stopall") {
         for (auto& j : jobs) { j.active = false; j.paused = false; j.draining = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
         for (auto& kv : runs) if (kv.second.st != Run::Idle) StopRun(kv.second, "everything stopped");
         for (auto& kv : tests) kv.second.until = 0;
         WorksStopAll();
+        for (auto& g : regrades) if (g.active) StopRegrade(g, "everything stopped");
         Log(2, "STOP: every job stopped, every machine braked");
         return Ok();
     }
@@ -1657,12 +1962,19 @@ Json Board::CommandLocked(const Json& c) {
         Json o = Ok(); o.Set("id", roads.back().id); return o;
     }
     if (op == "settings.set") { ReadSettings(c["settings"]); return Ok(); }
+    if (op.rfind("regrade.", 0) == 0) { Json out; if (RegradeCommand(op, c, out)) return out; }
     if (op == "lab.watch") { labWatch = c["name"].Str(); return Ok(); }
+    if (op == "lab.bladeok") {   // the controls lab: the dozer's blade went up and down as the board asked: regrading may use it
+        const MachineView* m = Mach(c["name"].Str()); if (!m || m->o.bladeInput < 0) return Err("this machine has no blade input set");
+        set.bladeOk = c["ok"].Bool(true) ? m->o.bladeInput : -1; Log(1, set.bladeOk >= 0 ? "dozer blade input +%02X checked in the controls lab: regrading may use it" : "dozer blade input no longer counted as checked", m->o.bladeInput);
+        return Ok();
+    }
     if (op == "machine.test") { std::string e = StartTest(c["name"].Str(), c["what"].Str()); return e.empty() ? Ok() : Err(e); }
     if (op == "plan.clear" || op == "plan.load") {
         for (auto& j : jobs) { j.active = false; j.paused = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
         for (auto& kv : runs) { StopRun(kv.second, "plan replaced"); kv.second.job = 0; }
         for (auto& kv : tests) kv.second.until = 0;
+        for (auto& g : regrades) if (g.active) StopRegrade(g, "plan replaced");
         std::vector<Place> np; std::vector<Road> nr; std::vector<Job> nj; int nid = 1;
         if (op == "plan.load") {
             const Json& p = c["plan"];
@@ -1675,6 +1987,7 @@ Json Board::CommandLocked(const Json& c) {
                 x.p = {px, pz}; x.h = Wrap(ph * DEG);
                 double gr = q["grade"].Num();
                 x.hasGrade = q["grade"].t == Json::NUM && std::isfinite(gr); x.grade = x.hasGrade ? gr : 0;
+                if (x.kind == PlaceKind::FillSite) FillFromJ(x, q);
                 np.push_back(x); nid = std::max(nid, x.id + 1);
             }
             for (size_t i = 0; i < p["roads"].Size(); i++) {
@@ -1693,13 +2006,14 @@ Json Board::CommandLocked(const Json& c) {
                 int digId = (int)q["dig"].Num(), loadId = (int)q["load"].Num(), dumpId = (int)q["dump"].Num();
                 x.dig = hasPlace(digId, PlaceKind::Dig) ? digId : 0;
                 x.load = hasPlace(loadId, PlaceKind::Load) ? loadId : 0;
-                x.dump = hasPlace(dumpId, PlaceKind::Dump) ? dumpId : 0;
+                x.dump = hasPlace(dumpId, PlaceKind::Dump) || hasPlace(dumpId, PlaceKind::FillSite) ? dumpId : 0;
                 x.buckets = (int)Cl(q["buckets"].Num(2), 1, 20);
                 double tkg = q["truckKg"].Num(); x.truckKg = std::isfinite(tkg) ? Cl(tkg, 0, 200000) : 0;
                 for (size_t k = 0; k < q["trucks"].Size() && x.trucks.size() < FLEET_MAX_TRUCKS; k++) {
                     std::string t = q["trucks"][k].Str();
                     if (!t.empty() && std::find(x.trucks.begin(), x.trucks.end(), t) == x.trucks.end()) x.trucks.push_back(t);
                 }
+                x.site = (int)q["site"].Num();
                 nj.push_back(x); nid = std::max(nid, x.id + 1);
             }
             nid = std::max(nid, (int)p["nextId"].Num(1));
@@ -1707,8 +2021,11 @@ Json Board::CommandLocked(const Json& c) {
             if (p.Has("spotter")) { Json sc = p["spotter"]; sc.Set("op", "spotter.set"); SpotterCommand(sc); }
         }
         places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
+        SitesFromPlan(op == "plan.load" ? c["plan"] : Json()); for (auto& j : jobs) if (j.site && !FindSite(j.site)) j.site = 0;
         // keep runs with releaseOnce pending so the next Tick() still writes brake+park before erasing them
         for (auto it = runs.begin(); it != runs.end();) if (!it->second.releaseOnce) it = runs.erase(it); else ++it;
+        regrades.clear();
+        if (op == "plan.load") for (size_t i = 0; i < c["plan"]["regrades"].Size(); i++) { Regrade g; ReadRegrade(g, c["plan"]["regrades"][i]); g.id = (int)c["plan"]["regrades"][i]["id"].Num(); if (g.id > 0) { regrades.push_back(g); nextId = std::max(nextId, g.id + 1); } }
         for (auto& kv : prefs) { kv.second.name.clear(); kv.second.lanes = 0; }
         if (op == "plan.load") for (size_t i = 0; i < c["plan"]["stakedRoads"].Size(); i++) {
             const Json& q = c["plan"]["stakedRoads"][i]; std::string key = q["key"].Str(); if (key.empty()) continue;

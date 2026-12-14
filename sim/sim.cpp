@@ -1,6 +1,8 @@
 #include "sim.h"
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
+#include <ctime>
 
 namespace sim {
 
@@ -9,6 +11,11 @@ SimM& World::Add(const std::string& name, V2 p, double hDeg) {
     m.push_back(x); return m.back();
 }
 
+SimM& World::AddRoller(const std::string& name, V2 p, double hDeg, Obs::Steer steer) {
+    SimM& x = Add(name, p, hDeg); x.kind = Kind::Roller; x.canDrive = true; x.steer = steer; x.geomKnown = true; x.vmax = 3;
+    x.geom = steer == Obs::Steer::Hinge ? Geometry{1.51, 1.48, 36 * DEG, 6.0} : Geometry{3.0, 0, 35 * DEG, 6.0};   // hinge: game.cpp's compactor
+    return x;
+}
 Snapshot World::Snap() const {
     Snapshot s; s.t = t; s.seated = seated;
     for (auto& x : m) {
@@ -19,6 +26,11 @@ Snapshot World::Snap() const {
         o.bedKnown = x.kind == Kind::Hauler; o.bedDeg = x.bed; if (o.bedKnown) o.axleBack = 5.68;
         o.kgKnown = x.kind == Kind::Hauler || x.kind == Kind::Loader; o.kg = x.kg;
         o.nctl = 6; o.ctl[0] = (float)x.in.drive; o.ctl[1] = (float)x.in.steer; o.ctl[2] = (float)x.in.tip; o.ctl[3] = (float)x.in.blade; o.ctl[4] = (float)x.in.brake; o.ctl[5] = (float)x.in.park;
+        if (x.remote) { o.remote = true; o.drivable = false; o.whyNot = "another player is using it"; o.p = x.newsP; o.h = x.newsH; o.g = x.newsG; o.vKnown = false; o.v = 0; }   // as the glue gives it
+        if (x.kind == Kind::Dozer) {   // its place 1.1 m over its tracks; the blade part's place 0.7 m over the cutting edge (the board finds both out)
+            o.bladeCtl = x.bladeCtl; o.bladeInput = x.bladeCtl ? 0x0C : -1; double base = earth ? EarthY(x.p) : x.y; o.y = base + 1.1;
+            if (x.bladeSeen) { o.bladeKnown = true; o.bladeY = base + x.blade + 0.7; }
+        }
         s.m.push_back(o);
     }
     return s;
@@ -61,9 +73,9 @@ static void Move(SimM& x, double dt, double slip, const CostGrid* hills) {
     double bdv = 4.5 * brake * dt;
     if (brake > 0) { if (std::fabs(nv) <= bdv) nv = 0; else nv -= bdv * (nv > 0 ? 1 : -1); }
     if (std::fabs(nv) < 0.02 && std::fabs(x.in.drive) < 0.05) nv = 0;
-    x.v = Cl(nv, -4, 9);
+    x.v = Cl(nv, -std::min(4.0, x.vmax), x.vmax);
     double ds = x.v * dt;
-    if (x.kind == Kind::Dozer) { x.blade = Cl(x.blade + Cl(x.in.blade, -1, 1) * 0.4 * dt, -0.25, 1.2); if (x.blade < 0) x.cut += std::fabs(ds); }   // the blade: 0.4 m/s up or down
+    if (x.kind == Kind::Dozer && !x.earthBlade) { x.blade = Cl(x.blade + Cl(x.in.blade, -1, 1) * 0.4 * dt, -0.25, 1.2); if (x.blade < 0) x.cut += std::fabs(ds); }   // the blade: 0.4 m/s up or down
     double h0 = x.hf;
     if (x.steer == Obs::Steer::Tracks) { x.hf = Wrap(x.hf - Cl(x.in.steer, -1, 1) * 0.7 * dt); x.g = 0; x.p = x.p + Dir(0.5 * (h0 + x.hf)) * ds; return; }
     if (x.steer == Obs::Steer::Wheels) {   // a rigid machine: the rear axle follows, the front wheels turn (g: their angle)
@@ -96,8 +108,54 @@ static void Physics(SimM& x, double dt, double slip, const CostGrid* hills, cons
     double d1 = RockDepth(x, w.rocks); if (d1 > 0 && d1 > d0 - 1e-6) { double g = x.g, bed = x.bed, kg = x.kg; x = was; x.g = g; x.bed = bed; x.kg = kg; x.v = 0; x.in.drive = drive; }
 }
 
+double World::EarthY(V2 p) const {
+    const NavGrid& g = *earth; int i = (int)std::lround((p.x - g.x0) / g.step), k = (int)std::lround((p.z - g.z0) / g.step);
+    if (i < 0 || k < 0 || i >= g.w || k >= g.h) return 0; return g.y[(size_t)k * g.w + i];
+}
+void World::Resurvey() { auto c = std::make_shared<NavGrid>(*earth); NavData d; d.grid = c; board.SetNav(d); lastSurvey = t; earthDirty = false; }
+
+// the blade: a strip a metre deep and 3.6 m wide, 3 m ahead of the dozer's place. Moving forward it cuts what stands above its edge
+// (as much as it can carry) and drops what it carries where the ground is below it. Standing, it rests on the ground
+static void Blade(World& w, SimM& x, double dt) {
+    if (!w.earth) return; NavGrid& g = *w.earth; x.earthBlade = true;   // (Physics leaves the blade to this from now on)
+    double base = w.EarthY(x.p); V2 e = x.p + Dir(x.hf) * 3.0;
+    double top = -1e9; std::vector<size_t> cells;
+    for (double a = -0.5; a <= 0.5; a += 0.5) for (double c = -1.6; c <= 1.61; c += 0.4) {
+        V2 q = e + Dir(x.hf) * a + Left(x.hf) * c; int i = (int)std::lround((q.x - g.x0) / g.step), k = (int)std::lround((q.z - g.z0) / g.step);
+        if (i < 0 || k < 0 || i >= g.w || k >= g.h) continue; size_t n = (size_t)k * g.w + i; if (std::find(cells.begin(), cells.end(), n) == cells.end()) cells.push_back(n);
+        if (std::fabs(a) < 0.3) top = std::max(top, (double)g.y[n]);
+    }
+    double lo = std::fabs(x.v) < 0.05 && top > -1e8 ? std::max(w.bladeMin, top - base) : w.bladeMin;
+    x.blade = Cl(x.blade + Cl(x.in.blade, -1, 1) * w.bladeRate * dt, std::min(lo, x.blade), w.bladeMax);
+    if (x.blade < 0) x.cut += std::fabs(x.v) * dt;
+    if (x.v < 0.05) return;
+    double edge = base + x.blade, area = g.step * g.step;
+    for (size_t n : cells) if (g.y[n] > edge + 1e-4 && x.carried < w.bladeCap) { double d = std::min((double)g.y[n] - edge, (w.bladeCap - x.carried) / area); g.y[n] -= (float)d; x.carried += d * area; w.cutM3 += d * area; w.earthDirty = true; }
+    for (size_t n : cells) if (g.y[n] < edge - 1e-4 && x.carried > 1e-6) { double d = std::min(edge - (double)g.y[n], x.carried / area); g.y[n] += (float)d; x.carried -= d * area; w.fillM3 += d * area; w.earthDirty = true; }
+}
+
+// the ground under one wheel: its bend over a tyre's length and over the wheelbase (1/m), as nav.cpp's Bend
+static double YAt(const CostGrid& g, V2 p) {
+    double fx = Cl((p.x - g.x0) / g.step, 0, g.w - 1.001), fz = Cl((p.z - g.z0) / g.step, 0, g.h - 1.001); int x = (int)fx, z = (int)fz; fx -= x; fz -= z;
+    const float* y = &g.y[(size_t)z * g.w + x]; return (y[0] * (1 - fx) + y[1] * fx) * (1 - fz) + (y[g.w] * (1 - fx) + y[g.w + 1] * fx) * fz;
+}
+static void Jolts(SimM& x, double t, const CostGrid& g) {
+    if (x.kind != Kind::Hauler || std::fabs(x.v) < 0.3 || !g.In(x.p, 8)) return;
+    Geometry G = x.G(); V2 hinge = x.p - Dir(x.hf) * G.lf; double k = 0;
+    for (auto ax : {std::make_pair(x.p, x.hf), std::make_pair(hinge - Dir(x.HR()) * G.lr, x.HR())}) for (double side : {-1.1, 1.1}) {
+        V2 u = Dir(ax.second), w = ax.first + Left(ax.second) * side; double y0 = YAt(g, w);
+        k = std::max({k, std::fabs(YAt(g, w + u) + YAt(g, w - u) - 2 * y0), std::fabs(YAt(g, w + u * 2.5) + YAt(g, w - u * 2.5) - 2 * y0) / 6.25});
+    }
+    double a = k * x.v * x.v; bool full = x.kg > 5000; x.worstJolt = std::max(x.worstJolt, a);
+    if (a > (full ? 9 : 14) && t >= x.stallT) { x.stallT = t + 0.8; x.stalls++; x.v *= 0.2; x.engineDelay = 3; x.engine = 0; }
+    if (t < x.joltT || a < 4) return;   // (one hole is one jolt)
+    x.joltT = t + 0.8; if (getenv("FLEET_DBG")) printf("      jolt %.1f m/s2 at %.1f,%.1f, %.2f m/s, bend %.2f\n", a, x.p.x, x.p.z, x.v, k);
+    if (full) { double lost = std::max(500.0, 0.1 * x.kg); x.kg -= lost; x.spiltKg += lost; x.spills++; }
+}
+
 void World::Step(double dt) {
     t += dt;
+    if (earth && earthDirty && t - lastSurvey > surveyEvery) Resurvey();
     // people wander about where they stand
     for (auto& x : m) if (x.kind == Kind::Person) {
         if (x.pause > 0) { x.pause -= dt; continue; }
@@ -143,9 +201,45 @@ void World::Step(double dt) {
         board.LoaderReport(L.name.c_str(), &r);
     }
     // the board drives; anything it did not write to this tick keeps its last inputs (as the game's machines do)
-    std::vector<Controls> cs = board.Tick(Snap());
+    for (auto& x : m) if (x.remote && (x.newsT < 0 || (x.news && t - x.newsT >= x.newsEvery - 1e-9))) { x.newsT = t; x.newsP = x.p; x.newsH = x.hf; x.newsG = x.g; }
+#ifdef _WIN32
+    lastControls = board.Tick(Snap()); std::vector<Controls> cs = lastControls;   // (no thread CPU clock here: tickCpu stays 0)
+#else
+    Snapshot snap = Snap(); timespec t0, t1; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t0);
+    std::vector<Controls> cs = board.Tick(snap);
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t1); tickCpu = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6; lastControls = cs;
+#endif
     for (auto& c : cs) if (SimM* x = Find(c.name)) { x->in = c; x->driven = true; }
-    for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) Physics(x, dt, slip, hills.get(), *this);
+    for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) { Physics(x, dt, slip, hills.get(), *this); if (jolts && hills) Jolts(x, t, *hills); }
+    for (auto& x : m) if (x.kind == Kind::Dozer) Blade(*this, x, dt);
+    if (!ruts.d.empty()) for (auto& x : m) if ((x.kind == Kind::Hauler || x.kind == Kind::Truck) && std::fabs(x.v) > 0.05) Wear(x, dt);
+}
+
+// a hauler's tyres: 2.4 m apart, 0.6 m wide; the front axle, and the rear tandem (two tyres over the same ground)
+void World::Wear(const SimM& x, double dt) {
+    Geometry G = x.G(); V2 hinge = x.p - Dir(x.hf) * G.lf; double ds = std::fabs(x.v) * dt, full = x.kg > 5000 ? 2 : 1;
+    struct Axle { V2 c; double h; int n; } ax[2] = {{x.p, x.hf, 1}, {G.lr > 0 ? hinge - Dir(x.HR()) * G.lr : hinge, G.lr > 0 ? x.HR() : x.hf, 2}};
+    for (const Axle& a : ax) for (double side : {-1.2, 1.2}) {
+        V2 c = a.c + Left(a.h) * side, f = Dir(a.h) * (x.v >= 0 ? 1.0 : -1.0), l = Left(a.h);
+        int i0 = (int)std::floor((c.x - 0.7 - ruts.x0) / ruts.cell), i1 = (int)std::ceil((c.x + 0.7 - ruts.x0) / ruts.cell);
+        int k0 = (int)std::floor((c.z - 0.7 - ruts.z0) / ruts.cell), k1 = (int)std::ceil((c.z + 0.7 - ruts.z0) / ruts.cell);
+        for (int k = std::max(0, k0); k <= std::min(ruts.h - 1, k1); k++) for (int i = std::max(0, i0); i <= std::min(ruts.w - 1, i1); i++) {
+            V2 q{ruts.x0 + (i + 0.5) * ruts.cell, ruts.z0 + (k + 0.5) * ruts.cell}; double along = Dot(q - c, f), lat = Dot(q - c, l);
+            if (along <= 0 && along > -ds && std::fabs(lat) <= 0.3) ruts.d[(size_t)k * ruts.w + i] += (float)(ruts.perPass * full * a.n);   // its centre passed under the tyre this tick
+        }
+    }
+}
+void World::RutArea(V2 lo, V2 hi) {
+    ruts.x0 = lo.x; ruts.z0 = lo.z; ruts.w = (int)std::ceil((hi.x - lo.x) / ruts.cell); ruts.h = (int)std::ceil((hi.z - lo.z) / ruts.cell); ruts.d.assign((size_t)ruts.w * ruts.h, 0);
+}
+double World::RutMax(std::function<bool(V2)> skip, V2* at) const {
+    double best = 0;
+    for (int k = 0; k < ruts.h; k++) for (int i = 0; i < ruts.w; i++) {
+        float d = ruts.d[(size_t)k * ruts.w + i]; if (d <= best) continue;
+        V2 q{ruts.x0 + (i + 0.5) * ruts.cell, ruts.z0 + (k + 0.5) * ruts.cell}; if (skip && skip(q)) continue;
+        best = d; if (at) *at = q;
+    }
+    return best;
 }
 
 double World::MinClearance(std::string* who) const {
