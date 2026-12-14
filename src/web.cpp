@@ -94,16 +94,21 @@ void WebServer::Stop() {
     if (!run) return;
     run = false;
     if (th.joinable()) th.join();
+    bool had = ls != -1;
     if (ls != -1) CLOSESOCK((sock_t)ls);
-    bool had = ls != -1; ls = -1;
-    if (had && b && !cfg.planFile.empty() && b->Dirty()) WriteFileAtomic(cfg.planFile, b->PlanJson());
+    ls = -1;
+    for (int i = 0; i < 40 && activeClients.load(std::memory_order_acquire) > 0; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    if (had && b && !cfg.planFile.empty() && b->Dirty()) {
+        if (!WriteFileAtomic(cfg.planFile, b->PlanJson())) b->MarkDirty();
+    }
 }
 
 void WebServer::Loop() {
     using clk = std::chrono::steady_clock; auto t0 = clk::now();
     for (int k = 0; run && ls == -1; k++) {   // waiting for the port. Until it is ours the plan is not ours to write: a second game may have it
         std::this_thread::sleep_for(std::chrono::milliseconds(100)); if (k % 10 != 9 || !run || !Open()) continue;
-        std::string text; if (!cfg.planFile.empty() && !b->Dirty() && ReadFile(cfg.planFile, text)) b->LoadPlan(text, nullptr);
+        std::string text; if (!cfg.planFile.empty() && !b->IsDirty() && ReadFile(cfg.planFile, text)) b->LoadPlan(text, nullptr);
     }
     while (run) {
         fd_set rs; FD_ZERO(&rs); FD_SET((sock_t)ls, &rs);
@@ -112,36 +117,69 @@ void WebServer::Loop() {
         double now = std::chrono::duration<double>(clk::now() - t0).count();
         if (now - lastSave > 1.0) {   // the plan is written here, never on the game's threads
             lastSave = now;
-            if (!cfg.planFile.empty() && b->Dirty() && !WriteFileAtomic(cfg.planFile, b->PlanJson())) Say("web: could not write %s", cfg.planFile.c_str());
+            if (!cfg.planFile.empty() && b->Dirty()) {
+                if (!WriteFileAtomic(cfg.planFile, b->PlanJson())) {
+                    b->MarkDirty();   // retry on the next pass instead of silently losing the edit
+                    Say("web: could not write %s (will retry)", cfg.planFile.c_str());
+                }
+            }
         }
         if (n <= 0 || !FD_ISSET((sock_t)ls, &rs)) continue;
         sock_t c = accept((sock_t)ls, nullptr, nullptr);
         if (c == INVALID_SOCKET) continue;
+        int nodelay = 1;
+        setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof nodelay);
 #ifdef _WIN32
-        DWORD to = 3000; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof to);
+        DWORD rto = 1500, sto = 2000;
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rto, sizeof rto);
+        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, (const char*)&sto, sizeof sto);
 #else
-        timeval to{3, 0}; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
+        timeval rto{1, 500000}, sto{2, 0};
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rto, sizeof rto);
+        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &sto, sizeof sto);
 #endif
-        Handle((intptr_t)c);
-        CLOSESOCK(c);
+        if (activeClients.load(std::memory_order_relaxed) >= 12) {
+            CLOSESOCK(c);
+            continue;
+        }
+        activeClients.fetch_add(1, std::memory_order_acq_rel);
+        std::thread([this, c] {
+            Handle((intptr_t)c);
+            CLOSESOCK(c);
+            activeClients.fetch_sub(1, std::memory_order_acq_rel);
+        }).detach();
     }
 }
 
-static void SendAll(sock_t c, const std::string& s) {
+static bool SendAll(sock_t c, const char* data, size_t len) {
     size_t o = 0;
-    while (o < s.size()) { int k = send(c, s.data() + o, (int)std::min<size_t>(s.size() - o, 1 << 16), 0); if (k <= 0) return; o += (size_t)k; }
+#ifdef MSG_NOSIGNAL
+    int flags = MSG_NOSIGNAL;
+#else
+    int flags = 0;
+#endif
+    while (o < len) {
+        int k = send(c, data + o, (int)std::min<size_t>(len - o, 1 << 16), flags);
+        if (k <= 0) return false;
+        o += (size_t)k;
+    }
+    return true;
 }
-static void Reply(sock_t c, int code, const char* type, const std::string& body, const char* extra = "") {
+static bool Reply(sock_t c, int code, const char* type, const std::string& body, const char* extra = "", bool keepAlive = false) {
     const char* msg = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 413 ? "Too Large" : "Error";
     char h[512];
-    snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n%s\r\n",
-             code, msg, type, body.size(), extra);
-    SendAll(c, std::string(h) + body);
+    int hl = snprintf(h, sizeof h,
+        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: %s\r\nX-Content-Type-Options: nosniff\r\n%s\r\n",
+        code, msg, type, body.size(), keepAlive ? "keep-alive" : "close", extra);
+    if (hl <= 0 || hl >= (int)sizeof h) return false;
+    if (!SendAll(c, h, (size_t)hl)) return false;
+    if (!body.empty() && !SendAll(c, body.data(), body.size())) return false;
+    return true;
 }
 static std::string Lower(std::string s) { for (auto& ch : s) ch = (char)tolower((unsigned char)ch); return s; }
 // the Host header names this machine: localhost, 127.x, or (on the network) a plain IPv4 address
 static bool HostOk(const std::string& host, bool lan) {
-    std::string h = host.substr(0, host.rfind(':') == std::string::npos ? host.size() : host.rfind(':'));
+    std::string h = Lower(host.substr(0, host.rfind(':') == std::string::npos ? host.size() : host.rfind(':')));
     if (h == "localhost" || h.rfind("127.", 0) == 0) return true;
     if (!lan) return false;
     if (h.empty()) return false;
@@ -149,58 +187,100 @@ static bool HostOk(const std::string& host, bool lan) {
     return true;
 }
 
+static bool WaitReadable(sock_t c, const std::atomic<bool>& run, int totalMs) {
+    int waited = 0;
+    while (run.load(std::memory_order_relaxed) && waited < totalMs) {
+        fd_set rs; FD_ZERO(&rs); FD_SET(c, &rs);
+        int step = std::min(200, totalMs - waited);
+        timeval tv{step / 1000, (step % 1000) * 1000};
+        int n = select((int)c + 1, &rs, nullptr, nullptr, &tv);
+        if (n > 0) return true;
+        if (n < 0) return false;
+        waited += step;
+    }
+    return false;
+}
+
 void WebServer::Handle(intptr_t sk) {
     sock_t c = (sock_t)sk;
-    std::string req; char buf[8192]; size_t headEnd = std::string::npos;
-    while (headEnd == std::string::npos) {
-        int k = recv(c, buf, sizeof buf, 0); if (k <= 0) return;
-        req.append(buf, (size_t)k); headEnd = req.find("\r\n\r\n");
-        if (req.size() > 64 * 1024 && headEnd == std::string::npos) { Reply(c, 413, "text/plain", "too large"); return; }
-    }
-    std::string head = req.substr(0, headEnd), body = req.substr(headEnd + 4);
-    std::istringstream hs(head); std::string method, target, ver; hs >> method >> target >> ver;
-    std::string line, host; size_t clen = 0; bool marked = false;
-    std::getline(hs, line);
-    while (std::getline(hs, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        size_t p = line.find(':'); if (p == std::string::npos) continue;
-        std::string k = Lower(line.substr(0, p)), v = line.substr(p + 1); while (!v.empty() && v[0] == ' ') v.erase(0, 1);
-        if (k == "content-length") clen = (size_t)strtoul(v.c_str(), nullptr, 10);
-        else if (k == "host") host = v;
-        else if (k == "x-fleet-board") marked = true;
-    }
-    if (clen > 2 * 1024 * 1024) { Reply(c, 413, "text/plain", "too large"); return; }
-    while (body.size() < clen) { int k = recv(c, buf, sizeof buf, 0); if (k <= 0) break; body.append(buf, (size_t)k); }
-    std::string path = target, query; size_t q = target.find('?'); if (q != std::string::npos) { path = target.substr(0, q); query = target.substr(q + 1); }
-    if (!HostOk(host, cfg.lan)) { Reply(c, 403, "text/plain", "Fleet Board answers only on this computer's own address"); return; }
-    const char* J = "application/json; charset=utf-8";
-
-    if (method == "GET" && (path == "/" || path == "/index.html")) {
-        std::string page;
-        if (cfg.pageFile.empty() || !ReadFile(cfg.pageFile, page)) page = BuiltInPage();
-        Reply(c, 200, "text/html; charset=utf-8", page); return;
-    }
-    if (method == "GET" && path == "/api/state") { Reply(c, 200, J, b->State(query.find("full=1") != std::string::npos)); return; }
-    if (method == "GET" && path == "/api/trails") { Reply(c, 200, J, b->Trails()); return; }
-    if (method == "GET" && path == "/api/plan") { Reply(c, 200, J, b->PlanJson(), "Content-Disposition: attachment; filename=\"fleet_plan.json\"\r\n"); return; }
-    if (method == "POST" && (path == "/api/cmd" || path == "/api/plan")) {
-        if (!marked) { Reply(c, 403, "text/plain", "missing the X-Fleet-Board header"); return; }
-        if (path == "/api/plan") {
-            std::string err; bool ok = b->LoadPlan(body, &err);
-            Json o = Json::Obj(); o.Set("ok", ok); if (!ok) o.Set("error", err);
-            Reply(c, ok ? 200 : 400, J, o.Dump()); return;
+    std::string bufIn;
+    char buf[8192];
+    for (int reqs = 0; reqs < 64 && run.load(std::memory_order_relaxed); reqs++) {
+        size_t headEnd = bufIn.find("\r\n\r\n");
+        while (headEnd == std::string::npos) {
+            if (!WaitReadable(c, run, reqs == 0 ? 1500 : 10000)) return;
+            int k = recv(c, buf, sizeof buf, 0); if (k <= 0) return;
+            bufIn.append(buf, (size_t)k); headEnd = bufIn.find("\r\n\r\n");
+            if (bufIn.size() > 64 * 1024 && headEnd == std::string::npos) { Reply(c, 413, "text/plain", "too large"); return; }
         }
-        Json cmd; std::string err;
-        if (!Json::Parse(body, cmd, &err)) { Json o = Json::Obj(); o.Set("ok", false); o.Set("error", "bad JSON: " + err); Reply(c, 400, J, o.Dump()); return; }
-        Json r = b->Command(cmd);
-        Reply(c, 200, J, r.Dump()); return;
+        std::string head = bufIn.substr(0, headEnd);
+        bufIn.erase(0, headEnd + 4);
+        std::istringstream hs(head); std::string method, target, ver; hs >> method >> target >> ver;
+        std::string line, host, conn; size_t clen = 0; bool marked = false;
+        std::getline(hs, line);
+        while (std::getline(hs, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t p = line.find(':'); if (p == std::string::npos) continue;
+            std::string k = Lower(line.substr(0, p)), v = line.substr(p + 1); while (!v.empty() && v[0] == ' ') v.erase(0, 1);
+            if (k == "content-length") clen = (size_t)strtoull(v.c_str(), nullptr, 10);
+            else if (k == "host") host = v;
+            else if (k == "connection") conn = Lower(v);
+            else if (k == "x-fleet-board") marked = true;
+        }
+        if (clen > 2 * 1024 * 1024) { Reply(c, 413, "text/plain", "too large"); return; }
+        while (bufIn.size() < clen) {
+            if (!WaitReadable(c, run, 2000)) { Reply(c, 400, "text/plain", "incomplete body"); return; }
+            int k = recv(c, buf, sizeof buf, 0); if (k <= 0) { Reply(c, 400, "text/plain", "incomplete body"); return; }
+            bufIn.append(buf, (size_t)k);
+        }
+        std::string body = bufIn.substr(0, clen);
+        bufIn.erase(0, clen);
+
+        bool keepAlive = (ver == "HTTP/1.1" && conn.find("close") == std::string::npos) ||
+                         (ver == "HTTP/1.0" && conn.find("keep-alive") != std::string::npos);
+
+        std::string path = target, query; size_t q = target.find('?'); if (q != std::string::npos) { path = target.substr(0, q); query = target.substr(q + 1); }
+        if (!HostOk(host, cfg.lan)) { Reply(c, 403, "text/plain", "Fleet Board answers only on this computer's own address"); return; }
+        const char* J = "application/json; charset=utf-8";
+
+        bool ok = false;
+        if (method == "GET" && (path == "/" || path == "/index.html")) {
+            std::string page;
+            if (cfg.pageFile.empty() || !ReadFile(cfg.pageFile, page)) page = BuiltInPage();
+            ok = Reply(c, 200, "text/html; charset=utf-8", page, "", keepAlive);
+        } else if (method == "GET" && path == "/api/state") {
+            ok = Reply(c, 200, J, b->State(query.find("full=1") != std::string::npos), "", keepAlive);
+        } else if (method == "GET" && path == "/api/trails") {
+            ok = Reply(c, 200, J, b->Trails(), "", keepAlive);
+        } else if (method == "GET" && path == "/api/plan") {
+            ok = Reply(c, 200, J, b->PlanJson(), "Content-Disposition: attachment; filename=\"fleet_plan.json\"\r\n", keepAlive);
+        } else if (method == "POST" && (path == "/api/cmd" || path == "/api/plan")) {
+            if (!marked) { Reply(c, 403, "text/plain", "missing the X-Fleet-Board header"); return; }
+            if (path == "/api/plan") {
+                std::string err; bool loaded = b->LoadPlan(body, &err);
+                Json o = Json::Obj(); o.Set("ok", loaded); if (!loaded) o.Set("error", err);
+                ok = Reply(c, loaded ? 200 : 400, J, o.Dump(), "", keepAlive);
+            } else {
+                Json cmd; std::string err;
+                if (!Json::Parse(body, cmd, &err)) {
+                    Json o = Json::Obj(); o.Set("ok", false); o.Set("error", "bad JSON: " + err);
+                    ok = Reply(c, 400, J, o.Dump(), "", keepAlive);
+                } else {
+                    Json r = b->Command(cmd);
+                    ok = Reply(c, 200, J, r.Dump(), "", keepAlive);
+                }
+            }
+        } else if (method == "GET" && cfg.survey) {
+            std::string type, out; int code = 200;
+            if (cfg.survey->Handle(path, query, &type, &out, &code)) ok = Reply(c, code, type.c_str(), out, "", keepAlive);
+            else ok = Reply(c, 404, "text/plain", "not here", "", keepAlive);
+        } else if (method == "GET" && path == "/favicon.ico") {
+            ok = Reply(c, 204, "text/plain", "", "", keepAlive);
+        } else {
+            ok = Reply(c, 404, "text/plain", "not here", "", keepAlive);
+        }
+        if (!ok || !keepAlive) return;
     }
-    if (method == "GET" && cfg.survey) {
-        std::string type, out; int code = 200;
-        if (cfg.survey->Handle(path, query, &type, &out, &code)) { Reply(c, code, type.c_str(), out); return; }
-    }
-    if (method == "GET" && path == "/favicon.ico") { Reply(c, 204, "text/plain", ""); return; }
-    Reply(c, 404, "text/plain", "not here");
 }
 
 }  // namespace fb

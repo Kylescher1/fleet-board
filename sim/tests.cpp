@@ -26,6 +26,14 @@ static void TestJson() {
     CHECK(!Json::Parse(std::string(200, '['), j, &e), "deep nesting refused");
     CHECK(Json(0.1 + 0.2).Dump() == "0.3", "short numbers %s", Json(0.1 + 0.2).Dump().c_str());
     CHECK(j["missing"]["deeper"].Num(7) == 7, "missing keys read as defaults");
+    CHECK(!Json::Parse("nan", j, &e), "nan refused");
+    CHECK(!Json::Parse("inf", j, &e), "inf refused");
+    CHECK(!Json::Parse("0x10", j, &e), "hex refused");
+    CHECK(!Json::Parse("+5", j, &e), "leading plus refused");
+    CHECK(!Json::Parse("\"\\uD800\\u0041\"", j, &e), "invalid surrogate pair refused");
+    CHECK(Json::Parse("1.234567890123456789012345678901234567890123456789", j, &e) && std::fabs(j.Num() - 1.2345678901234567) < 1e-12, "long decimal parsed");
+    CHECK(Json(1e20).Dump().find("1e") != std::string::npos, "large number formatted cleanly (%s)", Json(1e20).Dump().c_str());
+    CHECK(Json(-0.00001).Dump() == "0", "tiny negative rounds to 0 not -0 (%s)", Json(-0.00001).Dump().c_str());
 }
 
 static void TestCommands() {

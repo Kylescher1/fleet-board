@@ -39,7 +39,9 @@ private:
     bool Open();
     void Handle(intptr_t sock);
     void Say(const char* fmt, ...);
-    Board* b = nullptr; WebConfig cfg; std::thread th; std::atomic<bool> run{false}; intptr_t ls = -1; std::atomic<int> port{0};
+    Board* b = nullptr; WebConfig cfg; std::thread th; std::atomic<bool> run{false};
+    std::atomic<int> activeClients{0};
+    intptr_t ls = -1; std::atomic<int> port{0};
     double lastSave = 0;
 };
 const char* BuiltInPage();            // web_page.cpp (made from web/index.html by tools/embed.py)

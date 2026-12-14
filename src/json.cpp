@@ -1,5 +1,7 @@
 #include "json.h"
+#include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,18 +29,36 @@ static void Esc(const std::string& s, std::string& out) {
     }
     out += '"';
 }
+void Json::AppendEscaped(const std::string& s, std::string& out) { Esc(s, out); }
+void Json::AppendNum(double n, std::string& out) {
+    if (!std::isfinite(n)) { out += "null"; return; }
+    if (std::fabs(n) < 1e14) {
+        int64_t scaled = (int64_t)std::llround(n * 10000.0);
+        if (scaled == 0) { out += '0'; return; }
+        if (scaled < 0) { out += '-'; scaled = -scaled; }
+        int64_t ip = scaled / 10000, fp = scaled % 10000;
+        char b[32];
+        auto res = std::to_chars(b, b + sizeof b, ip);
+        out.append(b, (size_t)(res.ptr - b));
+        if (fp != 0) {
+            char f[5] = {'.', (char)('0' + fp / 1000), (char)('0' + (fp / 100) % 10), (char)('0' + (fp / 10) % 10), (char)('0' + fp % 10)};
+            int len = 5;
+            while (len > 2 && f[len - 1] == '0') len--;
+            out.append(f, (size_t)len);
+        }
+        return;
+    }
+    char b[48];
+    int k = snprintf(b, sizeof b, "%.15g", n);
+    if (k <= 0 || k >= (int)sizeof b) { out += "null"; return; }
+    for (int i = 0; i < k; i++) if (b[i] == ',') b[i] = '.';
+    out.append(b, (size_t)k);
+}
 void Json::DumpTo(std::string& out) const {
     switch (t) {
     case NUL: out += "null"; break;
     case BOOL: out += b ? "true" : "false"; break;
-    case NUM: {
-        if (!std::isfinite(n)) { out += "null"; break; }
-        char b[32];
-        if (n == std::floor(n) && std::fabs(n) < 1e15) snprintf(b, sizeof b, "%.0f", n);
-        else snprintf(b, sizeof b, "%.4f", n);   // a tenth of a millimetre is enough for the board
-        if (strchr(b, '.')) { size_t l = strlen(b); while (l > 1 && b[l - 1] == '0') b[--l] = 0; if (b[l - 1] == '.') b[--l] = 0; }
-        if (!strcmp(b, "-0")) strcpy(b, "0");
-        out += b; break; }
+    case NUM: AppendNum(n, out); break;
     case STR: Esc(s, out); break;
     case ARR: out += '['; for (size_t i = 0; i < a.size(); i++) { if (i) out += ','; a[i].DumpTo(out); } out += ']'; break;
     case OBJ: out += '{'; for (size_t i = 0; i < o.size(); i++) { if (i) out += ','; Esc(o[i].first, out); out += ':'; o[i].second.DumpTo(out); } out += '}'; break;
@@ -66,7 +86,10 @@ struct P {
                 switch (c) {
                 case 'n': s += '\n'; break; case 't': s += '\t'; break; case 'r': s += '\r'; break; case 'b': s += '\b'; break; case 'f': s += '\f'; break;
                 case 'u': { unsigned v; if (!Hex4(v)) return Fail("bad \\u");
-                    if (v >= 0xD800 && v < 0xDC00 && e - p >= 6 && p[0] == '\\' && p[1] == 'u') { p += 2; unsigned w; if (!Hex4(w)) return Fail("bad \\u"); v = 0x10000 + ((v - 0xD800) << 10) + (w - 0xDC00); }
+                    if (v >= 0xD800 && v < 0xDC00 && e - p >= 6 && p[0] == '\\' && p[1] == 'u') {
+                        p += 2; unsigned w; if (!Hex4(w) || w < 0xDC00 || w > 0xDFFF) return Fail("bad \\u");
+                        v = 0x10000 + ((v - 0xD800) << 10) + (w - 0xDC00);
+                    }
                     Utf8(v, s); break; }
                 default: s += c;
                 }
@@ -101,10 +124,55 @@ struct P {
         else if (Lit("false")) j = Json(false);
         else if (Lit("null")) j = Json();
         else {
-            char* end = nullptr; std::string num(p, (size_t)std::min<ptrdiff_t>(e - p, 40));
-            double v = strtod(num.c_str(), &end);
-            if (end == num.c_str()) ok = Fail("unexpected character");
-            else { p += end - num.c_str(); j = Json(v); }
+            const char* q = p;
+            bool neg = false;
+            if (q < e && *q == '-') { neg = true; q++; }
+            if (q >= e || *q < '0' || *q > '9') { ok = Fail("unexpected character"); }
+            else {
+                const char* intStart = q;
+                if (*q == '0') q++;
+                else while (q < e && *q >= '0' && *q <= '9') q++;
+                bool fracOk = true;
+                if (q < e && *q == '.') {
+                    q++;
+                    if (q >= e || *q < '0' || *q > '9') fracOk = false;
+                    else while (q < e && *q >= '0' && *q <= '9') q++;
+                }
+                if (fracOk && q < e && (*q == 'e' || *q == 'E')) {
+                    q++;
+                    if (q < e && (*q == '+' || *q == '-')) q++;
+                    if (q >= e || *q < '0' || *q > '9') fracOk = false;
+                    else while (q < e && *q >= '0' && *q <= '9') q++;
+                }
+                if (!fracOk) { ok = Fail("bad number"); }
+                else {
+                    double v = 0;
+                    const char* d = intStart;
+                    int sig = 0, exp10 = 0;
+                    while (d < q && *d >= '0' && *d <= '9') {
+                        if (sig < 18) { v = v * 10.0 + (*d - '0'); if (v != 0) sig++; }
+                        else exp10++;
+                        d++;
+                    }
+                    if (d < q && *d == '.') {
+                        d++;
+                        while (d < q && *d >= '0' && *d <= '9') {
+                            if (sig < 18) { v = v * 10.0 + (*d - '0'); exp10--; if (v != 0) sig++; }
+                            d++;
+                        }
+                    }
+                    if (d < q && (*d == 'e' || *d == 'E')) {
+                        d++; int esign = 1, ev = 0;
+                        if (d < q && (*d == '+' || *d == '-')) { if (*d == '-') esign = -1; d++; }
+                        while (d < q && *d >= '0' && *d <= '9') { if (ev < 10000) ev = ev * 10 + (*d - '0'); d++; }
+                        exp10 += esign * ev;
+                    }
+                    if (exp10 != 0) v *= std::pow(10.0, exp10);
+                    if (neg) v = -v;
+                    if (!std::isfinite(v)) { ok = Fail("number out of range"); }
+                    else { p = q; j = Json(v); }
+                }
+            }
         }
         depth--; return ok;
     }

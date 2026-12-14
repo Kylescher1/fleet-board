@@ -204,6 +204,8 @@ public:
     std::string PlanJson();                           // the plan (places, roads, jobs, settings) for saving
     bool LoadPlan(const std::string& text, std::string* err);
     bool Dirty() { std::lock_guard<std::mutex> l(mu); bool d = dirty; dirty = false; return d; }
+    bool IsDirty() { std::lock_guard<std::mutex> l(mu); return dirty; }
+    void MarkDirty() { std::lock_guard<std::mutex> l(mu); dirty = true; }
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
