@@ -399,7 +399,9 @@ double Board::HoldBefore(const TruckRun& r, size_t idx) const {
 // take the section at spans[idx] and every section that follows it too closely to wait between: all or none
 bool Board::TryChain(TruckRun& r, size_t idx) {
     const auto& sp = r.path.spans;
-    size_t k = idx; const double gap = std::max(30.0, set.holdDist + GeometryOf(Kind::Hauler).len + 4);
+    // (too close: one waiting between them would not be clear of both. HoldBefore puts it 14 m further back than holdDist even
+    // when nobody comes, and RoomAfter wants its tail 3 m off the first: a shorter passing place has no room, and nobody went on)
+    size_t k = idx; const double gap = std::max(30.0, set.holdDist + 14 + GeometryOf(Kind::Hauler).len + 3);
     while (k + 1 < sp.size() && sp[k + 1].s0 - sp[k].s1 < gap) k++;
     auto drop = [&] { for (size_t i = idx; i <= k; i++) locks[sp[i].sec].waiting.erase(r.name); };
     // one queue, in the order they stand: nobody takes the road from behind another that has yet to go in, and one that did gives it back
