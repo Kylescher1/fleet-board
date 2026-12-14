@@ -162,7 +162,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         else if (now >= it->second.until && p) Log(0, "%s: the trucks keep away from it again (2 minutes are up)", it->first.c_str());
         if (moved || now >= it->second.until || it->second.until > now + IGNORE_FOR + 1 || !p) it = ignored.erase(it); else ++it;
     }
-    PumpNav();
+    PumpNav(); PumpCond();
     for (auto it = badSpots.begin(); it != badSpots.end();) if (now > it->until || it->t > now + 1) { Log(0, "the bad ground at %.0f, %.0f (%s) is no longer avoided: its time is up", it->p.x, it->p.z, it->what.c_str()); it = badSpots.erase(it); } else ++it;
     SiteTick();   // an ore site: on to its next dig point when this one is dug
 
@@ -1411,6 +1411,7 @@ std::string Board::State(bool full) {
         if (net) for (auto& l : net->links) { Json pts = Json::Arr(); for (V2 p : l) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); pts.Push(q); } Json x = Json::Obj(); x.Set("pts", pts); lk.Push(x); }
         o.Set("links", lk); o.Set("groundKnown", ground != nullptr);
         o.Set("roads", b);
+        if (conds) o.Set("roadCond", CondJ());
         o.Set("settings", SettingsJ());
         Json st = Json::Arr(); for (auto& s : sites) st.Push(SiteJ(s, true)); o.Set("sites", st);
     }
@@ -1554,6 +1555,7 @@ Json Board::CommandLocked(const Json& c) {
     if (op.rfind("grade.", 0) == 0) return WorksCommand(c);   // road works (board_works.cpp)
     if (op.rfind("spotter.", 0) == 0) return SpotterCommand(c);   // the safety spotter (board_spotter.cpp)
     if (op.rfind("site.", 0) == 0) return SiteCommand(op, c);   // ore sites: board_site.cpp
+    if (op == "road.fix") return RoadFix(c);
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
     auto nameFree = [&](PlaceKind k) {
         const char* base = k == PlaceKind::Dig ? "Dig" : k == PlaceKind::Load ? "Load" : k == PlaceKind::Dump ? "Dump" : "Park";

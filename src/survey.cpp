@@ -1,4 +1,5 @@
 #include "survey.h"
+#include "roadcond.h"
 #include "builds.h"
 #include "json.h"
 #include <algorithm>
@@ -93,7 +94,7 @@ void Survey::Loop() {
         bool ok = false;
         try { ok = Ground(s); Features(s); Trees(s); } catch (...) { ok = false; }   // (no memory for it: try again later)
         if (ok && !told) { told = true; if (say) { char t[160]; snprintf(t, sizeof t, "survey: the ground read in %lld ms, %d x %d samples", NowMs() - now, sw, sh); say(t); } }
-        if (ok && board) MakeNav();
+        if (ok && board) { try { Strips(s); } catch (...) {} MakeNav(); }
         next = NowMs() + (ok ? 3000 : page ? 1000 : -6000);
     }
 }
@@ -185,7 +186,7 @@ bool Survey::Features(uint64_t s) {
             if (c.size() > 1) {   // known by its oldest stick, so it stays the same road while more are added
                 GameRoad g; char b[64]; int old = *std::min_element(c.begin(), c.end()); snprintf(b, sizeof b, "area%d:%.2f,%.2f", i, p[old].first, p[old].second); g.key = b;
                 g.name = "Road " + std::to_string(i + 1) + (part ? std::string(1, (char)('a' + std::min(part, 25))) : ""); part++;
-                for (int k : c) g.pts.push_back({p[k].first, p[k].second});
+                for (int k : c) { g.pts.push_back({p[k].first, p[k].second}); float y = f[(size_t)k * 6 + 3]; g.grade.push_back(std::isfinite(y) && std::fabs(y) < 1e4f ? (double)y : NAN); }
                 found.push_back(g);
             }
             Json line = Json::Arr();
@@ -202,13 +203,10 @@ bool Survey::Features(uint64_t s) {
 void Survey::MakeNav() {
     NavData now; { std::lock_guard<std::mutex> l(mu); now = nav; }
     bool roads = now.grid && now.roads.size() == staked.size();
-    for (size_t i = 0; roads && i < staked.size(); i++) {
-        roads = now.roads[i].key == staked[i].key && now.roads[i].pts.size() == staked[i].pts.size();
-        for (size_t j = 0; roads && j < staked[i].pts.size(); j++) roads = Dist(now.roads[i].pts[j], staked[i].pts[j]) < 0.05;
-    }
+    for (size_t i = 0; roads && i < staked.size(); i++) { roads = now.roads[i].key == staked[i].key && now.roads[i].pts.size() == staked[i].pts.size() && now.roads[i].grade.size() == staked[i].grade.size(); for (size_t j = 0; roads && j < staked[i].pts.size(); j++) roads = Dist(now.roads[i].pts[j], staked[i].pts[j]) < 0.05; for (size_t j = 0; roads && j < staked[i].grade.size(); j++) roads = std::fabs(now.roads[i].grade[j] - staked[i].grade[j]) < 0.02 || (std::isnan(now.roads[i].grade[j]) && std::isnan(staked[i].grade[j])); }
     // Fast path: if no terrain tile, tree, or site generation changed since last NavGrid build, skip allocating & scanning the whole grid
     bool gridUnchanged = now.grid && gen == navGen && ver == navGroundVer && treeVer == navTreeVer;
-    if (gridUnchanged && roads) return;
+    if (gridUnchanged && roads && now.fine == fine) return;
     if (!gridUnchanged) {
         auto g = std::make_shared<NavGrid>(); int k = std::max(1, (int)std::lround(1.0 / step));   // (only this thread writes what is read here)
         g->w = sw / k; g->h = sh / k; g->step = step * k; g->x0 = x0; g->z0 = z0; size_t n = (size_t)g->w * g->h; g->y.resize(n); g->water.resize(n);
@@ -222,13 +220,28 @@ void Survey::MakeNav() {
         for (size_t i = 0; same && i < n; i++) same = std::fabs(now.grid->y[i] - g->y[i]) < 0.25f && std::fabs(now.grid->water[i] - g->water[i]) < 0.25f;
         for (size_t i = 0; same && i < g->trees.size(); i++) same = Dist(now.grid->trees[i], g->trees[i]) < 0.5;
         navGen = gen; navGroundVer = ver; navTreeVer = treeVer;
-        if (same && roads) return;
+        if (same && roads && now.fine == fine) return;
         if (!same) now.grid = g;
     }
+    now.fine = fine;
     now.roads = staked; std::lock_guard<std::mutex> l(mu); nav = now; navVer++;
 }
 bool Survey::Wanted() const {
     return NowMs() - askedAt.load(std::memory_order_relaxed) < 12000;
+}
+// the game's heights at full resolution along the roads (staked ones and the board's drawn ones), for the road condition
+bool Survey::Strips(uint64_t s) {
+    uint64_t g = s + build->grid; uint32_t w = 0, h = 0; float cell = 0; int32_t ox = 0, oz = 0; uint64_t surf[2];
+    if (!Rd(g + build->gW, w) || !Rd(g + build->gH, h) || !Rd(g + build->gCell, cell) || !Rd(g + build->gOX, ox) || !Rd(g + build->gOZ, oz) || !Rd(g + build->gSurface, surf)) return false;
+    if (w < 64 || h < 64 || w > 16384 || h > 16384 || !(cell > 0.05f && cell < 4.0f) || surf[1] - surf[0] != (uint64_t)w * h * 4) return false;
+    std::vector<std::vector<V2>> lines; for (auto& r : staked) lines.push_back(r.pts);
+    { std::lock_guard<std::mutex> l(mu); lines.insert(lines.end(), boardLines.begin(), boardLines.end()); }
+    if (lines.empty()) { fine = nullptr; return true; }
+    auto f = ReadStrips(lines, 6.0, (int)w, (int)h, cell, (ox + 0.5) * cell, (oz + 0.5) * cell, [&](int k, int i0, int n, float* out) {
+        return run && Read(surf[0] + ((uint64_t)k * w + i0) * 4, out, (size_t)n * 4);
+    });
+    if (!fine || !SameGround(*fine, *f)) fine = f;   // (heights that did not move: the same ground, nothing new for the board)
+    return true;
 }
 bool Survey::TakeNav(uint32_t* seen, NavData* out) {
     navAskedAt = NowMs(); if (navVer == *seen) return false;

@@ -277,7 +277,7 @@ struct Figure { double x = 0, z = 0; bool moved = false, seated = false; double 
 std::map<uintptr_t, Figure> figuresSeen;
 uintptr_t lastSite = 0;
 bool ownTick = false;   // the step comes from the board's own hooks, not from the loader's event
-bool saidLost = false, saidOwners = false; uint32_t navSeen = 0;
+bool saidLost = false, saidOwners = false; uint32_t navSeen = 0, roadLinesTick = 0;
 void OnTick(uintptr_t site) {
     if (!site || failed) return;
     if (!started) Start();
@@ -285,6 +285,7 @@ void OnTick(uintptr_t site) {
     if (survey) survey->SetSite(site);
     bool siteChanged = (lastSite != 0 && site != lastSite);
     if (site != lastSite) { lastSite = site; figuresSeen.clear(); drives.clear(); saidLost = saidOwners = false; navSeen = 0; }
+    if (survey && ++roadLinesTick % 120 == 1) survey->SetRoadLines(board->RoadLines());   // the drawn roads, for the fine ground along them
     if (ml->KeyPressed(MOD, "open the board")) {
         std::string url = Url();
         std::thread([url] {
