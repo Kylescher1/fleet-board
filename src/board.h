@@ -261,6 +261,7 @@ struct TruckRun {
     bool backing = false, backingIn = false; double backS = 0; V2 backP; double backH = 0;
     int turnGoes = 0; double turnSince = -1, turnT = 0, turnG = 0;   // a turn in several goes: how often it was planned again, since when it has been at it (-1: not turning)
     int roll = 0;                    // a roller on a roll job: its id
+    int bring = 0, bringTry = 0; V2 bringDig;   // a job's loader that starts far from its dig: the board drives it there for this job, then Steady Loader takes over (BringLoaders)
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
 struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };
@@ -464,6 +465,7 @@ private:
     void Revise(); Json Stale(const Json& c); void Tell(const Json& c, const Json& r, const std::string& oldName);
     const Ver* VerOf(const std::string& key) const { auto it = vers.find(key); return it == vers.end() ? nullptr : &it->second; }
     std::string LoaderStatus(const Job& j) const;
+    bool LoaderFar(const Job& j) const; Dest BringTo(const Job& j, const Place& dig, int tryN) const; void BringLoaders();   // a job's loader that starts far from its dig
 
     // ---- road works (board_works.cpp)
     std::vector<GradeJob> gradeJobs; std::map<std::string, GradeRun> grades; std::map<int, RoadWear> wear;
