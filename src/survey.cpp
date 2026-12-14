@@ -37,9 +37,11 @@ uint32_t Arg(const std::string& q, const char* k) { size_t i = q.find(k); return
 std::vector<std::vector<int>> ChainSticks(const std::vector<std::pair<double, double>>& p, double maxGap) {
     struct E { double d; int a, b; };
     int n = (int)p.size(); std::vector<E> es;
+    double maxGap2 = maxGap * maxGap;
     for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
-        double d = std::hypot(p[i].first - p[j].first, p[i].second - p[j].second);
-        if (d <= maxGap) es.push_back({d, i, j});
+        double dx = p[i].first - p[j].first, dz = p[i].second - p[j].second;
+        double d2 = dx * dx + dz * dz;
+        if (d2 <= maxGap2) es.push_back({std::sqrt(d2), i, j});
     }
     std::sort(es.begin(), es.end(), [](const E& a, const E& b) { return a.d < b.d; });
     std::vector<int> up(n); std::iota(up.begin(), up.end(), 0);
@@ -108,25 +110,25 @@ bool Survey::Ground(uint64_t s) {
     int nw = (int)(w / EVERY), nh = (int)(h / EVERY), ntw = (nw + T - 1) / T, nth = (nh + T - 1) / T;
     float st = cell * EVERY, nx0 = (ox + 0.5f) * cell, nz0 = (oz + 0.5f) * cell;
     bool fresh = nw != sw || nh != sh || st != step || nx0 != x0 || nz0 != z0;   // (only this thread writes them)
-    std::vector<uint8_t> row(w * CELL), band((size_t)ntw * TILE_BYTES); std::vector<float> sr(w), wr(w, 0.0f);
+    rowBuf.resize(w * CELL); bandBuf.resize((size_t)ntw * TILE_BYTES); srBuf.resize(w); wrBuf.assign(w, 0.0f);
     if (fresh) {
         std::lock_guard<std::mutex> l(mu);
         sw = nw; sh = nh; tw = ntw; th_ = nth; step = st; x0 = nx0; z0 = nz0; gen++;
         tiles.assign((size_t)tw * th_ * TILE_BYTES, 0); tileVer.assign((size_t)tw * th_, 0);
     }
     for (int ty = 0; ty < nth && run; ty++) {
-        std::fill(band.begin(), band.end(), (uint8_t)0);
+        std::fill(bandBuf.begin(), bandBuf.end(), (uint8_t)0);
         for (int r = 0; r < T && ty * T + r < nh; r++) {
             size_t z = (size_t)(ty * T + r) * EVERY;
-            if (!Read(cells[0] + z * w * CELL, row.data(), row.size()) || !Read(surf[0] + z * w * 4, sr.data(), w * 4ull)) return false;
-            if (water && !Read(wat[0] + z * w * 4, wr.data(), w * 4ull)) return false;
+            if (!Read(cells[0] + z * w * CELL, rowBuf.data(), rowBuf.size()) || !Read(surf[0] + z * w * 4, srBuf.data(), w * 4ull)) return false;
+            if (water && !Read(wat[0] + z * w * 4, wrBuf.data(), w * 4ull)) return false;
             for (int x = 0; x < nw; x++) {
-                const uint8_t* c = row.data() + (size_t)x * EVERY * CELL; float t[4]; memcpy(t, c + CELL_THICK, 16);
+                const uint8_t* c = rowBuf.data() + (size_t)x * EVERY * CELL; float t[4]; memcpy(t, c + CELL_THICK, 16);
                 int top = t[3] > 0 ? 3 : t[2] > 0 ? 2 : t[1] > 0 ? 1 : 0;
-                float y = sr[(size_t)x * EVERY], d = wr[(size_t)x * EVERY];
+                float y = srBuf[(size_t)x * EVERY], d = wrBuf[(size_t)x * EVERY];
                 if (!std::isfinite(y)) y = 0;
                 if (!(d > 0.02f)) d = 0;
-                uint8_t* o = band.data() + (size_t)(x / T) * TILE_BYTES; int k = r * T + x % T;
+                uint8_t* o = bandBuf.data() + (size_t)(x / T) * TILE_BYTES; int k = r * T + x % T;
                 uint16_t q = (uint16_t)std::clamp((y - H_OFF) / H_STEP + 0.5f, 0.0f, 65535.0f); memcpy(o + k * 2, &q, 2);
                 o[T * T * 2 + k] = c[CELL_IDS + top] & 31;
                 o[T * T * 3 + k] = d > 0 ? (uint8_t)std::clamp(d / W_STEP + 0.5f, 1.0f, 255.0f) : 0;
@@ -135,7 +137,7 @@ bool Survey::Ground(uint64_t s) {
         {
             std::lock_guard<std::mutex> l(mu); bool any = false;
             for (int tx = 0; tx < ntw; tx++) {
-                size_t i = (size_t)ty * tw + tx; uint8_t* to = tiles.data() + i * TILE_BYTES; const uint8_t* from = band.data() + tx * TILE_BYTES;
+                size_t i = (size_t)ty * tw + tx; uint8_t* to = tiles.data() + i * TILE_BYTES; const uint8_t* from = bandBuf.data() + tx * TILE_BYTES;
                 if (tileVer[i] && !memcmp(to, from, TILE_BYTES)) continue;
                 if (!any) { any = true; ver++; }
                 memcpy(to, from, TILE_BYTES); tileVer[i] = ver;
@@ -148,10 +150,11 @@ bool Survey::Ground(uint64_t s) {
 
 bool Survey::Trees(uint64_t s) {
     uint64_t v[2]; if (!Rd(s + build->trees, v) || v[1] < v[0] || (v[1] - v[0]) % TREE || (v[1] - v[0]) / TREE > 200000) return false;
-    size_t n = (size_t)(v[1] - v[0]) / TREE; std::vector<uint8_t> b(n * TREE); std::vector<float> t;
-    if (n && !Read(v[0], b.data(), b.size())) return false;
+    size_t n = (size_t)(v[1] - v[0]) / TREE; treeBuf.resize(n * TREE); std::vector<float> t;
+    t.reserve(trees.size());
+    if (n && !Read(v[0], treeBuf.data(), treeBuf.size())) return false;
     for (size_t i = 0; i < n; i++) {
-        const uint8_t* p = b.data() + i * TREE; int32_t st; double x, z; memcpy(&st, p + TREE_STATE, 4); memcpy(&x, p + TREE_X, 8); memcpy(&z, p + TREE_Z, 8);
+        const uint8_t* p = treeBuf.data() + i * TREE; int32_t st; double x, z; memcpy(&st, p + TREE_STATE, 4); memcpy(&x, p + TREE_X, 8); memcpy(&z, p + TREE_Z, 8);
         if (st != 0 || !std::isfinite(x) || !std::isfinite(z) || std::fabs(x) > 1e5 || std::fabs(z) > 1e5) continue;   // standing ones
         t.push_back(std::round((float)x * 10) / 10); t.push_back(std::round((float)z * 10) / 10);
     }
@@ -197,22 +200,35 @@ bool Survey::Features(uint64_t s) {
 
 // ---- for the board: 1 m samples, the trees and the sticks, and only when something that matters has changed
 void Survey::MakeNav() {
-    auto g = std::make_shared<NavGrid>(); int k = std::max(1, (int)std::lround(1.0 / step));   // (only this thread writes what is read here)
-    g->w = sw / k; g->h = sh / k; g->step = step * k; g->x0 = x0; g->z0 = z0; size_t n = (size_t)g->w * g->h; g->y.resize(n); g->water.resize(n);
-    for (int z = 0; z < g->h; z++) for (int x = 0; x < g->w; x++) {
-        int sx = x * k, sz = z * k; const uint8_t* t = tiles.data() + ((size_t)(sz / T) * tw + sx / T) * TILE_BYTES; int c = (sz % T) * T + sx % T; uint16_t q; memcpy(&q, t + c * 2, 2);
-        g->y[(size_t)z * g->w + x] = H_OFF + q * H_STEP; g->water[(size_t)z * g->w + x] = t[T * T * 3 + c] * W_STEP;
-    }
-    for (size_t i = 0; i + 1 < trees.size(); i += 2) g->trees.push_back({trees[i], trees[i + 1]});
     NavData now; { std::lock_guard<std::mutex> l(mu); now = nav; }
-    bool same = now.grid && now.grid->w == g->w && now.grid->h == g->h && now.grid->x0 == g->x0 && now.grid->z0 == g->z0 && now.grid->trees.size() == g->trees.size();
-    for (size_t i = 0; same && i < n; i++) same = std::fabs(now.grid->y[i] - g->y[i]) < 0.25f && std::fabs(now.grid->water[i] - g->water[i]) < 0.25f;
-    for (size_t i = 0; same && i < g->trees.size(); i++) same = Dist(now.grid->trees[i], g->trees[i]) < 0.5;
     bool roads = now.grid && now.roads.size() == staked.size();
-    for (size_t i = 0; roads && i < staked.size(); i++) { roads = now.roads[i].key == staked[i].key && now.roads[i].pts.size() == staked[i].pts.size(); for (size_t j = 0; roads && j < staked[i].pts.size(); j++) roads = Dist(now.roads[i].pts[j], staked[i].pts[j]) < 0.05; }
-    if (same && roads) return;
-    if (!same) now.grid = g;
+    for (size_t i = 0; roads && i < staked.size(); i++) {
+        roads = now.roads[i].key == staked[i].key && now.roads[i].pts.size() == staked[i].pts.size();
+        for (size_t j = 0; roads && j < staked[i].pts.size(); j++) roads = Dist(now.roads[i].pts[j], staked[i].pts[j]) < 0.05;
+    }
+    // Fast path: if no terrain tile, tree, or site generation changed since last NavGrid build, skip allocating & scanning the whole grid
+    bool gridUnchanged = now.grid && gen == navGen && ver == navGroundVer && treeVer == navTreeVer;
+    if (gridUnchanged && roads) return;
+    if (!gridUnchanged) {
+        auto g = std::make_shared<NavGrid>(); int k = std::max(1, (int)std::lround(1.0 / step));   // (only this thread writes what is read here)
+        g->w = sw / k; g->h = sh / k; g->step = step * k; g->x0 = x0; g->z0 = z0; size_t n = (size_t)g->w * g->h; g->y.resize(n); g->water.resize(n);
+        for (int z = 0; z < g->h; z++) for (int x = 0; x < g->w; x++) {
+            int sx = x * k, sz = z * k; const uint8_t* t = tiles.data() + ((size_t)(sz / T) * tw + sx / T) * TILE_BYTES; int c = (sz % T) * T + sx % T; uint16_t q; memcpy(&q, t + c * 2, 2);
+            g->y[(size_t)z * g->w + x] = H_OFF + q * H_STEP; g->water[(size_t)z * g->w + x] = t[T * T * 3 + c] * W_STEP;
+        }
+        g->trees.reserve(trees.size() / 2);
+        for (size_t i = 0; i + 1 < trees.size(); i += 2) g->trees.push_back({trees[i], trees[i + 1]});
+        bool same = now.grid && now.grid->w == g->w && now.grid->h == g->h && now.grid->x0 == g->x0 && now.grid->z0 == g->z0 && now.grid->trees.size() == g->trees.size();
+        for (size_t i = 0; same && i < n; i++) same = std::fabs(now.grid->y[i] - g->y[i]) < 0.25f && std::fabs(now.grid->water[i] - g->water[i]) < 0.25f;
+        for (size_t i = 0; same && i < g->trees.size(); i++) same = Dist(now.grid->trees[i], g->trees[i]) < 0.5;
+        navGen = gen; navGroundVer = ver; navTreeVer = treeVer;
+        if (same && roads) return;
+        if (!same) now.grid = g;
+    }
     now.roads = staked; std::lock_guard<std::mutex> l(mu); nav = now; navVer++;
+}
+bool Survey::Wanted() const {
+    return NowMs() - askedAt.load(std::memory_order_relaxed) < 12000;
 }
 bool Survey::TakeNav(uint32_t* seen, NavData* out) {
     navAskedAt = NowMs(); if (navVer == *seen) return false;

@@ -449,28 +449,46 @@ async function api(op, data = {}) {
     return j;
   } catch (e) { toast("Not connected to the game", true); return { ok: false }; }
 }
-let polling = false;
+let polling = false, lastPollAt = 0;
 async function poll() {
-  if (polling) return; polling = true;
+  if (polling) return;
+  const tNow = performance.now();
+  if (document.hidden && tNow - lastPollAt < 1400) return;
+  polling = true; lastPollAt = tNow;
   try {
     const full = needFull || performance.now() - fullAt > 2500;
     const r = await fetch("/api/state" + (full ? "?full=1" : ""), { cache: "no-store" });
     const j = await r.json();
     const now = performance.now();
-    for (const m of S.machines) prev.set(m.name, { x: m.x, z: m.z, h: m.h, g: m.g, at: now });
+    const prevByName = new Map(S.machines.map((m) => [m.name, m]));
+    let anyMoved = false, anyRec = false;
+    const liveNames = new Set();
+    for (const m of j.machines || []) {
+      liveNames.add(m.name);
+      if (m.rec) anyRec = true;
+      const old = prevByName.get(m.name);
+      if (old) {
+        prev.set(m.name, { x: old.x, z: old.z, h: old.h, g: old.g, at: now });
+        if (Math.abs(m.x - old.x) > 0.01 || Math.abs(m.z - old.z) > 0.01 || m.h !== old.h || Math.abs((m.g || 0) - (old.g || 0)) > 0.1 || Math.abs(m.v || 0) > 0.05) anyMoved = true;
+      } else anyMoved = true;
+    }
+    for (const k of prev.keys()) if (!liveNames.has(k)) prev.delete(k);
     if (drag && /^(move|turn|roadpt)$/.test(drag.kind)) { delete j.places; delete j.roads; }   // being dragged right now: ours is newer
     Object.assign(S, j);
     if (full) { fullAt = now; needFull = false; }
     if (!connected) { connected = true; everConnected = true; setConn(); }
     lastOk = now;
     if (!view.fitted && (S.machines.length || S.places.length)) { if (!viewBack()) fitNow(); view.fitted = true; }
+    if (!document.hidden) markDirty(anyMoved || anyRec ? 320 : 0);
     renderSide(); renderLog(); setConn();
   } catch (e) {
-    if (connected || !everConnected) { connected = false; setConn(); }
+    if (connected || !everConnected) { connected = false; setConn(); if (!document.hidden) markDirty(); }
   } finally { polling = false; }
 }
-async function pollTrails() { if (!connected || !ui.trails) return; try { trails = await (await fetch("/api/trails", { cache: "no-store" })).json(); } catch (e) {} }
-setInterval(poll, 250); setInterval(pollTrails, 4000); poll();
+async function pollTrails() { if (!connected || !ui.trails || document.hidden) return; try { trails = await (await fetch("/api/trails", { cache: "no-store" })).json(); markDirty(); } catch (e) {} }
+setInterval(poll, 250); setInterval(pollTrails, 4000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { needFull = true; lastPollAt = 0; poll(); markDirty(300); } });
+poll();
 
 function setConn() {
   const quiet = connected ? Math.round((performance.now() - lastOk) / 1000) : 0, late = quiet >= 3;   // the game has not answered for a while, though nothing failed
@@ -633,7 +651,7 @@ function runUndo(u) { if (!u || undo3 !== u) return; dropUndo(); u.fn(); }
 // ======================================================================================================== map maths
 const cv = $("map"), cx = cv.getContext("2d");
 let W = 0, H = 0, DPR = 1;
-function resize() { const r = cv.getBoundingClientRect(); DPR = window.devicePixelRatio || 1; W = r.width; H = r.height; cv.width = W * DPR; cv.height = H * DPR; if (fitAt && view.cx === fitAt[0] && view.cz === fitAt[1] && view.s === fitAt[2]) fitNow(); }
+function resize() { const r = cv.getBoundingClientRect(); DPR = window.devicePixelRatio || 1; W = r.width; H = r.height; cv.width = W * DPR; cv.height = H * DPR; if (fitAt && view.cx === fitAt[0] && view.cz === fitAt[1] && view.s === fitAt[2]) fitNow(); markDirty(); }
 let fitAt = null;   // the view fit() chose: kept fitted while the window changes, until it is moved
 new ResizeObserver(resize).observe(cv); resize();
 // north is up: the game's -z (its own mission texts put the azurite, at z -517, in the northwest), and east is +x
@@ -664,8 +682,8 @@ let glide = null, coast = null, viewWas = "";   // glide: {a, b: [cx, cz, s], t0
 const viewKey = () => view.cx + "," + view.cz + "," + view.s;
 function glideTo(cx, cz, s, ms = 420) {
   coast = null; const b = [cx, cz, s];
-  if (calmView.matches || document.hidden) { glide = null; [view.cx, view.cz, view.s] = b; return; }
-  glide = { a: [view.cx, view.cz, view.s], b, t0: performance.now(), ms }; viewWas = viewKey();
+  if (calmView.matches || document.hidden) { glide = null; [view.cx, view.cz, view.s] = b; markDirty(); return; }
+  glide = { a: [view.cx, view.cz, view.s], b, t0: performance.now(), ms }; viewWas = viewKey(); markDirty();
 }
 function fit() {   // everything, gliding there
   const a = [view.cx, view.cz, view.s]; glide = coast = null; fitNow();
@@ -678,7 +696,7 @@ function zoomAt(px, py, k, ms = 220) {
   if (ui.follow) { px = W / 2; py = H / 2; }   // a followed machine stays in the middle
   const [cx0, cz0, s0] = glide ? glide.b : [view.cx, view.cz, view.s], s1 = Math.max(Math.min(zoomLeast(), s0), Math.min(40, s0 * k)), q = 1 / s0 - 1 / s1;
   const b = [cx0 + MX() * (px - W / 2) * q, cz0 + (py - H / 2) * q, s1];
-  if (ms) glideTo(...b, ms); else { glide = coast = null; [view.cx, view.cz, view.s] = b; }
+  if (ms) glideTo(...b, ms); else { glide = coast = null; [view.cx, view.cz, view.s] = b; markDirty(); }
 }
 function stepView() {   // once a frame, before anything is drawn
   const now = performance.now();
@@ -868,10 +886,10 @@ function glUpload(x0, y0, x1, y1) {   // the samples in this rectangle changed
     gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
   }
 }
-let groundKey = "";
+let groundKey = "", layersRev = 0;
 function drawGround() {
   gcv.style.display = ground.ok && G ? "block" : "none"; if (!ground.ok || !G) return;
-  const ci = contourStep(), key = [view.cx, view.cz, view.s, W, H, DPR, MX(), ground.rev, ci, JSON.stringify(layers)].join();
+  const ci = contourStep(), key = `${view.cx},${view.cz},${view.s},${W},${H},${DPR},${MX()},${ground.rev},${ci},${layersRev}`;
   if (key === groundKey) return; groundKey = key;
   const w = Math.round(W * DPR), h = Math.round(H * DPR); if (gcv.width !== w || gcv.height !== h) { gcv.width = w; gcv.height = h; }
   const s = view.s * DPR, on = (v) => (v ? 1 : 0); let p = G.land;
@@ -904,12 +922,12 @@ async function pollGround() {
     const t = await fetch(`/api/trees?since=${ground.treeVer}`, { cache: "no-store" });
     if (t.status === 200) {
       const b = await t.arrayBuffer(); ground.treeVer = new Uint32Array(b, 0, 1)[0]; ground.trees = new Float32Array(b, 8); G.n = ground.trees.length / 2;
-      gl.bindVertexArray(G.tvao); gl.bindBuffer(gl.ARRAY_BUFFER, G.tbuf); gl.bufferData(gl.ARRAY_BUFFER, ground.trees, gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); ground.rev++;
+      gl.bindVertexArray(G.tvao); gl.bindBuffer(gl.ARRAY_BUFFER, G.tbuf); gl.bufferData(gl.ARRAY_BUFFER, ground.trees, gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); ground.rev++; markDirty();
     }
     renderLegend();
   } catch (e) { if (!(e instanceof TypeError && /fetch/i.test(e.message))) console.error(e); } finally { groundBusy = false; }
 }
-setInterval(pollGround, 2500); setInterval(() => renderLegend(), 1000); setTimeout(pollGround, 300);
+setInterval(pollGround, 2500); setInterval(() => { if (!document.hidden) renderLegend(); }, 1000); setTimeout(pollGround, 300);
 function takeTerrain(buf) {
   const I = new Uint32Array(buf, 0, 12), F = new Float32Array(buf, 0, 12); if (I[0] !== 0x31544246) return;
   const [, gen, ver, w, h, T, n] = I, first = gen !== ground.gen || !ground.H;
@@ -925,7 +943,7 @@ function takeTerrain(buf) {
   if (G) for (const k of ["tint", "ore", "wat"]) { gl.bindTexture(gl.TEXTURE_2D, G.tex[k]); gl.generateMipmap(gl.TEXTURE_2D); }
   const s = []; for (let k = 0; k < w * h; k += 97) s.push(ground.H[k]); s.sort((a, b) => a - b);
   if (first || n > 150) { ground.lo = s[Math.floor(s.length * .01)]; ground.hi = Math.max(ground.lo + 5, s[Math.floor(s.length * .995)]); }
-  ground.ver = ver; ground.ok = true; ground.rev++;
+  ground.ver = ver; ground.ok = true; ground.rev++; markDirty();
   if (first) { if (!viewBack()) fitNow(); view.fitted = true; }
   if (first || n > 150 || performance.now() - ground.oreAt > 10000) findOre();
 }
@@ -1104,7 +1122,7 @@ function renderLegend() {
   if (h === legendHtml) return; legendHtml = h; const at = $("layerList").contains(document.activeElement) ? document.activeElement.dataset : {}; $("layerList").innerHTML = h;
   const back = at.layer ? `[data-layer=${at.layer}]` : at.spot ? `[data-spot=${at.spot}]` : ""; if (back && $("layerList").querySelector(back)) $("layerList").querySelector(back).focus({ preventScroll: true });
   $("layerList").querySelectorAll("[data-spot]").forEach((el) => (el.onclick = () => { goSpot(el.dataset.spot); if (narrow.matches) $("layers").classList.add("shut"); }));
-  $("layerList").querySelectorAll("[data-layer]").forEach((el) => (el.onchange = () => { layers[el.dataset.layer] = el.checked; localStorage.fbLayers = JSON.stringify(layers); legendHtml = ""; renderLegend(); }));
+  $("layerList").querySelectorAll("[data-layer]").forEach((el) => (el.onchange = () => { layers[el.dataset.layer] = el.checked; layersRev++; localStorage.fbLayers = JSON.stringify(layers); legendHtml = ""; renderLegend(); markDirty(); }));
 }
 $("layerHead").onclick = () => { const s = $("layers").classList.toggle("shut"); $("layerHead").setAttribute("aria-expanded", !s); if (!narrow.matches) localStorage.fbLayersShut = s ? "1" : "0"; };
 const narrow = matchMedia("(max-width: 860px)"), fitLayers = () => $("layerHead").setAttribute("aria-expanded", !$("layers").classList.toggle("shut", localStorage.fbLayersShut === "1" || narrow.matches));
@@ -1112,12 +1130,40 @@ narrow.addEventListener("change", fitLayers); fitLayers();
 renderLegend();
 
 // ======================================================================================================== drawing
+// Demand-driven rendering: 0 FPS when idle or tab is hidden, immediate frames on camera motion or pointer interaction,
+// and capped at 20 FPS during passive telemetry interpolation so the browser does not compete with Dirt Town on the GPU.
+let mapDirty = true, animUntil = 0, lastDrawAt = 0, rafId = 0;
+function markDirty(animateMs = 0) {
+  mapDirty = true;
+  if (animateMs > 0) animUntil = Math.max(animUntil, performance.now() + animateMs);
+  if (!rafId && !document.hidden) rafId = requestAnimationFrame(drawFrame);
+}
+function drawFrame(now) {
+  rafId = 0;
+  if (document.hidden) return;
+  const activeCamera = !!(glide || coast);
+  const animating = now < animUntil;
+  if (!mapDirty && !activeCamera && (!animating || now - lastDrawAt < 50)) {
+    if (animating) rafId = requestAnimationFrame(drawFrame);
+    return;
+  }
+  mapDirty = false; lastDrawAt = now;
+  draw();
+  if (glide || coast || now < animUntil || (ui.follow && ui.sel && ui.sel.type === "machine")) {
+    rafId = requestAnimationFrame(drawFrame);
+  }
+}
 function draw() {
-  requestAnimationFrame(draw);
   cx.setTransform(DPR, 0, 0, DPR, 0, 0);
   cx.clearRect(0, 0, W, H); if (!ground.ok || !G) { cx.fillStyle = "#f3efe6"; cx.fillRect(0, 0, W, H); }
   stepView();
-  if (ui.follow && ui.sel && ui.sel.type === "machine") { const m = machine(ui.sel.id); if (m) { const p = drawnPose(m); view.cx += (p.x - view.cx) * 0.15; view.cz += (p.z - view.cz) * 0.15; } }
+  if (ui.follow && ui.sel && ui.sel.type === "machine") {
+    const m = machine(ui.sel.id);
+    if (m) {
+      const p = drawnPose(m), dx = p.x - view.cx, dz = p.z - view.cz;
+      if (Math.hypot(dx, dz) > 0.05) { view.cx += dx * 0.15; view.cz += dz * 0.15; animUntil = Math.max(animUntil, performance.now() + 100); }
+    }
+  }
   labelBoxes = []; mapLabels = []; machineBoxes = [];
   drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); if (ui.trails) drawTrails(); drawPlaces(); drawBadSpots(); drawPaths(); drawSell(); drawMachines(); drawDraft(); oreLabels();
   placeNames();   // names last, so none is hidden under a machine
@@ -1560,14 +1606,17 @@ function drawDraft() {
   }
   draftTip(tip, left);
 }
+let lastScaleS = -1;
 function updateScale() {
+  if (view.s === lastScaleS) return;
+  lastScaleS = view.s;
   const target = 110 / view.s, steps = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000];
   const m = steps.reduce((a, b) => (Math.abs(b - target) < Math.abs(a - target) ? b : a));
   const el = $("scale"); const txt = `${m} m`;
   if (el.dataset.m !== txt) { el.dataset.m = txt; el.innerHTML = `<span style="display:inline-block;width:${Math.round(m * view.s)}px;border-bottom:2px solid #5d564a;border-left:2px solid #5d564a;border-right:2px solid #5d564a;height:6px;margin-right:6px"></span>${txt}`; }
   else el.firstChild.style.width = Math.round(m * view.s) + "px";
 }
-requestAnimationFrame(draw);
+markDirty();
 
 // ======================================================================================================== hit testing
 // a road point near a road sits on it: on one of its points, or anywhere along it (out.on: the stretch it lands on)
@@ -1645,7 +1694,7 @@ cv.addEventListener("pointerup", () => {
   const now = performance.now(), f = flick.filter((q) => now - q[0] < 110); flick = [];
   if (!drag || drag.kind !== "pan" || f.length < 2 || now - f[f.length - 1][0] > 50 || calmView.matches) return;
   const a = f[0], b = f[f.length - 1], dt = Math.max(.016, (b[0] - a[0]) / 1000), vx = (b[1] - a[1]) / dt, vy = (b[2] - a[2]) / dt, v = Math.hypot(vx, vy), k = Math.min(1, 2400 / v);
-  if (v > 260) coast = { vx: vx * k, vy: vy * k, at: now };
+  if (v > 260) { coast = { vx: vx * k, vy: vy * k, at: now }; markDirty(); }
 });
 cv.addEventListener("contextmenu", (e) => e.preventDefault());
 cv.addEventListener("pointerdown", (e) => {
@@ -1658,7 +1707,7 @@ cv.addEventListener("pointerdown", (e) => {
   if (ui.tool !== "select") {
     if (ui.tool === "send" && !machine(ui.sendWho)) { pickSender(e.clientX, e.clientY, (m) => startSend(m.name)); return; }
     if (ui.tool === "dig" && !ui.digLoader) { pickLoaderThen(e.clientX, e.clientY, () => {}); return; }
-    drag = { kind: "new", w0: w, px, py, h: defaultHeading(w) }; return;
+    drag = { kind: "new", w0: w, px, py, h: defaultHeading(w) }; markDirty(); return;
   }
   const hit = hitTest(px, py);
   if (hit && hit.type === "place") { select(hit); const p = placeById(hit.id); drag = { kind: hit.part === "turn" ? "turn" : "move", id: p.id, px, py, ox: p.x, oz: p.z, w0: w, moved: false }; return; }
@@ -1672,20 +1721,22 @@ cv.addEventListener("pointermove", (e) => {
   mouse.x = px; mouse.y = py; mouse.w = toW(px, py); mouse.over = true;
   showCoords(mouse.w);
   if (drag) {
-    if (drag.kind === "pan") { if (Math.hypot(px - drag.px, py - drag.py) > 3) { drag.moved = true; ui.follow = false; $("bFollow").classList.remove("on"); } view.cx = drag.cx - MX() * (px - drag.px) / view.s; view.cz = drag.cz - (py - drag.py) / view.s; cv.className = "grabbing"; return; }
-    if (drag.kind === "new") { if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.turned = true; if (drag.turned) drag.h = headingFrom(mouse.w[0] - drag.w0[0], mouse.w[1] - drag.w0[1]); return; }
+    if (drag.kind === "pan") { if (Math.hypot(px - drag.px, py - drag.py) > 3) { drag.moved = true; ui.follow = false; $("bFollow").classList.remove("on"); } view.cx = drag.cx - MX() * (px - drag.px) / view.s; view.cz = drag.cz - (py - drag.py) / view.s; cv.className = "grabbing"; markDirty(); return; }
+    if (drag.kind === "new") { if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.turned = true; if (drag.turned) drag.h = headingFrom(mouse.w[0] - drag.w0[0], mouse.w[1] - drag.w0[1]); markDirty(); return; }
     const p = placeById(drag.id);
-    if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; return; }
-    if (drag.kind === "turn" && p) { drag.moved = true; p.h = headingFrom(mouse.w[0] - p.x, mouse.w[1] - p.z); if (e.shiftKey) p.h = Math.round(p.h / 15) * 15; return; }
-    if (drag.kind === "roadpt") { const rd = S.roads.find((x) => x.id === drag.id); if (rd) { drag.moved = true; const sp = snapPoint(mouse.w, rd.id); drag.sp = sp; rd.pts[drag.i] = [sp[0], sp[1]]; } return; }
+    if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; markDirty(); return; }
+    if (drag.kind === "turn" && p) { drag.moved = true; p.h = headingFrom(mouse.w[0] - p.x, mouse.w[1] - p.z); if (e.shiftKey) p.h = Math.round(p.h / 15) * 15; markDirty(); return; }
+    if (drag.kind === "roadpt") { const rd = S.roads.find((x) => x.id === drag.id); if (rd) { drag.moved = true; const sp = snapPoint(mouse.w, rd.id); drag.sp = sp; rd.pts[drag.i] = [sp[0], sp[1]]; markDirty(); } return; }
   }
   const hit = ui.tool === "select" || ui.pick ? hitTest(px, py) : null;
+  const hoverChanged = (hit?.type !== ui.hover?.type) || (hit?.id !== ui.hover?.id) || (hit?.part !== ui.hover?.part);
   ui.hover = hit;
+  if (hoverChanged || ui.tool !== "select") markDirty();
   cv.className = ui.tool !== "select" ? "crosshair" : hit ? (hit.type === "place" ? "move" : "pointer") : "";
   showTip(hit, px, py); if (!hit) groundTip(px, py, e.pointerType);
 });
 cv.addEventListener("pointerup", async (e) => {
-  const d = drag; drag = null; cv.className = ui.tool !== "select" ? "crosshair" : "";
+  const d = drag; drag = null; cv.className = ui.tool !== "select" ? "crosshair" : ""; markDirty();
   if (!d) return;
   if (d.kind === "new" && ui.tool === "send") { const r = await sendTo(ui.sendWho, { x: d.w0[0], z: d.w0[1], ...(d.turned ? { h: d.h } : {}) }); if (r.ok) setTool("select"); return; }
   if (d.kind === "new") { await createPlace(ui.tool, d.w0, d.h); return; }
@@ -1693,7 +1744,7 @@ cv.addEventListener("pointerup", async (e) => {
   if (d.kind === "turn" && d.moved) { const p = placeById(d.id); await api("place.set", { id: d.id, h: p.h }); return; }
   if (d.kind === "roadpt" && d.moved) { const rd = S.roads.find((x) => x.id === d.id); const pts = rd.pts; if (d.sp) await joinAt(d.sp); await api("road.set", { id: d.id, pts }); return; }
 });
-cv.addEventListener("pointerleave", () => { hideGroundTip(); $("coords").textContent = ""; if ($("rampAt")) $("rampAt").style.display = "none"; $("tip").style.display = "none"; ui.hover = null; mouse.over = false; });
+cv.addEventListener("pointerleave", () => { hideGroundTip(); $("coords").textContent = ""; if ($("rampAt")) $("rampAt").style.display = "none"; $("tip").style.display = "none"; if (ui.hover || ui.tool !== "select") markDirty(); ui.hover = null; mouse.over = false; });
 cv.addEventListener("wheel", (e) => { e.preventDefault(); const r = cv.getBoundingClientRect(); const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1), k = Math.exp(-Math.max(-400, Math.min(400, dy)) * (e.ctrlKey ? .01 : .0015)); hideGroundTip(); zoomAt(e.clientX - r.left, e.clientY - r.top, k, 150); }, { passive: false });
 cv.addEventListener("dblclick", (e) => { if (ui.tool === "road") finishRoad(); });
 let spaceDown = false;
@@ -1704,9 +1755,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === " ") { spaceDown = true; e.preventDefault(); return; }
   const k = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (k === "escape") { if (ui.tool === "road" && ui.roadPts.length) { ui.roadPts = []; setHint(); return; } if (ui.pick) { cancelPick(); return; } const idle = ui.tool === "select" && $("menu").style.display !== "block" && !$("modal").classList.contains("show"); hideMenu(); closeModal(); setTool("select"); if (idle && ui.sel) select(null); return; }
+  if (k === "escape") { if (ui.tool === "road" && ui.roadPts.length) { ui.roadPts = []; setHint(); markDirty(); return; } if (ui.pick) { cancelPick(); return; } const idle = ui.tool === "select" && $("menu").style.display !== "block" && !$("modal").classList.contains("show"); hideMenu(); closeModal(); setTool("select"); if (idle && ui.sel) select(null); return; }
   if (k === "enter" && ui.tool === "road") { finishRoad(); return; }
-  if (k === "backspace" && ui.tool === "road" && ui.roadPts.length) { ui.roadPts.pop(); setHint(); e.preventDefault(); return; }
+  if (k === "backspace" && ui.tool === "road" && ui.roadPts.length) { ui.roadPts.pop(); setHint(); markDirty(); e.preventDefault(); return; }
   if ((k === "delete" || k === "backspace") && ui.sel) { deleteSelected(); e.preventDefault(); return; }
   if (k === "g") { startSend(); return; }
   const tools = { v: "select", d: "dig", l: "load", u: "dump", p: "park", r: "road" };
@@ -1801,7 +1852,7 @@ function setTool(t) {
   ui.tool = t;
   document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("on", b.dataset.tool === t));
   cv.className = t === "select" ? "" : "crosshair";
-  setHint();
+  setHint(); markDirty();
 }
 // the steps of placing something: the one to do now is lit. Esc goes back one step at a time.
 const STEPS3 = {
@@ -1815,7 +1866,7 @@ function stepHint(title, steps, at, note) {
 }
 function hintButtons(list) { return `<div class="hb3">${list.map(([id, text, key, cls, off]) => `<button data-h3="${id}" class="${cls || ""}" ${off ? "disabled" : ""}>${text}${key ? ` <kbd>${key}</kbd>` : ""}</button>`).join("")}</div>`; }
 const HINT3 = {   // what the buttons in the hint do
-  cancel: () => setTool("select"), finish: () => finishRoad(), back: () => { ui.roadPts.pop(); setHint(); }, lane: () => { ui.oneLane = !ui.oneLane; setHint(); },
+  cancel: () => setTool("select"), finish: () => finishRoad(), back: () => { ui.roadPts.pop(); setHint(); markDirty(); }, lane: () => { ui.oneLane = !ui.oneLane; setHint(); markDirty(); },
   loader: (e) => { const r = e.currentTarget.getBoundingClientRect(); pickLoaderThen(r.left, r.bottom + 4, () => {}); },
 };
 function setHint(extra) {
@@ -1854,7 +1905,7 @@ document.addEventListener("keydown", (e) => {   // before the other keys: Esc ba
 document.addEventListener("keydown", (e) => {   // O: one lane or two, for the road being drawn or the selected one
   if (e.key.toLowerCase() !== "o" || e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input:not([type=radio]),select,textarea")) return;
   const r = ui.sel && ui.sel.type === "road" && roadById(ui.sel.id);
-  if (ui.tool === "road") { ui.oneLane = !ui.oneLane; setHint(); } else if (r && !r.old) api("road.set", { id: r.id, oneLane: !r.oneLane });
+  if (ui.tool === "road") { ui.oneLane = !ui.oneLane; setHint(); markDirty(); } else if (r && !r.old) api("road.set", { id: r.id, oneLane: !r.oneLane });
 });
 function defaultHeading(w) {
   if (ui.tool === "dig" && ui.digLoader) { const m = machine(ui.digLoader); if (m) return headingFrom(w[0] - m.x, w[1] - m.z); }
@@ -1896,12 +1947,12 @@ function addRoadPoint(w, dbl) {
   if (dbl) { finishRoad(); return; }
   const sp = snapPoint(w), last = ui.roadPts[ui.roadPts.length - 1];
   if (last && Math.hypot(sp[0] - last[0], sp[1] - last[1]) < nearLast()) { if (ui.roadPts.length > 1) finishRoad(); return; }
-  ui.roadPts.push(sp); setHint();
+  ui.roadPts.push(sp); setHint(); markDirty();
 }
 async function finishRoad() {
   if (!ui.roadPts.length) return;   // (the second click of a double click has finished it already)
   if (ui.roadPts.length < 2) { toast("A road needs two points or more: click where it goes"); return; }
-  const pts = ui.roadPts; ui.roadPts = []; setHint();
+  const pts = ui.roadPts; ui.roadPts = []; setHint(); markDirty();
   for (const p of pts) await joinAt(p);
   const r = await api("road.set", { pts: pts.map((p) => [p[0], p[1]]), oneLane: ui.oneLane });
   if (r.ok) { if (!ui.roadPts.length) select({ type: "road", id: r.id }); offerUndo(`Road added: ${Math.round(runLen(pts))} m, ${ui.oneLane ? "one lane" : "two lanes"}`, async () => { await api("road.del", { id: r.id }); if (ui.sel && ui.sel.id === r.id) select(null); }); }
@@ -1912,7 +1963,7 @@ function select(hit) {
   if (hit && hit.type === "machine") { ui.lab = null; }
   if (hit && hit.type === "machine" && ui.tab !== "fleet") setTab("fleet");
   if (hit && hit.type !== "machine" && ui.tab === "fleet") setTab("places");
-  renderSide(true);
+  renderSide(true); markDirty();
 }
 function centerOn(x, z) { glideTo(x, z, view.s < 1.5 ? 2.5 : view.s); }
 const STAKED = "Staked in the game: move its grade sticks there";
@@ -2013,8 +2064,8 @@ async function stopAll() {
 }
 $("stopall").onclick = stopAll;
 document.querySelectorAll(".tool").forEach((b) => (b.onclick = () => (b.dataset.tool === "send" ? startSend() : setTool(b.dataset.tool))));
-function toggleFollow() { ui.follow = !ui.follow; $("bFollow").classList.toggle("on", ui.follow); if (ui.follow && !(ui.sel && ui.sel.type === "machine")) toast("Select a machine to follow"); }
-function toggleTrails() { ui.trails = !ui.trails; localStorage.fbTrails = ui.trails ? "1" : "0"; $("bTrails").classList.toggle("on", ui.trails); if (ui.trails) pollTrails(); }
+function toggleFollow() { ui.follow = !ui.follow; $("bFollow").classList.toggle("on", ui.follow); if (ui.follow && !(ui.sel && ui.sel.type === "machine")) toast("Select a machine to follow"); markDirty(150); }
+function toggleTrails() { ui.trails = !ui.trails; localStorage.fbTrails = ui.trails ? "1" : "0"; $("bTrails").classList.toggle("on", ui.trails); if (ui.trails) pollTrails(); markDirty(); }
 $("bFollow").onclick = toggleFollow; $("bTrails").onclick = toggleTrails; $("bTrails").classList.toggle("on", ui.trails);
 $("zin").onclick = () => zoomAt(W / 2, H / 2, 1.3); $("zout").onclick = () => zoomAt(W / 2, H / 2, 1 / 1.3); $("zfit").onclick = fit;
 $("bFollow").addEventListener("pointerenter", () => { const m = ui.sel && ui.sel.type === "machine" && machine(ui.sel.id); $("bFollow").dataset.tip = m ? `${ui.follow ? "Stop following" : "Follow"} ${nice(m.name)}` : "Follow: select a machine first"; });
@@ -2873,7 +2924,7 @@ function bindSide() {
   P.querySelectorAll("[data-center]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); centerOn(p.x, p.z); }));
   P.querySelectorAll("[data-set]").forEach((el) => (el.onchange = () => setSetting(el))); bindSettings(P);
   P.querySelectorAll("[data-flip]").forEach((el) => (el.onchange = () => { ui.flip = el.checked; localStorage.fbFlip = ui.flip ? "1" : "0"; }));
-  P.querySelectorAll("[data-labels]").forEach((el) => (el.onchange = () => { ui.labels = el.checked; localStorage.fbLabels = ui.labels ? "1" : "0"; }));
+  P.querySelectorAll("[data-labels]").forEach((el) => (el.onchange = () => { ui.labels = el.checked; localStorage.fbLabels = ui.labels ? "1" : "0"; markDirty(); }));
   P.querySelectorAll("[data-help]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); openHelp(el.dataset.help); }));
   P.querySelectorAll("[data-clear]").forEach((el) => (el.onclick = () => { const n = planCount(); if (!n) { toast("The plan is empty already"); return; } if (confirm(`Clear ${n}? Running jobs stop. This can't be undone: save a copy first if you may want it back.`)) api("plan.clear").then((r) => r.ok && toast("The plan is cleared")); }));
   P.querySelectorAll("[data-import]").forEach((el) => (el.onchange = async () => {
