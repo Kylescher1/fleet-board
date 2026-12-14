@@ -173,8 +173,18 @@ void WebServer::Loop() {
         size_t cur = 0;
         { std::lock_guard<std::mutex> lk(clientMu); cur = clients.size(); }
         if (cur >= 64) {
+#ifdef _WIN32
+            DWORD fast = 50; setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, (const char*)&fast, sizeof fast);
+            int sflags = 0;
+#else
+            timeval fast{0, 50000}; setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &fast, sizeof fast);
+            int sflags = MSG_DONTWAIT;
+#ifdef MSG_NOSIGNAL
+            sflags |= MSG_NOSIGNAL;
+#endif
+#endif
             static const char kBusy[] = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nRetry-After: 1\r\nConnection: close\r\n\r\nbusy";
-            send(c, kBusy, (int)sizeof(kBusy) - 1, 0);
+            send(c, kBusy, (int)sizeof(kBusy) - 1, sflags);
             CLOSESOCK(c);
             continue;
         }
@@ -293,15 +303,19 @@ void WebServer::Handle(intptr_t sk) {
             if (cfg.pageFile.empty() || !ReadFile(cfg.pageFile, page)) page = BuiltInPage();
             ok = Reply(c, 200, "text/html; charset=utf-8", page, "", keepAlive);
         } else if (method == "GET" && path == "/api/state") {
-            ok = Reply(c, 200, J, b->State(query.find("full=1") != std::string::npos), "", keepAlive);
+            std::string resp; { std::lock_guard<std::mutex> lk(boardApiMu); resp = b->State(query.find("full=1") != std::string::npos); }
+            ok = Reply(c, 200, J, resp, "", keepAlive);
         } else if (method == "GET" && path == "/api/trails") {
-            ok = Reply(c, 200, J, b->Trails(), "", keepAlive);
+            std::string resp; { std::lock_guard<std::mutex> lk(boardApiMu); resp = b->Trails(); }
+            ok = Reply(c, 200, J, resp, "", keepAlive);
         } else if (method == "GET" && path == "/api/plan") {
-            ok = Reply(c, 200, J, b->PlanJson(), "Content-Disposition: attachment; filename=\"fleet_plan.json\"\r\n", keepAlive);
+            std::string resp; { std::lock_guard<std::mutex> lk(boardApiMu); resp = b->PlanJson(); }
+            ok = Reply(c, 200, J, resp, "Content-Disposition: attachment; filename=\"fleet_plan.json\"\r\n", keepAlive);
         } else if (method == "POST" && (path == "/api/cmd" || path == "/api/plan")) {
             if (!marked) { Reply(c, 403, "text/plain", "missing the X-Fleet-Board header"); return; }
             if (path == "/api/plan") {
-                std::string err; bool loaded = b->LoadPlan(body, &err);
+                std::string err; bool loaded = false;
+                { std::lock_guard<std::mutex> lk(boardApiMu); loaded = b->LoadPlan(body, &err); }
                 Json o = Json::Obj(); o.Set("ok", loaded); if (!loaded) o.Set("error", err);
                 ok = Reply(c, loaded ? 200 : 400, J, o.Dump(), "", keepAlive);
             } else {
@@ -310,7 +324,7 @@ void WebServer::Handle(intptr_t sk) {
                     Json o = Json::Obj(); o.Set("ok", false); o.Set("error", "bad JSON: " + err);
                     ok = Reply(c, 400, J, o.Dump(), "", keepAlive);
                 } else {
-                    Json r = b->Command(cmd);
+                    Json r; { std::lock_guard<std::mutex> lk(boardApiMu); r = b->Command(cmd); }
                     ok = Reply(c, 200, J, r.Dump(), "", keepAlive);
                 }
             }
