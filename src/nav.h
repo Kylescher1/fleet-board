@@ -46,6 +46,7 @@ struct RouteAsk {
     std::string name; int id = 0;
     V2 from; double h = 0; V2 to; double toH = 0; bool hasH = true;
     double radius = 8; double laneOffset = 2.2; bool canBack = true; double wb = 4.9;   // wb: front axle to rear axle
+    double lr = 0;                                         // an articulated machine: hinge to rear axle (0: rigid, its front wheels steer)
     bool loaded = false;                                   // with a full body: gentle climbs, little side slope, firm ground
     std::vector<std::pair<V2, double>> avoid;              // machines standing about (points of their bodies): keep this far from them where it can
     bool backFirst = false;                                // a tip: back in whenever that can be done (what is tipped comes out behind)

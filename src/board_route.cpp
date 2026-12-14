@@ -91,7 +91,7 @@ void Board::PumpNav() {
         double on = 0; for (size_t i = 0; i + 1 < r.path.pts.size(); i++) if (r.path.pts[i].road) on += r.path.pts[i + 1].s - r.path.pts[i].s;
         RouteLook lk; if (ground) lk = LookAt(r.path, *ground);
         char hills[80] = ""; if (lk.climb > 3 || lk.up > 0.15) snprintf(hills, sizeof hills, ", climbs %.0f m, steepest %.0f%%", lk.climb, 100 * lk.up);
-        Log(0, "%s: %s %s (%.0f m, %.0f%% by road%s%s)", r.name.c_str(), r.legWhy.c_str(), to.c_str(), r.path.Length(), 100 * on / std::max(1.0, r.path.Length()), hills, r.path.back > 0 ? ", backs out first" : r.path.backIn.size() ? ", backs in" : "");
+        Log(0, "%s: %s %s (%.0f m, %.0f%% by road%s%s)", r.name.c_str(), r.legWhy.c_str(), to.c_str(), r.path.Length(), 100 * on / std::max(1.0, r.path.Length()), hills, r.path.turn.size() ? (", turns round in " + std::to_string(r.path.turn.size() + 1) + " goes").c_str() : r.path.back > 0 ? ", backs out first" : r.path.backIn.size() ? ", backs in" : "");
     }
     if (!graphDirty && !gridDirty) return;
     std::vector<RoadIn> in;
@@ -163,6 +163,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m) {
     else if (m.o.steer == Obs::Steer::Wheels) q.radius = 1.15 * G.lf / std::sin(G.gmax);
     else q.radius = 1.15 * (G.lf * std::cos(G.gmax) + G.lr) / std::sin(G.gmax);
     q.radius = Cl(q.radius, 3.5, 20); q.wb = m.o.steer == Obs::Steer::Wheels ? G.lf : G.lf + G.lr; q.laneOffset = set.laneOffset; q.loaded = m.o.kind == Kind::Hauler && (r.loaded || r.st == Run::ToDump); const Job* j = FindJob(r.job);
+    if (m.o.steer == Obs::Steer::Hinge) q.lr = std::min(G.lr, q.wb - 0.5);   // (for turning in tight places: how its back half swings in)
     if (r.st == Run::ToDump && gp.kind == PlaceKind::Dump) { r.onEdge = TipEdge(m, gp, nullptr); q.to = gp.p; q.backFirst = true; }
     for (auto& kv : mach) {
         const MachineView& o = kv.second; if (kv.first == r.name || o.o.kind == Kind::Person || now - o.seen > 1) continue;

@@ -394,6 +394,70 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
     return false;
 }
 
+// A turn in several goes (path.turn): each leg to its end, a stop, then the next the other way. Forwards it follows the front axle's
+// line; backwards (which a hinge makes hard to follow by the line) it steers as planned, held to the planned heading and line. When it
+// ends a leg well off the plan (the tyres slip, the hinge comes round late), or its body comes close to a wall or a drop all the same,
+// it stops and the rest is planned again from where it stands.
+bool Board::Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, Controls& c) {
+    const Path::Leg& L = r.path.turn.front(); Geometry G = GeometryOf(m.o); bool hinge = m.o.steer == Obs::Steer::Hinge;
+    double v = m.o.v, lat = 0, left = 0, want = 0; std::string what;
+    if (Dist(m.o.p, r.lastMoveP) > 0.5) { r.lastMoveP = m.o.p; r.lastMoveT = now; }
+    if (L.rev) {   // backwards: steered as planned, the heading kept to the plan (short legs; a leg that ends well off is planned again)
+        Path P; for (V2 p : L.p) { PathPt t; t.p = p; t.s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, p); P.pts.push_back(t); }
+        double Lg = P.Length(); r.backS = P.Project(m.o.p, std::max(0.0, r.backS - 2), r.backS + 6, &lat); left = Lg - r.backS;
+        if (left >= 0.3) {
+            auto at = [&](double s) { size_t i = 0; while (i + 1 < P.pts.size() && P.pts[i + 1].s <= s) i++; return i; };
+            size_t i = at(r.backS), j = at(r.backS + 0.8);   // (a little ahead: the hinge or the wheels take a moment to come round)
+            double eh = hinge ? Wrap((L.h[i] - GammaFor(L.k[i], G)) - (m.o.h - m.o.g)) : Wrap(L.h[i] - m.o.h);   // (a hinge that comes round swings the front: the back half keeps the heading)
+            double k = L.k[j] - 0.5 * eh + 0.25 * lat, g = hinge ? GammaFor(k, G) : Cl(std::asin(Cl(G.lf * k, -0.95, 0.95)), -G.gmax, G.gmax); c.steer = Cl(-g / G.gmax, -1, 1);
+            double lim = BehindLimit(m, what); want = std::min({1.0, std::sqrt(2 * 0.4 * std::max(0.0, left - 0.2)), lim});
+            if (std::fabs(m.o.g - g) > 15 * DEG && hinge) want = std::min(want, 0.4);
+            r.why = lim < 0.3 && !what.empty() ? "waiting: " + what + " behind it" : "turning round, to " + to; if (want < 0.15) { c.drive = 0; c.brake = 1; r.lastMoveT = now; } else BackTo(r, v, want, 0.8, c);
+        }
+    } else {
+        Path P; for (V2 p : L.p) { PathPt t; t.p = p; t.s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, p); if (P.pts.empty() || t.s > P.pts.back().s + 1e-3) P.pts.push_back(t); }
+        double Lg = P.Length(); r.backS = P.Project(m.o.p, std::max(0.0, r.backS - 2), r.backS + 6, &lat); left = Lg - r.backS;
+        if (left >= 0.3 && P.pts.size() >= 2) {
+            const double Ld = 2.5; V2 T = r.backS + Ld <= Lg ? P.At(r.backS + Ld) : P.pts.back().p + Dir(HeadingOf(P.pts.back().p - P.pts[P.pts.size() - 2].p)) * (r.backS + Ld - Lg);
+            V2 d = T - m.o.p; double ly = Dot(d, Left(m.o.h)), lx = Dot(d, Dir(m.o.h)), k = 2 * ly / std::max(1.0, ly * ly + lx * lx), g = 0; if (lx < 0) k = ly >= 0 ? 0.5 : -0.5;
+            if (hinge) { g = GammaFor(k, G); c.steer = Cl(-g / G.gmax, -1, 1); }
+            else if (m.o.steer == Obs::Steer::Wheels) { V2 e = T - (m.o.p - Dir(m.o.h) * G.lf); double ey = Dot(e, Left(m.o.h)), ex = Dot(e, Dir(m.o.h)); k = 2 * ey / std::max(1.0, ey * ey + ex * ex); g = Cl(std::atan(G.lf * k), -G.gmax, G.gmax); c.steer = Cl(-g / G.gmax, -1, 1); }
+            else c.steer = Cl(-std::atan2(ly, lx) / (30 * DEG), -1, 1);
+            want = std::min(1.0, std::sqrt(2 * 0.5 * std::max(0.0, left - 0.25)));
+            if (hinge && std::fabs(m.o.g - g) > 15 * DEG) want = std::min(want, std::fabs(m.o.g - g) > 35 * DEG ? 0.2 : 0.5);   // let the hinge come round first
+            for (auto& kv : mach) {   // nothing in the way just ahead
+                const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1) continue;
+                std::vector<V2> pts{o.o.p}; if (o.o.headingKnown && o.o.kind != Kind::Person) { Geometry og = GeometryOf(o.o); for (double s : {0.5, 1.0}) pts.push_back(o.o.p - Dir(o.o.h) * (s * (og.lf + og.lr + 2.2))); }
+                for (V2 b : pts) { V2 e = b - m.o.p; double fw = Dot(e, Dir(m.o.h)), sd = std::fabs(Dot(e, Left(m.o.h))); if (fw > 0 && fw < 12 && sd < 3.4) { double lim = std::sqrt(2 * 0.5 * std::max(0.0, fw - 5)); if (lim < want) { want = lim; what = kv.first; } } }
+            }
+            r.why = want < 0.15 && !what.empty() ? "waiting: " + what + " ahead" : "turning round, to " + to;
+            if (want < 0.15) { c.drive = 0; c.brake = 1; r.lastMoveT = now; } else SpeedTo(r, v, want, c);
+        }
+    }
+    if (ground && left >= 0.3 && r.backS > 0.5) {   // the body close to a wall or a drop, whatever the plan said: stop here and plan the rest again
+        V2 hg = m.o.p - Dir(m.o.h) * G.lf, rd = Dir(hinge ? m.o.h - m.o.g : m.o.h) * -1.0; V2 rear = hinge ? hg + rd * G.lr : hg;
+        for (V2 b : {m.o.p + Dir(m.o.h) * 1.2, m.o.p, hg, rear, rear + rd * 2.4}) if (ground->In(b, 1) && ground->ledgeD[ground->At(b)] < 0.7) {
+            c.drive = 0; c.brake = 1; if (std::fabs(v) >= 0.1) return true;
+            Log(1, "%s: close to a wall or a drop while turning round: stops and works the rest out again", r.name.c_str());
+            r.ask = true; r.path = Path(); r.legWhy = "turning round, again to"; ReleaseLocks(r, true); return false; }
+    }
+    if (std::fabs(lat) > 2.5) { StartLeg(r, m, r.st, r.goal, "off its line turning round, again to"); c.drive = 0; c.brake = 1; return false; }
+    if (left < 0.3) {
+        c.drive = 0; c.brake = 1; if (std::fabs(v) >= 0.1) return true;
+        bool rev = L.rev; r.path.turn.erase(r.path.turn.begin()); r.backS = 0; r.iv = 0; r.s = 0; r.lastMoveT = now; r.lastMoveP = m.o.p;
+        // how far off: where it stands now against where the plan has it, before the hinge or the wheels come round for the next leg
+        V2 at = r.path.turn.empty() ? (r.path.pts.empty() ? m.o.p : r.path.pts[0].p) : r.path.turn.front().p[0];
+        double off = Dist(at, m.o.p), turn = r.path.turn.empty() ? 0 : std::fabs(Wrap(r.path.turn.front().h[0] - m.o.h));
+        if (off > 1.5 || turn > 20 * DEG) {
+            Log(0, "%s: %.1f m and %.0f deg off its turn after a leg %s: works the rest out again", r.name.c_str(), off, turn / DEG, rev ? "backwards" : "forwards");
+            r.ask = true; r.path = Path(); r.legWhy = "turning round, again to"; ReleaseLocks(r, true); return false;
+        }
+        return true;
+    }
+    if (now - r.lastMoveT > 20) { r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "stuck: it does not move"; Log(2, "%s: stuck turning round, it does not move (retries in 30 s)", r.name.c_str()); c.drive = 0; c.brake = 1; return false; }
+    return true;
+}
+
 // drive along the path, stopping at sStop (path metres). Returns the metres left to sStop.
 double Board::Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax) {
     Geometry G = GeometryOf(m.o);
@@ -462,6 +526,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             if (r.ask && std::fabs(m.o.v) < 0.15 && !netBusy && !graphDirty && !gridDirty && ground) AskRoute(r, m);
             return;
         }
+        if (!r.path.turn.empty()) { Manoeuvre(r, m, gp->name, c); return; }   // a turn in several goes first
         if (r.backing) {   // out backwards first, straight, until there is room to turn
             if (r.s == 0) { r.s = 1e-6; r.backP = m.o.p; r.backH = m.o.h; }
             double gone = -Dot(m.o.p - r.backP, Dir(r.backH)), left = r.path.back - gone, v = m.o.v; std::string what; double lim = BehindLimit(m, what);
