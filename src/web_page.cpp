@@ -3116,8 +3116,9 @@ setTool("select"); renderSide(true);
 )FBPAGE",
 };
 const char* BuiltInPage() {
-    static std::string page;
-    if (page.empty()) for (const char* p : kParts) page += p;
+    static const std::string page = [] {
+        std::string s; for (const char* p : kParts) s += p; return s;
+    }();
     return page.c_str();
 }
 }  // namespace fb
