@@ -195,13 +195,15 @@ Json Board::DestJ(const TruckRun& r) const {
 // ---------------------------------------------------------------------------------------------------------------
 // (without the ground: the simulator, or a game build the survey does not know)
 // A route from where the truck stands to the place: onto the nearest road, along the roads, off the road onto a
-// straight run-in to the place (so it arrives facing the place's heading). With no road near either end: straight.
+// straight run-in to the place (so it arrives facing the place's heading). With no road near either end: straight; but
+// a road that joins both ends and is not much the longer way is taken all the same (a one-lane road is drawn where there
+// is no other way through: straight across it would run along that road without its turn, into a truck coming on it).
 Path Board::Route(V2 from, double heading, const Place& goal) {
     if (graphDirty || !net) { graphDirty = true; PumpNav(); }
-    const auto& nodes = net->nodes; const auto& edges = net->edges; const auto& secEnds = net->secEnds; (void)secEnds;
-    constexpr double RUNIN = 14, NEAR = 80;
+    const auto& nodes = net->nodes; const auto& edges = net->edges;
+    constexpr double RUNIN = 14, NEAR = 80, FAR = 250;
     V2 A = goal.p - Dir(goal.h) * RUNIN;
-    struct Raw { V2 p; int sec; bool road2; int node; bool fixed = false; bool offRoad = false; };   // sec / road2: of the stretch from here on; fixed: never moved to the right
+    struct Raw { V2 p; int sec; bool road2; int node; bool fixed = false; bool offRoad = false; bool road = false; };   // sec / road2 / road: of the stretch from here on; fixed: never moved to the right
     std::vector<Raw> raw;
     Path path;
 
@@ -216,7 +218,7 @@ Path Board::Route(V2 from, double heading, const Place& goal) {
     int eS = -1, eA = -1; double tS = 0, tA = 0; V2 PS, PA;
     double dS = edges.empty() ? DBL_MAX : project(from, eS, tS, PS);
     double dA = edges.empty() ? DBL_MAX : project(A, eA, tA, PA);
-    bool direct = edges.empty() || dS > NEAR || dA > NEAR;
+    bool direct = edges.empty() || dS > FAR || dA > FAR, far = dS > NEAR || dA > NEAR;
     std::vector<int> nodeSeq;
     bool sameEdge = false;
     if (!direct) {
@@ -243,7 +245,9 @@ Path Board::Route(V2 from, double heading, const Place& goal) {
         }
         double viaA = dist[ea.a] + tA * ea.len, viaB = dist[ea.b] + (1 - tA) * ea.len;
         double same = eS == eA ? std::fabs(tS - tA) * es.len + turnCost(PS, PA) : DBL_MAX;
-        if (same <= viaA && same <= viaB) sameEdge = true;
+        double byRoad = dS + std::min(same, std::min(viaA, viaB)) + dA, straight = Dist(from, A);
+        if (far && byRoad > 1.3 * straight + 40) direct = true;   // the road is a long way round: straight across
+        else if (same <= viaA && same <= viaB) sameEdge = true;
         else {
             int last = viaA <= viaB ? ea.a : ea.b;
             if (dist[last] == DBL_MAX) direct = true;   // not connected
@@ -276,14 +280,14 @@ Path Board::Route(V2 from, double heading, const Place& goal) {
         raw.push_back({from, -1, false, -1});
         if (sameEdge) {
             auto [sec, r2] = tag(eS);
-            raw.push_back({PS, sec, r2, -1});
+            raw.push_back({PS, sec, r2, -1, false, false, true});
         } else {
             auto [sec, r2] = tag(eS);
-            raw.push_back({PS, sec, r2, -1});
+            raw.push_back({PS, sec, r2, -1, false, false, true});
             for (size_t i = 0; i < nodeSeq.size(); i++) {
                 int e = i + 1 < nodeSeq.size() ? edgeBetween(nodeSeq[i], nodeSeq[i + 1]) : eA;
                 auto [s2, rr] = tag(e);
-                raw.push_back({nodes[nodeSeq[i]].p, s2, rr, nodeSeq[i]});
+                raw.push_back({nodes[nodeSeq[i]].p, s2, rr, nodeSeq[i], false, false, true});
             }
         }
         raw.push_back({PA, -1, false, -1, false, true});
@@ -307,31 +311,52 @@ Path Board::Route(V2 from, double heading, const Place& goal) {
         if (i > 0 && raw[i - 1].road2) { off = off + right(i - 1); k++; }
         Raw r = raw[i];
         if (k && !r.fixed) r.p = r.p + off * (set.laneOffset / k);
-        if (!out.empty() && Dist(out.back().p, r.p) < 0.5 && i + 1 < raw.size()) { if (r.node >= 0) out.back().node = r.node; out.back().sec = r.sec; out.back().road2 = r.road2; out.back().offRoad |= r.offRoad; continue; }
+        if (!out.empty() && Dist(out.back().p, r.p) < 0.5 && i + 1 < raw.size()) { if (r.node >= 0) out.back().node = r.node; out.back().sec = r.sec; out.back().road2 = r.road2; out.back().road = r.road; out.back().offRoad |= r.offRoad; continue; }
         if (!out.empty() && Dist(out.back().p, r.p) < 0.5) { out.back().p = r.p; continue; }
         out.push_back(r);
     }
+    // Off the road it may still run along a one-lane road, or over it (straight across, or onto a road part way along it):
+    // those stretches are cut into short pieces, which MakeSpans gives that road's section, as it does on planned routes
+    auto cross = [](V2 u, V2 v) { return u.x * v.z - u.z * v.x; };
+    auto nearLane = [&](V2 a, V2 b) {
+        for (auto& E : edges) {
+            if (!E.oneLane || E.sec < 0) continue;
+            V2 x = nodes[E.a].p, y = nodes[E.b].p;
+            if (Dist(a, x + (y - x) * SegT(x, y, a)) < 6 || Dist(b, x + (y - x) * SegT(x, y, b)) < 6 || Dist(x, a + (b - a) * SegT(a, b, x)) < 6 || Dist(y, a + (b - a) * SegT(a, b, y)) < 6) return true;
+            if (cross(b - a, x - a) * cross(b - a, y - a) < 0 && cross(y - x, a - x) * cross(y - x, b - x) < 0) return true;   // across it
+        }
+        return false;
+    };
     double s = 0;
     for (size_t i = 0; i < out.size(); i++) {
         if (i) s += Dist(out[i - 1].p, out[i].p);
-        path.pts.push_back({out[i].p, s, i + 1 < out.size() ? out[i].sec : -1});
+        PathPt q; q.p = out[i].p; q.s = s; q.sec = i + 1 < out.size() ? out[i].sec : -1; q.node = out[i].node; q.road = i + 1 < out.size() && out[i].road; path.pts.push_back(q);
         if (out[i].offRoad) path.sOffRoad = s;
+        if (i + 1 < out.size() && !out[i].road && out[i].sec < 0) {
+            double l = Dist(out[i].p, out[i + 1].p); int k = (int)std::ceil(l / 4);
+            if (k > 1 && nearLane(out[i].p, out[i + 1].p)) for (int t = 1; t < k; t++) { PathPt c; c.p = out[i].p + (out[i + 1].p - out[i].p) * ((double)t / k); c.s = s + l * t / k; path.pts.push_back(c); }
+        }
     }
-    // spans: stretches of one section; the entry is the section's end it comes in by
-    for (size_t i = 0; i + 1 < out.size();) {
-        int sec = out[i].sec;
-        if (sec < 0) { i++; continue; }
-        size_t j = i; while (j + 1 < out.size() && out[j].sec == sec) j++;
-        Span sp{sec, -1, path.pts[i].s, path.pts[j].s};
-        const auto& ends = secEnds[sec];
-        auto isEnd = [&](int n) { return n >= 0 && std::find(ends.begin(), ends.end(), n) != ends.end(); };
-        if (isEnd(out[i].node)) sp.entry = out[i].node;
-        else if (isEnd(out[j].node) && ends.size() == 2) sp.entry = ends[0] == out[j].node ? ends[1] : ends[0];
-        else sp.entry = -2;   // it starts and ends inside the section: it takes the whole section for itself
-        path.spans.push_back(sp);
-        i = j;
-    }
+    LaneSpans(path);
     return path;
+}
+
+// spans: stretches of one section; the entry is the section's end it comes in by. Stretches over the ground that run along
+// a one-lane road get its section as well (MakeSpans), as on planned routes.
+// Where it gets onto the road or off it, it keeps right of the road's line, so its points are not the end's own node: a stretch
+// that begins (or ends) by an end of the section comes in by that end, and others may follow it in. Only one that comes on and
+// goes off in the middle, over the ground, takes the whole section for itself
+void Board::LaneSpans(Path& path) const {
+    path.spans.clear(); if (!net) return;
+    const auto& nodes = net->nodes; const auto& secEnds = net->secEnds;
+    MakeSpans(path, *net);
+    for (Span& sp : path.spans) {
+        const auto& ends = secEnds[sp.sec]; if (sp.entry != -2 || ends.size() != 2) continue;
+        auto nearest = [&](V2 p, double& dd) { int e = -1; dd = 1e9; for (int x : ends) if (double q = Dist(nodes[x].p, p); q < dd) { dd = q; e = x; } return e; };
+        double d0, d1; int e0 = nearest(path.At(sp.s0), d0), e1 = nearest(path.At(sp.s1), d1);
+        if (d0 < 12 && !(e1 == e0 && d1 < d0)) sp.entry = e0;
+        else if (d1 < 12) sp.entry = ends[0] == e1 ? ends[1] : ends[0];
+    }
 }
 
 V2 Board::EndOf(const Path& p, const Span& sp) const {

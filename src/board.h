@@ -253,6 +253,7 @@ private:
     int BucketsFor(const Job& j, const std::string& truck) const;
     void BuildGraph();
     Path Route(V2 from, double heading, const Place& goal);
+    void LaneSpans(Path& p) const;                            // (without the ground) the one-lane sections on a route, from its points' tags and where it runs along one
     bool TryChain(TruckRun& r, size_t spanIdx);
     V2 EndOf(const Path& p, const Span& sp) const;           // the end of the one-lane road itself where this route comes off it (it may turn off a little before)
     double GoalHold(const TruckRun& r) const;                // where it waits for its turn at the place it goes to

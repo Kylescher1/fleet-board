@@ -364,9 +364,12 @@ bool Board::SideStep(TruckRun& r, const MachineView& m, const MachineView& b) {
     V2 d = to * (1 / Len(to)), left{d.z, -d.x}, hinge = b.o.p - Dir(b.o.h) * bg.lf; double lo = 1e9, hi = -1e9, far = -1e9;
     for (V2 q : {b.o.p + Dir(b.o.h) * 1.6, b.o.p, hinge, hinge - Dir(b.o.h - b.o.g) * (bg.lr + 2.2)}) { V2 e = q - m.o.p; lo = std::min(lo, Dot(e, left)); hi = std::max(hi, Dot(e, left)); far = std::max(far, Dot(e, d)); }
     double side = std::fabs(hi + 5) < std::fabs(lo - 5) ? hi + 5 : lo - 5, join = r.s + std::max(far, 0.0) + 16; if (join > r.path.Length() - 14) return false;
+    for (auto& sp : r.path.spans) if (sp.s1 > r.s - 2 && sp.s0 < join + 3) return false;   // never round it on or into a one-lane road
     std::string what; double back = BehindLimit(m, what) > 2 ? 8 : 0; V2 p0 = m.o.p - Dir(m.o.h) * back, near = m.o.p + d * 2 + left * side, past = m.o.p + d * (std::max(far, 2.0) + 3) + left * side;
-    std::vector<V2> pts{p0, near, past, r.path.At(join)}; for (auto& q : r.path.pts) if (q.s > join + 2) pts.push_back(q.p);
-    Path P; P.direct = r.path.direct; P.back = back; for (V2 q : pts) { double s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, q); PathPt t; t.p = q; t.s = s; P.pts.push_back(t); }
+    std::vector<PathPt> pts; for (V2 q : {p0, near, past, r.path.At(join)}) { PathPt t; t.p = q; pts.push_back(t); }
+    for (auto& q : r.path.pts) if (q.s > join + 2) pts.push_back(q);   // (the rest as it was, its one-lane roads and all)
+    Path P; P.direct = r.path.direct; P.back = back; for (PathPt t : pts) { double s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, t.p); if (r.path.sOffRoad >= 0 && std::fabs(t.s - r.path.sOffRoad) < 1e-6 && t.s > join + 2) P.sOffRoad = s; t.s = s; P.pts.push_back(t); }
+    if (!r.path.spans.empty()) LaneSpans(P);
     r.path = P; r.s = 0; r.backing = back > 0; r.lastMoveT = now; r.lastMoveP = m.o.p; Log(0, "%s: goes round %s", r.name.c_str(), b.o.name.c_str()); return true;
 }
 
@@ -596,7 +599,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             const MachineView* bm = Mach(r.blockedBy);
             for (int sec : r.held) { auto k = locks.find(sec); if (k != locks.end() && k->second.waiting.count(r.blockedBy) && bm && std::fabs(Wrap(bm->o.h - m.o.h)) > 90 * DEG) waitsForMine = true; }
         }
-        if ((ground ? r.path.planned : r.path.spans.empty()) && !r.blockedBy.empty() && now - r.blockedSince > (waitsForMine ? 3 : 8) && now > r.dodgeAt && std::fabs(m.o.v) < 0.1 && (!(j && j->loader == r.blockedBy) || (now - r.blockedSince > 15 && r.s < L - 10))) {
+        if ((!ground || r.path.planned) && !r.blockedBy.empty() && now - r.blockedSince > (waitsForMine ? 3 : 8) && now > r.dodgeAt && std::fabs(m.o.v) < 0.1 && (!(j && j->loader == r.blockedBy) || (now - r.blockedSince > 15 && r.s < L - 10))) {
             const MachineView* bm = Mach(r.blockedBy); auto o = runs.find(r.blockedBy);
             bool driven = o != runs.end() && o->second.controlling && o->second.st != Run::Parked && o->second.st != Run::Blocked, both = driven && o->second.blockedBy == r.name;
             bool sameWay = bm && std::fabs(Wrap(bm->o.h - m.o.h)) < 60 * DEG;
