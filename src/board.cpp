@@ -397,8 +397,6 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
                 if (yield) {
                     yields = true; r.giveWay = kv.first; double gap = a - 1.5 - 3.8, keep = 2;
                     double v = gap < keep ? 0 : std::sqrt(2 * 0.9 * (gap - keep));
-                    // and early: no sooner there than the other is through (so it slows in good time, and need not stop at all)
-                    if (std::fabs(om->o.v) > 1) v = std::min(v, std::max(0.0, gap - keep) * std::fabs(om->o.v) / (b + GeometryOf(om->o).len + 3.8 + keep));
                     if (v < lim) { lim = v; what = kv.first + " (crossing)"; by = kv.first; }
                 }
                 found = true; crosses = true; break;
