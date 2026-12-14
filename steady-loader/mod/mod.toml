@@ -1,0 +1,47 @@
+# Steady Loader: digs from a pile and loads haulers with the game's large loader, with nobody in it. Takes its orders from
+# Fleet Board when that is installed, or from the keys below. Installed as mods\steady_loader\ with steady_loader.dll next
+# to this file.
+name = "Steady Loader"
+version = "1.4"
+author = "Kyle"
+description = "A large loader that digs a pile and loads your haulers by itself."
+loader = "2.0"
+enabled = true
+needs = ["steady_loader.dll"]
+events = ["tick"]
+game = ["5c25db8fe242", "3c3449b46d64", "25c710534b58"]
+
+[[setting]]
+name = "start or stop"
+default = "F6"
+help = "Starts the large loader you sit in or stand near (it waits until you are out of it and clear). Press again to stop."
+
+[[setting]]
+name = "set the dig place"
+default = "Alt+F6"
+help = "Put the bucket at the pile's foot, facing in, and press this. Not needed for a loader that has a job in Fleet Board."
+
+[[setting]]
+name = "stop"
+default = "Alt+End"
+help = "Stops every loader this mod drives, also one that works for Fleet Board. It stays stopped until you start it again."
+
+[[setting]]
+name = "buckets per truck"
+default = "2"
+help = "How many buckets fill a truck. With Fleet Board the job says it."
+
+[[setting]]
+name = "full bucket kg"
+default = "5200"
+help = "What a full bucket holds in your material. It learns when to roll the bucket in to get about this much."
+
+[[setting]]
+name = "travel speed"
+default = "2.2"
+help = "How fast it drives between the pile and the truck, in m/s (0.8 to 4)."
+
+[[setting]]
+name = "height over the truck"
+default = "0.4"
+help = "How far over the truck's side the bucket's edge passes, in metres (0.2 to 1.2)."

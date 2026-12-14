@@ -1,0 +1,70 @@
+// Tests core.h against a made-up loader whose physics differ from what the core assumes.
+#include "core.h"
+#define NOMINMAX
+#include <windows.h>
+#include <random>
+static double tickMax = 0; static long long tickN = 0, tickOver = 0;
+#include <cstring>
+using namespace sl;
+static std::mt19937 rng; static double U(double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); }
+static bool verbose; static void LogIt(const char* s) { if (verbose) printf("   %s\n", s); }
+struct World {
+    Pose p; double v = 0, gcmd = 0, lift = -32 * DEG, tilt = 41 * DEG, kg = 0, nose = 0, slope = 0, kf, kr, lag, face[3], dv = 0; double hitT = 0, minGap = 99; Truck k; double dig_h; V2 dig_p; int removed = 0; bool person = false; V2 man; bool manHeld = false; double manMin = 99; char part[160] = "";
+    double Y(V2 q) const { return slope * Dot(q - dig_p, Dir(dig_h)); }
+    V2 Org() const { return p.p - Dir(p.h) * AXLE_Z; }
+    V2 RearO() const { V2 h = p.p - Dir(p.h) * HALF; return h - Dir(p.h - p.g) * 0.88; }
+    // MODBED="rail over ground, rail half width, front, back, nose, tail, half width": a truck that a mod brings, in its own measures
+    const double* Mod() const { static double v[7]; static int n = [] { const char* e = getenv("MODBED"); return e ? sscanf(e, "%lf,%lf,%lf,%lf,%lf,%lf,%lf", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6) : 0; }(); return n == 7 ? v : nullptr; }
+    void Boxes() { V2 d = Dir(k.h); if (auto m = Mod()) { double cut = m[2] + 0.1, fl = 0.5 * (m[4] - cut), rl = 0.5 * (cut - m[5]); k.front = {k.p + d * (cut + fl), k.h, m[6], fl}; k.rear = {k.p + d * (m[5] + rl), k.h, m[6], rl}; k.railUp = m[0] - 1.1013; k.railX = m[1]; k.Body(m[2], m[3], m[5] + 0.1); return; } k.rear = {k.p + d * 0.0, k.h, 1.45, 2.6}; V2 hinge = k.p + d * 2.525; k.front = {hinge + d * 1.75, k.h, 1.45, 1.75}; }
+    In See() {
+        In i; i.org = Org(); i.h = p.h; i.pitch = atan(slope) * cos(p.h - dig_h) + nose; i.y = Y(p.p) - GROUND_Y * cos(i.pitch) - AXLE_Z * sin(i.pitch); i.rearP = RearO(); i.rearY = Y(i.rearP) - GROUND_Y;
+        i.g = p.g; i.v = v; i.lift = lift; i.tilt = tilt; i.kg = kg; i.trucks = {k}; if (person) i.people = {man}; return i;
+    }
+    void Step(const Out& o) {
+        double want = -o.steer * STEER_MAX; gcmd += Cl(want - gcmd, -STEER_RATE * DT, STEER_RATE * DT); double g0 = p.g; p.g += (gcmd - p.g) * DT / lag; double dg = p.g - g0;
+        lift = Cl(lift + o.lift * LIFT_RATE * DT, LIFT_MIN, LIFT_MAX); tilt = Cl(tilt + o.tilt * TILT_RATE * DT, TILT_MIN, TILT_MAX);
+        dv += (Cl(o.drive, -1, 1) - dv) * DT / 0.25; double a = 4.0 * dv - 0.6 * v; 
+        // the pile
+        V2 lip = Org() + Dir(p.h) * LipZ(lift, tilt); double al = Dot(p.p - dig_p, Dir(dig_h)), sd = Dot(p.p - dig_p, Left(dig_h)); int ln = sd > 0.45 ? 1 : sd < -0.45 ? 2 : 0;
+        In now = See(); double lipY = now.y + LipY(lift, tilt) * cos(now.pitch) + LipZ(lift, tilt) * sin(now.pitch) - Y(lip);
+        double pen = cos(p.h - dig_h) > 0.8 ? al - face[ln] : -1; double res = 0;
+        nose = 0;
+        if (pen > 0 && lipY < 1.2 + pen) { res = (0.8 + 2.4 * pen * pen) * (kg > 4800 ? 1.4 : 1) * (tilt > 25 * DEG ? 1.3 : 1); double take = std::max(0.0, v) * 2300 * DT * Cl(1.2 - lipY, 0.2, 1.2) * cos(std::max(0.0, tilt)) + std::max(0.0, o.tilt) * 500 * DT * Cl(pen, 0, 1.5); if (kg < 5600) kg += take; if (lipY < 0) nose = Cl(-lipY * 0.4, 0, 0.15); }
+        if (lipY < -0.03) nose = std::max(nose, Cl(-lipY * 0.4, 0, 0.15));
+        if (v > 0) a -= res; else if (res > 4.0 * dv && fabs(v) < 0.02) a = std::min(a, 0.0);
+        double brk = o.brake * 3.5 * DT; v += a * DT; v = fabs(v) < brk ? 0 : v - (v > 0 ? brk : -brk);
+        if (o.drive == 0 && o.brake == 0) v *= 0.995;
+        double ds = v * DT, q = ds > 0 ? kf : kr, h0 = p.h; p.h += (q * ds * sin(p.g) + HALF * dg * 0.95) / (HALF * (1 + cos(p.g))); p.p = p.p + Dir(0.5 * (h0 + p.h)) * ds;
+        if (tilt < -10 * DEG && kg > 0) { double out = std::min(kg, 4500 * DT * Cl((-10 * DEG - tilt) / (30 * DEG), 0, 1) + 1); if (lipY > 1.0) { double x = Dot(lip - k.p, Left(k.h)), z = Dot(lip - k.p, Dir(k.h)); double lo = BED_PIVOT_Z + BED_BACK, hi = BED_PIVOT_Z + BED_FRONT; double rx = 1.3; if (auto m = Mod()) lo = std::max(m[2] - 3.8, m[5] + 0.1), lo = std::min(lo, m[3]), hi = m[2], rx = m[1]; double cov = 0; for (int j = -10; j <= 10; j++) { double zz = z + j * 0.15; if (zz > lo && zz < hi && fabs(x) < rx) cov += 1 / 21.0; } k.kg += out * cov; if (getenv("SPILL") && cov < 0.9) printf("   spill x %.2f z %.2f cov %.2f tilt %.0f\n", x, z, cov, tilt / DEG); } else if (getenv("SPILL")) printf("   low %.2f tilt %.0f lift %.0f\n", lipY, tilt / DEG, lift / DEG); kg -= out; }
+        // touching the truck
+        bool high = lipY > (Mod() ? Mod()[0] - 0.3 : 1.9); for (const Box* b : {&k.front, &k.rear}) { V2 f = Dir(p.h), l = Left(p.h), o2 = Org(); V2 r = RearO(); for (double x : {-1.46, 0.0, 1.46}) { bool h = Inside(*b, o2 + f * 1.36 + l * x, 0) || Inside(*b, r - Dir(p.h - p.g) * 2.7 + Left(p.h - p.g) * x, 0) || (!high && Inside(*b, lip + l * x, 0)); if (h) { if (hitT == 0) { snprintf(part, sizeof part, "%s%s%s x%.1f lipY %.2f lift %.0f tilt %.0f kg %.0f g %.0f v %.1f", Inside(*b, o2 + f * 1.36 + l * x, 0) ? "front" : "", Inside(*b, r - Dir(p.h - p.g) * 2.7 + Left(p.h - p.g) * x, 0) ? "rear" : "", !high && Inside(*b, lip + l * x, 0) ? "lip" : "", x, lipY, lift / DEG, tilt / DEG, kg, p.g / DEG, v); } hitT += DT; } } }
+        if (person) { V2 f = Dir(p.h), r = Dir(p.h - p.g); Box A{Org() + f * 1.3, p.h, 1.5, 2.8}, B{RearO() - r * 0.9, p.h - p.g, 1.4, 2.0}; double d = 0; while (d < 9 && !Inside(A, man, d) && !Inside(B, man, d)) d += 0.1; if (fabs(v) > 0.2) { if (d < 0.35 && manMin >= 0.35 && getenv("MAN")) printf("   *** PERSON %.1f m, v %.2f g %.0f, beside front %d, held %d\n", d, v, p.g / DEG, (int)Inside(A, man, d), (int)manHeld); manMin = std::min(manMin, d); } }
+    }
+};
+int main(int c, char** a) {
+    int runs = c > 1 ? atoi(a[1]) : 300; int one = c > 2 ? atoi(a[2]) : -1; bool crowd = c > 3 && !strcmp(a[3], "people");
+    int done = 0, fails = 0, touches = 0, dumps = 0, digs = 0, gate = 0, rep = 0, light = 0; double sm = 0, hm = 0, sp = 0, kmin = 1e9, kmax = 0, ksum = 0, tt = 0, man = 99, worst = 0; std::vector<double> cyc, sides;
+    int from = getenv("SIMFROM") ? atoi(getenv("SIMFROM")) : 0; for (int r = from; r < from + runs; r++) {
+        if (one >= 0 && r != one) continue; rng.seed(1000 + r); verbose = one >= 0;
+        World w; w.dig_h = U(-PI, PI); w.dig_p = {U(-50, 50), U(-50, 50)}; w.slope = U(-0.05, 0.05); w.kf = U(0.72, 1.02); w.kr = U(0.85, 1.12); w.lag = U(0.05, 0.25); for (auto& f : w.face) f = U(-0.4, 0.8);
+        w.p = {w.dig_p, w.dig_h, 0}; w.gcmd = 0;
+        auto Park = [&]() { w.k.kg = 0; w.k.ready = true; w.k.id++; for (int n = 0; n < 500; n++) { double ang = U(-75, 75) * DEG + PI, dist = U(15, 28); w.k.p = w.dig_p + Dir(w.dig_h + ang) * dist; w.k.h = U(-PI, PI); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
+            bool ok = std::hypot(w.k.p.x - w.p.p.x, w.k.p.z - w.p.p.z) > 13; for (double q = -12; q < 3; q += 1) { V2 c = w.dig_p + Dir(w.dig_h) * q; if (Inside(w.k.rear, c, 3) || Inside(w.k.front, c, 3)) ok = false; } if (ok) break; } };
+        w.k.id = 0; Core k; k.log = LogIt; k.dig = Core::Mark(w.See()); w.p.p = w.p.p - Dir(w.dig_h) * 7; w.p.p = w.p.p + Left(w.dig_h) * U(-1.5, 1.5); w.p.h += U(-0.3, 0.3); Park();
+        if (!k.Start(w.See())) continue; double t = 0, leave = -1, last = 0; St firstHit = OFF; double hitAt = 0, hitS = 0, hitZ = 0; int dn = 0; w.person = crowd;
+        while (t < 1200 && k.state != OFF && k.st.dumps < 8) {
+            if (crowd) { double ph = t * 0.05; V2 to = (w.dig_p + w.k.p) * 0.5 + V2{6 * sin(ph), 6 * cos(ph * 1.3)}; V2 d = to - w.man; double l = std::hypot(d.x, d.z), st = 1.4 * DT; w.man = t == 0 || l < st ? to : w.man + d * (st / l); }   // walks there (a new truck far off must not make him jump)
+            LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0); Out o = k.Tick(w.See()); QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf); { double ms = 1e3 * (q1.QuadPart - q0.QuadPart) / qf.QuadPart; tickN++; if (ms > 1) tickOver++; tickMax = std::max(tickMax, ms); } double ht = w.hitT; w.manHeld = k.held; w.Step(o); t += DT; if (w.hitT > ht && ht == 0) { firstHit = k.state; hitAt = Along(k.line, w.p.p); V2 d = w.Org() - w.k.p; hitS = Dot(d, Left(w.k.h)); hitZ = Dot(d, Dir(w.k.h)); } if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
+            if (one >= 0 && (int)(t * 60) % 60 == 0 && c > 4) printf("%.0f %s v %.2f along %.2f side %.2f g %.0f kg %.0f lift %.0f tilt %.0f\n", t, Name(k.state), w.v, Along(k.DigLine(0), w.p.p), Side(k.DigLine(0), w.p.p), w.p.g / DEG, w.kg, w.lift / DEG, w.tilt / DEG);
+            if (k.st.digs > dn) { dn = k.st.digs; w.face[k.lane] += 0.25; }
+            if (k.st.dumps > (int)(last)) { last = k.st.dumps; cyc.push_back(t); }
+        }
+        bool ok = k.st.dumps >= 8; done += ok; fails += !ok; if (w.hitT > 0) touches++; if ((!ok || w.hitT > 0) && one < 0) printf("run %d: %s, %d dumps, %s, touch %.2f s (%s; first in %s, %.1f along, at %.1f %.1f), t %.0f, in %s\n", r, ok ? "ok" : "FAILED", k.st.dumps, k.why.c_str(), w.hitT, w.part, Name(firstHit), hitAt, hitS, hitZ, t, Name(k.state));
+        dumps += k.st.dumps; digs += k.st.digs; gate += k.st.gateBack; rep += k.st.replans; sm = std::max(sm, k.st.sideMax); hm = std::max(hm, k.st.headMax); sp += k.st.spill; kmin = std::min(kmin, k.st.kgMin); kmax = std::max(kmax, k.st.kgMax); ksum += k.st.kgSum; if (ok) tt += t; man = std::min(man, w.manMin); light += k.st.noseUp;
+    }
+    printf("runs %d  finished 8 dumps %d  failed %d  touched the truck %d\n", one >= 0 ? 1 : runs, done, fails, touches);
+    printf("digs %d  kg min %.0f mean %.0f max %.0f  nose>10deg %d\n", digs, kmin, digs ? ksum / digs : 0, kmax, light);
+    printf("dumps %d  re-plans before the truck %d (of them given up on the run-in %d)  worst side %.2f m  worst angle %.1f deg  spilled %.0f kg per dump\n", dumps, rep, gate, sm, hm / DEG, dumps ? sp / dumps : 0);
+    if (from) printf("from run %d\n", from); if (done) printf("mean time per cycle %.0f s\n", tt / done / 8); if (crowd) printf("person nearest to the machine's outline while it rolls %.2f m\n", man);
+    printf("longest tick %.2f ms, over 1 ms %lld of %lld\n", tickMax, tickOver, tickN); return fails || touches;
+}

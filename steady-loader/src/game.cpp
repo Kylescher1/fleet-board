@@ -1,0 +1,497 @@
+// Steady Loader: the game glue, for the Dirt Town Mod Loader (API 3 or newer). It works only on the builds of the game that
+// are in builds.h, and does nothing at all on any other.
+//
+// Each simulation step (ML_TICK, the game's main thread) it reads the site, gives each working loader's Core (core.h) what
+// it needs and writes what the Core answers into that loader's control inputs: drive, steer, lift, tilt, brake. Orders come
+// from Fleet Board when it is installed (board_link.h), or from this mod's own keys. Nothing of AutoDump is used or touched.
+//
+// What is known, and how (found on build 5c25db8fe242; the offsets named here are that build's):
+//   measured in the running game while a large_loader was driven and dug: the machine list, seat, control inputs (drive +0,
+//             steer +4 positive right, lift +8 positive up, tilt +C positive rolls the bucket in, brake +10), the front, rear
+//             and bucket frames, the speed, the bucket's load. The boom and bucket angles are worked out from the bucket
+//             frame's place and slant against the front frame; that matches the game's machine file to a millimetre.
+//   from its code: a machine nobody sits in has its engine off and gets no drive, lift or tilt. The flag a machine at
+//             site+0x15E60 turns it on; each step resets it inside exe+0xEE84C0, right after ML_TICK, so it is set after that.
+//   NOT seen yet in the real game: this mod driving an empty loader.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "core.h"
+#include "ground.h"
+#include "board_link.h"
+#include "builds.h"
+#include "modloader.h"
+#include <windows.h>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace sl;
+
+namespace {
+const char* MOD = "steady_loader";
+const MLApi* ml = nullptr;
+
+const Build* B = nullptr;                         // this game's numbers (builds.h); null: do nothing
+
+// ---- reading the game's memory without falling over a bad pointer
+bool ReadRaw(uintptr_t a, void* out, size_t n) {
+    if (a < 0x10000) return false;
+    __try { memcpy(out, (const void*)a, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool WriteRaw(uintptr_t a, const void* in, size_t n) {
+    if (a < 0x10000) return false;
+    __try { memcpy((void*)a, in, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool CallPos(uintptr_t m, double c[4]) {
+    __try { (*(void* (***)(double*, uintptr_t))m)[B->posSlot](c, m); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+template <class T> bool Rd(uintptr_t a, T& v) { return ReadRaw(a, &v, sizeof v); }
+template <class T> T RdOr(uintptr_t a, T def) { T v; return Rd(a, v) ? v : def; }
+
+struct Frame { float R[3][4]; double P[3]; };      // rows: left, up, forward
+bool ReadFrame(uintptr_t m, uintptr_t off, Frame& p) {
+    if (!ReadRaw(m + off, p.R, sizeof p.R) || !ReadRaw(m + off + 0x40, p.P, sizeof p.P)) return false;
+    for (int i = 0; i < 3; i++) {
+        if (!std::isfinite(p.P[i])) return false;
+        double l = 0; for (int j = 0; j < 3; j++) { if (!std::isfinite(p.R[i][j])) return false; l += (double)p.R[i][j] * p.R[i][j]; }
+        if (l < 0.8 || l > 1.2) return false;
+    }
+    return true;
+}
+#include "mod_truck.inl"
+double Yaw(const Frame& p) { return atan2((double)p.R[2][0], (double)p.R[2][2]); }
+V2 At(const Frame& p) { return {p.P[0], p.P[2]}; }
+double Into(const Frame& f, int row, const double d[3]) { return f.R[row][0] * d[0] + f.R[row][1] * d[1] + f.R[row][2] * d[2]; }
+
+std::string NameOf(uintptr_t m) {
+    struct Str { const char* p; uint64_t n; } s{}; char buf[96];
+    if (!Rd(m + 8, s) || !s.p || s.n == 0 || s.n >= sizeof buf || !ReadRaw((uintptr_t)s.p, buf, (size_t)s.n)) return "";
+    return std::string(buf, (size_t)s.n);
+}
+bool Begins(const std::string& s, const char* p) { return s.compare(0, strlen(p), p) == 0; }
+// the game's own machine of that kind ("hauler", "hauler_2"), not a mod's ("hauler_l60d")
+bool IsStock(const std::string& s, const char* kind) {
+    if (!Begins(s, kind)) return false;
+    size_t i = strlen(kind); if (i == s.size()) return true;
+    if (s[i] != '_' || i + 1 == s.size()) return false;
+    for (i++; i < s.size(); i++) if (s[i] < '0' || s[i] > '9') return false;
+    return true;
+}
+
+// ---- settings and words
+std::string Setting(const char* name, const char* def) {
+    char buf[128] = {}; if (!ml->Setting(MOD, name, buf, sizeof buf)) return def;
+    std::string s = buf; while (!s.empty() && (s.back() == ' ' || s.back() == '\r')) s.pop_back();
+    while (!s.empty() && s[0] == ' ') s.erase(0, 1);
+    return s.empty() ? def : s;
+}
+double Number(const char* name, double def, double lo, double hi) {
+    std::string s = Setting(name, ""); char* e = nullptr; double v = strtod(s.c_str(), &e);
+    return s.empty() || e == s.c_str() || !std::isfinite(v) ? def : Cl(v, lo, hi);
+}
+std::string speaking;                             // the loader whose Core is running, for its log lines
+void CoreLog(const char* s) { ml->Log(MOD, "%s: %s", speaking.c_str(), s); }
+void CoreToast(const char* s) { ml->Toast(s); }
+std::string Key(const char* name) { char k[32] = {}; ml->KeyName(MOD, name, k, sizeof k); return k[0] ? k : "(no key)"; }
+
+// ---- the ground
+struct Grid { uintptr_t at = 0; uint32_t w = 0, h = 0; float cell = 0; int ox = 0, oz = 0; };
+bool ReadGrid(uintptr_t site, Grid& g) {
+    uintptr_t b = site + B->grid; uint64_t v[2];
+    if (!Rd(b + B->gridW, g.w) || !Rd(b + B->gridH, g.h) || !Rd(b + B->gridCell, g.cell) || !Rd(b + B->gridOx, g.ox) || !Rd(b + B->gridOz, g.oz) || !Rd(b + B->gridSurface, v)) return false;
+    if (g.w < 64 || g.h < 64 || g.w > 16384 || g.h > 16384 || !(g.cell > 0.05f && g.cell < 4.0f) || v[1] - v[0] != (uint64_t)g.w * g.h * 4) return false;
+    g.at = v[0]; return true;
+}
+bool GroundAt(const Grid& g, V2 p, double& y) {
+    double i = floor(p.x / g.cell) - g.ox, j = floor(p.z / g.cell) - g.oz; float v;
+    if (i < 0 || j < 0 || i >= g.w || j >= g.h || !Rd(g.at + ((uintptr_t)j * g.w + (uintptr_t)i) * 4, v) || !std::isfinite(v)) return false;
+    y = v; return true;
+}
+bool FindFoot(const Grid& g, V2 p, double h, Site& s) { return sl::FindDig([&](V2 q, double& y) { return GroundAt(g, q, y); }, p, h, s); }
+
+// ---- one loader
+struct Unit {
+    std::string name; uintptr_t m = 0; int idx = -1;
+    Core core; BoardLink link;
+    bool own = false, waitOut = false;             // started with this mod's key; it waits until the player has got out
+    bool stopped = false, failed = false;          // the player said stop; it gave up. Either lasts until it is started anew
+    bool ordered = false, go = false; int offT = 0;                      // the board has a job for it; it is at work
+    double ox = 0, oz = 0, oh = 0, gy = 0; bool hasGy = false;           // the dig place as ordered
+    std::string problem; int sayT = 0, rescans = 0;
+    V2 leftAt; double leftH = 0; bool parked = false; int still = 0;
+    float wrote[5] = {}; bool writing = false;
+    bool proven = false, waitsClear = false; int step = 0, stepT = 0, first = -1; double was = 0, aim = 0; V2 from; int way = 0;   // its controls check (Prove)
+    std::map<std::string, int> ids;
+    std::string NameOfTruck(int id) const { for (auto& k : ids) if (k.second == id) return k.first; return ""; }
+    int Id(const std::string& n) { return ids.emplace(n, (int)ids.size() + 1).first->second; }
+};
+std::map<std::string, std::unique_ptr<Unit>> units;
+bool ownTick = false, broken = false;              // the step comes from this mod's own hooks (a loader that does not know the build); a fault there
+uintptr_t lastSite = 0; bool canStart = false, saidLost = false;
+struct Figure { double x = 0, z = 0; bool moved = false; };
+std::map<uintptr_t, Figure> figures;
+struct Still { V2 p; int n = 0; };
+std::map<uintptr_t, Still> still;
+
+typedef void (*StepPart)(uintptr_t);
+StepPart origReset = nullptr; std::vector<int> run; uintptr_t runSite = 0;
+void AfterReset(uintptr_t site) {                  // the game calls OnTick inside origReset, then this turns the engines on
+    run.clear(); origReset(site);
+    if (run.empty() || site != runSite) return;
+    uintptr_t b = 0, e = 0; const uint8_t one = 1;
+    if (Rd(site + B->runFlags, b) && Rd(site + B->runFlags + 8, e) && e >= b && e - b < 5000)
+        for (int i : run) if (i >= 0 && (uintptr_t)i < e - b) WriteRaw(b + i, &one, 1);
+    run.clear();
+}
+
+// what is on the site this step
+struct Thing { std::string name; uintptr_t m; int idx; V2 p; };
+struct HaulerSeen { std::string name; Truck k; };
+struct Scene { std::vector<Thing> loaders, others; std::vector<HaulerSeen> haulers; std::vector<V2> people; int seat = -1; bool onFoot = false, placed = false; V2 me; };
+
+bool ReadLoader(uintptr_t m, In& in, std::string& bad) {
+    Frame f, r, b; alignas(32) double at[4] = {};
+    auto isAt = [&](const Frame& q) { return hypot(q.P[0] - at[0], q.P[2] - at[2]) < 0.5; };   // the game's own answer for its place
+    if (!CallPos(m, at) || !ReadFrame(m, B->loaderFront, f) || !ReadFrame(m, B->loaderRear, r) || (!isAt(f) && !isAt(r))) { bad = "its place cannot be read"; return false; }
+    if (!ReadFrame(m, B->loaderBucket, b)) { bad = "its bucket cannot be read"; return false; }
+    double d[3] = {b.P[0] - f.P[0], b.P[1] - f.P[1], b.P[2] - f.P[2]}, x = Into(f, 0, d), y = Into(f, 1, d) - ARM_Y, z = Into(f, 2, d) - ARM_Z;
+    if (fabs(x) > 0.1 || fabs(hypot(y, z) - ARM_L) > 0.06) { bad = "its bucket is not where a bucket sits"; return false; }
+    in.org = At(f); in.y = f.P[1]; in.h = Yaw(f); in.pitch = asin(Cl(f.R[2][1], -1, 1)); in.roll = asin(Cl(f.R[0][1], -1, 1));
+    in.g = Wrap(Yaw(f) - Yaw(r)); in.rearP = At(r); in.rearY = r.P[1]; in.lift = atan2(y, z);
+    double fw[3] = {b.R[2][0], b.R[2][1], b.R[2][2]}; in.tilt = atan2(Into(f, 1, fw), Into(f, 2, fw));
+    float v, kg;
+    if (!Rd(m + B->loaderSpeed, v) || !Rd(m + B->loaderKg, kg) || !std::isfinite(v) || !std::isfinite(kg) || fabs(v) > 40 || kg < -1 || kg > 1e5) { bad = "its speed or load cannot be read"; return false; }
+    in.v = v; in.kg = kg; return true;
+}
+bool ReadHauler(uintptr_t m, Truck& k) {
+    Frame f, r, b; if (!ReadFrame(m, B->haulerFront, f) || !ReadFrame(m, B->haulerRear, r)) return false;
+    k.p = At(r); k.h = Yaw(r); k.y = r.P[1]; k.kg = 0;       // (where a hauler keeps its load is not known: buckets are counted)
+    k.front = {At(f), Yaw(f), 1.45, 1.75}; k.rear = {k.p - Dir(k.h) * 0.45, k.h, 1.45, 2.85};
+    Still& s = still[m];
+    if (hypot(s.p.x - k.p.x, s.p.z - k.p.z) > 0.05) { s.p = k.p; s.n = 0; } else s.n = std::min(s.n + 1, 100000);
+    bool down = true;
+    if (ReadFrame(m, B->haulerBody, b)) {   // that frame is the tailgate, which hangs straight whatever the bed does; its hinge, round the bed's pivot, tells the angle (hauler.toml)
+        double d[3] = {b.P[0] - r.P[0], b.P[1] - r.P[1], b.P[2] - r.P[2]}, y = Into(r, 1, d) - 0.55, z = Into(r, 2, d) + 2.075;
+        if (fabs(hypot(y, z) - 0.8557) < 0.08) down = atan2(y, z) - atan2(0.745, 0.421) < 7 * DEG;
+    }
+    k.ready = down && s.n > 60 && fabs(r.R[0][1]) < 0.17 && fabs(r.R[2][1]) < 0.2;   // standing for a second, body down, about level
+    return true;
+}
+
+// a dump truck that a mod brings (mod_truck.inl): its size comes from the mod's own file
+struct ModSeen { ModTruck t; ModBed b; };
+std::map<uintptr_t, ModSeen> modTrucks;
+bool ReadModHauler(uintptr_t m, const std::string& nm, Truck& k) {
+    uintptr_t vt = 0, spec = 0, live = 0; if (!B->dataVtable() || !Rd(m, vt) || vt != (uintptr_t)GetModuleHandleA(nullptr) + B->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return false;
+    ModSeen& q = modTrucks[m];
+    if (q.t.spec != spec) { q.t = ReadModTruck(m, spec); q.b = q.t.ok ? FindModBed(nm) : ModBed();
+        if (q.t.ok) ml->Log(MOD, q.b.ok ? "%s: a mod's dump truck, rails %.2f m over the ground, %.2f m wide, body %.1f m long" : "%s: a mod's dump truck, but the size of its body was not found: it is not loaded", nm.c_str(), q.b.railY - q.b.ground, 2 * q.b.railX, q.b.front - q.b.back); }
+    if (!q.t.ok || !q.b.ok || !Rd(m + MOD_BODIES, live) || !live) return false;
+    Frame f, r, b; auto at = [&](int i) { return live - m + 0xE0 * (uintptr_t)i + 0x20; }; if (!ReadFrame(m, at(q.t.front), f) || !ReadFrame(m, at(q.t.rear), r) || !ReadFrame(m, at(q.t.bed), b)) return false;
+    k.p = At(r); k.h = Yaw(r); k.kg = 0; k.y = r.P[1] + q.b.ground + 1.1013; k.railUp = q.b.railY - q.b.ground - 1.1013; k.railX = q.b.railX; k.Body(q.b.front, q.b.back, q.b.tail + 0.1);
+    k.want = std::max(1, (int)lround(Number("buckets per truck", 2, 1, 12) * Cl(q.b.volume / STOCK_BED, 0.3, 6)));
+    double cut = q.b.front + 0.1, fl = 0.5 * (q.b.nose - cut), rl = 0.5 * (cut - q.b.tail); k.front = {At(f) + Dir(Yaw(f)) * (cut + fl), Yaw(f), q.b.half, fl}; k.rear = {k.p + Dir(k.h) * (q.b.tail + rl), k.h, q.b.half, rl};
+    Still& s = still[m]; if (hypot(s.p.x - k.p.x, s.p.z - k.p.z) > 0.05) { s.p = k.p; s.n = 0; } else s.n = std::min(s.n + 1, 100000);
+    double turn = 0; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) turn += (double)r.R[i][j] * b.R[i][j];
+    k.ready = turn > 1 + 2 * cos(7 * DEG) && s.n > 60 && fabs(r.R[0][1]) < 0.17 && fabs(r.R[2][1]) < 0.2;
+    return true;
+}
+
+void Halt(Unit& u, const char* why) { speaking = u.name; u.core.Stop(why); u.go = false; u.waitOut = false; }
+
+// the dig place: at the pile's foot on the ordered line, on the ground's own level (or the ordered grade)
+bool SetDig(Unit& u, uintptr_t site) {
+    Grid g; Site s; V2 p{u.ox, u.oz};
+    if (!ReadGrid(site, g)) { u.problem = "the ground could not be read"; return false; }
+    if (!FindFoot(g, p, u.oh, s)) { u.problem = "no pile with level ground before it there"; return false; }
+    if (u.hasGy) {
+        double d = u.gy - s.y;
+        if (d < -0.4 || d > 0.6) ml->Log(MOD, "%s: the grade is %+.1f m from the ground there: it keeps to %+.1f m", u.name.c_str(), d, Cl(d, -0.4, 0.6));
+        s.y += Cl(d, -0.4, 0.6); s.slope = 0;
+    }
+    u.core.dig = s;
+    u.core.ground = [site](V2 q, double& y) { static Grid g; static uintptr_t of = 0; static uint64_t when = 0; uint64_t n = GetTickCount64(); if (of != site || n - when > 250 || n < when) { g = Grid(); if (!ReadGrid(site, g)) { g = Grid(); } of = site; when = n; } return g.at && GroundAt(g, q, y); };
+    ml->Log(MOD, "%s: digs at %.1f, %.1f (%+.1f m along the ordered line), level %.2f, slope %.1f%%", u.name.c_str(), s.p.x, s.p.z, Dot(s.p - p, Dir(u.oh)), s.y, s.slope * 100);
+    return true;
+}
+
+void Config(Unit& u) {
+    Cfg& c = u.core.cfg; c.bucketKg = Number("full bucket kg", 5200, 1500, 12000); c.speed = Number("travel speed", 2.2, 0.8, 4.0);
+    c.buckets = (int)Number("buckets per truck", 2, 1, 12); c.clearance = Number("height over the truck", 0.4, 0.2, 1.2);
+    u.core.log = &CoreLog; u.core.toast = &CoreToast;
+}
+
+void Write(Unit& u, uintptr_t row, const Out& o) {
+    bool good = std::isfinite(o.drive) && std::isfinite(o.steer) && std::isfinite(o.lift) && std::isfinite(o.tilt) && std::isfinite(o.brake);
+    float v[5] = {0, 0, 0, 0, 1};
+    if (good) { v[0] = (float)Cl(o.drive, -1, 1); v[1] = (float)Cl(o.steer, -1, 1); v[2] = (float)Cl(o.lift, -1, 1); v[3] = (float)Cl(o.tilt, -1, 1); v[4] = (float)Cl(o.brake, 0, 1); }
+    const uintptr_t at[5] = {0, B->steer, B->lift, B->tilt, B->brake}; for (int i = 0; i < 5; i++) WriteRaw(row + at[i], &v[i], 4);
+    memcpy(u.wrote, v, sizeof v); u.writing = true;
+}
+
+// Before a loader first works on a site: a short input on each control, and does the machine answer, the right way? A game update
+// can turn one round, and then the Core would drive the wrong way with all it has. 1 passed, 0 still at it, -1 failed (u.problem).
+int Prove(Unit& u, const In& in, Out& o) {
+    static const char* what[] = {"boom", "bucket", "steering", "drive"};
+    o = Out(); o.brake = 1;
+    for (auto& p : in.people) if (std::min(hypot(p.x - in.org.x, p.z - in.org.z), hypot(p.x - in.rearP.x, p.z - in.rearP.z)) < 8) { u.waitsClear = true; u.stepT = 0; return 0; }
+    u.waitsClear = false;
+    double now = u.step == 0 ? in.lift : u.step == 1 ? in.tilt : u.step == 2 ? in.g : Dot(in.org - u.from, Dir(in.h));
+    if (u.stepT++ == 0) { u.from = in.org; now = u.step == 3 ? 0 : now; u.was = now; u.first = -1;
+        u.way = u.step == 0 ? (in.lift < 25 * DEG ? 1 : -1) : u.step == 1 ? (in.tilt < 25 * DEG ? 1 : -1) : u.step == 2 ? (in.g > 0 ? -1 : 1) : u.way == 2 ? -1 : 1;
+        u.aim = u.step == 2 ? Cl(in.g + u.way * 15 * DEG, -STEER_MAX, STEER_MAX) : 0; }
+    if (u.stepT < 20) return 0;                        // a moment at rest between two
+    const double need[] = {2.5 * DEG, 3 * DEG, 4 * DEG, 0.25}; double did = (now - u.was) * u.way;
+    if (u.step == 0) o.lift = 0.5 * u.way; else if (u.step == 1) o.tilt = 0.5 * u.way; else if (u.step == 2) o.steer = -u.aim / STEER_MAX; else { o.drive = 0.35 * u.way; o.brake = 0; }
+    if (u.first < 0 && did > 0.2 * need[u.step]) u.first = u.stepT;
+    bool wrong = did < -0.7 * need[u.step], answered = did >= need[u.step];
+    if (u.step == 3 && answered && in.v * u.way < 0.03) wrong = true;       // it moves, and its speed says otherwise
+    if (wrong) { u.problem = std::string("its ") + what[u.step] + " moves the wrong way on this version of the game"; o = Out(); o.brake = 1; return -1; }
+    if (answered) {
+        double sec = std::max(1, u.stepT - std::max(u.first, 0)) * DT, rate = 0.8 * need[u.step] / sec;
+        if (u.step < 3) ml->Log(MOD, "%s: controls check: %s answers (%.1f deg/s)", u.name.c_str(), what[u.step], rate / DEG); else ml->Log(MOD, "%s: controls check: drive answers; it can work", u.name.c_str());
+        u.stepT = 0; o = Out(); o.brake = 1; if (++u.step > 3) { u.proven = true; return 1; } return 0;
+    }
+    if (u.stepT > 60 * 5) {
+        if (u.step == 3 && u.way == 1) { u.way = 2; u.stepT = 0; o = Out(); o.brake = 1; return 0; }      // up against something: the other way then
+        u.problem = std::string("its ") + what[u.step] + " does not answer"; o = Out(); o.brake = 1; return -1;
+    }
+    return 0;
+}
+
+void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine, bool lost) {
+    speaking = u.name;
+    In in; std::string bad; bool ok = ReadLoader(u.m, in, bad), seated = u.idx == sc.seat;
+    FleetLoaderOrder o{}; bool had = u.ordered; u.ordered = u.link.Order(u.name.c_str(), &o);
+    if (!u.ordered && had) { Halt(u, "no job any more"); u.failed = false; u.problem.clear(); }
+    bool active = u.ordered && o.active;
+
+    // ---- the board's order
+    if (u.ordered) {
+        u.own = u.waitOut = false;
+        if (u.link.Changed(o)) {
+            bool moved = hypot(o.dig_x - u.ox, o.dig_z - u.oz) > 0.05 || fabs(Wrap(o.dig_heading - u.oh)) > 0.01 || (o.has_grade != 0) != u.hasGy || (u.hasGy && fabs(o.grade_y - u.gy) > 0.02);
+            u.ox = o.dig_x; u.oz = o.dig_z; u.oh = o.dig_heading; u.hasGy = o.has_grade != 0; u.gy = o.grade_y;
+            if (moved || !had) { u.core.dig.set = false; u.go = false; u.core.Stop("a new dig place"); u.failed = false; u.problem.clear(); u.rescans = 0; }
+        }
+        // Stopped or given up: only a job that is started anew ends that. (The board also lets go while you sit in the
+        // loader; getting out again is not starting it.)
+        if (!active) u.offT = seated ? 0 : u.offT + 1;
+        else {
+            if (u.offT > 30 && (u.stopped || u.failed)) { ml->Log(MOD, "%s: its job was started again", u.name.c_str()); u.stopped = u.failed = false; u.problem.clear(); u.rescans = 0; }
+            u.offT = 0;
+        }
+        u.core.cfg.buckets = std::max(1, o.buckets_per_truck);
+    }
+    if (u.own && seated && !u.waitOut) { Halt(u, "you took the wheel"); u.own = false; ml->Toast("Steady Loader: you took over, it has stopped"); }
+    if (u.waitOut && !seated) u.waitOut = false;
+
+    // ---- the trucks, the people, the rest
+    if (ok) {
+        std::string now = u.NameOfTruck(u.core.loadTruck); const FleetLoaderTruck* first = u.ordered ? BoardLink::ReadyTruck(o) : nullptr;
+        if (u.ordered) for (int i = 0; i < o.truck_count && i < FLEET_MAX_TRUCKS; i++) if (o.trucks[i].ready && now == o.trucks[i].name) first = &o.trucks[i];   // the one it has begun stays the one
+        for (auto& h : sc.haulers) {
+            Truck k = h.k; k.id = u.Id(h.name);
+            if (u.ordered) { bool it = first && h.name == first->name; k.ready = k.ready && it; if (it) k.had = std::max(0, o.buckets_per_truck - first->buckets_wanted); k.want = std::max(1, o.buckets_per_truck); }
+            if (hypot(k.p.x - in.org.x, k.p.z - in.org.z) < 80) in.trucks.push_back(k);
+        }
+        in.people = sc.people;
+        auto add = [&](const Thing& t, double half) {
+            if (t.m != u.m && !Begins(t.name, (u.name + "_").c_str()) && hypot(t.p.x - in.org.x, t.p.z - in.org.z) < 50) in.others.push_back({t.p, 0, half, half}); };
+        for (auto& t : sc.others) add(t, 2.2);
+        for (auto& t : sc.loaders) add(t, 3.0);
+    }
+
+    // ---- may it work now?
+    bool want = (u.own && !u.waitOut) || active;
+    if (u.stopped || u.failed || seated || lost || !mine || !ok || !canStart) want = false;
+    float at[5] = {}; { const uintptr_t k[5] = {0, B->steer, B->lift, B->tilt, B->brake}; for (int i = 0; i < 5; i++) ReadRaw(row + k[i], &at[i], 4); }                // somebody else's hand on it (the board testing or parking it)?
+    bool other = !seated && (fabs(at[0]) > 0.01 || fabs(at[2]) > 0.01 || fabs(at[3]) > 0.01) && !(u.writing && !memcmp(at, u.wrote, sizeof at));
+    if (other) want = false;
+    bool checking = want && !u.proven; if (checking) want = false; else if (!u.proven) { u.step = u.stepT = u.way = 0; u.waitsClear = false; }
+    if (want && !u.go) {
+        if (u.ordered && !u.core.dig.set && !SetDig(u, site)) { u.failed = true; ml->Log(MOD, "%s: %s", u.name.c_str(), u.problem.c_str()); want = false; }
+        else if (u.core.state != OFF && hypot(in.org.x - u.leftAt.x, in.org.z - u.leftAt.z) < 0.3 && fabs(Wrap(in.h - u.leftH)) < 0.05) ml->Log(MOD, "%s: goes on (%s)", u.name.c_str(), Name(u.core.state));
+        else want = u.core.Start(in);
+    }
+    if (!want && u.go) {
+        u.parked = false; u.still = 0;
+        if (u.core.state != OFF) ml->Log(MOD, "%s: stands still (%s)", u.name.c_str(), seated ? "you are in it" : lost ? "it cannot tell where you are" : !ok ? bad.c_str() : other ? "something else drives it" : "told to wait");
+    }
+    u.go = want;
+
+    // ---- drive
+    bool wrote = false, engine = false;
+    if (checking) {
+        Out o; u.parked = false; u.still = 0; int r = Prove(u, in, o); Write(u, row, o); wrote = engine = true;
+        if (r < 0) { u.failed = true; u.own = false; u.step = u.stepT = u.way = 0; ml->Log(MOD, "%s: controls check failed: %s. It does not work here", u.name.c_str(), u.problem.c_str()); ml->Toast(("Steady Loader stopped: " + u.problem).c_str()); }
+    } else if (want) {
+        u.parked = false; u.still = 0; u.leftAt = in.org; u.leftH = in.h;
+        Out out = u.core.Tick(in); Write(u, row, out); wrote = engine = true;
+        if (out.honk) {                                           // loaded, and the bucket is clear of it
+            std::string t = u.NameOfTruck(u.core.doneTruck); ml->Log(MOD, "%s: %s is full", u.name.c_str(), t.c_str());
+            if (u.ordered) u.link.Done(t.c_str()); else ml->Toast(("Steady Loader: " + t + " is full").c_str());
+        }
+        if (u.core.state == OFF) {
+            u.go = false;
+            if (u.ordered && u.core.why == "no material found along the dig line" && u.rescans++ < 3) u.core.dig.set = false;   // the pile's foot has moved: look for it again
+            else { u.failed = true; u.own = false; u.problem = u.core.why; }
+        } else if (u.core.state == WAIT) u.rescans = 0;
+    } else if (!seated && !other && mine && !u.parked && (u.core.state != OFF || u.writing)) {
+        // told to wait, stopped or lost: brake until it stands with the bucket carried
+        Out out; if (ok) out = u.core.Stand(in); else out.brake = 1;
+        if (lost || !canStart) out.lift = out.tilt = 0;
+        u.still = ok && fabs(in.v) < 0.05 && fabs(out.lift) < 0.05 && fabs(out.tilt) < 0.05 ? u.still + 1 : 0;
+        Write(u, row, out); wrote = true; engine = out.lift != 0 || out.tilt != 0;
+        if (u.still > 120 && !active) u.parked = true;            // no job runs it: let go
+    }
+    if (u.parked && ok && !seated && !other && mine && fabs(in.v) > 0.1) { u.parked = false; u.still = 0; u.writing = wrote = true; }   // it rolls: hold it again
+    if (!wrote) u.writing = false;
+    if (engine) { run.push_back(u.idx); runSite = site; }
+
+    // ---- what the board shows
+    if (u.ordered && ++u.sayT >= 10) {
+        u.sayT = 0; St s = u.core.state;
+        std::string say = u.stopped ? "stopped with its own key" : u.failed ? "stopped" : seated ? "you are in it" : lost ? "waits: it cannot tell where you stand" : !canStart || !ok ? "cannot work"
+                        : other ? "something else drives it" : !active ? "standing by" : checking ? (u.waitsClear ? "waits: stand 8 m clear, it checks its controls first" : "checking its controls") : u.core.held ? "waits: somebody or something is in the way" : s == OFF ? "starting" : u.core.WaitsForRoom() && (s == TO_DIG || s == TO_TRUCK) ? "waits for room: a machine stands too close" : Name(s);
+        std::string pb = u.stopped ? "pause and resume its job, or press " + Key("start or stop") + ", to go on" : u.failed ? u.problem + " (pause and resume the job to try again)"
+                       : !ok ? bad : !canStart ? "this game did not let the mod at its engine" : "";
+        bool beside = s == TO_TRUCK || s == DUMP || s == LEAVE; std::string t = beside && u.core.loadTruck >= 0 ? u.NameOfTruck(u.core.loadTruck) : "";
+        u.link.Say(say.c_str(), ok ? in.kg : 0, t.c_str(), t.empty() ? 0 : u.core.bucketsIn, pb.c_str());
+    }
+}
+
+void StopAll() {
+    bool any = false;
+    for (auto& k : units) { Unit& u = *k.second; any |= u.go || u.own || u.ordered; u.stopped = true; u.own = false; Halt(u, "stopped by you"); }
+    if (any) ml->Toast("Steady Loader: stopped");
+}
+
+void Keys(const Scene& sc, bool lost) {               // stop is read first and wins
+    bool kStop = ml->KeyPressed(MOD, "stop") != 0, kGo = ml->KeyPressed(MOD, "start or stop") != 0, kSet = ml->KeyPressed(MOD, "set the dig place") != 0;
+    bool working = false; for (auto& k : units) working |= k.second->go || k.second->own;
+    if (kStop || (kGo && working)) { StopAll(); return; }          // at work: either key stops it, wherever you are
+    if (!kGo && !kSet) return;
+    Unit* u = nullptr; double best = 20;
+    for (auto& t : sc.loaders) {
+        double d = lost ? 99 : t.idx == sc.seat ? 0 : sc.onFoot ? hypot(t.p.x - sc.me.x, t.p.z - sc.me.z) : 99;
+        if (d < best) { best = d; u = units[t.name].get(); }
+    }
+    if (!u) { ml->Toast("Steady Loader: sit in a large loader, or stand within 20 m of one"); return; }
+    FleetLoaderOrder o{}; bool ordered = u->link.Order(u->name.c_str(), &o);
+    if (kSet) {
+        In in; std::string bad;
+        if (ordered) ml->Toast("Steady Loader: Fleet Board says where this one digs");
+        else if (!ReadLoader(u->m, in, bad)) ml->Toast(("Steady Loader: " + bad).c_str());
+        else {
+            speaking = u->name; u->core.Stop("a new dig place"); u->core.dig = Core::Mark(in);
+            ml->Log(MOD, "%s: dig place set at %.1f, %.1f", u->name.c_str(), u->core.dig.p.x, u->core.dig.p.z);
+            ml->Toast(("Steady Loader: dig place set. " + Key("start or stop") + " starts it").c_str());
+        }
+        return;
+    }
+    u->stopped = u->failed = false; u->problem.clear(); u->rescans = 0; Config(*u);
+    if (ordered) ml->Toast(o.active ? "Steady Loader: works for Fleet Board again" : "Steady Loader: start its job in Fleet Board");
+    else if (!canStart) ml->Toast("Steady Loader cannot run a loader in this game (see mods\\modloader.log)");
+    else if (!u->core.dig.set) ml->Toast(("Steady Loader: put the bucket at the pile's foot, facing in, and press " + Key("set the dig place")).c_str());
+    else { u->own = true; u->waitOut = u->idx == sc.seat; ml->Toast(u->waitOut ? "Steady Loader: get out and stand clear, then it starts" : "Steady Loader: starts. Stand clear"); }
+}
+
+void OnTick(uintptr_t site) {
+    if (!site || !B) return;
+    if (site != lastSite) { lastSite = site; units.clear(); figures.clear(); still.clear(); saidLost = false; }
+    uintptr_t b = 0, e = 0, cb = 0, ce = 0;
+    if (!Rd(site + B->machines, b) || !Rd(site + B->machines + 8, e) || e < b || (e - b) / 8 > 5000) return;
+    Rd(site + B->controls, cb); Rd(site + B->controls + 8, ce);
+    size_t n = (size_t)(e - b) / 8, nctl = ce > cb ? (size_t)(ce - cb) / B->row : 0;
+
+    // playing with others: whose game runs each machine, from the game's own list right behind the local player's number (the game's
+    // own test before it writes a machine's controls is owners[machine] == player). A loader that does not know this build cannot say
+    // (it answers -2). A list that is not one entry a machine is not what we think it is: then nothing is known
+    int myPlayer = 0; bool session = false; if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { myPlayer = p; session = true; } }
+    uintptr_t ob = 0, oe = 0; bool owners = session && Rd(site + B->player + 4, ob) && Rd(site + B->player + 12, oe) && oe > ob && (oe - ob) == n * 4;
+    auto ownerOf = [&](size_t i, uintptr_t m) {   // -1: not known
+        int o = owners ? RdOr<int>(ob + 4 * i, -1) : -1, l = ml->version >= 5 && ml->Simulator ? ml->Simulator(site, m) : -1; if (o > 255) o = -1;
+        return o < 0 ? (l < 0 ? -1 : l) : l >= 0 && l != o ? -1 : o;   // both known: they must agree
+    };
+
+    Scene sc; sc.seat = RdOr<int>(site + B->seat, -1);
+    int64_t me = RdOr<int64_t>(site + B->figures, -1); if (me >= 0) me += RdOr<int>(site + B->player, 0);
+    sc.onFoot = sc.seat < 0 || sc.seat == me;
+    for (size_t i = 0; i < n; i++) {
+        uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
+        std::string nm = NameOf(m); if (nm.empty()) continue;
+        if (Begins(nm, "walker")) {
+            double c[3];
+            if (!ReadRaw(m + B->figurePos, c, 24) || !std::isfinite(c[0]) || !std::isfinite(c[2]) || fabs(c[0]) > 1e5 || fabs(c[2]) > 1e5 || (c[0] == 0 && c[2] == 0)) continue;
+            V2 p{c[0], c[2]};
+            if ((int64_t)i == me) { if (sc.onFoot) { sc.people.push_back(p); sc.placed = true; sc.me = p; } continue; }
+            Figure& f = figures.emplace(m, Figure{p.x, p.z, false}).first->second;
+            if (hypot(p.x - f.x, p.z - f.z) > 0.5) f.moved = true;        // a figure nobody uses never moves
+            int who = session ? ownerOf(i, m) : -1;                       // (but one that another player's game runs is a person, standing still or not)
+            if (f.moved || (session && who != myPlayer && who >= 0)) sc.people.push_back(p);
+            continue;
+        }
+        alignas(32) double at[4] = {}; if (!CallPos(m, at) || !std::isfinite(at[0]) || !std::isfinite(at[2])) continue;
+        Thing t{nm, m, (int)i, {at[0], at[2]}};
+        if (IsStock(nm, "large_loader")) { sc.loaders.push_back(t); continue; }
+        HaulerSeen h; h.name = nm; if (IsStock(nm, "hauler") && ReadHauler(m, h.k)) { sc.haulers.push_back(h); continue; }
+        if (ReadModHauler(m, nm, h.k)) { sc.haulers.push_back(h); continue; }
+        sc.others.push_back(t);
+    }
+    if (sc.onFoot && !sc.placed) {       // (PlayerPos answers 0, 0, 0 on foot in this build: then it says nothing)
+        double x[3] = {};
+        if (!ownTick && ml->PlayerPos(site, x) && (x[0] != 0 || x[2] != 0)) { sc.people.push_back({x[0], x[2]}); sc.placed = true; sc.me = {x[0], x[2]}; }
+    }
+    bool lost = sc.onFoot && !sc.placed;
+    if (lost && !saidLost) ml->Log(MOD, "cannot tell where you stand: loaders do not move");
+    saidLost = lost;
+
+    for (auto& t : sc.loaders) { auto& u = units[t.name]; if (!u) { u = std::make_unique<Unit>(); u->name = t.name; Config(*u); } u->m = t.m; u->idx = t.idx; }
+    for (auto it = units.begin(); it != units.end();) { bool here = false; for (auto& t : sc.loaders) here |= t.name == it->first; it = here ? std::next(it) : units.erase(it); }
+    Keys(sc, lost);
+    for (auto& t : sc.loaders) {
+        if ((size_t)t.idx >= nctl) continue;
+        bool mine = !session || ownerOf((size_t)t.idx, t.m) == myPlayer;
+        TickUnit(*units[t.name], site, sc, cb + B->row * (size_t)t.idx, mine, lost);
+    }
+}
+
+// ---- the step without the loader's help, as Fleet Board does it: a loader older than the game gives no events on it, but its
+// HookCall works on any build and chains mods. These are the two calls the loader's own tick uses.
+StepPart origTick[2] = {};
+void GuardedTick(uintptr_t site) {
+    if (!ownTick || broken) return;
+    __try { OnTick(site); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { broken = true; run.clear(); ml->Log(MOD, "a fault in its step: it is off until the game is started again"); }
+}
+void Tick0(uintptr_t site) { GuardedTick(site); origTick[0](site); }
+void Tick1(uintptr_t site) { GuardedTick(site); origTick[1](site); }
+bool HookTick() {
+    if (!B->tickFn || !ml->HookCall) return false;
+    StepPart mine[2] = {&Tick0, &Tick1};
+    for (int i = 0; i < 2; i++) if (!ml->HookCall(MOD, B->tickCall[i], B->tickFn, (void*)mine[i], (void**)&origTick[i]) || !origTick[i]) return false;
+    return ownTick = true;
+}
+}  // namespace
+
+BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID) {
+    if (why != DLL_PROCESS_ATTACH) return TRUE;
+    DisableThreadLibraryCalls(self);
+    ml = MLBind(); if (!ml) return TRUE;             // no mod loader: do nothing
+    B = ml->version >= 3 ? FindBuild(ml->game_id) : nullptr;
+    if (!B) { ml->Log(MOD, "game build %s is not one this version knows: it does nothing", ml->version >= 3 && ml->game_id ? ml->game_id : "?"); return TRUE; }
+    canStart = ml->HookCall && ml->HookCall(MOD, B->resetCall, B->resetFn, (void*)&AfterReset, (void**)&origReset) && origReset;
+    if (!canStart) ml->Log(MOD, "could not hook the step at exe+0x%X: an empty loader's engine stays off, so it does nothing", B->resetCall);
+    if (!ml->Subscribe(MOD, ML_TICK, (void*)&OnTick)) {
+        if (HookTick()) ml->Log(MOD, "the loader gives no tick event on this build of the game: it hooked the step itself");
+        else ml->Log(MOD, "could not get the tick event: it does nothing");
+    }
+    return TRUE;
+}
