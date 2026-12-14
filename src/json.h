@@ -27,9 +27,12 @@ struct Json {
     size_t Size() const { return t == ARR ? a.size() : t == OBJ ? o.size() : 0; }
     // writing
     Json& Set(const std::string& k, Json v);
+    Json& Add(std::string k, Json v) { if (t != OBJ) { t = OBJ; o.clear(); } o.emplace_back(std::move(k), std::move(v)); return o.back().second; }
     Json& Push(Json v) { if (t != ARR) { t = ARR; a.clear(); } a.push_back(std::move(v)); return a.back(); }
-    std::string Dump() const { std::string out; DumpTo(out); return out; }
+    std::string Dump() const { std::string out; out.reserve(256); DumpTo(out); return out; }
     void DumpTo(std::string& out) const;
+    static void AppendEscaped(const std::string& s, std::string& out);
+    static void AppendNum(double n, std::string& out);
     static bool Parse(const std::string& text, Json& out, std::string* err = nullptr);
 };
 }  // namespace fb

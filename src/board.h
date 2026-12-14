@@ -87,7 +87,8 @@ struct Job {
     int buckets = 2;                 // buckets per truck
     double truckKg = 0;              // or: send a truck on once its body holds this much (0: off; needs a known load)
     std::vector<std::string> trucks;
-    bool active = false, paused = false;
+    bool active = false, paused = false, draining = false;
+    double activeS = 0;              // total seconds the job has been actively running (not paused)
 };
 struct Settings {
     double maxSpeed = 20;            // km/h on the board's routes
@@ -104,6 +105,7 @@ struct Settings {
     double bladeSeconds = 2.5;       // how long the blade is driven up after a pass (and 1.6 times that down before one)
     double bladeWidth = 3.6;         // m: one pass's width (passes overlap by 15%)
     double gradeEveryTrips = 40;     // a road counts as worn out after this many haul trips over its whole length
+    double feedBelow = 1.5;          // m: a dozer feeds a dig face while the pile there stands lower than this (ground known)
 };
 
 
@@ -144,6 +146,8 @@ struct TruckRun {
     double iv = 0;                   // speed controller's integral
     bool controlling = false, releaseOnce = false, yielding = false, noRoom = false; std::string waitingFor, blockedBy; double blockedSince = 0; double ownLoaderSince = -1; bool ownLoaderSaid = false;
     double cycleStart = -1, lastCycle = 0, upAt = -1;
+    // fleet analytics counters (seconds spent in each phase while job is active and unpaused)
+    double tDriving = 0, tWaitLoad = 0, tWaitDump = 0, tWaitLane = 0, tBlocked = 0;
     double kgTop = 0, kgLow = 0, kgFellAt = 0, jerkAt = -1; int jerks = 0; V2 jerkP; bool onEdge = false; int inTries = 0;   // emptying the body
     Dest dest;                       // where it goes when goal is -1 (machine.goto)
     Run resume = Run::Idle;          // blocked: what it was doing
@@ -183,13 +187,17 @@ struct MachineView {                 // what the board keeps about each machine 
 struct GradeJob {
     int id = 0; std::string name;
     std::string dozer;               // the machine that grades
+    bool feed = false;               // false: grade a road. true: push material up to a loader's dig face (`dig`)
+    bool clear = false;              // clear the trees standing on the road (`road`), the blade through each stand of them
     int road = 0;                    // a drawn road (id > 0) or a road staked out in the game (id < 0)
+    int dig = 0;                     // feed: the dig place the loader works at
+    double reach = 25;               // feed: how far beyond the face the pushes start, m
     double width = 7;                // m: how wide a strip to grade; passes side by side cover it
     bool upkeep = false;             // start again by itself when the road's condition falls below `below`
     double below = 60;
     bool active = false;
 };
-enum class Grade { Idle, Raise, ToStart, Lower, Pass, Lift, Done, Waiting };
+enum class Grade { Idle, Raise, ToStart, Lower, Pass, Lift, Done, Waiting, Back, Full };   // Back, Full: feeding only
 const char* GradeName(Grade g);
 struct GradeRun {
     int job = 0; Grade st = Grade::Idle; std::string why;
@@ -199,6 +207,9 @@ struct GradeRun {
     bool transit = false;            // on its way to a pass's start through the board's own routes (runs[])
     bool controlling = false, releaseOnce = false;
     double metres = 0;               // driven with the blade down
+    int pushes = 0;                  // feeding: pushes made
+    std::vector<Path> plan;          // clearing: one pass through each stand of trees, worked out when it starts
+    int rounds = 0;                  // clearing: how often it went over the road again for trees still standing
 };
 struct RoadWear {
     double metres = 0;               // driven by haul trucks over it since it was last graded (a loaded truck counts twice)
@@ -207,6 +218,10 @@ struct RoadWear {
     const void* roughOf = nullptr;   // the ground `rough` was read from
     double graded = -1;              // when a dozer last finished it (board time; -1 never)
     int jobs = 0;                    // grading jobs finished on it
+    int trees = 0; double wet = 0;   // trees standing on it; metres of it in water or soft wet ground (from the survey)
+    std::vector<std::pair<V2, V2>> wetAt;   // where: each wet stretch, from one end to the other along the road
+    const void* treesOf = nullptr;   // the survey those were read from
+    double shape = 0;                // the road's line when bumps, wet and trees were read (moved or redrawn: read again)
 };
 struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
 
@@ -221,11 +236,14 @@ public:
     // ---- the browser side (any thread)
     std::string State(bool full);                     // JSON for /api/state
     std::string Trails();                             // JSON for /api/trails
+    std::string StatsCsv();                           // CSV export for /api/stats.csv
     Json Command(const Json& cmd);                    // /api/cmd: {"op": ...}; returns {"ok":true,...} or {"ok":false,"error":...}
     std::string PlanJson();                           // the plan (places, roads, jobs, settings) for saving
     bool LoadPlan(const std::string& text, std::string* err);
     bool Dirty() { std::lock_guard<std::mutex> l(mu); bool d = dirty; dirty = false; return d; }
     bool DriveWhileSeated() { std::lock_guard<std::mutex> l(mu); return set.driveWhileSeated; }
+    bool IsDirty() { std::lock_guard<std::mutex> l(mu); return dirty; }
+    void MarkDirty() { std::lock_guard<std::mutex> l(mu); dirty = true; }
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
@@ -277,7 +295,7 @@ private:
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
 
     void Log(int level, const char* fmt, ...);
-    Place* FindPlace(int id); const Place* FindPlace(int id) const; Job* FindJob(int id); Job* JobOfTruck(const std::string& t); Job* JobOfLoader(const std::string& l);
+    Place* FindPlace(int id); const Place* FindPlace(int id) const; int NearestPark(V2 p) const; Job* FindJob(int id); Job* JobOfTruck(const std::string& t); Job* JobOfLoader(const std::string& l);
     const MachineView* Mach(const std::string& n) const;
     int BucketsFor(const Job& j, const std::string& truck) const;
     void BuildGraph();
@@ -317,6 +335,8 @@ private:
     GradeJob* FindGradeJob(int id);
     double Condition(int road, const RoadWear& w, double len, Json* parts = nullptr) const;   // 0 worn out .. 100 just graded
     Path PassPath(const GradeJob& j, int pass, int passes) const;
+    double PileAt(const GradeJob& j) const;
+    std::vector<Path> TreePasses(int road, double width, int* trees = nullptr) const;   // clearing: a pass through each stand of trees on the road's strip   // feed: how high the pile stands at the face, m over the loader's ground (-1: not known)
     void WorksTick(std::vector<Controls>& out);
     void WearTick();
     void StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& c);
@@ -326,6 +346,18 @@ private:
     Json WorksCommand(const Json& c);
     Json WorksJ() const; Json GradeJobsJ() const;
     void WorksLoad(const Json& plan);
+
+    // ---- the safety spotter (board_spotter.cpp): watches people against every moving machine
+    struct NearMiss { double t = 0; std::string person, machine; V2 p; double dist = 0, speed = 0; bool driven = false; };
+    struct Spotter { double near = 5, stop = 2.5; bool autoStop = false; };   // m: what counts as a near miss; how close a board-driven machine may come before everything stops
+    // (autoStop is off by default until multiplayer's stale on-foot figures are cleaned up upstream: fb15/ghost-walkers)
+    Spotter spot; std::deque<NearMiss> misses; int missTotal = 0; std::map<std::string, double> missAt; double spotT = -1, autoStoppedAt = -1e9;
+    struct Still { V2 p; double since = 0; }; std::map<std::string, Still> still;   // where each person last moved, and when: a figure that has not moved for 30 s may be a stale one
+    std::vector<std::pair<std::string, std::string>> onRoads;   // people standing on a road with board traffic on it: person, road
+    void SpotterTick();
+    void SpotterReset();
+    Json SpotterJ() const;
+    Json SpotterCommand(const Json& c);
 };
 
 // the lengths a driver needs per machine kind (from the game's machine files; hauler.toml, large_loader.toml)

@@ -74,6 +74,22 @@ In the **Jobs** tab, under **Road works**:
 
 The dozer follows the same safety rules as the trucks. It keeps its distance from anything ahead. While someone stands within 6 m of it, nothing moves, not even the blade. STOP ALL stops it too.
 
+### Clear trees off a road with a dozer
+
+Road works lists each road's condition, plus warnings read from the survey:
+- **🌲 N:** trees standing on the road.
+- **wet N m:** water or soft wet ground on it. That needs fill brought in, since a dozer can't build it up on its own.
+
+**+ Clear trees** sets a dozer on the road with the most trees:
+- It drives through each stand of trees along the road with its blade down, from 8 m before the stand to 4 m past it.
+- Once it has been over them all, it reads the survey again and goes back over anything still standing, up to twice more. Anything left after that is reported.
+
+### Feed a loader's dig face with a dozer
+
+**+ Feed a dig face** (Road works) keeps a loader supplied:
+- The dozer starts on the far side of the pile, a set distance back (**From … m back**, default 25 m). It pushes material towards the dig face with its blade down, and stops 11 m short of the face, so it never enters the loader's room. Then it lifts the blade, turns round, goes back, and does the next lane over, round and round.
+- With the ground known, it waits while the pile at the face already stands 1.5 m or more over the loader's ground (**Settings → feedBelow**), and starts again when the loader has dug it down.
+
 ### Safety
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
@@ -85,6 +101,14 @@ The dozer follows the same safety rules as the trucks. It keeps its distance fro
   - Once stopped for a person it does not creep up to them. It waits until they are clear of the route, or walking away and more than 4 m off, and then a moment longer.
   - It also waits while someone walks about within 6.5 m of the truck, unless they are walking away from it.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.
+
+### Safety spotter
+
+The board watches every person on the site against every machine that moves, including ones a player drives:
+
+- **Near misses:** a moving machine that passes within 5 m of someone is logged, with how close it came and how fast it was going. It shows in the **Safety** card at the top of the Fleet tab, and as a warning sign on the map for 10 minutes. Click an entry to find it on the map.
+- **People on busy roads:** someone standing on a road while trucks the board drives are working on it is flagged in the same card.
+- **Last resort (off by default for now):** tick it in the Safety card, and if a machine the board drives comes within 2.5 m of someone while moving, the spotter presses STOP ALL. The trucks' own rules hold them 4 m and more away, so this only happens when something went wrong. A figure that hasn't moved for 30 s never triggers it, since it may be a guest who has already left. It will be on by default once multiplayer's stale figures are cleaned up.
 
 ## The map
 

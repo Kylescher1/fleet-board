@@ -39,6 +39,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--real") && i + 2 < argc) real = argv[++i], state = argv[++i];
     }
     signal(SIGINT, OnSig); signal(SIGTERM, OnSig);
+#ifdef SIGPIPE
+    signal(SIGPIPE, SIG_IGN);
+#endif
     sim::World w;
     w.board.SetLog(Say);
     if (real) { if (!Real(w, real, state)) { printf("cannot read %s\n", real); return 1; } }

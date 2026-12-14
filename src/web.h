@@ -15,8 +15,11 @@
 #include "board.h"
 #include "survey.h"
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace fb {
 struct WebConfig {
@@ -35,12 +38,23 @@ public:
     ~WebServer() { Stop(); }
     int Port() const { return port; }                 // 0: still waiting for it
 private:
+    struct Client {
+        std::thread th;
+        intptr_t sock = -1;
+        std::atomic<bool> done{false};
+    };
     void Loop();
     bool Open();
     void Handle(intptr_t sock);
+    void ReapClients();
     void Say(const char* fmt, ...);
-    Board* b = nullptr; WebConfig cfg; std::thread th; std::atomic<bool> run{false}; intptr_t ls = -1; std::atomic<int> port{0};
-    double lastSave = 0;
+    Board* b = nullptr; WebConfig cfg; std::thread th; std::atomic<bool> run{false};
+    std::mutex clientMu;
+    std::mutex boardApiMu;            // serializes HTTP threads entering Board so 60 Hz Tick() never queues behind multiple API calls
+    std::vector<std::unique_ptr<Client>> clients;
+    intptr_t ls = -1; std::atomic<int> port{0};
+    double lastSave = 0, nextSaveTry = 0;
+    int saveFails = 0;
 };
 const char* BuiltInPage();            // web_page.cpp (made from web/index.html by tools/embed.py)
 }  // namespace fb

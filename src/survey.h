@@ -28,6 +28,7 @@ public:
     void Stop();
     void SetSite(uintptr_t s) { site = s; }
     bool TakeNav(uint32_t* seen, NavData* out);   // what Board::SetNav needs, when it changed since *seen. Quick: called every tick
+    bool Wanted() const;                          // true while a browser page has recently asked for map/terrain data
     bool Handle(const std::string& path, const std::string& query, std::string* type, std::string* body, int* code);
 private:
     bool Read(uint64_t a, void* out, size_t n) const;
@@ -41,6 +42,9 @@ private:
     int sw = 0, sh = 0, tw = 0, th_ = 0; float step = 0, x0 = 0, z0 = 0;
     std::vector<uint8_t> tiles; std::vector<uint32_t> tileVer;
     std::vector<float> trees; std::string features = "{\"ready\":false}";
+    // reusable scratch buffers owned exclusively by Survey::Loop thread (avoids multi-MB reallocations every 3-10 s)
+    std::vector<uint8_t> rowBuf, bandBuf, treeBuf; std::vector<float> srBuf, wrBuf;
+    uint32_t navGroundVer = 0, navTreeVer = 0, navGen = 0;
     // for the board's way-finding (TakeNav)
     std::atomic<long long> navAskedAt{-1000000}; std::atomic<uint32_t> navVer{0}; NavData nav; std::vector<GameRoad> staked;   // staked: the survey thread's own
 };
