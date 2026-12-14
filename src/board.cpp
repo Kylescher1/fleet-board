@@ -194,7 +194,7 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
 void Board::StopRun(TruckRun& r, const char* why) {
     ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
     if (r.controlling) r.releaseOnce = true;
-    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.giveWay.clear(); r.ask = r.planning = r.backing = r.backingIn = false; r.lastFail.clear();
+    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.giveWay.clear(); r.ask = r.planning = r.backing = r.backingIn = false; r.lastFail.clear(); r.turnSince = -1;
 }
 void Board::ReleaseGoal(TruckRun& r) {
     if (!r.holdsGoal) return;
@@ -394,12 +394,25 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
     return false;
 }
 
+// A hinge that comes round swings the front about, standing most of all: in a tight place it is brought round as the machine rolls,
+// as the planner has it (some 35 deg a metre), so the nose does not sweep into a wall beside it
+void Board::HingeRate(TruckRun& r, const MachineView& m, Controls& c) {
+    Geometry G = GeometryOf(m.o);
+    double dt = now - r.turnT, aim = -c.steer * G.gmax, v = std::fabs(m.o.v); r.turnT = now; if (dt > 0.3 || dt < 0) { r.turnG = m.o.g; dt = 0; }
+    r.turnG += Cl(aim - r.turnG, -(0.05 + 0.6 * v) * dt, (0.05 + 0.6 * v) * dt); c.steer = Cl(-r.turnG / G.gmax, -1, 1);
+}
 // A turn in several goes (path.turn): each leg to its end, a stop, then the next the other way. Forwards it follows the front axle's
 // line; backwards (which a hinge makes hard to follow by the line) it steers as planned, held to the planned heading and line. When it
 // ends a leg well off the plan (the tyres slip, the hinge comes round late), or its body comes close to a wall or a drop all the same,
 // it stops and the rest is planned again from where it stands.
 bool Board::Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, Controls& c) {
     const Path::Leg& L = r.path.turn.front(); Geometry G = GeometryOf(m.o); bool hinge = m.o.steer == Obs::Steer::Hinge;
+    if (r.turnSince < 0) { r.turnSince = now; r.turnGoes = 0; }
+    auto again = [&](const char* why) {   // plan the rest again from here; a turn that has been planned again too often, or goes on too long, is given up
+        if (++r.turnGoes > 6 || now - r.turnSince > 240) {
+            char b[120]; snprintf(b, sizeof b, "can't turn round here: %d goes in %.0f s", r.turnGoes, now - r.turnSince); r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = b;
+            Log(2, "%s: %s (retries in 30 s)", r.name.c_str(), b); r.turnSince = -1; r.path = Path(); ReleaseLocks(r, true); c.drive = 0; c.brake = 1; return false; }
+        r.ask = true; r.path = Path(); r.legWhy = why; ReleaseLocks(r, true); return false; };
     double v = m.o.v, lat = 0, left = 0, want = 0; std::string what;
     if (Dist(m.o.p, r.lastMoveP) > 0.5) { r.lastMoveP = m.o.p; r.lastMoveT = now; }
     if (L.rev) {   // backwards: steered as planned, the heading kept to the plan (short legs; a leg that ends well off is planned again)
@@ -434,14 +447,15 @@ bool Board::Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, 
             if (want < 0.15) { c.drive = 0; c.brake = 1; r.lastMoveT = now; } else SpeedTo(r, v, want, c);
         }
     }
+    if (hinge) HingeRate(r, m, c);
     if (ground && left >= 0.3 && r.backS > 0.5) {   // the body close to a wall or a drop, whatever the plan said: stop here and plan the rest again
         V2 hg = m.o.p - Dir(m.o.h) * G.lf, rd = Dir(hinge ? m.o.h - m.o.g : m.o.h) * -1.0; V2 rear = hinge ? hg + rd * G.lr : hg;
         for (V2 b : {m.o.p + Dir(m.o.h) * 1.2, m.o.p, hg, rear, rear + rd * 2.4}) if (ground->In(b, 1) && ground->ledgeD[ground->At(b)] < 0.7) {
             c.drive = 0; c.brake = 1; if (std::fabs(v) >= 0.1) return true;
             Log(1, "%s: close to a wall or a drop while turning round: stops and works the rest out again", r.name.c_str());
-            r.ask = true; r.path = Path(); r.legWhy = "turning round, again to"; ReleaseLocks(r, true); return false; }
+            return again("turning round, again to"); }
     }
-    if (std::fabs(lat) > 2.5) { StartLeg(r, m, r.st, r.goal, "off its line turning round, again to"); c.drive = 0; c.brake = 1; return false; }
+    if (std::fabs(lat) > 2.5) { c.drive = 0; c.brake = 1; if (std::fabs(v) >= 0.1) return true; Log(0, "%s: off its line turning round", r.name.c_str()); return again("off its line turning round, again to"); }
     if (left < 0.3) {
         c.drive = 0; c.brake = 1; if (std::fabs(v) >= 0.1) return true;
         bool rev = L.rev; r.path.turn.erase(r.path.turn.begin()); r.backS = 0; r.iv = 0; r.s = 0; r.lastMoveT = now; r.lastMoveP = m.o.p;
@@ -450,11 +464,12 @@ bool Board::Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, 
         double off = Dist(at, m.o.p), turn = r.path.turn.empty() ? 0 : std::fabs(Wrap(r.path.turn.front().h[0] - m.o.h));
         if (off > 1.5 || turn > 20 * DEG) {
             Log(0, "%s: %.1f m and %.0f deg off its turn after a leg %s: works the rest out again", r.name.c_str(), off, turn / DEG, rev ? "backwards" : "forwards");
-            r.ask = true; r.path = Path(); r.legWhy = "turning round, again to"; ReleaseLocks(r, true); return false;
+            return again("turning round, again to");
         }
+        if (r.path.turn.empty()) r.turnSince = -1;   // turned round: on its way
         return true;
     }
-    if (now - r.lastMoveT > 20) { r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "stuck: it does not move"; Log(2, "%s: stuck turning round, it does not move (retries in 30 s)", r.name.c_str()); c.drive = 0; c.brake = 1; return false; }
+    if (now - r.lastMoveT > 20) { r.turnSince = -1; r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "stuck: it does not move"; Log(2, "%s: stuck turning round, it does not move (retries in 30 s)", r.name.c_str()); c.drive = 0; c.brake = 1; return false; }
     return true;
 }
 
@@ -487,6 +502,7 @@ double Board::Follow(TruckRun& r, const MachineView& m, double sStop, Controls& 
     double want = std::min({vmax, vCurve, vStop});
     if (hinge && std::fabs(m.o.g - g) > 20 * DEG && std::fabs(v) < 1.0) want = std::min(want, 0.6);   // let the hinge come round
     if (left < 0.4) want = 0;
+    if (hinge && P.planned && r.s < 8 && r.legWhy.rfind("turning round", 0) == 0) HingeRate(r, m, c);   // (setting off from a turn in several goes: still close to the walls)
     if (want <= 0.05) c.steer = hinge || m.o.steer == Obs::Steer::Wheels ? c.steer : 0;
     else if (std::fabs(turn) > 40 * DEG) { r.iv = 0; c.drive = 0; c.brake = std::fabs(v) > 0.6 ? 0.6 : 0; return left; }   // turns on the spot first
     SpeedTo(r, v, want, c);

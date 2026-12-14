@@ -86,7 +86,7 @@ void Board::PumpNav() {
             r.lastFail = a.why; r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "cannot get to " + to + ": " + a.why; continue;
         }
         for (auto& sp : a.path.spans) if ((sp.s0 < 3 || (sp.s0 < 40 && [&] { double side = 99, at = a.path.Project(a.path.pts.front().p, sp.s0, sp.s1, &side); return at > sp.s0 + 1 && std::fabs(side) < 5; }())) && !r.held.count(sp.sec)) { SecLock& k = locks[sp.sec]; if (k.users.empty()) k.entry = sp.entry; k.users.insert(r.name); r.held.insert(sp.sec); r.exits[sp.sec] = EndOf(a.path, sp); }   // it stands in this one
-        r.lastFail.clear(); r.path = std::move(a.path); r.s = 0; r.lastMoveT = now; r.iv = 0; r.backing = r.path.back > 0; r.backingIn = false; r.backS = 0;
+        r.lastFail.clear(); r.path = std::move(a.path); r.s = 0; r.lastMoveT = now; r.iv = 0; r.backing = r.path.back > 0; r.backingIn = false; r.backS = 0; if (r.path.turn.empty()) r.turnSince = -1;
         if (ground) for (size_t i = 0; i + 1 < r.path.pts.size(); i++) { V2 d = r.path.pts[i + 1].p - r.path.pts[i].p; if (Len(d) > 0.3) r.path.pts[i].bad = ground->Mul(r.path.pts[i].p, d * (1 / Len(d)), true) < 0; }
         double on = 0; for (size_t i = 0; i + 1 < r.path.pts.size(); i++) if (r.path.pts[i].road) on += r.path.pts[i + 1].s - r.path.pts[i].s;
         RouteLook lk; if (ground) lk = LookAt(r.path, *ground);

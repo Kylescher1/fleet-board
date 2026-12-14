@@ -603,9 +603,17 @@ static void TestTurns() {
         double off = Dist(x->p, c.to), hd = std::fabs(Wrap(x->hf - c.toH * DEG)) / DEG; bool got = e == Run::Parked && off < 2 && hd < 12; n++; ok += got; wallAll += wall;
         printf("    %zu %s: %s in %.0f s, %.1f m %.0f deg off, %d changes of direction, %.0f m backwards, %.1f s over walls or drops%s%s\n", ci, c.what, got ? "there" : RunName(e), w.t - t0, off, hd, cusps, back, wall,
                blocked ? (", blocked " + std::to_string(blocked) + "x: ").c_str() : "", firstWhy.c_str());
-        CHECK(got, "%s gets there", c.what); CHECK(wall < 2, "%s: stays off the walls (%.1f s; a brush counts, the middle of a 2.7 m wide body over the edge)", c.what, wall);
+        CHECK(got, "%s gets there", c.what); CHECK(wall < 0.5, "%s: stays off the walls (%.1f s)", c.what, wall);
     }
     printf("    turns: %d of %d there, %.1f s over walls or drops in all\n", ok, n, wallAll);
+    if (!only || atoi(only) == (int)cs.size()) {   // (FLEET_TURN=10) ground that slides it sideways as it turns (the simulator nudges it): every leg ends off its plan. It gives the turn up after a few goes and says so
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, -6}, 0); NavData d; d.grid = Land(320, cut(16, 120, 16, 0)); w.board.SetNav(d); w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":-150,"h":180})"); std::string why; double at = -1; int plans = 0;
+        static int* nPlans; nPlans = &plans; w.board.SetLog([](const char* s) { if (strstr(s, "turns round in")) (*nPlans)++; });
+        for (int i = 0; i < 60 * 240 && at < 0; i++) { w.Step(1.0 / 60); const TruckRun& r = w.board.Runs().at("hauler_2"); if (r.path.turn.size() && std::fabs(w.Find("hauler_2")->v) > 0.1) w.Find("hauler_2")->p.z -= 0.005; if (r.st == Run::Blocked) { why = r.why; at = w.t; } }
+        printf("    sliding as it turns in the cutting: %s after %.0f s, %d turns planned\n", at < 0 ? "still at it" : why.c_str(), at, plans);
+        CHECK(at > 0 && why.find("can't turn round here") != std::string::npos && plans <= 8, "gives the turn up and says why: %s", why.c_str());
+    }
 }
 
 int main(int argc, char** argv) {

@@ -145,6 +145,7 @@ struct TruckRun {
     bool mustBack = false; V2 stuckAt; int frees = 0; double behindT = 0, noBackUntil = 0, swapT = 0;   // stuck: backs away from there and finds another way, three times at most
     int backTries = 0;               // how often it stalled backing out and looked for another way
     bool backing = false, backingIn = false; double backS = 0; V2 backP; double backH = 0;
+    int turnGoes = 0; double turnSince = -1, turnT = 0, turnG = 0;   // a turn in several goes: how often it was planned again, since when it has been at it (-1: not turning)
 };
 struct LoaderRun {
     std::string name; int job = 0;
@@ -210,6 +211,7 @@ private:
     bool TipEdge(const MachineView& m, Place& gp, std::string* into) const;   // a tip at a drop: the place moved so that the body hangs over it
     std::string tipInto;             // (while one backs in to a tip: the feeder or crusher it tips into, which is meant to be right behind it)
     bool BackIn(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);
+    void HingeRate(TruckRun& r, const MachineView& m, Controls& c);   // brings the hinge round only as fast as it rolls
     bool Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);   // the next leg of path.turn; false: wait for a new route
     double BackAlong(TruckRun& r, const MachineView& m, const std::vector<V2>& line, Controls& c, double& lat, double& hr, double& want, std::string& what);
     double BehindLimit(const MachineView& m, std::string& what) const;
