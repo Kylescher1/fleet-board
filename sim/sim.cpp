@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <ctime>
 
 namespace sim {
 
@@ -201,7 +202,13 @@ void World::Step(double dt) {
     }
     // the board drives; anything it did not write to this tick keeps its last inputs (as the game's machines do)
     for (auto& x : m) if (x.remote && (x.newsT < 0 || (x.news && t - x.newsT >= x.newsEvery - 1e-9))) { x.newsT = t; x.newsP = x.p; x.newsH = x.hf; x.newsG = x.g; }
-    std::vector<Controls> cs = board.Tick(Snap());
+#ifdef _WIN32
+    lastControls = board.Tick(Snap()); std::vector<Controls> cs = lastControls;   // (no thread CPU clock here: tickCpu stays 0)
+#else
+    Snapshot snap = Snap(); timespec t0, t1; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t0);
+    std::vector<Controls> cs = board.Tick(snap);
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t1); tickCpu = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) * 1e-6; lastControls = cs;
+#endif
     for (auto& c : cs) if (SimM* x = Find(c.name)) { x->in = c; x->driven = true; }
     for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) { Physics(x, dt, slip, hills.get(), *this); if (jolts && hills) Jolts(x, t, *hills); }
     for (auto& x : m) if (x.kind == Kind::Dozer) Blade(*this, x, dt);

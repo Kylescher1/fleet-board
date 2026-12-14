@@ -500,12 +500,17 @@ double Board::HoldBefore(const TruckRun& r, size_t idx) const {
     if (r.s > at) return best;
     const double from = std::max(r.s, idx ? r.path.spans[idx - 1].s1 + len + 2 : 0.0);
     std::vector<V2> theirs;   // where those who come out of it go
-    for (auto& kv : runs) if (kv.first != r.name) for (auto& q : kv.second.path.spans) if (q.sec == sp.sec && q.entry != sp.entry && kv.second.s < q.s1 + 60)
-        for (double s = q.s1; s < std::min(q.s1 + 70, kv.second.path.Length()); s += 2) theirs.push_back(kv.second.path.At(s));
+    Box box;   // (speed only: a point further than 4.2 m from the box round theirs is further from every one of them)
+    for (auto& kv : runs) if (kv.first != r.name) for (auto& q : kv.second.path.spans) if (q.sec == sp.sec && q.entry != sp.entry && kv.second.s < q.s1 + 60) {
+        PathWalk w(kv.second.path);
+        for (double s = q.s1; s < std::min(q.s1 + 70, kv.second.path.Length()); s += 2) { theirs.push_back(w.At(s)); box.Add(theirs.back()); }
+    }
     if (theirs.empty()) return std::max(from, at - 14);   // nobody comes yet: well back all the same, for when somebody does
     for (double s = at - 14; s >= std::max(from, at - 60); s -= 2) {   // (out of the way of the first metres they come out by, too)
-        double d = 1e9; for (double k : {-2.0, 1.0, 4.0, 7.0, 10.0}) { V2 p = r.path.At(s - k); for (auto& q : theirs) d = std::min(d, Dist(p, q)); }
-        if (d > 4.2) return s;
+        // clear when every one of the five points is more than 4.2 m from every one of theirs (the nearest of all, as it was, over 4.2)
+        bool clear = true;
+        for (double k : {-2.0, 1.0, 4.0, 7.0, 10.0}) { V2 p = r.path.At(s - k); if (box.Far(p, 4.2 + 0.01)) continue; for (auto& q : theirs) if (!(Dist(p, q) > 4.2)) { clear = false; break; } if (!clear) break; }
+        if (clear) return s;
     }
     return std::max(from, at - 14);
 }

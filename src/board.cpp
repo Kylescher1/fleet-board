@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <chrono>
+#include <ctime>
 
 namespace fb {
 
@@ -75,6 +77,15 @@ static double GammaFor(double k, const Geometry& G) {
     if (k <= f(lo)) return lo;
     for (int i = 0; i < 40; i++) { double m = 0.5 * (lo + hi); (f(m) < k ? lo : hi) = m; }
     return 0.5 * (lo + hi);
+}
+
+// the CPU time this thread has had (ms): what the state costs, whatever else the computer is doing (Windows: the clock)
+static double ThreadCpuMs() {
+#ifdef _WIN32
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#else
+    timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -421,6 +432,18 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
     V2 hingeM = m.o.p - Dir(m.o.h) * mine.lf; double hrM = m.o.h - m.o.g;
     const V2 own[4] = {m.o.p + Dir(m.o.h) * 1.5, m.o.p, hingeM, hingeM - Dir(hrM) * (mine.lr + 2.2)};
     bool personHeld = false;
+    // (speed only) the route it looks along, boxed: while its end is further off than that, a body point well clear of the box is
+    // on none of it, and is not beyond the end either, so its Project and At are not needed. Every point At gives in [r.s, r.s + LOOK]
+    // lies on the stretches from the first point at or past r.s back one, to the first at or past r.s + LOOK; the box is only used
+    // where those go forward (a route that doubles back on its own s, if there ever were one, is looked at point by point as before)
+    Box ahead; bool boxed = r.s + LOOK < L - 0.1 && r.path.pts.size() >= 2;
+    if (boxed) {
+        const auto& P = r.path.pts; size_t i0 = 1; while (i0 < P.size() && P[i0].s < r.s) i0++;
+        size_t i1 = i0; while (i1 < P.size() && P[i1].s < r.s + LOOK) i1++;
+        if (i0 >= P.size() || i1 >= P.size() || P[i0 - 1].s > r.s) boxed = false;
+        if (boxed) ahead.Add(P.front().p);   // (At(0) is the front)
+        for (size_t i = i0 - 1; boxed && i <= i1; i++) { if (i > i0 - 1 && P[i].s < P[i - 1].s) boxed = false; ahead.Add(P[i].p); }
+    }
     for (auto& kv : mach) {
         const MachineView& o = kv.second;
         if (kv.first == r.name || now - o.seen > 1 || Ignored(kv.first, o)) continue;
@@ -458,8 +481,9 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
         double closing = 0; if (person && o.hMotionKnown) closing = Cl(-Dot(Dir(o.hMotion), endDir) * std::fabs(o.vEst), 0, 3);   // how fast someone comes towards the end
         bool inWay = false;
         for (V2 bp : body) {
-            double s = r.path.Project(bp, r.s, r.s + LOOK), D = Dot(bp - end, endDir); bool beyond = s > L - 0.1 && D > 0;
-            if (s > r.s + 0.2 && s < r.s + LOOK - 0.1) {
+            const bool clear = boxed && ahead.Far(bp, wide + 0.01);   // (then: s within the look, not beyond, and more than `wide` off the route)
+            double s = clear ? r.s : r.path.Project(bp, r.s, r.s + LOOK), D = clear ? 0 : Dot(bp - end, endDir); bool beyond = s > L - 0.1 && D > 0;
+            if (!clear && s > r.s + 0.2 && s < r.s + LOOK - 0.1) {
                 if (!beyond) { if (Dist(bp, r.path.At(s)) <= wide) { hold(s - r.s, keep); inWay = true; } }
                 else if (std::fabs(Dot(bp - end, Left(HeadingOf(endDir)))) <= wide) {
                     if (person && D < 8 + 4 * closing) hold(L - r.s, keep);   // near the end, or on the way to it: as if they stood on it
@@ -508,6 +532,7 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
     else if (now - r.personT < 1.5 && std::fabs(m.o.v) < 0.3) { lim = 0; what = "a person"; by = ""; }
     // crossings and merges: where another truck's route comes within 3.8 m of ours in the next 40 m, whichever gets
     // there later gives way (equal: the name later in order), stopping short of the crossing
+    bool sampled = false; std::vector<V2> ours, ourOn, theirs, theirsOn; Box ourBox;
     for (auto& kv : runs) {
         const TruckRun& o = kv.second;
         if (kv.first == r.name || o.path.pts.size() < 2 || !(o.st == Run::ToLoad || o.st == Run::ToDump || o.st == Run::ToPark)) continue;
@@ -515,15 +540,21 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
         if (Dist(om->o.p, m.o.p) > 90) continue;
         double vm = std::max(std::fabs(m.o.v), 1.5), vo = std::max(std::fabs(om->o.v), 1.5);
         bool found = false, crosses = false, yields = false;
-        for (double a = 2; a <= 40 && !found; a += 2) {
-            V2 pm = r.path.At(r.s + a);
-            if (r.s + a > r.path.Length()) break;
-            for (double b = 0; b <= 40; b += 2) {
-                if (o.s + b > o.path.Length()) break;
-                V2 po = o.path.At(o.s + b);
+        // (speed only) both routes sampled once, every 2 m and 1 m on from each, the same points At gives; two that are boxed
+        // further apart than 3.8 m have no crossing
+        if (!sampled) {
+            sampled = true; PathWalk w(r.path);
+            for (double a = 2; a <= 40; a += 2) { if (r.s + a > r.path.Length()) break; V2 p = w.At(r.s + a); ours.push_back(p); ourOn.push_back(w.At(r.s + a + 1)); ourBox.Add(p); }
+        }
+        theirs.clear(); theirsOn.clear(); Box theirBox;
+        { PathWalk w(o.path); for (double b = 0; b <= 40; b += 2) { if (o.s + b > o.path.Length()) break; V2 p = w.At(o.s + b); theirs.push_back(p); theirsOn.push_back(w.At(o.s + b + 1)); theirBox.Add(p); } }
+        if (!ours.empty() && !theirs.empty() && !ourBox.Apart(theirBox, 3.8 + 0.01)) for (size_t ia = 0; ia < ours.size() && !found; ia++) {
+            const double a = 2 + 2.0 * ia; const V2 pm = ours[ia];
+            for (size_t ib = 0; ib < theirs.size(); ib++) {
+                const double b = 2.0 * ib; const V2 po = theirs[ib];
                 if (Dist(pm, po) > 3.8) continue;
                 // the same way along the same road is following, not crossing: the body check handles it
-                V2 dm = r.path.At(r.s + a + 1) - pm, dd = o.path.At(o.s + b + 1) - po;
+                V2 dm = ourOn[ia] - pm, dd = theirsOn[ib] - po;
                 if (Len(dm) > 0.1 && Len(dd) > 0.1 && std::fabs(Dot(dm, dd)) / (Len(dm) * Len(dd)) > 0.85) { found = true; break; }   // oncoming in the other lane: not a crossing either
                 double tm = a / vm, to = b / vo;
                 bool yield = to < tm - 0.5 || (std::fabs(to - tm) <= 0.5 && r.name > kv.first);
@@ -1330,8 +1361,11 @@ bool Board::LoadPlan(const std::string& text, std::string* err, const Actor& who
 }
 
 std::string Board::State(bool full) {
-    std::lock_guard<std::mutex> l(mu);
     Json o = Json::Obj();
+    // the routes and the log, the bulk of it, are copied under the lock and made into JSON after it
+    std::vector<std::pair<size_t, std::vector<V2>>> paths; std::vector<LogLine> lines;
+    {   // the state is put together under the lock; written out as text once the game's tick may run again
+    std::lock_guard<std::mutex> l(mu); const double cpu0 = ThreadCpuMs();
     Revise();
     o.Set("t", now); o.Set("host", host); o.Set("seated", seated); o.Set("logSeq", logSeq); o.Set("planSeq", planSeq);   // planSeq: the plan changed, ask for it in full
     Json ms = Json::Arr();
@@ -1357,25 +1391,25 @@ std::string Board::State(bool full) {
             rr.Set("buckets", r.bucketsIn); rr.Set("yield", r.yielding); rr.Set("driving", r.controlling); rr.Set("cycle", r.lastCycle);
             if (!r.blockedBy.empty()) { rr.Set("waitFor", r.blockedBy); rr.Set("waitSince", r.blockedSince); }
             if (!r.path.pts.empty() && r.st != Run::Loading && r.st != Run::Tipping && r.st != Run::Lowering && r.st != Run::Parked) {
-                Json pp = Json::Arr(); double last = -1e9;
-                for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; Json q = Json::Arr(); q.Push(p.p.x); q.Push(p.p.z); pp.Push(q); }
-                rr.Set("path", pp);
+                std::vector<V2> pp; double last = -1e9;
+                for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; pp.push_back(p.p); }
+                rr.Set("path", Json()); paths.emplace_back(ms.Size(), std::move(pp));   // (filled in below)
             }
             if (r.unstuck > 0 || r.stuckBlocked) { Json q = Json::Arr(); q.Push(r.stuckAt.x); q.Push(r.stuckAt.z); rr.Set("stuckAt", q); }   // where it got stuck
             if (r.st != Run::Idle && r.goal) { rr.Set("dest", DestJ(r)); rr.Set("goto", r.st == Run::ToPark || r.st == Run::Parked || (r.st == Run::Blocked && r.resume == Run::ToPark)); rr.Set("planning", r.ask || r.planning); }
-            x.Set("run", rr);
+            x.Set("run", std::move(rr));
         }
         if (JobOfLoader(kv.first)) {
             auto lit = loaders.find(kv.first);
             Json lr = Json::Obj(); const Job* jb = JobOfLoader(kv.first);
             lr.Set("job", jb->id); lr.Set("status", LoaderStatus(*jb));
             if (lit != loaders.end() && lit->second.repT >= 0) { lr.Set("loading", lit->second.rep.loading); lr.Set("bucketKg", lit->second.rep.bucket_kg); }
-            x.Set("loaderRun", lr);
+            x.Set("loaderRun", std::move(lr));
         }
         if (kv.first == labWatch) { Json c = Json::Arr(); for (int i = 0; i < m.o.nctl; i++) c.Push((double)m.o.ctl[i]); x.Set("ctl", c); }
-        ms.Push(x);
+        ms.Push(std::move(x));
     }
-    o.Set("machines", ms);
+    o.Set("machines", std::move(ms));
     Json js = Json::Arr();
     for (auto& jb : jobs) {
         Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
@@ -1411,18 +1445,18 @@ std::string Board::State(bool full) {
         }
         st.Set("advice", advice);
         x.Set("stats", st);
-        js.Push(x);
+        js.Push(std::move(x));
     }
-    o.Set("jobs", js);
+    o.Set("jobs", std::move(js));
     { Json rg = Json::Arr(); for (auto& x : regrades) rg.Push(RegradeJ(x, true)); o.Set("regrades", rg); }
     Json sec = Json::Arr();
     for (auto& kv : locks) if (!kv.second.users.empty() || !kv.second.waiting.empty()) {
         Json x = Json::Obj(); x.Set("sec", kv.first); x.Set("entry", kv.second.entry);
-        Json u = Json::Arr(); for (auto& n : kv.second.users) u.Push(n); x.Set("users", u);
-        Json w = Json::Arr(); for (auto& n : kv.second.waiting) w.Push(n.first); x.Set("waiting", w);
-        sec.Push(x);
+        Json u = Json::Arr(); for (auto& n : kv.second.users) u.Push(n); x.Set("users", std::move(u));
+        Json w = Json::Arr(); for (auto& n : kv.second.waiting) w.Push(n.first); x.Set("waiting", std::move(w));
+        sec.Push(std::move(x));
     }
-    o.Set("sections", sec);
+    o.Set("sections", std::move(sec));
     Json bad = Json::Arr();
     for (auto& b : badSpots) { Json x = Json::Obj(); x.Set("id", b.id); x.Set("x", b.p.x); x.Set("z", b.p.z); x.Set("r", b.r); x.Set("hits", b.hits); x.Set("by", b.by); x.Set("what", b.what); x.Set("left", b.until - now); bad.Push(x); }
     o.Set("badSpots", bad);
@@ -1430,14 +1464,14 @@ std::string Board::State(bool full) {
     if (full) {
         CheckPlaces();
         auto ver = [&](Json& x, const std::string& key) { if (const Ver* v = VerOf(key)) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); } };
-        Json a = Json::Arr(); for (auto& p : places) { Json x = PlaceJ(p); ver(x, "place:" + std::to_string(p.id)); auto it = checks.find(p.id); if (it != checks.end() && it->second.j.t == Json::OBJ) x.Set("ground", it->second.j); if (p.kind == PlaceKind::FillSite) x.Set("fill", FillState(p)); a.Push(x); } o.Set("places", a);
+        Json a = Json::Arr(); for (auto& p : places) { Json x = PlaceJ(p); ver(x, "place:" + std::to_string(p.id)); auto it = checks.find(p.id); if (it != checks.end() && it->second.j.t == Json::OBJ) x.Set("ground", it->second.j); if (p.kind == PlaceKind::FillSite) x.Set("fill", FillState(p)); a.Push(std::move(x)); } o.Set("places", std::move(a));
         // every road, however it was made: staked out in the game (ids below 0) or on the board; the net has them in this order
         Json b = Json::Arr(); size_t k = 0;
         auto add = [&](Json x) {
             Json secs = Json::Arr(); bool known = net && k < net->info.size() && net->info[k].secs.size() + 1 == x["pts"].Size() && !graphDirty;
             if (known) { for (int s : net->info[k].secs) secs.Push(s); x.Set("bad", net->info[k].bad); if (x["src"].Str() == "game") x.Set("oneLane", net->info[k].oneLane); }
             else for (size_t i = 0; i + 1 < x["pts"].Size(); i++) secs.Push(-1);
-            x.Set("secs", secs); ver(x, "road:" + std::to_string((int)x["id"].Num())); b.Push(x); k++;
+            x.Set("secs", std::move(secs)); ver(x, "road:" + std::to_string((int)x["id"].Num())); b.Push(std::move(x)); k++;
         };
         for (auto& r : staked) {
             auto p = prefs.find(r.key); Road q; q.id = r.id; q.name = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; q.pts = r.pts; int lanes = p == prefs.end() ? 0 : p->second.lanes; q.oneLane = lanes != 2;
@@ -1445,27 +1479,36 @@ std::string Board::State(bool full) {
         }
         for (auto& r : roads) { Json x = RoadJ(r); x.Set("src", "board"); x.Set("lanes", r.oneLane ? "one" : "two"); add(x); }
         Json lk = Json::Arr();
-        if (net) for (auto& l : net->links) { Json pts = Json::Arr(); for (V2 p : l) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); pts.Push(q); } Json x = Json::Obj(); x.Set("pts", pts); lk.Push(x); }
-        o.Set("links", lk); o.Set("groundKnown", ground != nullptr);
-        o.Set("roads", b);
+        if (net) for (auto& l : net->links) { Json pts = Json::Arr(); for (V2 p : l) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); pts.Push(std::move(q)); } Json x = Json::Obj(); x.Set("pts", std::move(pts)); lk.Push(std::move(x)); }
+        o.Set("links", std::move(lk)); o.Set("groundKnown", ground != nullptr);
+        o.Set("roads", std::move(b));
         if (conds) o.Set("roadCond", CondJ());
         o.Set("settings", SettingsJ());
         Json st = Json::Arr(); for (auto& s : sites) st.Push(SiteJ(s, true)); o.Set("sites", st);
     }
+    lines.assign(log.begin(), log.end());
+    stateLockedMs = ThreadCpuMs() - cpu0;
+    }
+    auto child = [](Json& j, const char* k) -> Json& { for (auto& kv : j.o) if (kv.first == k) return kv.second; return j; };
+    Json& machines = child(o, "machines");
+    for (auto& p : paths) {
+        Json pp = Json::Arr(); for (V2 q : p.second) { Json a = Json::Arr(); a.Push(q.x); a.Push(q.z); pp.Push(std::move(a)); }
+        child(child(machines.a[p.first], "run"), "path") = std::move(pp);
+    }
     Json lg = Json::Arr();
-    for (auto& ln : log) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); if (!ln.who.empty()) x.Set("who", ln.who); lg.Push(x); }
-    o.Set("log", lg);
+    for (auto& ln : lines) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); if (!ln.who.empty()) x.Set("who", ln.who); lg.Push(std::move(x)); }
+    o.Set("log", std::move(lg));
     o.Set("works", WorksJ());
     o.Set("spotter", SpotterJ());
     return o.Dump();
 }
 std::string Board::Trails() {
-    std::lock_guard<std::mutex> l(mu);
+    std::vector<std::pair<std::string, std::vector<V2>>> got;   // copied under the lock; made into JSON once the game's tick may run again
+    { std::lock_guard<std::mutex> l(mu); for (auto& kv : mach) if (kv.second.o.kind != Kind::Person) got.emplace_back(kv.first, kv.second.trail); }
     Json o = Json::Obj();
-    for (auto& kv : mach) {
-        if (kv.second.o.kind == Kind::Person) continue;
-        Json a = Json::Arr(); for (auto& p : kv.second.trail) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); a.Push(q); }
-        o.Set(kv.first, a);
+    for (auto& g : got) {
+        Json a = Json::Arr(); for (auto& p : g.second) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); a.Push(q); }
+        o.Set(g.first, a);
     }
     return o.Dump();
 }

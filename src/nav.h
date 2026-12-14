@@ -97,4 +97,28 @@ struct NavOut {
     bool fresh = false; std::shared_ptr<const CostGrid> grid; std::shared_ptr<const Net> net; int netId = 0; double ms = 0;
     std::vector<RouteAnswer> routes;
 };
+// ---- for the tick's hot loops (board.cpp): the same answers as Path::At and plain distances, found with less work
+// Path::At for s that never go down: it walks on from where the last one stopped, so a row of samples costs one pass over
+// the path, not one pass each. The very same points as At: every point it has walked past lies before this s as well.
+struct PathWalk {
+    const Path& P; size_t i = 1;
+    explicit PathWalk(const Path& p) : P(p) {}
+    V2 At(double s) {
+        const auto& pts = P.pts;
+        if (pts.empty()) return {};
+        if (s <= 0) return pts.front().p;
+        if (s >= pts.back().s) return pts.back().p;
+        while (i < pts.size() && pts[i].s < s) i++;
+        const PathPt &a = pts[i - 1], &b = pts[i];
+        double k = b.s - a.s > 1e-9 ? (s - a.s) / (b.s - a.s) : 0;
+        return a.p + (b.p - a.p) * k;
+    }
+};
+// a box round some points: what is further than d from it on x or z is further than d from every one of them
+struct Box {
+    double x0 = 1e300, z0 = 1e300, x1 = -1e300, z1 = -1e300;
+    void Add(V2 p) { x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); z0 = std::min(z0, p.z); z1 = std::max(z1, p.z); }
+    bool Far(V2 p, double d) const { return p.x < x0 - d || p.x > x1 + d || p.z < z0 - d || p.z > z1 + d; }
+    bool Apart(const Box& o, double d) const { return o.x0 - x1 > d || x0 - o.x1 > d || o.z0 - z1 > d || z0 - o.z1 > d; }
+};
 }  // namespace fb
