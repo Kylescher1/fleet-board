@@ -118,6 +118,10 @@ struct Path {
     bool planned = false; double back = 0;   // found over the real ground (nav.cpp); back: first reverse this many metres, straight
     std::vector<V2> backOut;                 // when set, that first reverse goes along this line (the rear axle's), bends and all
     std::vector<V2> backIn;                  // and from its end it reverses along this line to the place (a tip on an edge, say)
+    // a turn in several goes where there is no room for a loop (forward, back, forward...): driven first, before all of the above.
+    // Each leg is the front axle's line with its heading and the curve it is steered on (1/m, + left) at each point
+    struct Leg { std::vector<V2> p; std::vector<float> h, k; bool rev = false; };
+    std::vector<Leg> turn;
     double Length() const { return pts.empty() ? 0 : pts.back().s; }
     V2 At(double s) const;
     double Project(V2 p, double from, double to, double* lateral = nullptr) const;   // nearest s within [from, to]
@@ -156,6 +160,7 @@ struct TruckRun {
     int unstuck = 0; double pushT = -1, tryT = 0, tryAt = 0, headT = -1, blockerT = -1; V2 headP; std::string blocker; bool freeing = false; std::vector<V2> freeLine; double freeT = 0; bool strict = false, stuckBlocked = false; int blockedN = 0; double retryIn = 30;
     int backTries = 0;               // how often it stalled backing out and looked for another way
     bool backing = false, backingIn = false; double backS = 0; V2 backP; double backH = 0;
+    int turnGoes = 0; double turnSince = -1, turnT = 0, turnG = 0;   // a turn in several goes: how often it was planned again, since when it has been at it (-1: not turning)
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
 struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };
@@ -262,6 +267,8 @@ private:
     bool TipEdge(const MachineView& m, Place& gp, std::string* into) const;   // a tip at a drop: the place moved so that the body hangs over it
     std::string tipInto;             // (while one backs in to a tip: the feeder or crusher it tips into, which is meant to be right behind it)
     bool BackIn(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);
+    void HingeRate(TruckRun& r, const MachineView& m, Controls& c);   // brings the hinge round only as fast as it rolls
+    bool Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);   // the next leg of path.turn; false: wait for a new route
     double BackAlong(TruckRun& r, const MachineView& m, const std::vector<V2>& line, Controls& c, double& lat, double& hr, double& want, std::string& what);
     double BehindLimit(const MachineView& m, std::string& what) const;
     std::string FreeRoadName() const; void RoadsChanged();

@@ -106,7 +106,8 @@ struct Field {
         double m = g.Mul(p, dir, rd, load); if (rd && m > 0) m *= 1.4;   // (so a route joins the road itself rather than run along it)
         if (m < 0 && !rd && g.treeD[g.At(p)] > 2.4) { m = g.Mul(p, dir, true, load); if (m > 0) { int i = g.At(p); m *= OFF * (4 + 25 * std::max(0.0, std::fabs(g.gx[i] * dir.x + g.gz[i] * dir.z) - 0.35)); } }   // a steep spot, as a road may have: only if there is no better way
         if (m < 0) {
-            for (const Soft& s : soft) if (Dist(p, s.p) < s.r && g.treeD[g.At(p)] > 1.6 && g.water[g.At(p)] < 1.0) m = OFF * 5;
+            int i = g.At(p); bool wall = std::hypot(g.gx[i], g.gz[i]) > 0.6;   // (but never up or down a wall or a cliff close by: only off its foot)
+            for (const Soft& s : soft) if (Dist(p, s.p) < s.r && g.treeD[i] > 1.6 && g.water[i] < 1.0 && !wall) m = OFF * 5;
             if (m < 0) return -1;
         }
         if (extra) { int e = (*extra)[I(p)]; if (e > 200) { if (hard && Dist(p, soft[0].p) > 2) return -1; e = 30; } m *= 1 + e; }
@@ -697,6 +698,7 @@ static double WayCost(const Path& p, const Net& n, const CostGrid& g) {
     auto onRoad = [&](V2 a) { return !n.onRoad.empty() && g.In(a, 1) && n.onRoad[g.At(a)]; }; double c = 0;
     for (size_t i = 0; i + 1 < p.pts.size(); i++) c += (p.pts[i + 1].s - p.pts[i].s) * (p.pts[i].road || onRoad(p.pts[i].p) ? 1 : 3.0);
     for (auto* l : {&p.backOut, &p.backIn}) for (size_t i = 0; i + 1 < l->size(); i++) c += Dist((*l)[i], (*l)[i + 1]) * (onRoad((*l)[i]) ? 1.5 : 2.8);
+    for (auto& l : p.turn) { c += 8; for (size_t i = 0; i + 1 < l.p.size(); i++) c += Dist(l.p[i], l.p[i + 1]) * (l.rev ? 4.5 : 3.5); }   // (each stop and change of direction a few metres more; slow going)
     if (p.backOut.empty()) c += p.back * 2; return c;
 }
 static RouteAnswer PlanOnce(const RouteAsk& q, const Net& n, const CostGrid& g);
@@ -739,6 +741,103 @@ static RouteAnswer PlanBackOut(const RouteAsk& q, const Net& n, const CostGrid& 
     }
     if (got.ok) A = std::move(got); A.ms = NowMs() - t0; return A;
 }
+// The whole machine in plan, for turning in tight places: nose, front axle, hinge, and the back half (swung in on a curve) to the tail
+namespace {
+struct Body {
+    static constexpr int N = 6; const CostGrid& g; const Field* f; double wb, lr, lf;
+    Body(const RouteAsk& q, const CostGrid& c, const Field* fl) : g(c), f(fl) { wb = std::max(2.5, q.wb); lr = Cl(q.lr, 0.0, wb - 0.5); lf = wb - lr; }
+    double Bend(double k) const {   // how far its back half is turned from its front, steady on a curve k: the hinge's angle, or for a rigid one the front axle's line against the body
+        if (lr <= 0) return std::asin(Cl(lf * k, -0.95, 0.95)); double lo = -1.2, hi = 1.2; auto F = [&](double x) { return std::sin(x) / (lf * std::cos(x) + lr); };
+        for (int i = 0; i < 30; i++) { double m = 0.5 * (lo + hi); (F(m) < k ? lo : hi) = m; } return 0.5 * (lo + hi); }
+    void Pts(V2 p, double h, double b, V2* o) const {
+        V2 hg = p - Dir(lr > 0 ? h : h - b) * lf, d = Dir(h - b) * -1.0; o[0] = p + Dir(h) * 1.2; o[1] = p; o[2] = hg; o[3] = hg + d * (0.5 * lr); o[4] = hg + d * lr; o[5] = hg + d * (lr + 2.4);
+        if (lr <= 0) { o[3] = p + d * (0.5 * wb); o[4] = p + d * wb; o[5] = p + d * (wb + 2.4); } }
+    double Room(V2 b) const {   // how far from anything it must not touch: a ledge (a wall's foot or top, a drop), a tree, deep water, a machine
+        if (!g.In(b, 4)) return 0.0; int i = g.At(b); double r = std::min<double>(g.ledgeD[i], g.treeD[i] - 0.4);
+        if (g.water[i] > 0.6 || (f && f->extra && (*f->extra)[f->I(b)] > 200)) r = 0; return r; }
+    // the first `upTo` metres of a planned way, driven forwards from where it stands (a straight back first included), with `need` round the body
+    bool Clear(const RouteAsk& q, const Path& p, double upTo, double need) const {
+        V2 o[N]; Pts(q.from, q.h, 0, o); double start[N]; for (int j = 0; j < N; j++) start[j] = Room(o[j]);
+        for (double s = 0; s <= std::min(upTo, p.Length()); s += 1) {
+            V2 a = p.At(s), c = p.At(s + 1.5); if (Dist(a, c) < 0.3) continue; double h = HeadingOf(c - a), k = Wrap(HeadingOf(p.At(s + 3) - c) - h) / 1.5; Pts(a, h, Bend(Cl(k, -0.25, 0.25)), o);
+            for (int j = 0; j < N; j++) if (Room(o[j]) < std::min(need, start[j] - 0.15) && Dist(a, q.from) > 1) return false;
+        }
+        return true; }
+};
+}  // namespace
+// Turning in several goes: where there is no room for a loop (a dead-end cutting, a narrow bench, a load bay with its wall ahead, the
+// end of a road) a driver pulls forward on full lock, backs up on the other lock, and again, until the machine faces the way on.
+// Searched from where it stands in short arcs both ways, the whole body (nose to tail, the back half swung in on a curve) kept
+// clear of walls, drops, trees and machines standing about, to a place reached backwards from which it can drive on forwards; the
+// rest of the way is planned from there. Every change of direction costs, so it takes as few goes as the room allows.
+static RouteAnswer PlanTurn(const RouteAsk& q, const Net& n, const CostGrid& g, double most, bool backFirst) {
+    double t0 = NowMs(); RouteAnswer A; A.name = q.name; A.id = q.id; A.why = "no room to turn round"; if (!g.In(q.to, 5) || !g.In(q.from, 5) || !q.canBack) return A;
+    Field f(g); f.road = &n.onRoad; f.load = q.loaded ? Load::Full : Load::Empty; f.soft = {{q.from, 7}, {q.to, 5}}; std::vector<uint8_t> extra;
+    if (!q.avoid.empty()) {
+        extra.assign((size_t)f.w * f.h, 0);
+        for (auto& a : q.avoid) {
+            int r = (int)std::ceil(a.second / f.cell), c = f.I(a.first), cx = c % f.w, cz = c / f.w;
+            for (int z = std::max(0, cz - r); z <= std::min(f.h - 1, cz + r); z++) for (int x = std::max(0, cx - r); x <= std::min(f.w - 1, cx + r); x++) {
+                double d = Dist(f.P(z * f.w + x), a.first); uint8_t& e = extra[(size_t)z * f.w + x]; if (d < a.second) e = std::max<uint8_t>(e, a.second < 8 && d < (a.second > 7 ? 5.0 : 3.4) ? 255 : 12); } }
+        f.extra = &extra; f.hard = true;
+    }
+    Field G(f); G.rev = true; G.Run({q.to});
+    const double R = q.radius, DS = 1.0, NEED = 1.5; Body B0(q, g, f.extra ? &f : nullptr); constexpr int NB = Body::N;
+    double bends[5]; for (int b = -2; b <= 2; b++) bends[b + 2] = B0.Bend(b * 0.5 / R);   // (steered on no more than five curves)
+    auto body = [&](V2 p, double h, int bi, V2* o) { B0.Pts(p, h, bends[bi + 2], o); };
+    auto room = [&](V2 b) { return B0.Room(b); };
+    double need0[NB]; { V2 o[NB]; body(q.from, q.h, 0, o); for (int j = 0; j < NB; j++) need0[j] = Cl(room(o[j]) - 0.15, 0.0, NEED); }   // (it may stand closer than that now: only away from there)
+    auto fits = [&](V2 p, double h, int bi, double len) { V2 o[NB]; body(p, h, bi, o); for (int j = 0; j < NB; j++) if (room(o[j]) < (len < 6 ? need0[j] : NEED)) return false; return true; };
+    struct Nd { V2 p; double h, c, leg, len; int prev; float k; signed char rev, b; unsigned char cusps; };
+    std::vector<Nd> nd; nd.reserve(1 << 16); using Q = std::pair<double, int>; std::priority_queue<Q, std::vector<Q>, std::greater<Q>> pq; std::unordered_map<long long, double> best;
+    auto key = [&](const Nd& a) { long long x = std::llround(a.p.x), z = std::llround(a.p.z), t = std::llround(a.h / (7.5 * DEG)); t = (t % 48 + 48) % 48; return ((((x + 100000) * 1000000 + (z + 100000)) * 48 + t) * 2 + (a.rev > 0)) * 5 + (a.b + 2); };   // (how it is steered too: that comes round only so fast)
+    struct Cand { double c; int i; }; std::vector<Cand> cs; double firstGood = DBL_MAX;
+    auto way = [&](V2 p, double& h) {   // which way the way on leaves from here
+        if (!g.In(p, 5)) return false; int at = G.I(p), pv = at; if (G.d[at] >= FLT_MAX) return false; for (int k = 0; k < 4 && G.prev[pv] >= 0; k++) pv = G.prev[pv];
+        if (pv == at) return false; h = HeadingOf(G.P(pv) - G.P(at)); return true; };
+    auto guess = [&](const Nd& a) { double w; return way(a.p + Dir(a.h) * 6, w) ? 8 * std::max(0.0, std::fabs(Wrap(w - a.h)) - 0.3) : 0.0; };   // (the search goes first where it turns most)
+    nd.push_back({q.from, Wrap(q.h), 0, 0, 0, -1, 0, -1, 0, 0}); pq.push({0, 0});
+    while (!pq.empty() && nd.size() < 200000 && NowMs() - t0 < 1500) {
+        int i = pq.top().second; pq.pop(); Nd a = nd[i]; double c0 = a.c; { auto it = best.find(key(a)); if (it != best.end() && it->second < c0 - 1e-6) continue; }
+        if (c0 > firstGood + 30) break;
+        if (a.rev == 1 && a.leg >= 2) {   // could it drive on forwards from here? room ahead of it, and the way on lies ahead
+            bool ok = true; for (double s = 1; ok && s <= 4; s += 1) ok = room(a.p + Dir(a.h) * (1.4 + s)) >= NEED;
+            V2 ahead = a.p + Dir(a.h) * 6; if (ok && g.In(ahead, 5)) {
+                double d = G.d[G.I(ahead)], w = a.h; if (d < FLT_MAX) {
+                    way(ahead, w); double off = std::fabs(Wrap(w - a.h));
+                    if (off < 0.8) cs.push_back({d + 4.5 * c0 + 30 * std::max(0.0, off - 0.4), i}); if (off < 0.5) firstGood = std::min(firstGood, c0); } }   // (facing the way on, near enough)
+        }
+        for (int dr = 0; dr < 2; dr++) {   // 0 forwards, 1 backwards
+            bool cusp = a.rev >= 0 && dr != a.rev; if (cusp && (a.leg < 2 || a.cusps >= 14)) continue; if (a.rev < 0 && backFirst && dr == 0) continue;
+            for (int b = -2; b <= 2; b++) {
+                if (a.rev >= 0 && std::abs(b - a.b) > 1) continue;   // the hinge or the wheels come round only so fast, standing or not
+                double k = b * 0.5 / R, sg = dr ? -1 : 1; Nd e = a; e.h = Wrap(a.h + sg * k * DS); e.p = a.p + Dir(a.h + sg * k * DS * 0.5) * (sg * DS);
+                if (Dist(e.p, q.from) > 32 || !g.In(e.p, 5)) continue;
+                e.len = a.len + DS; if (e.len > 90 || !fits(e.p, e.h, b, e.len) || (a.rev >= 0 && a.b != b && !fits(e.p, e.h, a.b, e.len))) continue;   // (and while the hinge comes round)
+                int j = g.At(e.p); V2 u = Dir(e.h); double up = std::fabs(g.gx[j] * u.x + g.gz[j] * u.z), cr = std::fabs(g.gx[j] * u.z - g.gz[j] * u.x); if (up > 0.3 || cr > 0.22) continue;
+                e.leg = cusp ? DS : a.leg + DS; e.rev = (signed char)dr; e.b = (signed char)b; e.k = (float)k; e.cusps = (unsigned char)(a.cusps + cusp); e.prev = i;
+                e.c = a.c + DS * ((dr ? 1.3 : 1.0) + 0.25 * std::abs(b) + 4 * up + 6 * cr) + (a.rev >= 0 ? 0.6 * std::abs(b - a.b) : 0) + (cusp ? 6 : 0);
+                long long kk = key(e); auto it = best.find(kk); if (it != best.end() && it->second <= e.c) continue; best[kk] = e.c; nd.push_back(e); pq.push({e.c + guess(e), (int)nd.size() - 1});
+            }
+        }
+    }
+    std::sort(cs.begin(), cs.end(), [](const Cand& a, const Cand& b) { return a.c < b.c; });
+    std::vector<int> tried; double gotC = most; RouteAnswer got; int tries = 0;
+    for (const Cand& c : cs) {
+        if (tries >= 6 || NowMs() - t0 > 3000) break; const Nd& a = nd[c.i]; bool near = false;
+        for (int t : tried) if (Dist(nd[t].p, a.p) < 4 && std::fabs(Wrap(nd[t].h - a.h)) < 20 * DEG) near = true; if (near) continue;
+        tried.push_back(c.i); tries++; RouteAsk b = q; b.mustBack = false; b.from = a.p; b.h = a.h; RouteAnswer B = PlanOnce(b, n, g); if (!B.ok || B.path.back > 0 || !B.path.backOut.empty()) continue;
+        { RouteAsk at = q; at.from = a.p; at.h = a.h; if (!B0.Clear(at, B.path, 25, NEED - 0.2)) continue; }   // (the way on as planned looks only where the axle goes: the body too, as it sets off)
+        std::vector<int> ch; for (int i = c.i; i >= 0; i = nd[i].prev) ch.push_back(i); std::reverse(ch.begin(), ch.end());
+        for (size_t i = 1; i < ch.size(); i++) {   // a leg for each way it goes; it starts where the last one stopped
+            const Nd& e = nd[ch[i]]; if (i == 1 || e.rev != nd[ch[i - 1]].rev) { Path::Leg l; l.rev = e.rev > 0; const Nd& s0 = nd[ch[i - 1]]; l.p.push_back(s0.p); l.h.push_back((float)s0.h); l.k.push_back(e.k); B.path.turn.push_back(l); }
+            Path::Leg& l = B.path.turn.back(); l.p.push_back(e.p); l.h.push_back((float)e.h); l.k.push_back(e.k);
+        }
+        double cost = WayCost(B.path, n, g); if (cost >= gotC) continue; gotC = cost; got = std::move(B);
+    }
+    if (got.ok) A = std::move(got);
+    A.ms = NowMs() - t0; return A;
+}
 // does it set off with a loop over open ground? The first 100 m: how much of it beside the roads, and how far it turns there
 static bool Loops(const Path& p, const Net& n, const CostGrid& g, double h) {
     double turn = 0, off = 0, was = h; for (double s = 0; s + 2 <= std::min(100.0, p.Length()); s += 2) {
@@ -746,12 +845,21 @@ static bool Loops(const Path& p, const Net& n, const CostGrid& g, double h) {
     (void)was; return turn > 75 * DEG && off > 10;
 }
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& n, const CostGrid& g) {
-    double t0 = NowMs(); RouteAnswer A = PlanOnce(q, n, g); if (!q.canBack) return A;
-    if (A.ok && !q.mustBack) {   // only on or beside a road: on open ground it just turns
-        bool road = false; if (!q.noBackOut && !n.onRoad.empty() && A.path.back <= 0) for (double s = 0; s <= 15 && !road; s += 3) for (double w : {-9.0, -4.5, 0.0, 4.5, 9.0}) { V2 p = q.from - Dir(q.h) * s + Left(q.h) * w; if (g.In(p, 1) && n.onRoad[g.At(p)]) road = true; }
-        if (!road || !Loops(A.path, n, g, q.h)) return A;
+    double t0 = NowMs(); RouteAnswer A = PlanOnce(q, n, g);
+    if (!q.canBack) {   // tracks: no room for even its tight loop, so it turns on the spot first, as little as it can (the follower pivots it)
+        if (!A.ok && q.radius <= 3.6) for (int i = 1; i <= 6 && !A.ok; i++) for (int sd : {1, -1}) { RouteAsk b = q; b.h = Wrap(q.h + sd * i * 30 * DEG); RouteAnswer B = PlanOnce(b, n, g); if (B.ok) { A = std::move(B); break; } }
+        A.ms = NowMs() - t0; return A;
     }
-    RouteAnswer B = PlanBackOut(q, n, g, A.ok && !q.mustBack ? WayCost(A.path, n, g) - 8 : DBL_MAX); if (B.ok) A = std::move(B);
+    RouteAsk q2 = q; q2.from = q.from - Dir(q.h) * A.path.back;   // (after the straight back, if any)
+    bool scrapes = A.ok && A.path.backOut.empty() && !Body(q2, g, nullptr).Clear(q2, A.path, 25, 1.2);   // it would set off with its body over a wall or a drop
+    bool tight = !A.ok || A.path.back > 0 || q.mustBack || scrapes;   // no room to turn where it stands: a turn in several goes may beat a long way backwards
+    bool road = false;
+    if (A.ok && !q.mustBack) {   // only on or beside a road: on open ground it just turns
+        if (!q.noBackOut && !n.onRoad.empty() && A.path.back <= 0) for (double s = 0; s <= 15 && !road; s += 3) for (double w : {-9.0, -4.5, 0.0, 4.5, 9.0}) { V2 p = q.from - Dir(q.h) * s + Left(q.h) * w; if (g.In(p, 1) && n.onRoad[g.At(p)]) road = true; }
+        road = road && Loops(A.path, n, g, q.h); if (!road && !tight) return A;
+    }
+    if (road || !A.ok || q.mustBack) { RouteAnswer B = PlanBackOut(q, n, g, A.ok && !q.mustBack ? WayCost(A.path, n, g) - 8 : DBL_MAX); if (B.ok) A = std::move(B); }
+    if (!q.noBackOut || !A.ok || scrapes) { RouteAnswer T = PlanTurn(q, n, g, A.ok && !scrapes ? WayCost(A.path, n, g) - 8 : DBL_MAX, q.mustBack); if (T.ok) A = std::move(T); }
     A.ms = NowMs() - t0; return A;
 }
 

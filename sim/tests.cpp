@@ -1061,14 +1061,75 @@ static void TestMoving() {
     }
 }
 
+// Tight places: no room for a loop, so it must turn in several goes (forward, back, forward), back out along a line, or back a
+// little for a better angle. The simulator has no walls: what is counted is how long any part of the body stood over ground it
+// could not be on (a wall, a drop), as well as whether it got there and how many times it changed direction.
+static void TestTurns() {
+    printf("turning round in tight places\n");
+    const char* only = getenv("FLEET_TURN");
+    auto cut = [](double W, double len, double padW, double padL) { return [=](double x, double z) {   // a dead-end cutting W wide from z = -len to 0, a pad at its end
+        if (z < -len) return 0.0; if (z <= 0 && std::fabs(x) < W / 2) return 0.0; if (z > 0 && z < padL && std::fabs(x) < padW / 2) return 0.0; return 6.0; }; };
+    auto bay = [](double x, double z) { if (z > -46 && z < -30 && x > -80) return 0.0; if (z >= -30 && z < 0 && std::fabs(x) < 8) return 0.0; return 6.0; };   // a load bay off a 16 m bench, open to the east
+    auto bench = [](double W) { return [=](double x, double) { return std::fabs(x) < W / 2 ? 0.0 : x > 0 ? 6.0 : -6.0; }; };   // a ledge along a hillside: rock above, a drop below
+    struct M { const char* n; Obs::Steer s; Geometry g; };
+    M hauler{"hauler_2", Obs::Steer::Hinge, {1.9, 3.0, 40 * DEG, 10.5}}, truck{"truck_2", Obs::Steer::Wheels, {4.2, 0, 35 * DEG, 9.5}}, loader{"large_loader_2", Obs::Steer::Hinge, {1.76, 1.76, 40 * DEG, 9}}, dozer{"dozer_2", Obs::Steer::Tracks, {1.5, 1.5, 0.5, 6}};
+    struct C { const char* what; std::function<double(double, double)> y; M m; V2 p; double h; V2 to; double toH; std::vector<V2> road; };
+    std::vector<C> cs{
+        {"dead-end cutting 16 m wide, 120 m long, hauler", cut(16, 120, 16, 0), hauler, {0, -6}, 0, {0, -150}, 180, {}},
+        {"dead-end cutting 16 m wide, rigid truck", cut(16, 120, 16, 0), truck, {0, -6}, 0, {0, -150}, 180, {}},
+        {"dead-end cutting 13 m wide, loader", cut(13, 120, 13, 0), loader, {0, -6}, 0, {0, -150}, 180, {}},
+        {"dead-end cutting 9 m wide, dozer", cut(9, 120, 9, 0), dozer, {0, -5}, 0, {0, -150}, 180, {}},
+        {"load bay facing its wall, off a 16 m bench, hauler", bay, hauler, {0, -4}, 0, {110, -38}, 90, {}},
+        {"load bay facing its wall, rigid truck", bay, truck, {0, -4}, 0, {110, -38}, 90, {}},
+        {"bench 16 m wide, sent back the way it came, hauler", bench(16), hauler, {0, 0}, 0, {0, -90}, 180, {}},
+        {"bench 18 m wide, rigid truck", bench(18), truck, {0, 0}, 0, {0, -90}, 180, {}},
+        {"one-lane road ending at an 18 m pad, facing the end, hauler", cut(12, 100, 18, 18), hauler, {0, 10}, 0, {0, -125}, 180, {{0, -130}, {0, -60}, {0, 8}}},
+        {"one-lane road ending at an 18 m pad, rigid truck", cut(12, 100, 18, 18), truck, {0, 10}, 0, {0, -125}, 180, {{0, -130}, {0, -60}, {0, 8}}},
+    };
+    int ok = 0, n = 0; double wallAll = 0;
+    for (size_t ci = 0; ci < cs.size(); ci++) {
+        if (only && atoi(only) != (int)ci) continue;
+        const C& c = cs[ci]; sim::World w; w.board.PlanOnOwnThread(false); auto& m = w.Add(c.m.n, c.p, c.h); m.steer = c.m.s; m.geom = c.m.g; m.geomKnown = m.canDrive = true;
+        static sim::World* logW; logW = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* s) { printf("      [%.0f] %s\n", logW->t, s); });
+        NavData d; d.grid = Land(320, c.y); if (c.road.size()) d.roads.push_back({"r", "Cut road", c.road}); w.board.SetNav(d); w.Step(1.0 / 60);
+        if (c.road.size()) Cmd(w.board, R"({"op":"road.set","id":-1,"name":"Cut road","oneLane":true})");
+        char q[200]; snprintf(q, sizeof q, R"({"op":"machine.goto","name":"%s","x":%g,"z":%g,"h":%g})", c.m.n, c.to.x, c.to.z, c.toH); CHECK(Cmd(w.board, q)["ok"].Bool(), "goto");
+        auto* x = w.Find(c.m.n); double wall = 0, back = 0, t0 = w.t; int cusps = 0, dir = 0, blocked = 0; bool wasB = false; Run e = Run::ToPark; V2 last = x->p; std::string firstWhy;
+        for (int i = 0; i < 60 * 300; i++) {
+            w.Step(1.0 / 60); const TruckRun& r = w.board.Runs().at(c.m.n); e = r.st; if (e == Run::Parked) break;
+            if (e == Run::Blocked && !wasB) { blocked++; if (firstWhy.empty()) firstWhy = r.why; } wasB = e == Run::Blocked;
+            double mv = Dot(x->p - last, Dir(x->hf)); if (x->v < -0.05) back += std::fabs(mv); last = x->p;
+            int dd = x->v > 0.15 ? 1 : x->v < -0.15 ? -1 : 0; if (dd && dd != dir) { if (dir) cusps++; dir = dd; }
+            Geometry G = c.m.g; double hr = c.m.s == Obs::Steer::Hinge ? x->HR() : x->hf; V2 hinge = x->p - Dir(x->hf) * G.lf; bool in = false;
+            for (double k = -0.8; k <= G.lf + 0.01; k += 1.0) if (std::fabs(c.y((x->p - Dir(x->hf) * k).x, (x->p - Dir(x->hf) * k).z)) > 0.5) in = true;
+            for (double k = 0.8; k <= G.lr + 2.6; k += 1.0) { V2 b = hinge - Dir(hr) * k; if (std::fabs(c.y(b.x, b.z)) > 0.5) in = true; }
+            if (in) wall += 1.0 / 60;
+            if (getenv("FLEET_LOG") && atoi(getenv("FLEET_LOG")) > 1 && i % 30 == 0) printf("      %.1f: %.1f,%.1f h %.0f g %.0f v %.1f%s | %s, %zu legs\n", w.t, x->p.x, x->p.z, x->hf / DEG, x->g / DEG, x->v, in ? " WALL" : "", r.why.c_str(), r.path.turn.size());
+        }
+        double off = Dist(x->p, c.to), hd = std::fabs(Wrap(x->hf - c.toH * DEG)) / DEG; bool got = e == Run::Parked && off < 2 && hd < 12; n++; ok += got; wallAll += wall;
+        printf("    %zu %s: %s in %.0f s, %.1f m %.0f deg off, %d changes of direction, %.0f m backwards, %.1f s over walls or drops%s%s\n", ci, c.what, got ? "there" : RunName(e), w.t - t0, off, hd, cusps, back, wall,
+               blocked ? (", blocked " + std::to_string(blocked) + "x: ").c_str() : "", firstWhy.c_str());
+        CHECK(got, "%s gets there", c.what); CHECK(wall < 0.5, "%s: stays off the walls (%.1f s)", c.what, wall);
+    }
+    printf("    turns: %d of %d there, %.1f s over walls or drops in all\n", ok, n, wallAll);
+    if (!only || atoi(only) == (int)cs.size()) {   // (FLEET_TURN=10) ground that slides it sideways as it turns (the simulator nudges it): every leg ends off its plan. It gives the turn up after a few goes and says so
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, -6}, 0); NavData d; d.grid = Land(320, cut(16, 120, 16, 0)); w.board.SetNav(d); w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":-150,"h":180})"); std::string why; double at = -1; int plans = 0;
+        static int* nPlans; nPlans = &plans; w.board.SetLog([](const char* s) { if (strstr(s, "turns round in")) (*nPlans)++; });
+        for (int i = 0; i < 60 * 240 && at < 0; i++) { w.Step(1.0 / 60); const TruckRun& r = w.board.Runs().at("hauler_2"); if (r.path.turn.size() && std::fabs(w.Find("hauler_2")->v) > 0.1) w.Find("hauler_2")->p.z -= 0.005; if (r.st == Run::Blocked) { why = r.why; at = w.t; } }
+        printf("    sliding as it turns in the cutting: %s after %.0f s, %d turns planned\n", at < 0 ? "still at it" : why.c_str(), at, plans);
+        CHECK(at > 0 && why.find("can't turn round here") != std::string::npos && plans <= 8, "gives the turn up and says why: %s", why.c_str());
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
     TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
-    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); }
+    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); }
     if (!quick && !smoke) TestLongLane();
     if (!quick && !smoke) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);
