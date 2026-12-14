@@ -186,6 +186,10 @@ void WebServer::Handle(intptr_t sk) {
         Json r = b->Command(cmd);
         Reply(c, 200, J, r.Dump()); return;
     }
+    if (method == "GET" && cfg.survey) {
+        std::string type, out; int code = 200;
+        if (cfg.survey->Handle(path, query, &type, &out, &code)) { Reply(c, code, type.c_str(), out); return; }
+    }
     if (method == "GET" && path == "/favicon.ico") { Reply(c, 204, "text/plain", ""); return; }
     Reply(c, 404, "text/plain", "not here");
 }

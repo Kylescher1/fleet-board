@@ -1,0 +1,45 @@
+// Fleet Board: the survey. It reads the site's ground, water, trees and grade sticks out of the game, for the map.
+//
+// It works on a thread of its own and copies the game's memory with ReadProcessMemory, which answers "no" for memory
+// that has gone (a site being closed) instead of crashing, so the game's own threads never wait for it. It only READS,
+// and only while a page is asking for the map. The map is sent in tiles, and a page gets only those that changed.
+//
+//   GET /api/terrain?since=V&gen=G   heights, top material and water depth (binary, see survey.cpp)
+//   GET /api/trees?since=V     where the trees stand (binary)
+//   GET /api/features          the site's materials and the roads Kyle has staked out with grade sticks (JSON)
+#pragma once
+#include "board.h"
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fb {
+struct StickRoad { int area = 0, mode = 0; std::vector<std::vector<float>> runs; };   // runs of x, z, grade height
+// grade sticks in the order they were NOT stored in: joined shortest gap first into lines, broken at gaps over maxGap
+std::vector<std::vector<int>> ChainSticks(const std::vector<std::pair<double, double>>& p, double maxGap);
+
+class Survey {
+public:
+    ~Survey() { Stop(); }
+    void Start(void* process = nullptr, void (*log)(const char*) = nullptr);   // nullptr: this process (the game)
+    void Stop();
+    void SetSite(uintptr_t s) { site = s; }
+    bool TakeNav(uint32_t* seen, NavData* out);   // what Board::SetNav needs, when it changed since *seen. Quick: called every tick
+    bool Handle(const std::string& path, const std::string& query, std::string* type, std::string* body, int* code);
+private:
+    bool Read(uint64_t a, void* out, size_t n) const;
+    template <class T> bool Rd(uint64_t a, T& v) const { return Read(a, &v, sizeof v); }
+    void Loop();
+    bool Ground(uint64_t s); bool Trees(uint64_t s); bool Features(uint64_t s);
+    void* proc = nullptr; void (*say)(const char*) = nullptr; bool told = false;
+    std::thread th; std::atomic<bool> run{false}; std::atomic<uintptr_t> site{0}; std::atomic<long long> askedAt{-1000000};
+    std::mutex mu;                   // what follows is shared with the web server's thread
+    uint32_t gen = 0, ver = 0, treeVer = 0;
+    int sw = 0, sh = 0, tw = 0, th_ = 0; float step = 0, x0 = 0, z0 = 0;
+    std::vector<uint8_t> tiles; std::vector<uint32_t> tileVer;
+    std::vector<float> trees; std::string features = "{\"ready\":false}";
+};
+}  // namespace fb

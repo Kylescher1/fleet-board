@@ -13,6 +13,7 @@
 //   NOT measured: that inputs written into a machine nobody sits in drive it (the board's "Test" buttons check this
 //             in a minute); which input tips a hauler's body ("hauler tip input", default +08 as the loader's lift);
 //             where a hauler keeps its load ("hauler load", off by default).
+//   A mod's haulers and loaders (hauler_l60d) are shown on the map but not driven: their insides are not measured.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -36,6 +37,7 @@ const char* KNOWN_BUILD = "5c25db8fe242";
 const MLApi* ml = nullptr;
 Board* board = nullptr;
 WebServer* web = nullptr;
+Survey* survey = nullptr;               // the ground for the map, read on its own thread (survey.cpp)
 bool known = false, started = false, failed = false;
 std::string dir;                       // this DLL's folder, with a trailing backslash
 
@@ -47,6 +49,7 @@ constexpr size_t CTL_STRIDE = 0xE4;
 constexpr uintptr_t CTL_DRIVE = 0x0, CTL_STEER = 0x4, CTL_BRAKE = 0x10, CTL_PARK = 0x14;
 constexpr uintptr_t LOADER_FRONT = 0x1100, LOADER_REAR = 0x1160, LOADER_KG = 0x1280;
 constexpr uintptr_t HAULER_FRONT = 0x1280, HAULER_REAR = 0x12E0, HAULER_BODY = 0x11A0;
+constexpr uintptr_t FIGURE_POS = 0x10A0;   // a person's place, 3 doubles (the middle of the figure, 0.95 m over its feet)
 
 // settings (mod_configs\fleet_board.ini)
 int tipOffset = 0x08; bool tipReversed = false; int haulerKgOffset = -1; bool driveMachines = true;
@@ -110,6 +113,19 @@ std::string Name(uintptr_t m) {
     return std::string(buf, (size_t)s.n);
 }
 bool StartsWith(const std::string& s, const char* p) { return s.compare(0, strlen(p), p) == 0; }
+// the game's own machine of that kind ("hauler", "hauler_2"), not a mod's ("hauler_l60d"): the offsets above are the game's own
+bool IsStock(const std::string& s, const char* kind) {
+    if (!StartsWith(s, kind)) return false;
+    size_t i = strlen(kind); if (i == s.size()) return true;
+    if (s[i] != '_' || i + 1 == s.size()) return false;
+    for (i++; i < s.size(); i++) if (s[i] < '0' || s[i] > '9') return false;
+    return true;
+}
+bool FigurePos(uintptr_t m, double c[3]) {
+    if (!ReadRaw(m + FIGURE_POS, c, 24)) return false;
+    for (int i = 0; i < 3; i++) if (!std::isfinite(c[i]) || std::fabs(c[i]) > 1e5) return false;
+    return c[0] != 0 || c[2] != 0;
+}
 
 // ---- the log: the board may log from the web thread too
 std::mutex logMu;
@@ -151,6 +167,7 @@ void Start() {
     std::string page = dir + "web\\index.html";
     if (GetFileAttributesA(page.c_str()) != INVALID_FILE_ATTRIBUTES) wc.pageFile = page;
     wc.planFile = dir + "plan.json";
+    if (known) { survey = new Survey(); survey->Start(nullptr, &LogLine); wc.survey = survey; }
     web = new WebServer();
     if (!web->Start(board, wc)) { failed = true; if (ml) ml->Toast("Fleet Board: its port is taken (see mods\\modloader.log)"); return; }
     if (ml) {
@@ -165,10 +182,17 @@ void Start() {
 
 // ---- one step
 struct Seen { uintptr_t m; int idx; };
+// the other players' figures. Those nobody uses stand somewhere too: one counts as a person once it has moved.
+struct Figure { double x = 0, z = 0; bool moved = false; };
+std::map<uintptr_t, Figure> figuresSeen;
+uintptr_t lastSite = 0;
+bool saidLost = false;
 void OnTick(uintptr_t site) {
     if (!site || failed) return;
     if (!started) Start();
     if (failed || !board) return;
+    if (survey) survey->SetSite(site);
+    if (site != lastSite) { lastSite = site; figuresSeen.clear(); saidLost = false; }
     if (ml->KeyPressed(MOD, "open the board")) ShellExecuteA(nullptr, "open", Url().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (ml->KeyPressed(MOD, "stop everything")) {
         Json c = Json::Obj(); c.Set("op", "stopall"); board->Command(c);
@@ -185,26 +209,41 @@ void OnTick(uintptr_t site) {
     Rd(site + SITE_CTL, cb); Rd(site + SITE_CTL + 8, ce);
     size_t n = (size_t)(e - b) / 8, nctl = (ce > cb) ? (size_t)(ce - cb) / CTL_STRIDE : 0;
     int seat = RdOr<int>(site + SITE_SEAT, -1);
-    int64_t figures = RdOr<int64_t>(site + SITE_FIGURES, (int64_t)n);
-    if (figures < 0 || figures > (int64_t)n) figures = (int64_t)n;
+    // SITE_FIGURES is the list's first figure on foot (one for each player). Machines delivered later stand AFTER the
+    // figures, so the whole list is read and the figures are picked out by name.
+    int64_t me = RdOr<int64_t>(site + SITE_FIGURES, -1);
+    if (me >= 0) me += RdOr<int>(site + SITE_PLAYER, 0);
+    bool onFoot = seat < 0 || seat == me, placed = false;
     snap.t = RdOr<int>(site + SITE_TICK, 0) / 60.0;
 
     std::vector<Seen> idx; idx.reserve(n);
     std::map<std::string, Seen> byName;
-    for (size_t i = 0; i < (size_t)figures; i++) {
+    for (size_t i = 0; i < n; i++) {
         uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
         std::string nm = Name(m); if (nm.empty()) continue;
+        if (StartsWith(nm, "walker")) {
+            double c[3]; if (!FigurePos(m, c)) continue;
+            Obs o; o.kind = Kind::Person; o.p = {c[0], c[2]}; o.y = c[1];
+            if ((int64_t)i == me) { if (!onFoot) continue; o.name = "walker_you"; placed = true; }
+            else {
+                auto r = figuresSeen.emplace(m, Figure{c[0], c[2], false}); Figure& f = r.first->second;
+                if (std::hypot(c[0] - f.x, c[2] - f.z) > 0.5) f.moved = true;
+                if (!f.moved) continue;
+                o.name = nm;
+            }
+            snap.m.push_back(o); continue;
+        }
         Obs o; o.name = nm; o.kind = KindFromName(nm);
         if ((int)i == seat) snap.seated = nm;
         bool posOk = false;
-        if (StartsWith(nm, "large_loader") && !IsPart(nm)) {
+        if (IsStock(nm, "large_loader")) {
             Pose f, r;
             if (ReadPose(m, LOADER_FRONT, f) && ReadPose(m, LOADER_REAR, r)) {
                 o.p = {f.P[0], f.P[2]}; o.y = f.P[1]; posOk = true;
                 o.headingKnown = true; o.h = Yaw(f); o.g = Wrap(Yaw(f) - Yaw(r));
                 float kg; if (Rd(m + LOADER_KG, kg) && std::isfinite(kg) && kg >= 0 && kg < 1e5) { o.kgKnown = true; o.kg = kg; }
             }
-        } else if (StartsWith(nm, "hauler") && !IsPart(nm)) {
+        } else if (IsStock(nm, "hauler")) {
             Pose f, r, bd;
             if (ReadPose(m, HAULER_FRONT, f) && ReadPose(m, HAULER_REAR, r)) {
                 o.p = {f.P[0], f.P[2]}; o.y = f.P[1]; posOk = true;
@@ -225,15 +264,20 @@ void OnTick(uintptr_t site) {
         byName[nm] = Seen{m, (int)i};
         snap.m.push_back(o);
     }
-    // the player on foot: the game's figure position is not reliable, the loader's is
-    if (seat < 0 || seat >= figures) {
-        double xyz[3];
-        if (ml->PlayerPos(site, xyz)) { Obs o; o.name = "walker_you"; o.kind = Kind::Person; o.p = {xyz[0], xyz[2]}; o.y = xyz[1]; snap.m.push_back(o); }
+    // (the loader's PlayerPos answers 0, 0, 0 for a player on foot in this build, so it is only good when it does not)
+    if (onFoot && !placed) {
+        double xyz[3] = {};
+        if (ml->PlayerPos(site, xyz) && (xyz[0] != 0 || xyz[2] != 0)) {
+            Obs o; o.name = "walker_you"; o.kind = Kind::Person; o.p = {xyz[0], xyz[2]}; o.y = xyz[1]; snap.m.push_back(o); placed = true;
+        }
     }
+    bool lost = onFoot && !placed;   // you are out there somewhere: nothing the board drives may move
+    if (lost && !saidLost) { saidLost = true; ml->Log(MOD, "cannot tell where you stand: the board keeps its machines braked"); }
 
     std::vector<Controls> out = board->Tick(snap);
     if (!snap.host || !driveMachines) return;
-    for (const Controls& c : out) {
+    for (Controls c : out) {
+        if (lost) { c.drive = 0; c.steer = 0; c.tip = 0; c.brake = 1; }
         auto it = byName.find(c.name); if (it == byName.end() || it->second.idx >= (int)nctl) continue;
         if (it->second.idx == seat) continue;   // never fight the player's own hands
         uintptr_t a = cb + CTL_STRIDE * (size_t)it->second.idx;

@@ -75,6 +75,17 @@ select { max-width: 100%; }
 .stat { display: flex; gap: 14px; margin-top: 6px; } .stat div { font-size: 12px; color: var(--ink3); } .stat b { display: block; font-size: 18px; color: var(--ink); }
 /* map */
 #mapwrap { position: relative; min-width: 0; min-height: 0; }
+canvas#ground { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
+#layers { position: absolute; top: 12px; right: 12px; width: 206px; background: rgba(251,249,244,.95); border: 1px solid var(--rule); border-radius: 11px; box-shadow: var(--shadow); font-size: 12.5px; overflow: hidden; }
+#layerHead { width: 100%; border: 0; background: none; text-align: left; font-weight: 700; padding: 8px 11px; cursor: pointer; display: flex; justify-content: space-between; } #layerHead::after { content: "\25B4"; color: var(--ink3); } .shut #layerHead::after { content: "\25BE"; }
+#layers.shut { width: 96px; } #layers.shut #layerList { display: none; }
+#layerList { padding: 0 11px 10px; } #layerList label { display: flex; align-items: center; gap: 7px; padding: 3px 0; cursor: pointer; } #layerList input { margin: 0; accent-color: var(--ink); }
+#layerList em { margin-left: auto; font-style: normal; color: var(--ink3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.k { width: 16px; height: 11px; border-radius: 3px; flex: none; border: 1px solid rgba(0,0,0,.18); } .k-relief { background: linear-gradient(135deg,#efe3c0,#8d7a63); } .k-contours { background: repeating-linear-gradient(0deg,#f3ead4 0 2px,#8a5c32 2px 3px); } .k-trees { background: #4d7547; } .k-water { background: #5c9dbf; }
+.k-ore { background: linear-gradient(90deg,#b8401c 50%,#1f5fc4 50%); } .k-built { background: #fad062; border-color: #4a2c10; } .k-sell { background: #1d7a46; } .k-machines { background: #9aa0a6; } .k-grid { background: #fff; }
+.ores { border-top: 1px solid var(--rule); margin-top: 6px; padding-top: 6px; } .ores span { display: flex; align-items: center; gap: 7px; padding: 2px 0; } .ores i { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0,0,0,.35); }
+.ramp { height: 8px; border-radius: 4px; margin-top: 8px; background: linear-gradient(90deg,#99b98b,#b8cc99,#dadcaa,#ead7a4,#debc8a,#c8a27c,#e8e0d6); } .rampt { display: flex; justify-content: space-between; color: var(--ink3); font-size: 11px; margin-top: 2px; }
+#north { position: absolute; left: 14px; top: 14px; width: 38px; height: 38px; border-radius: 50%; background: rgba(251,249,244,.95); border: 1px solid var(--rule); box-shadow: var(--shadow); pointer-events: none; } #banner.show ~ #north, #banner.show ~ #layers { top: 70px; }
 canvas#map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
 canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbing; } canvas#map.pointer { cursor: pointer; } canvas#map.move { cursor: move; }
 #hint { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(38,35,29,.92); color: #f3efe6; padding: 8px 14px; border-radius: 9px; font-size: 13px; pointer-events: none; box-shadow: var(--shadow); max-width: 80%; text-align: center; }
@@ -149,8 +160,10 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
     <div id="pane"></div>
   </aside>
   <main id="mapwrap">
-    <canvas id="map"></canvas>
+    <canvas id="ground"></canvas><canvas id="map"></canvas>
     <div id="banner"></div>
+    <svg id="north" viewBox="0 0 38 38" aria-label="north is up"><path d="M19 5l6 15h-12z" fill="#c0392b"/><path d="M19 33l-5-11h10z" fill="#b9b09f"/><text x="19" y="18.5" text-anchor="middle" font-size="7.5" font-weight="800" fill="#fff" font-family="system-ui">N</text></svg>
+    <div id="layers"><button id="layerHead">Map</button><div id="layerList"></div></div>
     <div id="hint"></div>
     <div id="tip"></div>
     <div id="log"><header><span>Log</span><span class="last" id="logLast"></span><span id="logArrow">&#x25B4;</span></header><div class="lines" id="logLines"></div></div>
@@ -180,7 +193,7 @@ let connected = false, lastOk = 0, fullAt = 0, needFull = true, everConnected = 
 const ui = {
   tab: "fleet", tool: "select", sel: null,   // sel: {type:'machine'|'place'|'road', id}
   oneLane: true, roadPts: [], pick: null,     // pick: {job, field} — the next place made or clicked goes into that job
-  digLoader: null, follow: false, trails: localStorage.fbTrails !== "0", mirror: localStorage.fbMirror !== "0",
+  digLoader: null, follow: false, trails: localStorage.fbTrails !== "0", flip: localStorage.fbFlip === "1",
   labels: localStorage.fbLabels !== "0", lab: null, hover: null, logOpen: false,
 };
 const view = { cx: 0, cz: 0, s: 2.2, fitted: false };
@@ -250,27 +263,30 @@ function toast(text, err) {
 // ======================================================================================================== map maths
 const cv = $("map"), cx = cv.getContext("2d");
 let W = 0, H = 0, DPR = 1;
-function resize() { const r = cv.getBoundingClientRect(); DPR = window.devicePixelRatio || 1; W = r.width; H = r.height; cv.width = W * DPR; cv.height = H * DPR; }
+function resize() { const r = cv.getBoundingClientRect(); DPR = window.devicePixelRatio || 1; W = r.width; H = r.height; cv.width = W * DPR; cv.height = H * DPR; if (fitAt && view.cx === fitAt[0] && view.cz === fitAt[1] && view.s === fitAt[2]) fit(); }
+let fitAt = null;   // the view fit() chose: kept fitted while the window changes, until it is moved
 new ResizeObserver(resize).observe(cv); resize();
-const MX = () => (ui.mirror ? -1 : 1);   // the game's x points LEFT when you face +z: on a map seen from above it runs right to left
-function toS(x, z) { return [W / 2 + MX() * (x - view.cx) * view.s, H / 2 - (z - view.cz) * view.s]; }
-function toW(px, py) { return [view.cx + MX() * (px - W / 2) / view.s, view.cz - (py - H / 2) / view.s]; }
-function dirS(hDeg) { const h = hDeg * DEG; return [MX() * Math.sin(h), -Math.cos(h)]; }   // a heading as a screen direction
+// north is up: the game's -z (its own mission texts put the azurite, at z -517, in the northwest), and east is +x
+const MX = () => (ui.flip ? -1 : 1);
+function toS(x, z) { return [W / 2 + MX() * (x - view.cx) * view.s, H / 2 + (z - view.cz) * view.s]; }
+function toW(px, py) { return [view.cx + MX() * (px - W / 2) / view.s, view.cz + (py - H / 2) / view.s]; }
+function dirS(hDeg) { const h = hDeg * DEG; return [MX() * Math.sin(h), Math.cos(h)]; }   // a heading as a screen direction
 function headingFrom(dx, dz) { return Math.atan2(dx, dz) / DEG; }                       // world delta -> heading (deg)
 function fit() {
   const pts = [];
-  for (const m of S.machines) pts.push([m.x, m.z]);
+  if (ground.ok) { const b = siteBox(); pts.push([b[0], b[1]], [b[2], b[3]]); }
+  else for (const m of S.machines) pts.push([m.x, m.z]);
   for (const p of S.places) pts.push([p.x, p.z]);
   for (const r of S.roads) for (const q of r.pts) pts.push(q);
   if (!pts.length) return;
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   for (const [x, z] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
   // leave room for the labels, the zoom buttons on the right and the log at the bottom
-  const padL = 50, padR = 90, padT = 50, padB = 80;
+  const [padL, padR, padT, padB] = ground.ok ? [24, 24, 24, 24] : [50, 90, 50, 80];
   view.s = Math.max(0.15, Math.min(12, Math.min((W - padL - padR) / Math.max(40, x1 - x0), (H - padT - padB) / Math.max(40, z1 - z0))));
   view.cx = (x0 + x1) / 2; view.cz = (z0 + z1) / 2;
   const [sx, sy] = toS(view.cx, view.cz), [tx, ty] = [padL + (W - padL - padR) / 2, padT + (H - padT - padB) / 2];
-  view.cx -= MX() * (tx - sx) / view.s; view.cz += (ty - sy) / view.s;
+  view.cx -= MX() * (tx - sx) / view.s; view.cz -= (ty - sy) / view.s; fitAt = [view.cx, view.cz, view.s];
 }
 function zoomAt(px, py, k) {
   const [wx, wz] = toW(px, py);
@@ -286,18 +302,290 @@ function drawnPose(m) {
   return { x: p.x + (m.x - p.x) * t, z: p.z + (m.z - p.z) * t, h: lerpAngle(p.h, m.h, t), g: p.g + (m.g - p.g) * t };
 }
 
+// ======================================================================================================== the ground
+// Heights, top material and water come from the game in tiles (survey.cpp). The relief, contours, water and trees are
+// drawn by the graphics card on the canvas under the map, and only when the view or the ground changed.
+const layers = Object.assign({ relief: true, contours: true, trees: true, water: true, ore: true, built: true, sell: true, machines: true, grid: false }, JSON.parse(localStorage.fbLayers || "{}"));
+const ORE = { rusty_ore: ["Ironstone", "#b8401c"], rusty_ore_2: ["Ironstone", "#b8401c"], blue_ore_2: ["Azurite", "#1f5fc4"], quartz: ["Quartz", "#f4eefc"], quartz_gravel: ["Quartz", "#f4eefc"] };
+const ORE_COLOR = { Ironstone: "#b8401c", Azurite: "#1f5fc4", Quartz: "#f4eefc" }, ORE_INK = { Ironstone: "#7c2206", Azurite: "#0d3b8c", Quartz: "#4b3f66" };
+const MAT_TINT = { rock: ["#9b9891", .62], gravel: ["#a9a59c", .6], asphalt: ["#5d5c5c", .92], concrete: ["#c3c1ba", .9], roadmix: ["#a08f78", .75], sand: ["#ecd9a0", .8], ice: ["#d5ecf7", .9], snow: ["#f7f9fb", .9], dirt: ["#b98d63", .42] };
+const MAT_NAME = { duff: "forest floor", roadmix: "road mix" };
+const ground = { ok: false, gen: 0, ver: 0, w: 0, h: 0, step: 0, x0: 0, z0: 0, H: null, M: null, D: null, lo: 0, hi: 1, rev: 0, trees: null, treeVer: 0, mats: [], built: [], ores: [], oreAt: 0 };
+const hex3 = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+function groundIdx(x, z) { if (!ground.ok) return -1; const i = Math.round((x - ground.x0) / ground.step), j = Math.round((z - ground.z0) / ground.step); return i < 0 || j < 0 || i >= ground.w || j >= ground.h ? -1 : j * ground.w + i; }
+const siteBox = () => [ground.x0 - ground.step / 2, ground.z0 - ground.step / 2, ground.x0 + (ground.w - .5) * ground.step, ground.z0 + (ground.h - .5) * ground.step];
+
+const gcv = $("ground"), gl = gcv.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "low-power" });
+const LV = 4;   // height levels: every 0.5, 1, 2 and 4 m
+let G = null;
+const VS = `#version 300 es
+void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2. - 1., 0, 1); }`;
+const FS = `#version 300 es
+precision highp float; precision highp sampler2D;
+uniform sampler2D uH, uTint, uOre, uWat; uniform vec2 uRes, uC, uO, uN; uniform float uS, uStep, uFlip, uLo, uHi, uCI; uniform int uL; uniform vec4 uOn;
+out vec4 o;
+vec4 w3(float t) { float s = 1. - t; return vec4(s*s*s, 3.*t*t*t - 6.*t*t + 4., 3.*s*s*s - 6.*s*s + 4., t*t*t) / 6.; }
+vec4 d3(float t) { float s = 1. - t; return vec4(-s*s, 3.*t*t - 4.*t, -3.*s*s + 4.*s, t*t) / 2.; }
+vec3 hgt(vec2 u) {   // a smooth height and its slope: cubic B-spline over 4 x 4 samples
+  float k = float(1 << uL); vec2 q = (u + .5) / k - .5, f = floor(q), t = q - f; ivec2 n = textureSize(uH, uL) - 1;
+  vec4 wx = w3(t.x), wy = w3(t.y), dx = d3(t.x), dy = d3(t.y); vec3 r = vec3(0);
+  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) { float h = texelFetch(uH, clamp(ivec2(f) + ivec2(i - 1, j - 1), ivec2(0), n), uL).r; r += h * vec3(wx[i]*wy[j], dx[i]*wy[j], wx[i]*dy[j]); }
+  return vec3(r.x, r.yz / (k * uStep));
+}
+vec3 ramp(float t) {
+  vec3 c[7] = vec3[7](vec3(.600,.725,.545), vec3(.722,.800,.600), vec3(.855,.863,.667), vec3(.918,.843,.643), vec3(.871,.737,.541), vec3(.784,.635,.486), vec3(.910,.878,.839));
+  float p = clamp(t, 0., .9999) * 6.; int i = int(p); return mix(c[i], c[i + 1], fract(p));
+}
+float line(float v, float w) { float d = fwidth(v); return (1. - smoothstep(w - .5, w + .5, abs(fract(v - .5) - .5) / max(d, 1e-5))) * (1. - smoothstep(.22, .5, d)); }
+void main() {
+  vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y) - uRes * .5, w = uC + vec2(px.x * uFlip, px.y) / uS, u = (w - uO) / uStep;
+  vec2 uv = (u + .5) / uN; vec3 hh = hgt(clamp(u, vec2(0), uN - 1.)); float h = hh.x;
+  vec4 tint = texture(uTint, uv), ore = texture(uOre, uv, .6), wat = texture(uWat, uv, 1.2);
+  vec3 c = ramp((h - uLo) / (uHi - uLo)); c = c * (1. - tint.a) + tint.rgb;
+  float wet = uOn.z * smoothstep(.34, .66, wat.r), oa = uOn.w * smoothstep(.12, .5, ore.a);
+  vec3 oc = ore.rgb / max(ore.a, .01); c = mix(c, oc, oa * .9);
+  vec3 n = normalize(vec3(-hh.y * uFlip, 1., -hh.z) * vec3(1.35, 1., 1.35));
+  float a = dot(n, normalize(vec3(-.62, .62, -.62))), b = dot(n, normalize(vec3(.25, .62, -.8))), e = dot(n, normalize(vec3(-.8, .62, .25)));
+  float sh = (a * .62 + b * .19 + e * .19) / .60, slope = length(hh.yz);
+  vec3 lit = c * mix(vec3(.42, .44, .56), vec3(1.07, 1.05, 1.0), clamp(sh, 0., 1.12)); lit *= 1. - .16 * smoothstep(.7, 2.2, slope);
+  c = mix(c, lit, uOn.x * (1. - wet));
+  float ci = h / uCI, mn = line(ci, .55), mj = line(ci / 5., 1.15);
+  vec3 ink = mix(vec3(.40, .26, .13), oc * .35, oa);
+  c = mix(c, ink, uOn.y * (1. - wet) * max(mn * .34, mj * .66));
+  float od = (oa - .5) / max(fwidth(oa), 1e-4); c = mix(c, oc * .3, (1. - smoothstep(.6, 1.7, abs(od))) * step(.02, oa) * .85);
+  float dep = wat.g * 12.75 / max(wat.r, .05); vec3 wc = mix(vec3(.60, .80, .87), vec3(.16, .40, .58), 1. - exp(-dep * .55));
+  c = mix(c, wc, wet * .93); float wd = (wet - .5) / max(fwidth(wet), 1e-4); c = mix(c, vec3(.13, .36, .53), (1. - smoothstep(.5, 1.5, abs(wd))) * step(.02, wet) * .8);
+  vec2 m = min(w - uO + uStep * .5, uO + (uN - .5) * uStep - w); float ed = min(m.x, m.y) * uS;
+  vec3 pap = vec3(.886, .867, .827) * (1. - .16 * exp(-max(-ed, 0.) / 14.));
+  o = vec4(mix(pap, c, clamp(ed + .5, 0., 1.)), 1);
+}`;
+const TVS = `#version 300 es
+layout(location = 0) in vec2 p; uniform vec2 uRes, uC; uniform float uS, uFlip, uShadow; out float vr;
+void main() {
+  float j = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453), d = max((3.4 + 2.6 * j) * uS, 2.2); vr = j;
+  vec2 q = (p - uC) * vec2(uFlip, 1) * uS + uShadow * d * .2; gl_Position = vec4(q / uRes * 2. * vec2(1, -1), 0, 1); gl_PointSize = d + 1.;
+}`;
+const TFS = `#version 300 es
+precision highp float; in float vr; uniform float uS, uShadow; out vec4 o;
+void main() {
+  vec2 q = gl_PointCoord * 2. - 1.; float an = atan(q.y, q.x), r = length(q) * (1.08 + .07 * sin(an * 5. + vr * 40.) + .04 * sin(an * 9. + vr * 90.)), e = fwidth(length(q)), a = 1. - smoothstep(1. - e * 1.5, 1., r), far = 1. - smoothstep(.8, 4., uS);
+  if (uShadow > 0.) { o = vec4(.10, .14, .08, a * .30 * (1. - far * .5)); return; }
+  float l = clamp(.50 - dot(q, vec2(.26, .32)) - r * .08 + .07 * sin(q.x * 9. + vr * 30.) * sin(q.y * 8. + vr * 50.), 0., 1.);
+  o = vec4(mix(vec3(.15, .27, .15), vec3(.40, .52, .29), l) * (.9 + .2 * vr), a * mix(.96, .72, far));
+}`;
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); gl.attachShader(p, o); }
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); }
+  return { p, u };
+}
+function glReset() {   // new textures for a site of this size
+  if (!gl) return;
+  if (!G) G = { land: program(VS, FS), tree: program(TVS, TFS), vao: gl.createVertexArray(), tvao: gl.createVertexArray(), tbuf: gl.createBuffer(), tex: null, n: 0 };
+  if (G.tex) Object.values(G.tex).forEach((t) => gl.deleteTexture(t));
+  G.tex = {}; G.lev = [];
+  const tex = (fmt, levels, min, mag) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, levels, fmt, ground.w, ground.h); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, min], [gl.TEXTURE_MAG_FILTER, mag], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); return t; };
+  G.tex.h = tex(gl.R32F, LV, gl.NEAREST_MIPMAP_NEAREST, gl.NEAREST);
+  for (const k of ["tint", "ore", "wat"]) G.tex[k] = tex(gl.RGBA8, 6, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
+  for (let l = 1; l < LV; l++) { const w = Math.max(1, ground.w >> l), h = Math.max(1, ground.h >> l); G.lev[l] = { w, h, a: new Float32Array(w * h) }; }
+  G.lev[0] = { w: ground.w, h: ground.h, a: ground.H };
+}
+function glUpload(x0, y0, x1, y1) {   // the samples in this rectangle changed
+  if (!gl || !G) return;
+  const lut = ground.mats.map((m) => { const t = MAT_TINT[m.name]; return t ? [...hex3(t[0]), t[1]] : null; }), olut = ground.mats.map((m) => ORE[m.name] && hex3(ORE[m.name][1]));
+  const w = x1 - x0, h = y1 - y0, tint = new Uint8Array(w * h * 4), ore = new Uint8Array(w * h * 4), wat = new Uint8Array(w * h * 4);
+  for (let y = 0, o = 0; y < h; y++) for (let x = 0, k = (y0 + y) * ground.w + x0; x < w; x++, k++, o += 4) {
+    const m = ground.M[k], t = lut[m], q = olut[m], d = ground.D[k];
+    if (t) { tint[o] = t[0] * t[3]; tint[o + 1] = t[1] * t[3]; tint[o + 2] = t[2] * t[3]; tint[o + 3] = 255 * t[3]; }
+    if (q) { ore[o] = q[0]; ore[o + 1] = q[1]; ore[o + 2] = q[2]; ore[o + 3] = 255; }
+    if (d) { wat[o] = 255; wat[o + 1] = d; } wat[o + 3] = 255;
+  }
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  for (const [k, a] of [["tint", tint], ["ore", ore], ["wat", wat]]) { gl.bindTexture(gl.TEXTURE_2D, G.tex[k]); gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a); }
+  gl.bindTexture(gl.TEXTURE_2D, G.tex.h);
+  for (let l = 0; l < LV; l++) {
+    const L = G.lev[l], P = G.lev[l - 1], ax = x0 >> l, ay = y0 >> l, bx = Math.min(L.w, ((x1 - 1) >> l) + 1), by = Math.min(L.h, ((y1 - 1) >> l) + 1);
+    if (bx <= ax || by <= ay) continue;
+    if (l) for (let y = ay; y < by; y++) for (let x = ax; x < bx; x++) { const i = y * 2 * P.w + x * 2; L.a[y * L.w + x] = (P.a[i] + P.a[i + 1] + P.a[i + P.w] + P.a[i + P.w + 1]) / 4; }
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, L.w);
+    gl.texSubImage2D(gl.TEXTURE_2D, l, ax, ay, bx - ax, by - ay, gl.RED, gl.FLOAT, L.a, ay * L.w + ax);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+  }
+}
+let groundKey = "";
+function drawGround() {
+  gcv.style.display = ground.ok && G ? "block" : "none"; if (!ground.ok || !G) return;
+  const ci = contourStep(), key = [view.cx, view.cz, view.s, W, H, DPR, MX(), ground.rev, ci, JSON.stringify(layers)].join();
+  if (key === groundKey) return; groundKey = key;
+  const w = Math.round(W * DPR), h = Math.round(H * DPR); if (gcv.width !== w || gcv.height !== h) { gcv.width = w; gcv.height = h; }
+  const s = view.s * DPR, on = (v) => (v ? 1 : 0); let p = G.land;
+  gl.viewport(0, 0, w, h); gl.disable(gl.BLEND); gl.useProgram(p.p); gl.bindVertexArray(G.vao);
+  ["h", "tint", "ore", "wat"].forEach((k, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, G.tex[k]); });
+  gl.activeTexture(gl.TEXTURE0);
+  gl.uniform1i(p.u.uH, 0); gl.uniform1i(p.u.uTint, 1); gl.uniform1i(p.u.uOre, 2); gl.uniform1i(p.u.uWat, 3);
+  gl.uniform2f(p.u.uRes, w, h); gl.uniform2f(p.u.uC, view.cx, view.cz); gl.uniform2f(p.u.uO, ground.x0, ground.z0); gl.uniform2f(p.u.uN, ground.w, ground.h);
+  gl.uniform1f(p.u.uS, s); gl.uniform1f(p.u.uStep, ground.step); gl.uniform1f(p.u.uFlip, MX()); gl.uniform1f(p.u.uLo, ground.lo); gl.uniform1f(p.u.uHi, ground.hi); gl.uniform1f(p.u.uCI, ci);
+  gl.uniform1i(p.u.uL, Math.max(0, Math.min(LV - 1, Math.round(Math.log2(1.1 / (s * ground.step)))))); gl.uniform4f(p.u.uOn, on(layers.relief), on(layers.contours), on(layers.water), on(layers.ore));
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (layers.trees && G.n) {
+    p = G.tree; gl.useProgram(p.p); gl.bindVertexArray(G.tvao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.uniform2f(p.u.uRes, w, h); gl.uniform2f(p.u.uC, view.cx, view.cz); gl.uniform1f(p.u.uS, s); gl.uniform1f(p.u.uFlip, MX());
+    for (const sh of [1, 0]) { gl.uniform1f(p.u.uShadow, sh); gl.drawArrays(gl.POINTS, 0, G.n); }
+  }
+}
+let groundBusy = false;
+async function pollGround() {
+  if (groundBusy || !connected || document.hidden || !gl) return; groundBusy = true;
+  try {
+    const fr = await fetch("/api/features", { cache: "no-store" }); if (fr.status !== 200) return;   // an older DLL: no ground
+    const f = await fr.json(); if (!f.ready) return;
+    ground.built = f.roads || [];
+    const matKey = JSON.stringify(f.materials), matsNew = matKey !== ground.matKey; ground.matKey = matKey; ground.mats = f.materials;
+    const r = await fetch(`/api/terrain?since=${matsNew ? 0 : ground.ver}&gen=${ground.gen}`, { cache: "no-store" });
+    if (r.status === 200) takeTerrain(await r.arrayBuffer());
+    if (!G) return;
+    const t = await fetch(`/api/trees?since=${ground.treeVer}`, { cache: "no-store" });
+    if (t.status === 200) {
+      const b = await t.arrayBuffer(); ground.treeVer = new Uint32Array(b, 0, 1)[0]; ground.trees = new Float32Array(b, 8); G.n = ground.trees.length / 2;
+      gl.bindVertexArray(G.tvao); gl.bindBuffer(gl.ARRAY_BUFFER, G.tbuf); gl.bufferData(gl.ARRAY_BUFFER, ground.trees, gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); ground.rev++;
+    }
+    renderLegend();
+  } catch (e) { if (!(e instanceof TypeError && /fetch/i.test(e.message))) console.error(e); } finally { groundBusy = false; }
+}
+setInterval(pollGround, 2500); setTimeout(pollGround, 300);
+function takeTerrain(buf) {
+  const I = new Uint32Array(buf, 0, 12), F = new Float32Array(buf, 0, 12); if (I[0] !== 0x31544246) return;
+  const [, gen, ver, w, h, T, n] = I, first = gen !== ground.gen || !ground.H;
+  if (first) { Object.assign(ground, { gen, w, h, step: F[8], x0: F[9], z0: F[10], H: new Float32Array(w * h), M: new Uint8Array(w * h), D: new Uint8Array(w * h), ores: [] }); glReset(); }
+  const off = F[11], rects = [];
+  for (let i = 0, o = 48; i < n; i++, o += 8 + T * T * 4) {
+    const [tx, ty] = new Uint32Array(buf, o, 2), hq = new Uint16Array(buf, o + 8, T * T), m = new Uint8Array(buf, o + 8 + T * T * 2, T * T), d = new Uint8Array(buf, o + 8 + T * T * 3, T * T);
+    const X = tx * T, Y = ty * T, cw = Math.min(T, w - X), ch = Math.min(T, h - Y);
+    for (let y = 0; y < ch; y++) for (let x = 0, k = (Y + y) * w + X, q = y * T; x < cw; x++, k++, q++) { ground.H[k] = hq[q] * .01 + off; ground.M[k] = m[q]; ground.D[k] = d[q]; }
+    rects.push([X, Y, X + cw, Y + ch]);
+  }
+  if (rects.length > 150) glUpload(0, 0, w, h); else for (const r of rects) glUpload(...r);
+  if (G) for (const k of ["tint", "ore", "wat"]) { gl.bindTexture(gl.TEXTURE_2D, G.tex[k]); gl.generateMipmap(gl.TEXTURE_2D); }
+  const s = []; for (let k = 0; k < w * h; k += 97) s.push(ground.H[k]); s.sort((a, b) => a - b);
+  if (first || n > 150) { ground.lo = s[Math.floor(s.length * .01)]; ground.hi = Math.max(ground.lo + 5, s[Math.floor(s.length * .995)]); }
+  ground.ver = ver; ground.ok = true; ground.rev++;
+  if (first) { fit(); view.fitted = true; }
+  if (first || n > 150 || performance.now() - ground.oreAt > 10000) findOre();
+}
+// ore lying open on the surface, gathered into patches: cells of 4 m that touch or nearly touch
+function findOre() {
+  ground.oreAt = performance.now(); const c = 8, cw = Math.ceil(ground.w / c), ch = Math.ceil(ground.h / c), by = {}; ground.ores = [];
+  const names = ground.mats.map((m) => (ORE[m.name] ? ORE[m.name][0] : null));
+  for (let j = 0, k = 0; j < ground.h; j++) for (let i = 0; i < ground.w; i++, k++) { const n = names[ground.M[k]]; if (n) { const g = by[n] || (by[n] = new Uint16Array(cw * ch)); g[((j / c) | 0) * cw + ((i / c) | 0)]++; } }
+  for (const [name, g] of Object.entries(by)) for (let s = 0; s < g.length; s++) {
+    if (!g[s]) continue;
+    const st = [s], cells = []; let n = 0, sx = 0, sy = 0; const took = (q) => { cells.push([q, g[q]]); n += g[q]; sx += (q % cw) * g[q]; sy += ((q / cw) | 0) * g[q]; g[q] = 0; };
+    took(s);
+    while (st.length) { const q = st.pop(), x = q % cw, y = (q / cw) | 0; for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const a = x + dx, b = y + dy, r = b * cw + a; if (a >= 0 && b >= 0 && a < cw && b < ch && g[r]) { took(r); st.push(r); } } }
+    const area = n * ground.step * ground.step; if (area < 12) continue;
+    let best = cells[0], bd = 1e9; for (const e of cells) { const d = Math.hypot(e[0] % cw - sx / n, ((e[0] / cw) | 0) - sy / n) - e[1] / 64; if (d < bd) { bd = d; best = e; } }
+    ground.ores.push({ name, area, x: ground.x0 + (best[0] % cw + .5) * c * ground.step, z: ground.z0 + (((best[0] / cw) | 0) + .5) * c * ground.step });
+  }
+  ground.ores.sort((a, b) => b.area - a.area);
+}
+function contourStep() { const s = view.s; return s < 1.4 ? 5 : s < 4 ? 2 : s < 11 ? 1 : .5; }
+// heights written along the index contours, as on a printed map
+let clKey = "", clAt = [];
+function drawContourLabels() {
+  if (!layers.contours || !ground.ok) return;
+  const step = contourStep() * 5, key = [view.cx, view.cz, view.s, W, H, ground.rev, MX()].join();
+  if (key !== clKey) {
+    clKey = key; clAt = []; const g = 26, nx = Math.ceil(W / g) + 1; let prevRow = null;
+    for (let py = 0; py < H + g; py += g) {
+      const row = []; for (let i = 0; i < nx; i++) { const w = toW(i * g, py), k = groundIdx(w[0], w[1]); row.push(k < 0 || ground.D[k] ? null : ground.H[k]); }
+      for (let i = 0; i + 1 < nx; i++) {
+        const a = row[i], b = row[i + 1], d = prevRow && prevRow[i]; if (a == null || b == null || d == null) continue;
+        const v = Math.ceil(Math.min(a, b) / step) * step; if (v > Math.max(a, b) || a === b) continue;
+        const gx = b - a, gy = a - d, sl = Math.hypot(gx, gy); if (sl > step * 1.1 || sl < step * .04) continue;   // too steep to read, or flat
+        const x = (i + (v - a) / (b - a)) * g; if (clAt.some((q) => Math.hypot(q[0] - x, q[1] - py) < 150)) continue;
+        let an = Math.atan2(gx, -gy); if (an > Math.PI / 2) an -= Math.PI; if (an < -Math.PI / 2) an += Math.PI; clAt.push([x, py, an, v]);
+      }
+      prevRow = row;
+    }
+  }
+  cx.font = "600 10px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.lineJoin = "round";
+  for (const [x, y, an, v] of clAt) { cx.save(); cx.translate(x, y); cx.rotate(an); cx.strokeStyle = "rgba(240,232,214,.85)"; cx.lineWidth = 3; cx.strokeText(v, 0, 0); cx.fillStyle = "#6b4522"; cx.fillText(v, 0, 0); cx.restore(); }
+}
+// the roads staked out in the game with grade sticks
+const runLen = (r) => { let l = 0; for (let i = 1; i < r.length; i++) l += Math.hypot(r[i][0] - r[i - 1][0], r[i][1] - r[i - 1][1]); return l; };
+function smoothLine(pts) {   // through every stick, rounded between them
+  const q = pts.map((p) => toS(p[0], p[1])); cx.beginPath(); cx.moveTo(...q[0]);
+  for (let i = 0; i + 1 < q.length; i++) { const a = q[i - 1] || q[i], b = q[i], c = q[i + 1], d = q[i + 2] || c; cx.bezierCurveTo(b[0] + (c[0] - a[0]) / 6, b[1] + (c[1] - a[1]) / 6, c[0] - (d[0] - b[0]) / 6, c[1] - (d[1] - b[1]) / 6, c[0], c[1]); }
+}
+function drawBuilt() {
+  if (!layers.built) return;
+  const w = Math.max(3.2, Math.min(5 * view.s, 46)), runs = []; cx.lineCap = cx.lineJoin = "round";
+  for (const r of ground.built) for (const run of r.runs) if (run.length > 1) runs.push([r, run]);
+  for (const [, run] of runs) { smoothLine(run); cx.strokeStyle = "rgba(74,44,16,.9)"; cx.lineWidth = w + 2.6; cx.stroke(); }
+  if (view.s > 3.7) { cx.globalCompositeOperation = "destination-out"; for (const [, run] of runs) { smoothLine(run); cx.strokeStyle = "#000"; cx.lineWidth = w; cx.stroke(); } cx.globalCompositeOperation = "source-over"; }   // closer in, the real ground shows through
+  for (const [, run] of runs) { smoothLine(run); cx.strokeStyle = `rgba(250,208,98,${Math.max(.28, Math.min(1, 1.45 - view.s * .12)).toFixed(2)})`; cx.lineWidth = w; cx.stroke(); }
+  if (view.s > 2.4) for (const [, run] of runs) for (const p of run) { const [a, b] = toS(p[0], p[1]); cx.fillStyle = "#fff"; cx.strokeStyle = "#4a2c10"; cx.lineWidth = 1.3; cx.beginPath(); cx.arc(a, b, Math.min(4.5, 1 + view.s * .6), 0, 7); cx.fill(); cx.stroke(); }
+  if (!ui.labels) return;
+  for (const [r, run] of runs) {
+    const L = runLen(run); if (L * view.s < 60) continue;
+    const i = Math.floor((run.length - 1) / 2), a = toS(...run[i]), b = toS(...run[i + 1]);
+    mapLabels.push({ t: `Road ${r.area + 1} · ${Math.round(L)} m`, x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 + w / 2 + 4, c: "#4a2c0c", b: 1, pr: 3 });
+  }
+}
+const isSell = (m) => m.name === "feeder";
+function pill(x, y, text, bg, fg) {   // a map pin: a label with its tip on (x, y)
+  cx.font = "800 12px system-ui"; const w = cx.measureText(text).width + 18, h = 22, t = y - 12 - h;
+  cx.shadowColor = "rgba(0,0,0,.35)"; cx.shadowBlur = 6; cx.shadowOffsetY = 2; cx.fillStyle = bg; roundRect(x - w / 2, t, w, h, 7); cx.fill(); cx.beginPath(); cx.moveTo(x - 6, t + h - 1); cx.lineTo(x, y); cx.lineTo(x + 6, t + h - 1); cx.fill(); cx.shadowColor = "transparent"; cx.shadowBlur = cx.shadowOffsetY = 0;
+  cx.strokeStyle = "rgba(255,255,255,.9)"; cx.lineWidth = 1.4; roundRect(x - w / 2, t, w, h, 7); cx.stroke();
+  cx.fillStyle = fg; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.fillText(text, x, t + h / 2 + .5); labelBoxes.push([x - w / 2, t, w, h + 12]);
+}
+function drawSell() { if (layers.sell) for (const m of S.machines) if (isSell(m)) pill(...toS(m.x, m.z), "$ SELL ORE", "#1d7a46", "#fff"); }
+function oreLabels() {
+  if (!layers.ore) return;
+  for (const o of ground.ores) {
+    if (o.area * view.s < 60) continue; const [x, y] = toS(o.x, o.z); if (x < -40 || y < -20 || x > W + 40 || y > H + 20) continue;
+    mapLabels.push({ t: `${o.name} · ${o.area < 100 ? Math.round(o.area) : (Math.round(o.area / 10) * 10).toLocaleString("en")} m²`, x, y: y - 7, c: ORE_INK[o.name], b: 1, pr: 2 });
+  }
+}
+let mapLabels = [];
+function haloLabel(l) {
+  cx.font = (l.b ? "700 12px" : "600 11px") + " system-ui"; const w = cx.measureText(l.t).width + 6, b = [l.x - w / 2, l.y - 1, w, 15];
+  if (labelBoxes.some((o) => b[0] < o[0] + o[2] && o[0] < b[0] + b[2] && b[1] < o[1] + o[3] && o[1] < b[1] + b[3])) return;
+  labelBoxes.push(b); cx.textAlign = "center"; cx.textBaseline = "top"; cx.lineJoin = "round"; cx.strokeStyle = "rgba(255,252,243,.92)"; cx.lineWidth = 3.6; cx.strokeText(l.t, l.x, l.y); cx.fillStyle = l.c; cx.fillText(l.t, l.x, l.y);
+}
+const nice = (n) => (n === "walker_you" ? "You" : n.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()));
+// the layers card
+const LAYERS = [["relief", "Relief"], ["contours", "Contours"], ["trees", "Trees"], ["water", "Water"], ["ore", "Ore on the surface"], ["built", "Roads you built"], ["sell", "Sell site"], ["machines", "Other machines"], ["grid", "Grid"]];
+let legendHtml = "";
+function renderLegend() {
+  const len = ground.built.reduce((a, r) => a + r.runs.reduce((b, q) => b + runLen(q), 0), 0), ore = {}; for (const o of ground.ores) ore[o.name] = (ore[o.name] || 0) + o.area;
+  const sub = { built: len ? (len / 1000).toFixed(1) + " km" : "", trees: ground.trees ? (ground.trees.length / 2).toLocaleString("en") : "" };
+  let h = LAYERS.map(([k, t]) => `<label><input type="checkbox" data-layer="${k}" ${layers[k] ? "checked" : ""}><i class="k k-${k}"></i>${t}<em>${sub[k] || ""}</em></label>`).join("");
+  if (ground.ok) {
+    h += `<div class="ores">` + Object.entries(ore).map(([n, a]) => `<span><i style="background:${ORE_COLOR[n]}"></i>${n}<em>${Math.round(a).toLocaleString("en")} m²</em></span>`).join("") + `</div>`;
+    h += `<div class="ramp"></div><div class="rampt"><span>${Math.round(ground.lo)} m</span><span>height</span><span>${Math.round(ground.hi)} m</span></div>`;
+  }
+  if (h === legendHtml) return; legendHtml = h; $("layerList").innerHTML = h;
+  $("layerList").querySelectorAll("[data-layer]").forEach((el) => (el.onchange = () => { layers[el.dataset.layer] = el.checked; localStorage.fbLayers = JSON.stringify(layers); legendHtml = ""; }));
+}
+$("layerHead").onclick = () => { const s = $("layers").classList.toggle("shut"); localStorage.fbLayersShut = s ? "1" : "0"; };
+if (localStorage.fbLayersShut === "1" || innerWidth < 860) $("layers").classList.add("shut");
+renderLegend();
+
 // ======================================================================================================== drawing
 function draw() {
   requestAnimationFrame(draw);
   cx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  cx.fillStyle = "#f3efe6"; cx.fillRect(0, 0, W, H);
+  cx.clearRect(0, 0, W, H); if (!ground.ok || !G) { cx.fillStyle = "#f3efe6"; cx.fillRect(0, 0, W, H); }
   if (ui.follow && ui.sel && ui.sel.type === "machine") { const m = machine(ui.sel.id); if (m) { const p = drawnPose(m); view.cx += (p.x - view.cx) * 0.15; view.cz += (p.z - view.cz) * 0.15; } }
-  labelBoxes = [];
-  drawGrid(); drawRoads(); if (ui.trails) drawTrails(); drawPlaces(); drawPaths(); drawMachines(); drawDraft();
+  labelBoxes = []; mapLabels = [];
+  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawBuilt(); drawRoads(); if (ui.trails) drawTrails(); drawPlaces(); drawPaths(); drawMachines(); drawDraft(); drawSell(); oreLabels();
   // labels last, so none is hidden under a machine: the selected first, then machines, then places
   const ml = [...machineLabels].sort((a, b) => b[4] - a[4]);
   for (const [t, x, y, sel, force] of ml) label(t, x, y, sel ? "#2f6fb3" : "#3c372d", (sel ? "700 " : "600 ") + "11px system-ui", "rgba(251,249,244,.9)", force);
   for (const [t, x, y, col, sel] of placeLabels) label(t, x, y, col, "700 11px system-ui", "rgba(251,249,244,.85)", sel);
+  for (const l of mapLabels.sort((a, b) => a.pr - b.pr)) haloLabel(l);
   updateScale();
 }
 // labels: one per spot, the later loser is left out unless it is selected
@@ -433,6 +721,8 @@ function drawMachines() {
   machineLabels = [];
   const order = [...S.machines].sort((a, b) => (a.kind === "person") - (b.kind === "person"));
   for (const m of order) {
+    if (isSell(m) && layers.sell) continue;
+    if (!layers.machines && m.kind === "other" && !(ui.sel && ui.sel.id === m.name)) continue;
     const pose = drawnPose(m), [sx, sy] = toS(pose.x, pose.z), col = KIND_COLOR[m.kind] || "#999";
     const sel = ui.sel && ui.sel.type === "machine" && ui.sel.id === m.name, hov = ui.hover && ui.hover.type === "machine" && ui.hover.id === m.name;
     if (m.kind === "person") {
@@ -461,7 +751,7 @@ function drawMachines() {
     if (m.h == null) { cx.fillStyle = "#fff"; cx.font = "700 10px system-ui"; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.fillText("?", sx, sy); }
     if (m.rec) { cx.fillStyle = "#c0392b"; cx.beginPath(); cx.arc(sx + 10, sy - 10, 4 + Math.sin(performance.now() / 200) * 1.5, 0, 7); cx.fill(); }
     if (ui.labels || sel || hov) {
-      const t = m.name + (m.run && m.run.st !== "idle" ? " · " + m.run.st : "");
+      const t = nice(m.name) + (m.run && m.run.st !== "idle" ? " · " + m.run.st : "");
       machineLabels.push([t, sx, sy + Math.max(10, (g.w / 2 + 1) * k) + 4, sel, sel || hov]);
     }
   }
@@ -572,9 +862,10 @@ cv.addEventListener("pointerdown", (e) => {
 cv.addEventListener("pointermove", (e) => {
   const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
   mouse.x = px; mouse.y = py; mouse.w = toW(px, py);
-  $("coords").textContent = `x ${mouse.w[0].toFixed(1)}  z ${mouse.w[1].toFixed(1)}`;
+  const gi = groundIdx(...mouse.w), gm = gi < 0 ? "" : (ground.mats[ground.M[gi]] || {}).name || "";
+  $("coords").textContent = `x ${mouse.w[0].toFixed(1)}  z ${mouse.w[1].toFixed(1)}` + (gi < 0 ? "" : `  ·  height ${ground.H[gi].toFixed(1)} m  ·  ${ORE[gm] ? ORE[gm][0] : MAT_NAME[gm] || gm}${ground.D[gi] ? `, ${(ground.D[gi] * .05).toFixed(1)} m of water` : ""}`);
   if (drag) {
-    if (drag.kind === "pan") { if (Math.hypot(px - drag.px, py - drag.py) > 3) { drag.moved = true; ui.follow = false; $("bFollow").classList.remove("on"); } view.cx = drag.cx - MX() * (px - drag.px) / view.s; view.cz = drag.cz + (py - drag.py) / view.s; cv.className = "grabbing"; return; }
+    if (drag.kind === "pan") { if (Math.hypot(px - drag.px, py - drag.py) > 3) { drag.moved = true; ui.follow = false; $("bFollow").classList.remove("on"); } view.cx = drag.cx - MX() * (px - drag.px) / view.s; view.cz = drag.cz - (py - drag.py) / view.s; cv.className = "grabbing"; return; }
     if (drag.kind === "new") { if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.h = headingFrom(mouse.w[0] - drag.w0[0], mouse.w[1] - drag.w0[1]); return; }
     const p = placeById(drag.id);
     if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; return; }
@@ -826,8 +1117,8 @@ function machineRow(m) {
   const sel = ui.sel && ui.sel.type === "machine" && ui.sel.id === m.name;
   const sub = m.run ? m.run.why : m.loaderRun ? m.loaderRun.status : m.drivable ? "free" : "";
   return `<div class="row ${sel ? "sel" : ""}" data-m="${esc(m.name)}"><span class="dot" style="background:${KIND_COLOR[m.kind]}"></span>
-    <div class="grow"><div class="nm">${esc(m.name)}</div><div class="sub">${esc(sub)}</div></div>
-    <div class="right">${kmh(m.v)} km/h${m.kg != null && m.kg > 50 ? "<br>" + (m.kg / 1000).toFixed(1) + " t" : ""}</div></div>`;
+    <div class="grow"><div class="nm">${esc(isSell(m) ? "Sell site" : nice(m.name))}</div><div class="sub">${esc(isSell(m) ? "tip ore into its hopper" : sub)}</div></div>
+    <div class="right">${isSell(m) ? "" : kmh(m.v) + " km/h"}${m.kg != null && m.kg > 50 ? "<br>" + (m.kg / 1000).toFixed(1) + " t" : ""}</div></div>`;
 }
 function fleetHtml() {
   if (!S.machines.length) return `<div class="empty">${connected ? "No machines on this site yet." : "Waiting for the game…"}</div>`;
@@ -952,8 +1243,8 @@ function settingsHtml() {
   h += num("maxSpeed", "Top speed", "km/h") + num("laneSpeed", "On one-lane roads", "km/h") + num("keepDist", "Gap to keep", "m") + num("holdDist", "Wait before one-lane", "m") + num("waitDist", "Queue before a busy spot", "m") + num("laneOffset", "Keep right by", "m", 0.1);
   h += `</div><h3>Tipping</h3><div class="kv" style="grid-template-columns:150px 1fr">` + num("tipDeg", "Tipped at", "°") + num("tipSeconds", "Tip time (no angle known)", "s") + `</div>`;
   h += `<div class="kv" style="grid-template-columns:150px 1fr"><span>When you get in</span><span><label><input type="checkbox" data-set="driveWhileSeated" ${s.driveWhileSeated ? "checked" : ""}> keep driving it</label></span></div>`;
-  h += `<h3>Map</h3><div class="kv" style="grid-template-columns:150px 1fr"><span>East–west</span><span><label><input type="checkbox" data-mirror="1" ${ui.mirror ? "checked" : ""}> mirrored (as the game's x runs)</label></span><span>Labels</span><span><label><input type="checkbox" data-labels="1" ${ui.labels ? "checked" : ""}> names on the map</label></span></div>`;
-  h += `<div class="muted">If the map looks the wrong way round compared with the game, switch "mirrored".</div>`;
+  h += `<h3>Map</h3><div class="kv" style="grid-template-columns:150px 1fr"><span>East–west</span><span><label><input type="checkbox" data-flip="1" ${ui.flip ? "checked" : ""}> flip it</label></span><span>Labels</span><span><label><input type="checkbox" data-labels="1" ${ui.labels ? "checked" : ""}> names on the map</label></span></div>`;
+  h += `<div class="muted">North is up. The map is read live from the game; the card at its top right switches what it shows.</div>`;
   h += `<h3>Plan</h3><div class="muted">Places, roads, jobs and these settings are kept in <code>mods\\fleet_board\\plan.json</code> and come back when the game starts.</div>`;
   h += `<div class="btns"><a class="btn" href="/api/plan" download="fleet_plan.json">Save a copy…</a><label class="btn">Load a plan…<input type="file" accept=".json" data-import="1" hidden></label><button class="btn danger" data-clear="1">Clear the plan</button></div>`;
   h += `<h3>About</h3><div class="muted">Fleet Board for Dirt Town · the page talks to the game at ${esc(location.host)} · <a href="#" data-help="1">How it works</a></div>`;
@@ -989,7 +1280,7 @@ function bindSide() {
   P.querySelectorAll("[data-del]").forEach((el) => (el.onclick = deleteSelected));
   P.querySelectorAll("[data-center]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); centerOn(p.x, p.z); }));
   P.querySelectorAll("[data-set]").forEach((el) => (el.onchange = () => api("settings.set", { settings: { [el.dataset.set]: el.type === "checkbox" ? el.checked : +el.value } })));
-  P.querySelectorAll("[data-mirror]").forEach((el) => (el.onchange = () => { ui.mirror = el.checked; localStorage.fbMirror = ui.mirror ? "1" : "0"; }));
+  P.querySelectorAll("[data-flip]").forEach((el) => (el.onchange = () => { ui.flip = el.checked; localStorage.fbFlip = ui.flip ? "1" : "0"; }));
   P.querySelectorAll("[data-labels]").forEach((el) => (el.onchange = () => { ui.labels = el.checked; localStorage.fbLabels = ui.labels ? "1" : "0"; }));
   P.querySelectorAll("[data-help]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); openHelp(); }));
   P.querySelectorAll("[data-clear]").forEach((el) => (el.onclick = () => { if (confirm("Clear every place, road and job? (Save a copy first if you may want it back.)")) api("plan.clear"); }));

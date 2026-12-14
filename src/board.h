@@ -9,6 +9,7 @@
 #include "fleet_link.h"
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -33,6 +34,10 @@ struct Obs {
     bool kgKnown = false; double kg = 0;       // load: a loader's bucket, a truck's body
     bool drivable = false;           // the glue can write this machine's controls and knows its pose well enough
     int nctl = 0; float ctl[16] = {};          // its raw control inputs as the game holds them (the controls lab)
+    // how it steers, from the glue: Hinge = articulated (hauler, large loader), Wheels = front wheels, Tracks = turns on the spot
+    enum class Steer { Hinge, Wheels, Tracks } steer = Steer::Hinge;
+    bool geomKnown = false; double lf = 0, lr = 0, maxSteer = 0, len = 0;   // Wheels: lf = wheelbase, lr = 0, maxSteer rad. Else as Geometry
+    std::string whyNot;              // not drivable: why, in words for the page ("" when it is)
 };
 struct Snapshot {
     double t = 0;                    // seconds (site ticks / 60)
@@ -40,6 +45,14 @@ struct Snapshot {
     std::string seated;              // the machine the player drives ("" on foot)
     bool host = true;                // false on a multiplayer guest's game: the board then drives nothing
 };
+// ---- the ground and the roads staked out in the game, for finding the way (survey.cpp fills it, off the main thread)
+struct NavGrid {                     // w x h samples, row after row along x: sample (i, k) is at x0 + i * step, z0 + k * step
+    int w = 0, h = 0; double step = 0, x0 = 0, z0 = 0;
+    std::vector<float> y, water;     // ground height; water depth in m
+    std::vector<V2> trees;           // standing trees
+};
+struct GameRoad { std::string key, name; std::vector<V2> pts; };   // one unbroken run of grade sticks; key keeps it apart from the others
+struct NavData { std::shared_ptr<const NavGrid> grid; std::vector<GameRoad> roads; };
 // ---- what the board asks of a machine this tick. Values as the game's inputs take them.
 struct Controls {
     std::string name;
@@ -124,6 +137,7 @@ public:
     Board();
     // ---- the game side (main thread)
     std::vector<Controls> Tick(const Snapshot& snap);
+    void SetNav(NavData d);          // new ground or new grade-stick roads (any thread)
     // ---- the browser side (any thread)
     std::string State(bool full);                     // JSON for /api/state
     std::string Trails();                             // JSON for /api/trails

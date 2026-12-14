@@ -3,6 +3,7 @@
 //   GET  /                the page (web\index.html beside the DLL when there is one, else the copy built in)
 //   GET  /api/state       the live state (JSON); ?full=1 adds places, roads and settings
 //   GET  /api/trails      where each machine has been (JSON)
+//   GET  /api/terrain, /api/trees, /api/features   what the map is drawn from (survey.h)
 //   GET  /api/plan        the plan as a file (places, roads, jobs, settings)
 //   POST /api/cmd         a command: {"op": "...", ...} (see Board::Command)
 //   POST /api/plan        load a plan file
@@ -12,6 +13,7 @@
 // machine or a plain IP address, so a stray web page cannot drive the fleet.
 #pragma once
 #include "board.h"
+#include "survey.h"
 #include <atomic>
 #include <string>
 #include <thread>
@@ -23,6 +25,7 @@ struct WebConfig {
     std::string pageFile;             // the page on disk (read on every request, so it can be edited live); "" = built in
     std::string planFile;             // where the plan is kept ("" = not kept)
     void (*log)(const char*) = nullptr;
+    Survey* survey = nullptr;         // the ground, trees and staked roads for the map (nullptr: none)
 };
 class WebServer {
 public:

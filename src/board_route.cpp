@@ -42,6 +42,8 @@ double Path::Project(V2 p, double from, double to, double* lateral) const {
     return bs;
 }
 
+void Board::SetNav(NavData d) { (void)d; }
+
 void Board::BuildGraph() {
     graphDirty = false;
     nodes.clear(); edges.clear(); nSec = 0; secEnds.clear();

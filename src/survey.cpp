@@ -1,0 +1,212 @@
+#include "survey.h"
+#include "json.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <numeric>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace fb {
+namespace {
+// ---- 5c25db8fe242, measured in Kyle's game (December 2026) against the game's own debug dump
+constexpr uint64_t GRID = 0x3990;                         // in the site
+constexpr uint64_t G_W = 0x9C, G_H = 0xA0, G_CELL = 0xAC, G_OX = 0xBC, G_OZ = 0xC0;
+constexpr uint64_t G_CELLS = 0xE8, G_SURFACE = 0x118, G_WATER = 0x1A0;   // vectors, one entry a cell, row after row
+constexpr size_t CELL = 32, CELL_IDS = 0x0C, CELL_THICK = 0x10;         // 4 layers: ids (low 5 bits), thicknesses
+constexpr uint64_t MATERIALS = 0x31D8; constexpr size_t MATERIAL = 0x170, MAT_PRICE = 0xC4;
+constexpr uint64_t STICKS = 0x1610; constexpr int STICK_AREAS = 10; constexpr size_t STICK = 24;
+constexpr uint64_t TREES = 0x10AE8; constexpr size_t TREE = 736, TREE_STATE = 0xA4, TREE_X = 192, TREE_Z = 208;
+
+constexpr int T = 64, EVERY = 2;                          // samples a tile side; one sample every 2nd cell (0.5 m)
+constexpr size_t TILE_BYTES = T * T * 4;                  // u16 height, u8 material, u8 water
+constexpr float H_OFF = -300.0f, H_STEP = 0.01f, W_STEP = 0.05f;
+
+long long NowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+template <class V> void Put(std::string& s, V v) { s.append((const char*)&v, sizeof v); }
+uint32_t Arg(const std::string& q, const char* k) { size_t i = q.find(k); return i == std::string::npos ? 0 : (uint32_t)strtoul(q.c_str() + i + strlen(k), nullptr, 10); }
+}  // namespace
+
+std::vector<std::vector<int>> ChainSticks(const std::vector<std::pair<double, double>>& p, double maxGap) {
+    struct E { double d; int a, b; };
+    int n = (int)p.size(); std::vector<E> es;
+    for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
+        double d = std::hypot(p[i].first - p[j].first, p[i].second - p[j].second);
+        if (d <= maxGap) es.push_back({d, i, j});
+    }
+    std::sort(es.begin(), es.end(), [](const E& a, const E& b) { return a.d < b.d; });
+    std::vector<int> up(n); std::iota(up.begin(), up.end(), 0);
+    auto root = [&](int i) { while (up[i] != i) i = up[i] = up[up[i]]; return i; };
+    std::vector<std::vector<int>> nb(n), out;
+    for (auto& e : es) {
+        if (nb[e.a].size() > 1 || nb[e.b].size() > 1 || root(e.a) == root(e.b)) continue;
+        up[root(e.a)] = root(e.b); nb[e.a].push_back(e.b); nb[e.b].push_back(e.a);
+    }
+    std::vector<char> done(n, 0);
+    for (int i = 0; i < n; i++) {
+        if (done[i] || nb[i].size() > 1) continue;
+        std::vector<int> c; int at = i, from = -1;
+        while (at >= 0) { done[at] = 1; c.push_back(at); int nx = -1; for (int k : nb[at]) if (k != from) nx = k; from = at; at = nx; }
+        out.push_back(c);
+    }
+    return out;
+}
+
+bool Survey::Read(uint64_t a, void* out, size_t n) const {
+#ifdef _WIN32
+    if (a < 0x10000 || a > 0x7FFFFFFFFFFFull) return false;
+    SIZE_T got = 0; return ReadProcessMemory((HANDLE)proc, (LPCVOID)a, out, n, &got) && got == n;
+#else
+    (void)a; (void)out; (void)n; return false;
+#endif
+}
+void Survey::Start(void* process, void (*log)(const char*)) {
+    Stop();
+#ifdef _WIN32
+    proc = process ? process : (void*)GetCurrentProcess();
+#else
+    proc = process;
+#endif
+    say = log; gen = treeVer = (uint32_t)time(nullptr); run = true; th = std::thread([this] { Loop(); });
+}
+void Survey::Stop() { run = false; if (th.joinable()) th.join(); }
+
+void Survey::Loop() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+    long long next = 0;
+    while (run) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        long long now = NowMs(); uint64_t s = site;
+        if (!s || now < next || now - askedAt > 12000) continue;   // nobody is looking at the map
+        bool ok = false;
+        try { ok = Ground(s); Features(s); Trees(s); } catch (...) { ok = false; }   // (no memory for it: try again later)
+        if (ok && !told) { told = true; if (say) { char t[160]; snprintf(t, sizeof t, "survey: the ground read in %lld ms, %d x %d samples", NowMs() - now, sw, sh); say(t); } }
+        next = NowMs() + (ok ? 3000 : 1000);
+    }
+}
+
+bool Survey::Ground(uint64_t s) {
+    uint64_t g = s + GRID; uint32_t w = 0, h = 0; float cell = 0; int32_t ox = 0, oz = 0;
+    if (!Rd(g + G_W, w) || !Rd(g + G_H, h) || !Rd(g + G_CELL, cell) || !Rd(g + G_OX, ox) || !Rd(g + G_OZ, oz)) return false;
+    if (w < 64 || h < 64 || w > 16384 || h > 16384 || !(cell > 0.05f && cell < 4.0f)) return false;
+    size_t n = (size_t)w * h; uint64_t cells[2], surf[2], wat[2];
+    if (!Rd(g + G_CELLS, cells) || !Rd(g + G_SURFACE, surf) || !Rd(g + G_WATER, wat)) return false;
+    if (cells[1] - cells[0] != n * CELL || surf[1] - surf[0] != n * 4) return false;
+    bool water = wat[1] - wat[0] == n * 4;
+
+    int nw = (int)(w / EVERY), nh = (int)(h / EVERY), ntw = (nw + T - 1) / T, nth = (nh + T - 1) / T;
+    float st = cell * EVERY, nx0 = (ox + 0.5f) * cell, nz0 = (oz + 0.5f) * cell;
+    bool fresh = nw != sw || nh != sh || st != step || nx0 != x0 || nz0 != z0;   // (only this thread writes them)
+    std::vector<uint8_t> row(w * CELL), band((size_t)ntw * TILE_BYTES); std::vector<float> sr(w), wr(w, 0.0f);
+    if (fresh) {
+        std::lock_guard<std::mutex> l(mu);
+        sw = nw; sh = nh; tw = ntw; th_ = nth; step = st; x0 = nx0; z0 = nz0; gen++;
+        tiles.assign((size_t)tw * th_ * TILE_BYTES, 0); tileVer.assign((size_t)tw * th_, 0);
+    }
+    for (int ty = 0; ty < nth && run; ty++) {
+        std::fill(band.begin(), band.end(), (uint8_t)0);
+        for (int r = 0; r < T && ty * T + r < nh; r++) {
+            size_t z = (size_t)(ty * T + r) * EVERY;
+            if (!Read(cells[0] + z * w * CELL, row.data(), row.size()) || !Read(surf[0] + z * w * 4, sr.data(), w * 4ull)) return false;
+            if (water && !Read(wat[0] + z * w * 4, wr.data(), w * 4ull)) return false;
+            for (int x = 0; x < nw; x++) {
+                const uint8_t* c = row.data() + (size_t)x * EVERY * CELL; float t[4]; memcpy(t, c + CELL_THICK, 16);
+                int top = t[3] > 0 ? 3 : t[2] > 0 ? 2 : t[1] > 0 ? 1 : 0;
+                float y = sr[(size_t)x * EVERY], d = wr[(size_t)x * EVERY];
+                if (!std::isfinite(y)) y = 0;
+                if (!(d > 0.02f)) d = 0;
+                uint8_t* o = band.data() + (size_t)(x / T) * TILE_BYTES; int k = r * T + x % T;
+                uint16_t q = (uint16_t)std::clamp((y - H_OFF) / H_STEP + 0.5f, 0.0f, 65535.0f); memcpy(o + k * 2, &q, 2);
+                o[T * T * 2 + k] = c[CELL_IDS + top] & 31;
+                o[T * T * 3 + k] = d > 0 ? (uint8_t)std::clamp(d / W_STEP + 0.5f, 1.0f, 255.0f) : 0;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> l(mu); bool any = false;
+            for (int tx = 0; tx < ntw; tx++) {
+                size_t i = (size_t)ty * tw + tx; uint8_t* to = tiles.data() + i * TILE_BYTES; const uint8_t* from = band.data() + tx * TILE_BYTES;
+                if (tileVer[i] && !memcmp(to, from, TILE_BYTES)) continue;
+                if (!any) { any = true; ver++; }
+                memcpy(to, from, TILE_BYTES); tileVer[i] = ver;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));   // a little at a time
+    }
+    return true;
+}
+
+bool Survey::Trees(uint64_t s) {
+    uint64_t v[2]; if (!Rd(s + TREES, v) || v[1] < v[0] || (v[1] - v[0]) % TREE || (v[1] - v[0]) / TREE > 200000) return false;
+    size_t n = (size_t)(v[1] - v[0]) / TREE; std::vector<uint8_t> b(n * TREE); std::vector<float> t;
+    if (n && !Read(v[0], b.data(), b.size())) return false;
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t* p = b.data() + i * TREE; int32_t st; double x, z; memcpy(&st, p + TREE_STATE, 4); memcpy(&x, p + TREE_X, 8); memcpy(&z, p + TREE_Z, 8);
+        if (st != 0 || !std::isfinite(x) || !std::isfinite(z) || std::fabs(x) > 1e5 || std::fabs(z) > 1e5) continue;   // standing ones
+        t.push_back(std::round((float)x * 10) / 10); t.push_back(std::round((float)z * 10) / 10);
+    }
+    std::lock_guard<std::mutex> l(mu);
+    if (t != trees) { trees.swap(t); treeVer++; }
+    return true;
+}
+
+bool Survey::Features(uint64_t s) {
+    Json o = Json::Obj(), mats = Json::Arr(), roads = Json::Arr(); uint64_t v[2];
+    if (Rd(s + MATERIALS, v) && v[1] > v[0] && (v[1] - v[0]) % MATERIAL == 0 && (v[1] - v[0]) / MATERIAL <= 64)
+        for (uint64_t a = v[0]; a < v[1]; a += MATERIAL) {
+            uint64_t str[2]; char nm[48] = {}; float price = 0; Json m = Json::Obj();
+            if (Rd(a, str) && str[1] < sizeof nm) Read(str[0], nm, (size_t)str[1]);
+            Rd(a + MAT_PRICE, price); m.Set("name", std::string(nm)); m.Set("price", std::isfinite(price) ? (double)price : 0.0); mats.Push(m);
+        }
+    for (int i = 0; i < STICK_AREAS; i++) {
+        int32_t mode = 0; uint64_t a = s + STICKS + 0x20ull * i;
+        if (!Rd(a, mode) || !Rd(a + 8, v) || v[1] <= v[0] || (v[1] - v[0]) % STICK || (v[1] - v[0]) / STICK > 4000) continue;
+        size_t n = (size_t)(v[1] - v[0]) / STICK; std::vector<float> f(n * 6); if (!Read(v[0], f.data(), n * STICK)) continue;
+        std::vector<std::pair<double, double>> p; bool ok = true;
+        for (size_t k = 0; k < n; k++) { float x = f[k * 6], z = f[k * 6 + 1]; if (!(std::fabs(x) < 1e5f && std::fabs(z) < 1e5f)) ok = false; p.push_back({x, z}); }
+        if (!ok) continue;
+        Json r = Json::Obj(), runs = Json::Arr(); r.Set("area", i); r.Set("mode", (int)mode);
+        for (auto& c : ChainSticks(p, 60)) {
+            Json line = Json::Arr();
+            for (int k : c) { Json q = Json::Arr(); q.Push(std::round(p[k].first * 100) / 100); q.Push(std::round(p[k].second * 100) / 100); float y = f[(size_t)k * 6 + 3]; q.Push(std::isfinite(y) ? std::round(y * 100.0) / 100 : 0.0); line.Push(q); }
+            runs.Push(line);
+        }
+        r.Set("runs", runs); roads.Push(r);
+    }
+    o.Set("ready", true); o.Set("materials", mats); o.Set("roads", roads);
+    std::string d = o.Dump(); std::lock_guard<std::mutex> l(mu); features.swap(d); return true;
+}
+
+bool Survey::TakeNav(uint32_t* seen, NavData* out) { (void)seen; (void)out; return false; }
+
+bool Survey::Handle(const std::string& path, const std::string& query, std::string* type, std::string* body, int* code) {
+    bool terrain = path == "/api/terrain", tree = path == "/api/trees";
+    if (!terrain && !tree && path != "/api/features") return false;
+    askedAt = NowMs(); *code = 200; *type = "application/octet-stream";
+    std::lock_guard<std::mutex> l(mu); uint32_t since = Arg(query, "since=");
+    if (terrain) {   // 12 words (magic, gen, ver, samples w, h, tile, tiles sent, 0, step, x0, z0, height offset), then the tiles
+        if (Arg(query, "gen=") != gen) since = 0;   // a page that still holds another site, or another run of the game
+        uint32_t k = 0; for (uint32_t t : tileVer) k += t > since;
+        if (!k) { *code = 204; return true; }
+        body->reserve(48 + k * (TILE_BYTES + 8));
+        Put(*body, 0x31544246u); Put(*body, gen); Put(*body, ver); Put(*body, (uint32_t)sw); Put(*body, (uint32_t)sh); Put(*body, (uint32_t)T); Put(*body, k); Put(*body, 0u);
+        Put(*body, step); Put(*body, x0); Put(*body, z0); Put(*body, H_OFF);
+        for (size_t i = 0; i < tileVer.size(); i++) if (tileVer[i] > since) {
+            Put(*body, (uint32_t)(i % tw)); Put(*body, (uint32_t)(i / tw)); body->append((const char*)tiles.data() + i * TILE_BYTES, TILE_BYTES);
+        }
+    } else if (tree) {   // version, count, then x, z
+        if (treeVer == since) { *code = 204; return true; }
+        Put(*body, treeVer); Put(*body, (uint32_t)(trees.size() / 2)); body->append((const char*)trees.data(), trees.size() * 4);
+    } else { *type = "application/json; charset=utf-8"; *body = features; }
+    return true;
+}
+}  // namespace fb

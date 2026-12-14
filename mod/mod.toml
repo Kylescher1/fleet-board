@@ -13,7 +13,7 @@ game = ["5c25db8fe242"]
 
 [[setting]]
 name = "open the board"
-default = "Ctrl+F8"
+default = "F5"
 help = "Opens the board in your web browser."
 
 [[setting]]

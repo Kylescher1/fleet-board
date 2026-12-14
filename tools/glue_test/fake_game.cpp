@@ -18,7 +18,7 @@ double g_player[3] = {30, 0, 30};
 static void Log(const char* mod, const char* fmt, ...) { va_list a; va_start(a, fmt); printf("[log] %s: ", mod); vprintf(fmt, a); printf("\n"); va_end(a); fflush(stdout); }
 static int Subscribe(const char* mod, int ev, void* fn) { if (ev == ML_TICK) { g_tick = fn; return 1; } return 0; }
 static int Zero(const char*, const char*) { return 0; }
-static int KeyName(const char*, const char* n, char* out, int len) { snprintf(out, len, "%s", !strcmp(n, "open the board") ? "Ctrl+F8" : ""); return 1; }
+static int KeyName(const char*, const char* n, char* out, int len) { snprintf(out, len, "%s", !strcmp(n, "open the board") ? "F5" : ""); return 1; }
 static int Setting(const char*, const char* name, char* out, int n) {
     const char* v = getenv(!strcmp(name, "port") ? "FB_PORT" : "FB_NONE");
     if (!v) return 0; snprintf(out, n, "%s", v); return 1;

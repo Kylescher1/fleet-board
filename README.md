@@ -23,7 +23,7 @@ It is a code mod for the Dirt Town Mod Loader, in its own folder (`mods\fleet_bo
    - `web\index.html`
 
    If your game is installed somewhere else, run `build.bat "D:\path\to\Dirt Town\mods"`.
-3. Start the game and load a site. A note at the top shows the board's address. Press **Ctrl+F8**, or open <http://127.0.0.1:8787/>.
+3. Start the game and load a site. A note at the top shows the board's address. Press **F5**, or open <http://127.0.0.1:8787/>.
 
 The mod is made for game build **5c25db8fe242**. On any other build the loader will not load it, because `mod.toml` names that build.
 
@@ -46,6 +46,15 @@ Each place can be dragged to move it, and turned by its round handle (Shift snap
 - **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.
 
+## The map
+
+The ground is read live from the game: relief, contours (the closer you zoom, the finer: 5, 2, 1 and 0.5 m), water, every standing tree, ore lying open on the surface, the roads you staked out with grade sticks, and the sell site (the load-out's feeder). Dig somewhere and the map follows a few seconds later. The card at the top right switches each of these on and off. Point at the ground to read its height and what it is made of.
+
+- Only ore that lies open shows, not ore still buried.
+- A road's line runs through its grade sticks, so it sits where you put the sticks: beside the road if you staked its edge.
+- The survey (`src/survey.cpp`) only reads, on a thread of its own, and only while a page is open.
+- `tools/live_preview` shows the page under work on the running game without installing anything.
+
 ## First time in the game: check the driving (5 minutes)
 
 Some things could not be checked without the game. The board has a **controls lab** for checking them. Select a hauler, open **Controls lab**, get out of the hauler and keep 10 m clear around it. Then press:
@@ -62,7 +71,7 @@ Each test lasts 2–3 seconds and then puts the brakes on. A test refuses to run
 
 | Setting | Default | |
 |---|---|---|
-| open the board | Ctrl+F8 | opens the page in your browser |
+| open the board | F5 | opens the page in your browser (behind the game when that is full screen: Alt+Tab to it) |
 | stop everything | Ctrl+End | same as STOP ALL |
 | port | 8787 | the page is at `http://127.0.0.1:<port>/` |
 | allow other devices | false | `true`: a phone or tablet on your home network can open `http://<PC's IP>:<port>/` |
@@ -107,7 +116,7 @@ Without the board, Steady Loader runs as before. Without Steady Loader, the job 
 - Which input tips the body.
 - Where a hauler keeps its load.
 - The MSVC build. It was compiled here with MinGW only.
-- Whether the map's east–west matches the game. If the page looks mirrored, untick *Settings → mirrored*.
+- Nothing is left to check about the map's direction: north is up (the game's -z) and east is +x, as the game's own mission texts name the ore and the pillars. *Settings → flip it* is there if it ever looks mirrored.
 
 **Known limits:**
 
