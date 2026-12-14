@@ -325,6 +325,7 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
                 if (o.held.size() && r.held.empty() && std::fabs(to - tm) < 2) yield = true;
                 if (o.giveWay == r.name) yield = false; else if (r.giveWay == kv.first) yield = true;
                 if (std::fabs(om->o.v) < 0.1 && !o.waitingFor.empty() && o.blockedBy != r.name) yield = false;   // it stands waiting for something else: go on
+                if (std::fabs(om->o.v) < 0.1 && o.blockedBy == r.name && now - o.blockedSince > 1) yield = false;   // it stands because this one is in its way: it cannot cross first, so go on (and clear its way)
                 if (yield) {
                     yields = true; r.giveWay = kv.first; double gap = a - 1.5 - 3.8, keep = 2;
                     double v = gap < keep ? 0 : std::sqrt(2 * 0.9 * (gap - keep));
@@ -363,9 +364,12 @@ bool Board::SideStep(TruckRun& r, const MachineView& m, const MachineView& b) {
     V2 d = to * (1 / Len(to)), left{d.z, -d.x}, hinge = b.o.p - Dir(b.o.h) * bg.lf; double lo = 1e9, hi = -1e9, far = -1e9;
     for (V2 q : {b.o.p + Dir(b.o.h) * 1.6, b.o.p, hinge, hinge - Dir(b.o.h - b.o.g) * (bg.lr + 2.2)}) { V2 e = q - m.o.p; lo = std::min(lo, Dot(e, left)); hi = std::max(hi, Dot(e, left)); far = std::max(far, Dot(e, d)); }
     double side = std::fabs(hi + 5) < std::fabs(lo - 5) ? hi + 5 : lo - 5, join = r.s + std::max(far, 0.0) + 16; if (join > r.path.Length() - 14) return false;
+    for (auto& sp : r.path.spans) if (sp.s1 > r.s - 2 && sp.s0 < join + 3) return false;   // never round it on or into a one-lane road
     std::string what; double back = BehindLimit(m, what) > 2 ? 8 : 0; V2 p0 = m.o.p - Dir(m.o.h) * back, near = m.o.p + d * 2 + left * side, past = m.o.p + d * (std::max(far, 2.0) + 3) + left * side;
-    std::vector<V2> pts{p0, near, past, r.path.At(join)}; for (auto& q : r.path.pts) if (q.s > join + 2) pts.push_back(q.p);
-    Path P; P.direct = r.path.direct; P.back = back; for (V2 q : pts) { double s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, q); PathPt t; t.p = q; t.s = s; P.pts.push_back(t); }
+    std::vector<PathPt> pts; for (V2 q : {p0, near, past, r.path.At(join)}) { PathPt t; t.p = q; pts.push_back(t); }
+    for (auto& q : r.path.pts) if (q.s > join + 2) pts.push_back(q);   // (the rest as it was, its one-lane roads and all)
+    Path P; P.direct = r.path.direct; P.back = back; for (PathPt t : pts) { double s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, t.p); if (r.path.sOffRoad >= 0 && std::fabs(t.s - r.path.sOffRoad) < 1e-6 && t.s > join + 2) P.sOffRoad = s; t.s = s; P.pts.push_back(t); }
+    if (!r.path.spans.empty()) LaneSpans(P);
     r.path = P; r.s = 0; r.backing = back > 0; r.lastMoveT = now; r.lastMoveP = m.o.p; Log(0, "%s: goes round %s", r.name.c_str(), b.o.name.c_str()); return true;
 }
 
@@ -526,7 +530,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                     const TruckRun& t = kv.second; const MachineView* tm = kv.first == r.name || t.goal != r.goal || t.st != r.st || t.holdsGoal || !t.controlling ? nullptr : Mach(kv.first); if (!tm || toGo(t) >= mineLeft) continue;
                     for (const PathPt& q : r.path.pts) if (q.s > r.s - 1 && q.s < hold && Dist(q.p, tm->o.p) < 17) { hold = q.s; break; }
                 }
-                for (size_t i = r.path.spans.size(); i-- > 0;) { const Span& sp = r.path.spans[i]; if (sp.s1 > hold - 14.5 && sp.s0 < L && r.s < sp.s0) hold = std::min(hold, sp.s0 - set.holdDist); }   // never on a one-lane road; one already on it drives on
+                for (size_t i = r.path.spans.size(); i-- > 0;) { const Span& sp = r.path.spans[i]; if (sp.s1 > hold - 14.5 && sp.s0 < L && r.s < sp.s0) hold = std::min(hold, HoldBefore(r, i)); }   // never on a one-lane road (and clear of those who come off it); one already on it drives on
                 if (hold < sStop) { sStop = std::max(hold, r.s); { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (w == goalLock.end() ? " (one nearer goes first)" : " (" + w->second + " is there)"); } }
             }
         }
@@ -553,8 +557,9 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         }
         // in line for a one-lane road: each one a truck's length and the gap behind the one in front that goes in by the same end,
         // until that one is on it. Coming from different sides, they would get to its end side by side and hold each other up
+        // (only at an end: a bit of route that joins it in the middle and leaves it again, going round a truck say, is no end to queue at)
         for (const Span& sp : r.path.spans) {
-            if (sp.s0 < r.s + 1) continue;
+            if (sp.s0 < r.s + 1 || sp.entry < 0) continue;
             const double mine = sp.s0 - r.s; if (mine > set.holdDist + 90) break;
             for (auto& kv : runs) {
                 const TruckRun& t = kv.second; if (kv.first == r.name || !t.controlling || t.ask || t.planning || !(t.st == Run::ToLoad || t.st == Run::ToDump || t.st == Run::ToPark)) continue;
@@ -590,18 +595,25 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         // a machine stands in the way and will not clear it by itself: go round it. Not round a truck that queues ahead
         // One that waits to go onto a one-lane road this truck holds (it has just come off it, or is about to) stands where it
         // waits, nose to nose with this one: this one goes round it at once, and the road stays its own until it has
+        // (the same for one that stands before that road for another reason: it waits its turn at the place the road leads to, say)
+        auto standsBefore = [&](const TruckRun& w, const MachineView& wm, const TruckRun& h, const MachineView& hm) {   // w stands before a one-lane road h holds, facing h
+            if (std::fabs(wm.o.v) > 0.3 || w.waitingFor.empty() || std::fabs(Wrap(hm.o.h - wm.o.h)) < 90 * DEG) return false;
+            for (auto& sp : w.path.spans) if (sp.s1 > w.s) return w.s < sp.s0 && sp.s0 - w.s < set.holdDist + 40 && h.held.count(sp.sec) > 0;
+            return false;
+        };
         bool waitsForMine = false;
-        if (!r.blockedBy.empty()) if (auto o = runs.find(r.blockedBy); o != runs.end() && o->second.yielding) {
+        if (!r.blockedBy.empty()) if (auto o = runs.find(r.blockedBy); o != runs.end()) {
             const MachineView* bm = Mach(r.blockedBy);
-            for (int sec : r.held) { auto k = locks.find(sec); if (k != locks.end() && k->second.waiting.count(r.blockedBy) && bm && std::fabs(Wrap(bm->o.h - m.o.h)) > 90 * DEG) waitsForMine = true; }
+            if (o->second.yielding) for (int sec : r.held) { auto k = locks.find(sec); if (k != locks.end() && k->second.waiting.count(r.blockedBy) && bm && std::fabs(Wrap(bm->o.h - m.o.h)) > 90 * DEG) waitsForMine = true; }
+            if (bm && o->second.controlling && standsBefore(o->second, *bm, r, m)) waitsForMine = true;
         }
-        if ((ground ? r.path.planned : r.path.spans.empty()) && !r.blockedBy.empty() && now - r.blockedSince > (waitsForMine ? 3 : 8) && now > r.dodgeAt && std::fabs(m.o.v) < 0.1 && (!(j && j->loader == r.blockedBy) || (now - r.blockedSince > 15 && r.s < L - 10))) {
+        if ((!ground || r.path.planned) && !r.blockedBy.empty() && now - r.blockedSince > (waitsForMine ? 3 : 8) && now > r.dodgeAt && std::fabs(m.o.v) < 0.1 && (!(j && j->loader == r.blockedBy) || (now - r.blockedSince > 15 && r.s < L - 10))) {
             const MachineView* bm = Mach(r.blockedBy); auto o = runs.find(r.blockedBy);
             bool driven = o != runs.end() && o->second.controlling && o->second.st != Run::Parked && o->second.st != Run::Blocked, both = driven && o->second.blockedBy == r.name;
             bool sameWay = bm && std::fabs(Wrap(bm->o.h - m.o.h)) < 60 * DEG;
             // in line behind one that waits for a one-lane road: going round only puts it in the way. And one that waits for a one-lane
             // road stays where it waits: one that comes off it goes round it (both going round each other, they meet again and again)
-            bool inLine = driven && now - r.blockedSince < 60 && ((sameWay && o->second.yielding) || r.yielding);
+            bool inLine = driven && now - r.blockedSince < 60 && ((sameWay && o->second.yielding) || r.yielding || (bm && standsBefore(r, m, o->second, *bm)));
             if (waitsForMine) both = false;
             bool queue = inLine || (driven && !both && (o->second.goal == r.goal || std::fabs(Wrap(bm ? bm->o.h - m.o.h : 0)) < 60 * DEG));
             if (bm && std::fabs(bm->o.v) < 0.1 && !queue && (!both || r.name > r.blockedBy || now - r.blockedSince > 30)) {

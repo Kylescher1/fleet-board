@@ -4,7 +4,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
-typedef int BOOL; typedef unsigned long DWORD; typedef void* HINSTANCE; typedef void* LPVOID; typedef void* HMODULE;
+typedef int BOOL; typedef unsigned long DWORD; typedef void* HINSTANCE; typedef void* LPVOID; typedef void* HMODULE; typedef void* HANDLE;
 #define WINAPI
 #define TRUE 1
 #define FALSE 0
@@ -14,6 +14,8 @@ typedef int BOOL; typedef unsigned long DWORD; typedef void* HINSTANCE; typedef 
 #define DLL_PROCESS_DETACH 0
 #define SW_SHOWNORMAL 1
 #define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
+#define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
+#define FILE_ATTRIBUTE_DIRECTORY 0x10
 #define MEM_COMMIT 0x1000
 #define PAGE_NOACCESS 1
 #define PAGE_GUARD 0x100
@@ -22,8 +24,13 @@ typedef int BOOL; typedef unsigned long DWORD; typedef void* HINSTANCE; typedef 
 #define PAGE_WRITECOPY 8
 #define PAGE_EXECUTE_WRITECOPY 0x80
 struct MEMORY_BASIC_INFORMATION { void* BaseAddress; size_t RegionSize; DWORD State, Protect; };
+struct WIN32_FIND_DATAA { DWORD dwFileAttributes; char cFileName[MAX_PATH]; };
 inline size_t VirtualQuery(const void* a, MEMORY_BASIC_INFORMATION* m, size_t) { m->BaseAddress = (void*)((uintptr_t)a & ~0xFFFull); m->RegionSize = 1 << 20; m->State = MEM_COMMIT; m->Protect = PAGE_READWRITE; return sizeof *m; }
 inline void DisableThreadLibraryCalls(HINSTANCE) {}
+inline HMODULE GetModuleHandleA(const char*) { return nullptr; }
+inline HANDLE FindFirstFileA(const char*, WIN32_FIND_DATAA*) { return INVALID_HANDLE_VALUE; }
+inline BOOL FindNextFileA(HANDLE, WIN32_FIND_DATAA*) { return FALSE; }
+inline BOOL FindClose(HANDLE) { return TRUE; }
 inline DWORD GetModuleFileNameA(HINSTANCE, char* p, DWORD n) { const char* s = "./mods/fleet_board/fleet_board.dll"; snprintf(p, n, "%s", s); return (DWORD)strlen(s); }
 inline DWORD GetFileAttributesA(const char*) { return INVALID_FILE_ATTRIBUTES; }
 inline void* ShellExecuteA(void*, const char*, const char* url, const char*, const char*, int) { printf("[open] %s\n", url); return nullptr; }

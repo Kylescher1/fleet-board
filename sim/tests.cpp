@@ -423,12 +423,12 @@ static void TestPits() {
 
 // a mine and a tip with nothing but one long one-lane road between them, both ways, in a cutting: no going round, no passing.
 // bays: places beside it where the ground is wide enough for two
-static void TestLongLane() {
+struct LaneCase { int trucks; double len; int bays; bool known, staked; double minutes = 60; };
+static void LongLane(const std::vector<LaneCase>& cs) {
     const char* only = getenv("FLEET_LANE");
-    struct C { int trucks; double len; int bays; bool known, staked; }; std::vector<C> cs{{2, 600, 0, true, true}, {3, 600, 0, true, true}, {4, 600, 0, true, true}, {4, 600, 0, false, false}, {4, 1000, 0, true, true}, {3, 1000, 0, true, false}, {4, 1000, 2, true, true}, {4, 300, 0, true, false}};
     for (size_t ci = 0; ci < cs.size(); ci++) {
         if (only && atoi(only) != (int)ci) continue;
-        const C c = cs[ci]; const double X1 = -60, X0 = X1 - c.len, MIN = 60;   // the road runs from X1 (the mine) west to X0 (the tip), with a bend in it
+        const LaneCase c = cs[ci]; const double X1 = -60, X0 = X1 - c.len, MIN = c.minutes;   // the road runs from X1 (the mine) west to X0 (the tip), with a bend in it
         auto line = [&](double x) { return 25 * std::sin((x - X1) / c.len * PI * 2); };
         auto bay = [&](double x) { for (int b = 1; b <= c.bays; b++) if (std::fabs(x - (X1 - c.len * b / (c.bays + 1))) < 32) return true; return false; };
         sim::World w; w.board.PlanOnOwnThread(false);
@@ -471,6 +471,190 @@ static void TestLongLane() {
         printf("long one-lane road %zu: %d trucks, %.0f m, %d bays, ground %s, %s: %d loads an hour, the least by one truck %d, up to %d on the road at once, all still for at most %.0f s (at %.0f), closest %.2f m (%s)\n", ci, c.trucks, c.len, c.bays, c.known ? "known" : "unknown", c.staked ? "grade sticks" : "drawn", total, least, most, worst, worstAt, clear, near.c_str());
         CHECK(least >= 2, "every truck hauls: %d", least); CHECK(clear > 0.3, "never touch: %.2f m, %s", clear, near.c_str()); CHECK(!both && !stuck && worst < 120, "%d nose to nose, %d stuck, all still for %.0f s", both, stuck, worst);
     }
+}
+static void TestLongLane() { LongLane({{2, 600, 0, true, true}, {3, 600, 0, true, true}, {4, 600, 0, true, true}, {4, 600, 0, false, false}, {4, 1000, 0, true, true}, {3, 1000, 0, true, false}, {4, 1000, 2, true, true}, {4, 300, 0, true, false}}); }
+
+// ---- one-lane roads in harder layouts (FLEET_ONLY=lanelayouts, FLEET_LAYOUT=<a name's start> for some of them)
+// Each site is level ground where `open` says (strips along lines, boxes) and steep banks everywhere else: in the cuttings
+// there is no going round and no passing. The same checks as the long road: no contact, never nose to nose on a one-lane
+// stretch, never all still for 2 minutes, every truck hauls.
+namespace lay {
+struct Area { std::vector<V2> pts; double half = 0; bool box = false; };   // a strip `half` wide each side of a line (one point: a disc); box: two corners
+static Area Strip(std::vector<V2> p, double half) { return Area{p, half, false}; }
+static Area Box(V2 a, V2 b) { return Area{{a, b}, 0, true}; }
+static double Out(const Area& a, V2 p) {   // metres outside it (< 0: inside)
+    if (a.box) return std::max(std::max(a.pts[0].x - p.x, p.x - a.pts[1].x), std::max(a.pts[0].z - p.z, p.z - a.pts[1].z));
+    double d = a.pts.size() == 1 ? Dist(p, a.pts[0]) : 1e9;
+    for (size_t i = 0; i + 1 < a.pts.size(); i++) d = std::min(d, Dist(p, a.pts[i] + (a.pts[i + 1] - a.pts[i]) * SegT(a.pts[i], a.pts[i + 1], p)));
+    return d - a.half;
+}
+static std::vector<V2> Line(V2 a, V2 b, double step = 20) { int k = std::max(1, (int)std::ceil(Dist(a, b) / step)); std::vector<V2> p; for (int i = 0; i <= k; i++) p.push_back(a + (b - a) * ((double)i / k)); return p; }
+struct Scene {
+    std::string name; double minutes = 20, watchFrom = 0, checkFrom = 0; int minLoads = 2;   // nose to nose counted from watchFrom; standstills and stuck trucks from checkFrom
+    std::vector<Area> open;
+    struct R { std::vector<V2> pts; int lanes = 0; }; std::vector<R> roads;   // grade-stick roads; lanes 0: from the ground
+    std::vector<std::vector<V2>> lanes; std::vector<Area> passing;           // the one-lane stretches watched, and where two may meet on them
+    std::function<void(sim::World&)> setup;                                  // machines, places, jobs (after the first tick)
+    std::function<void(sim::World&, int)> during;                            // what happens while they work: each second
+    std::vector<std::string> trucks;
+};
+static Json Do(sim::World& w, const std::string& j) { Json q; Json::Parse(j, q); Json r = w.board.Command(q); CHECK(r["ok"].Bool(), "%s: %s", j.c_str(), r.Dump().c_str()); return r; }
+static std::string N(double i) { char b[40]; snprintf(b, sizeof b, "%g", i); return b; }
+// a loader digging at `dig` facing hDeg, its load place across the dig line 17 m back, and a job to `dump`, started
+static int StartJob(sim::World& w, const std::string& loader, V2 dig, double hDeg, V2 dump, double dumpDeg, const std::vector<std::string>& trucks) {
+    const double h = hDeg * DEG; w.Add(loader, dig - Dir(h) * 8, hDeg); w.loaders.push_back(sim::FakeLoader{loader});
+    V2 lp = dig - Dir(h) * 17 + Left(h) * 4.8;
+    int job = (int)Do(w, "{\"op\":\"job.set\",\"loader\":\"" + loader + "\"}")["id"].Num();
+    int d = (int)Do(w, "{\"op\":\"place.set\",\"kind\":\"dig\",\"x\":" + N(dig.x) + ",\"z\":" + N(dig.z) + ",\"h\":" + N(hDeg) + "}")["id"].Num();
+    int l = (int)Do(w, "{\"op\":\"place.set\",\"kind\":\"load\",\"x\":" + N(lp.x) + ",\"z\":" + N(lp.z) + ",\"h\":" + N(hDeg + 90) + "}")["id"].Num();
+    int t = (int)Do(w, "{\"op\":\"place.set\",\"kind\":\"dump\",\"x\":" + N(dump.x) + ",\"z\":" + N(dump.z) + ",\"h\":" + N(dumpDeg) + "}")["id"].Num();
+    std::string q; for (auto& s : trucks) q += (q.empty() ? "\"" : ",\"") + s + "\"";
+    Do(w, "{\"op\":\"job.set\",\"id\":" + N(job) + ",\"dig\":" + N(d) + ",\"load\":" + N(l) + ",\"dump\":" + N(t) + ",\"buckets\":2,\"trucks\":[" + q + "]}");
+    Do(w, "{\"op\":\"job.start\",\"id\":" + N(job) + "}"); return job;
+}
+static void RunScene(const Scene& S) {
+    sim::World w; w.board.PlanOnOwnThread(false);
+    static sim::World* logW; logW = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* s) { printf("      [%.0f] %s\n", logW->t, s); });
+    double x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9;
+    for (auto& a : S.open) for (V2 p : a.pts) { x0 = std::min(x0, p.x - a.half); z0 = std::min(z0, p.z - a.half); x1 = std::max(x1, p.x + a.half); z1 = std::max(z1, p.z + a.half); }
+    auto g = std::make_shared<NavGrid>(); g->step = 1; g->x0 = std::floor(x0 - 30); g->z0 = std::floor(z0 - 30); g->w = (int)(x1 - x0 + 60); g->h = (int)(z1 - z0 + 60);
+    std::vector<char> lane((size_t)g->w * g->h, 0);   // the watched one-lane stretches, as a map
+    for (int z = 0; z < g->h; z++) for (int x = 0; x < g->w; x++) {
+        V2 p{g->x0 + x, g->z0 + z}; double d = 1e9; for (auto& a : S.open) d = std::min(d, Out(a, p));
+        g->y.push_back((float)Cl(d * 2, 0, 12)); g->water.push_back(0);
+        double l = 1e9; for (auto& q : S.lanes) l = std::min(l, Out(Area{q, 0}, p)); bool pass = false; for (auto& a : S.passing) pass |= Out(a, p) < 1;
+        lane[(size_t)z * g->w + x] = l < 6 && !pass;
+    }
+    auto onLane = [&](V2 p) { int x = (int)std::lround(p.x - g->x0), z = (int)std::lround(p.z - g->z0); return x >= 0 && z >= 0 && x < g->w && z < g->h && lane[(size_t)z * g->w + x]; };
+    NavData d; d.grid = g; for (size_t i = 0; i < S.roads.size(); i++) d.roads.push_back({"r" + N(i), "Road " + N(i + 1), S.roads[i].pts}); w.board.SetNav(d);
+    w.Step(1.0 / 60);
+    for (size_t i = 0; i < S.roads.size(); i++) if (S.roads[i].lanes) Do(w, "{\"op\":\"road.set\",\"id\":" + N(-(double)(i + 1)) + ",\"oneLane\":" + (S.roads[i].lanes == 1 ? "true" : "false") + "}");
+    S.setup(w);
+    double clear = 1e9, quiet = 0, worst = 0, worstAt = 0; std::string near; int both = 0, stuck = 0; std::set<std::string> seen; bool said = false;
+    for (int i = 0; i < 60 * 60 * S.minutes; i++) {
+        w.Step(1.0 / 60);
+        if (i % 60 == 0 && S.during) S.during(w, i / 60);
+        if (i % 10) continue;
+        std::string who; double cl = w.MinClearance(&who); if (cl < clear) { clear = cl; near = who + " at " + std::to_string((int)w.t) + " s"; }
+        bool moving = false; for (auto& n : S.trucks) if (auto* x = w.Find(n); x && std::fabs(x->v) > 0.3) moving = true;
+        // nose to nose: both on a one-lane stretch, and each one's way on along it runs through where the other stands
+        if (w.t >= S.watchFrom && i % 60 == 0) {
+            auto through = [&](const TruckRun& r, V2 other) {
+                const auto& P = r.path.pts;
+                for (size_t k = 0; k + 1 < P.size(); k++) {
+                    if (P[k].s > r.s + 600) break;
+                    if (P[k + 1].s < r.s) continue;
+                    for (double s = std::max(P[k].s, r.s); s < P[k + 1].s; s += 2) {
+                        V2 q = P[k].p + (P[k + 1].p - P[k].p) * ((s - P[k].s) / std::max(1e-6, P[k + 1].s - P[k].s));
+                        if (Dist(q, other) < 3.5) return true;
+                        if (s > r.s + 6 && !onLane(q)) return false;
+                    }
+                }
+                return false;
+            };
+            for (auto& a : w.board.Runs()) for (auto& b : w.board.Runs()) {
+                if (a.first >= b.first) continue;
+                const TruckRun &A = a.second, &B = b.second; auto *pa = w.Find(a.first), *pb = w.Find(b.first);
+                auto going = [](const TruckRun& r) { return r.controlling && !r.ask && !r.planning && !r.path.pts.empty() && (r.st == fb::Run::ToLoad || r.st == fb::Run::ToDump || r.st == fb::Run::ToPark); };
+                if (!pa || !pb || !going(A) || !going(B) || !onLane(pa->p) || !onLane(pb->p)) continue;
+                if (through(A, pb->p) && through(B, pa->p)) { both++; if (getenv("FLEET_LOG") && both % 20 == 1) printf("      [%.0f] nose to nose: %s at %.0f,%.0f and %s at %.0f,%.0f\n", w.t, a.first.c_str(), pa->p.x, pa->p.z, b.first.c_str(), pb->p.x, pb->p.z); }
+            }
+        }
+        if (getenv("FLEET_LOG")) {   // the one-lane locks as they change, and the spans of each new route
+            static std::string lastSec; Json st; Json::Parse(w.board.State(false), st); std::string now = st["sections"].Dump();
+            if (now != lastSec) { lastSec = now; printf("      [%.0f] locks %s\n", w.t, now.c_str()); }
+            static std::map<std::string, std::string> lastSp;
+            for (auto& kv : w.board.Runs()) { std::string sp; for (auto& q : kv.second.path.spans) { char b[80]; snprintf(b, sizeof b, "sec %d in %d %.0f-%.0f; ", q.sec, q.entry, q.s0, q.s1); sp += b; } if (sp != lastSp[kv.first]) { lastSp[kv.first] = sp; printf("      [%.0f] %s spans %s(len %.0f)\n", w.t, kv.first.c_str(), sp.c_str(), kv.second.path.Length()); } }
+            if (atoi(getenv("FLEET_LOG")) > 1 && i % 300 == 0) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      [%.0f] %s: %s | %s; at %.0f,%.0f h %.0f v %.1f, s %.0f of %.0f, by '%s' held %zu\n", w.t, kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z, x->hf / DEG, x->v, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str(), kv.second.held.size()); }
+        }
+        if (w.t < S.checkFrom) continue;
+        quiet = moving ? 0 : quiet + 10 / 60.0; if (quiet > worst) worst = quiet, worstAt = w.t;
+        for (auto& kv : w.board.Runs()) if (kv.second.st == fb::Run::Blocked && seen.insert(kv.first).second) { stuck++; printf("    blocked: %s at %.0f s: %s\n", kv.first.c_str(), w.t, kv.second.why.c_str()); }
+        if (quiet > 180 && !said) { said = true; printf("    JAM at %.0f s\n", w.t); for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      %s: %s, %s; at %.0f,%.0f h %.0f, s %.0f of %.0f, blocked by '%s'\n", kv.first.c_str(), RunName(kv.second.st), (kv.second.why + " | " + kv.second.waitingFor).c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str()); } }
+    }
+    int least = 99, total = 0; std::string per; for (auto& n : S.trucks) { auto it = w.board.Runs().find(n); int l = it == w.board.Runs().end() ? 0 : it->second.loads; total += l; least = std::min(least, l); per += " " + N(l); }
+    printf("%s: %d loads in %.0f minutes (%s), all still for at most %.0f s (at %.0f), %d nose to nose, %d stuck, closest %.2f m (%s)\n", S.name.c_str(), total, S.minutes, per.c_str() + 1, worst, worstAt, both, stuck, clear, near.c_str());
+    CHECK(least >= S.minLoads, "every truck hauls: %d", least); CHECK(clear > 0.3, "never touch: %.2f m, %s", clear, near.c_str()); CHECK(!both && !stuck && worst < 120, "%d nose to nose, %d stuck, all still for %.0f s", both, stuck, worst);
+}
+}  // namespace lay
+
+static void TestLaneLayouts() {
+    using namespace lay; const char* only = getenv("FLEET_LAYOUT"); auto want = [&](const char* n) { return !only || !strncmp(n, only, strlen(only)); };
+    const Area pitA = Box({-45, -55}, {60, 25});   // the pit: loader at 0,-8 digging north, the load place at 4.8,-17 facing east
+    auto trucksIn = [](sim::World& w, int from, int n, V2 p0, double hDeg, V2 step) { std::vector<std::string> t; for (int i = 0; i < n; i++) { t.push_back("hauler_" + N(from + i)); w.Add(t.back(), p0 + step * i, hDeg); } return t; };
+    auto names = [](int from, int n) { std::vector<std::string> t; for (int i = 0; i < n; i++) t.push_back("hauler_" + N(from + i)); return t; };
+    // 1. a one-lane road with a T in the middle: a second job's trucks come up the side road and go west along half of it
+    if (want("tee")) {
+        const double X0 = -645, J = -345; Scene S; S.name = "tee: a T in a 600 m one-lane road, a second job joins and leaves there"; S.minutes = 30;
+        S.open = {pitA, Box({X0 - 100, -60}, {X0, 70}), Strip({{-40, 0}, {X0 - 5, 0}}, 4.2), Strip({{J, 0}}, 13), Strip({{J, 0}, {J, -260}}, 4.2), Box({J - 55, -365}, {J + 55, -255})};
+        S.roads = {{Line({-45, 0}, {X0, 0})}, {Line({J, 0}, {J, -258})}}; S.lanes = {Line({-60, 0}, {X0 + 15, 0}), Line({J, 0}, {J, -245})};
+        S.trucks = names(2, 5);
+        S.setup = [=](sim::World& w) {
+            trucksIn(w, 2, 3, {11, -40}, -90, {16, 0}); trucksIn(w, 5, 2, {J + 25, -345}, 90, {20, 0}); w.Step(1.0 / 60);
+            StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 50, 30}, 0, names(2, 3)); StartJob(w, "large_loader_5", {J, -320}, 180, {X0 - 50, -30}, 0, names(5, 2));
+        };
+        RunScene(S);
+    }
+    // 2. two jobs on one one-lane road, loaded both ways: pit A east dumps west, pit B west dumps east
+    if (want("opposite")) {
+        const double X0 = -645; Scene S; S.name = "opposite: two jobs haul both ways along one 600 m one-lane road"; S.minutes = 30;
+        S.open = {Box({-45, -60}, {100, 40}), Box({X0 - 120, -60}, {X0, 40}), Strip({{-40, 0}, {X0 - 5, 0}}, 4.2)};
+        S.roads = {{Line({-45, 0}, {X0, 0})}}; S.lanes = {Line({-60, 0}, {X0 + 15, 0})}; S.trucks = names(2, 4);
+        S.setup = [=](sim::World& w) {
+            trucksIn(w, 2, 2, {20, -45}, -90, {16, 0}); trucksIn(w, 4, 2, {X0 - 40, -50}, 90, {-16, 0}); w.Step(1.0 / 60);
+            StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 40, 20}, 0, names(2, 2)); StartJob(w, "large_loader_5", {X0 - 80, -30}, 180, {70, 15}, 0, names(4, 2));
+        };
+        RunScene(S);
+    }
+    // 3. three one-lane sections in a row, the passing places between them shorter than two trucks (marked two-lane by hand)
+    for (double B : {22.0, 35.0}) {
+        std::string nm = "bays" + N(B); if (!want(nm.c_str())) continue;
+        const double X0 = -945, c1 = -345, c2 = -655; Scene S; S.name = nm + ": three one-lane sections in 900 m, passing places " + N(B) + " m long between them"; S.minutes = 60;
+        S.open = {pitA, Box({X0 - 100, -60}, {X0, 70}), Strip({{-40, 0}, {X0 - 5, 0}}, 4.2), Box({c1 - B / 2, -8.5}, {c1 + B / 2, 8.5}), Box({c2 - B / 2, -8.5}, {c2 + B / 2, 8.5})};
+        S.roads = {{Line({-45, 0}, {c1 + B / 2, 0})}, {Line({c1 + B / 2, 0}, {c1 - B / 2, 0}, 8), 2}, {Line({c1 - B / 2, 0}, {c2 + B / 2, 0})}, {Line({c2 + B / 2, 0}, {c2 - B / 2, 0}, 8), 2}, {Line({c2 - B / 2, 0}, {X0, 0})}};
+        S.lanes = {Line({-60, 0}, {X0 + 15, 0})}; S.passing = {Box({c1 - B / 2, -8.5}, {c1 + B / 2, 8.5}), Box({c2 - B / 2, -8.5}, {c2 + B / 2, 8.5})}; S.trucks = names(2, 4);
+        S.setup = [=](sim::World& w) { trucksIn(w, 2, 4, {-5, -40}, -90, {16, 0}); w.Step(1.0 / 60); StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 50, 30}, 0, names(2, 4)); };
+        RunScene(S);
+    }
+    // 4. the one-lane road ends right at the load place: a small pit, the truck at the load place stands where the road comes in
+    if (want("loadend")) {
+        const double X0 = -420; Scene S; S.name = "loadend: a 400 m one-lane road that ends right at the load place"; S.minutes = 30;
+        S.open = {Strip({{5, -13}}, 21), Box({X0 - 100, -70}, {X0, 50}), Strip({{-10, -17}, {X0 - 5, -17}}, 4.2)};
+        S.roads = {{Line({-12, -17}, {X0, -17})}}; S.lanes = {Line({-18, -17}, {X0 + 15, -17})}; S.trucks = names(2, 3);
+        S.setup = [=](sim::World& w) { trucksIn(w, 2, 3, {X0 - 20, -45}, 90, {-16, 0}); w.Step(1.0 / 60); StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 50, 25}, 0, names(2, 3)); };
+        RunScene(S);
+    }
+    // 5. a dead-end one-lane spur off a two-lane road to a tip, with room to turn round only at its end
+    if (want("spur")) {
+        const double J = -245; Scene S; S.name = "spur: a 300 m dead-end one-lane spur to the tip, room to turn only at its end"; S.minutes = 30;
+        S.open = {pitA, Strip({{-40, 0}, {-345, 0}}, 9), Strip({{J, 0}}, 12), Strip({{J, 0}, {J, -310}}, 4.2), Strip({{J, -318}}, 17)};
+        S.roads = {{Line({-45, 0}, {-345, 0})}, {Line({J, 0}, {J, -312})}}; S.lanes = {Line({J, -16}, {J, -302})}; S.trucks = names(2, 3);
+        S.setup = [=](sim::World& w) { trucksIn(w, 2, 3, {11, -40}, -90, {16, 0}); w.Step(1.0 / 60); StartJob(w, "large_loader_2", {0, 0}, 0, {J, -322}, 0, names(2, 3)); };
+        RunScene(S);
+    }
+    // 6. a truck the board does not drive, broken down: in the passing place, and in the lane itself until it is towed away
+    for (int inLane = 0; inLane < 2; inLane++) {
+        std::string nm = inLane ? "brokenlane" : "brokenbay"; if (!want(nm.c_str())) continue;
+        const double X0 = -645, c = -345; Scene S; S.minutes = 30;
+        S.name = inLane ? "brokenlane: a broken-down truck in a 600 m one-lane road, towed away after 10 minutes" : "brokenbay: a broken-down truck in the passing place of a 600 m one-lane road";
+        S.open = {pitA, Box({X0 - 100, -60}, {X0, 70}), Strip({{-40, 0}, {X0 - 5, 0}}, 4.2), Box({c - 32, -8.5}, {c + 32, 8.5})};
+        S.roads = {{Line({-45, 0}, {X0, 0})}}; S.lanes = {Line({-60, 0}, {X0 + 15, 0})}; S.passing = {Box({c - 32, -8.5}, {c + 32, 8.5})}; S.trucks = names(2, 4);
+        if (inLane) { S.checkFrom = 600; S.minLoads = 1; }
+        S.setup = [=](sim::World& w) { w.Add("hauler_9", inLane ? V2{-200, 0} : V2{c + 5, 6.3}, inLane ? -90 : 90); trucksIn(w, 2, 4, {-5, -40}, -90, {16, 0}); w.Step(1.0 / 60); StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 50, 30}, 0, names(2, 4)); };
+        if (inLane) S.during = [](sim::World& w, int t) { if (t == 600) w.Find("hauler_9")->p = {2000, 2000}; };
+        RunScene(S);
+    }
+    // 7. a road wide enough for two, set to one lane while trucks are on it both ways
+    if (want("tonarrow")) {
+        const double X0 = -645; Scene S; S.name = "tonarrow: a 600 m two-lane road set to one lane after 4 minutes, trucks on it both ways"; S.minutes = 30; S.watchFrom = 240 + 150;
+        S.open = {pitA, Box({X0 - 100, -60}, {X0, 70}), Strip({{-40, 0}, {X0 - 5, 0}}, 8.5)};
+        S.roads = {{Line({-45, 0}, {X0, 0}), 2}}; S.lanes = {Line({-60, 0}, {X0 + 15, 0})}; S.trucks = names(2, 4);
+        S.setup = [=](sim::World& w) { trucksIn(w, 2, 4, {-5, -40}, -90, {16, 0}); w.Step(1.0 / 60); StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 50, 30}, 0, names(2, 4)); };
+        S.during = [](sim::World& w, int t) { if (t == 240) Do(w, R"({"op":"road.set","id":-1,"oneLane":true})"); };
+        RunScene(S);
+    }
+    // 8. six trucks on a 1.5 km one-lane road with one passing place
+    if (want("six")) { printf("six: 6 trucks, a 1.5 km one-lane road, one passing place\n"); LongLane({{6, 1500, 1, true, true, 90}}); }
 }
 
 // the ground counts: hills, soft ground, and where places are put
@@ -720,11 +904,13 @@ static void TestClear() {
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
-    if (!quick) TestLongLane();
-    if (!quick) TestHaul();
+    TestStakedRoads(); TestGoto(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
+    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); }
+    if (!quick && !smoke) TestLongLane();
+    if (!quick && !smoke) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
