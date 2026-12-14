@@ -1,6 +1,7 @@
 // Fleet Board tests: the JSON code, routing and one-lane rules, and whole haul cycles in the simulator.
 #include "sim.h"
 #include "../src/nav.h"
+#include "../src/team.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -1501,12 +1502,134 @@ static void TestSpotter() {
     }
 }
 
+
+// ---- several people on one board: who may do what, versions against lost edits, and who did what in the log
+static Json CmdAs(Board& b, const Actor& a, const std::string& j) { Json c; Json::Parse(j, c); return b.Command(c, a); }
+static Json Find(const Json& arr, int id) { for (size_t i = 0; i < arr.Size(); i++) if ((int)arr[i]["id"].Num() == id) return arr[i]; return Json(); }
+static bool LogHas(Board& b, const std::string& text, const std::string& who = "") { Json s = StateOf(b); for (size_t i = 0; i < s["log"].Size(); i++) if (s["log"][i]["text"].Str().find(text) != std::string::npos && (who.empty() || s["log"][i]["who"].Str() == who)) return true; return false; }
+// a request as web.cpp hands it on: the team says yes or answers itself, and the board does the rest. Only the
+// connection's own address (peer) and the token count: any other header a page sends is not even passed on
+static TeamOut Ask(Team& w, Board& b, const char* method, const std::string& path, const std::string& body, const std::string& peer, const std::string& token = "", const std::string& doing = "", bool marked = true) {
+    TeamReq q; q.method = method; q.path = path; size_t qm = path.find('?'); if (qm != std::string::npos) { q.path = path.substr(0, qm); q.query = path.substr(qm + 1); }
+    q.body = body; q.peer = peer; q.token = token; q.doing = doing; q.marked = marked;
+    TeamOut r; Actor who; if (!w.Check(q, r, who)) return r;
+    Json cmd; std::string err;
+    if (q.path == "/api/state") r.body = w.WithState(b.State(true), q, 8787);
+    else if (q.path == "/api/cmd" && Json::Parse(body, cmd)) r.body = b.Command(cmd, who).Dump();
+    else if (q.path == "/api/plan" && q.method == "POST") r.body = b.LoadPlan(body, &err, who) ? "{\"ok\":true}" : "{\"ok\":false}";
+    else r.body = "{}";
+    return r;
+}
+static Json Body(const TeamOut& r) { Json j; Json::Parse(r.body, j); return j; }
+static void TestTeam() {
+    printf("team\n");
+    {   // versions: an edit made on an old view of a place, road or job is refused, naming who changed it
+        Board b; Actor ana{"a1", "Ana"}, ben{"b2", "Ben"};
+        Json r = CmdAs(b, ana, R"({"op":"place.set","kind":"dump","x":10,"z":20,"h":0})"); int id = (int)r["id"].Num();
+        CHECK(r["ok"].Bool() && r["ver"].Num() == 1, "made, version 1: %s", r.Dump().c_str());
+        Json p = Find(StateOf(b)["places"], id); CHECK(p["ver"].Num() == 1 && p["by"].Str() == "Ana", "the state says its version and who %s", p.Dump().c_str());
+        CHECK(LogHas(b, "Ana added Dump 1", "Ana"), "the log says who added it");
+        int seq = (int)StateOf(b)["planSeq"].Num(); CHECK((int)StateOf(b)["planSeq"].Num() == seq, "planSeq stays while nothing changes");
+        r = CmdAs(b, ben, "{\"op\":\"place.set\",\"id\":" + std::to_string(id) + ",\"x\":30,\"z\":20,\"ver\":1}");
+        CHECK(r["ok"].Bool() && r["ver"].Num() == 2, "Ben moves it: %s", r.Dump().c_str());
+        CHECK((int)StateOf(b)["planSeq"].Num() > seq, "planSeq goes up with an edit, so that pages ask for the plan at once");
+        CHECK(LogHas(b, "Ben moved Dump 1", "Ben"), "Ben moved Dump 1 in the log");
+        r = CmdAs(b, ana, "{\"op\":\"place.set\",\"id\":" + std::to_string(id) + ",\"x\":50,\"z\":50,\"ver\":1}");
+        CHECK(!r["ok"].Bool() && r["stale"].Bool() && r["by"].Str() == "Ben" && r["error"].Str().find("Ben changed Dump 1") != std::string::npos, "Ana's edit on the old view is refused: %s", r.Dump().c_str());
+        CHECK(Find(StateOf(b)["places"], id)["x"].Num() == 30, "Ben's move stands");
+        r = CmdAs(b, ben, "{\"op\":\"place.set\",\"id\":" + std::to_string(id) + ",\"h\":90,\"ver\":1}");
+        CHECK(r["ok"].Bool() && r["ver"].Num() == 3, "Ben's own change since is not lost by Ben: %s", r.Dump().c_str());
+        CHECK(LogHas(b, "Ben turned Dump 1"), "turned");
+        r = CmdAs(b, ana, "{\"op\":\"place.set\",\"id\":" + std::to_string(id) + ",\"name\":\"North tip\",\"ver\":3}");
+        CHECK(r["ok"].Bool(), "with the version she saw it goes: %s", r.Dump().c_str()); CHECK(LogHas(b, "Ana renamed Dump 1 to North tip"), "renamed");
+        r = CmdAs(b, ana, "{\"op\":\"place.set\",\"id\":" + std::to_string(id) + ",\"x\":1,\"z\":1}"); CHECK(r["ok"].Bool(), "without a version (an older page, a tool) it goes as before");
+        CHECK(CmdAs(b, ben, "{\"op\":\"place.del\",\"id\":" + std::to_string(id) + ",\"ver\":5}")["ok"].Bool(), "Ben deletes it");
+        r = CmdAs(b, ana, "{\"op\":\"place.set\",\"id\":" + std::to_string(id) + ",\"x\":5,\"z\":5,\"ver\":5}");
+        CHECK(!r["ok"].Bool() && r["error"].Str().find("Ben deleted North tip") != std::string::npos, "an edit of a deleted place says who deleted it: %s", r.Dump().c_str());
+        CHECK(StateOf(b)["places"].Size() == 0, "and makes no new place");
+        // roads and jobs the same way
+        r = CmdAs(b, ana, R"({"op":"road.set","pts":[[0,0],[50,0],[90,30]]})"); int rd = (int)r["id"].Num();
+        CHECK(CmdAs(b, ben, "{\"op\":\"road.set\",\"id\":" + std::to_string(rd) + ",\"oneLane\":false,\"ver\":1}")["ok"].Bool(), "Ben makes it two lanes");
+        r = CmdAs(b, ana, "{\"op\":\"road.set\",\"id\":" + std::to_string(rd) + ",\"pts\":[[0,0],[60,10]],\"ver\":1}");
+        CHECK(!r["ok"].Bool() && r["stale"].Bool(), "Ana's reshape on the old road is refused"); CHECK(RoadOf(b, rd)["pts"].Size() == 3 && RoadOf(b, rd)["ver"].Num() == 2, "the road is Ben's");
+        r = CmdAs(b, ana, R"({"op":"job.set","name":"North haul"})"); int jb = (int)r["id"].Num();
+        CHECK(CmdAs(b, ben, "{\"op\":\"job.set\",\"id\":" + std::to_string(jb) + ",\"buckets\":3,\"ver\":1}")["ok"].Bool(), "Ben sets 3 buckets");
+        CHECK(CmdAs(b, ana, "{\"op\":\"job.set\",\"id\":" + std::to_string(jb) + ",\"buckets\":5,\"ver\":1}")["stale"].Bool(), "Ana's 5 on the old job is refused");
+        CHECK(Find(StateOf(b)["jobs"], jb)["buckets"].Num() == 3, "3 buckets stand");
+        CHECK(CmdAs(b, ana, "{\"op\":\"job.set\",\"id\":" + std::to_string(jb) + ",\"addTruck\":\"hauler_2\"}")["ok"].Bool() && LogHas(b, "Ana put hauler_2 on North haul"), "adding a truck needs no version, and is told");
+        CHECK(CmdAs(b, ben, R"({"op":"stopall"})")["ok"].Bool() && LogHas(b, "STOP: every job stopped", "Ben"), "STOP ALL in the log with who pressed it");
+        int v = (int)Find(StateOf(b)["jobs"], jb)["ver"].Num();
+        CHECK(CmdAs(b, ana, "{\"op\":\"job.start\",\"id\":" + std::to_string(jb) + ",\"ver\":1}")["error"].Str().find("set a load place") != std::string::npos, "starting is never refused as an old view");
+        CHECK((int)Find(StateOf(b)["jobs"], jb)["ver"].Num() == v, "a job's running or not is no new version");
+    }
+    // the web server: roles from the connection itself, the PIN, presence
+    Board b; Team w; w.Use(&b, true, "");
+    const std::string HOST = "127.0.0.1", ANA = "192.168.1.20", BEN = "192.168.1.21";
+    TeamOut r = Ask(w, b, "GET", "/api/state", "", HOST); Json st = Body(r);
+    CHECK(r.code == 200 && st["team"]["me"]["manager"].Bool() && st["team"]["me"]["host"].Bool(), "the host's browser manages without saying who it is: %d", r.code);
+    r = Ask(w, b, "POST", "/api/hello", R"({"name":"Kyle"})", HOST); std::string kyle = Body(r)["token"].Str();
+    CHECK(r.code == 200 && kyle.size() == 32, "the host's page gets a token");
+    r = Ask(w, b, "POST", "/api/hello", R"({"name":"  A\u0001na  "})", ANA); std::string ana = Body(r)["token"].Str();
+    CHECK(r.code == 200 && !Body(r)["team"]["me"]["manager"].Bool() && Body(r)["team"]["me"]["name"].Str() == "Ana", "Ana joins from another device, to watch: %s", r.body.c_str());
+    CHECK(LogHas(b, "Ana opened the board, to watch"), "the log says Ana came");
+    r = Ask(w, b, "POST", "/api/cmd", R"({"op":"place.set","kind":"dump","x":1,"z":2})", ANA, ana);
+    CHECK(r.code == 403 && Body(r)["viewer"].Bool() && Body(r)["error"].Str().find("watching") != std::string::npos, "a watcher's edit is refused by the server: %s", r.body.c_str());
+    CHECK(StateOf(b)["places"].Size() == 0, "and nothing was made");
+    r = Ask(w, b, "POST", "/api/cmd", R"({"op":"place.set","kind":"dump","x":1,"z":2})", ANA, ana);
+    CHECK(r.code == 403 && StateOf(b)["places"].Size() == 0, "again: what a page says about itself (Host, X-Forwarded-For) never reaches the decision");
+    r = Ask(w, b, "POST", "/api/cmd", R"({"op":"place.set","kind":"dump","x":1,"z":2})", ANA, kyle);
+    CHECK(r.code == 403, "nor with the host's token from another device");
+    r = Ask(w, b, "POST", "/api/cmd", R"({"op":"place.set","kind":"dump","x":1,"z":2})", ANA);
+    CHECK(r.code == 403, "nor without a token");
+    r = Ask(w, b, "POST", "/api/plan", b.PlanJson(), ANA, ana); CHECK(r.code == 403, "a watcher cannot load a plan");
+    r = Ask(w, b, "POST", "/api/cmd", R"({"op":"stopall"})", ANA, ana);
+    CHECK(r.code == 200 && Body(r)["ok"].Bool() && LogHas(b, "STOP: every job stopped", "Ana"), "STOP ALL works for a watcher too, normally: %s", r.body.c_str());
+    r = Ask(w, b, "POST", "/api/team", R"({"op":"access","others":"manage"})", ANA, ana); CHECK(r.code == 403, "only the host sets who may do what");
+    r = Ask(w, b, "POST", "/api/team", R"({"op":"access","others":"manage","stopAll":"managers"})", HOST, kyle); CHECK(r.code == 200 && w.GetAccess().othersManage && !w.GetAccess().stopAllEveryone, "the host lets others manage");
+    r = Ask(w, b, "POST", "/api/cmd", R"({"op":"place.set","kind":"dump","x":1,"z":2})", ANA, ana);
+    CHECK(r.code == 200 && Body(r)["ok"].Bool() && LogHas(b, "Ana added Dump 1", "Ana"), "now Ana's edit goes, and the log says it was hers: %s", r.body.c_str());
+    r = Ask(w, b, "POST", "/api/hello", R"({"name":"Ana"})", BEN); std::string ben = Body(r)["token"].Str();
+    CHECK(Body(r)["team"]["me"]["name"].Str() == "Ana 2", "a second Ana is told apart: %s", Body(r)["team"]["me"]["name"].Str().c_str());
+    r = Ask(w, b, "POST", "/api/hello", "{\"name\":\"Ben\",\"token\":\"" + ben + "\"}", BEN); CHECK(Body(r)["token"].Str() == ben && LogHas(b, "Ana 2 is now called Ben"), "and can take another name");
+    std::string benId = Body(r)["team"]["me"]["id"].Str();
+    r = Ask(w, b, "POST", "/api/team", "{\"op\":\"role\",\"id\":\"" + benId + "\",\"role\":\"watch\"}", HOST, kyle); CHECK(r.code == 200, "the host makes Ben a watcher");
+    r = Ask(w, b, "POST", "/api/cmd", R"({"op":"stopall"})", BEN, ben);
+    CHECK(r.code == 403 && Body(r)["error"].Str().find("STOP ALL") != std::string::npos, "with STOP ALL for managers only, a watcher's is refused");
+    st = Body(Ask(w, b, "GET", "/api/state", "", HOST, kyle)); Json ps = st["team"]["people"];
+    CHECK(ps.Size() == 3, "three people on the board: %s", ps.Dump().c_str());
+    int seen = 0; for (size_t i = 0; i < ps.Size(); i++) { std::string n = ps[i]["name"].Str(); if (n == "Kyle") seen += ps[i]["host"].Bool() && ps[i]["manager"].Bool() && ps[i]["me"].Bool(); if (n == "Ana") seen += ps[i]["manager"].Bool(); if (n == "Ben") seen += !ps[i]["manager"].Bool() && ps[i]["role"].Str() == "watch"; }
+    CHECK(seen == 3, "each with their role: %s", ps.Dump().c_str());
+    CHECK(st["team"]["lan"].Bool() && st["team"]["addrs"].t == Json::ARR, "the addresses to share are in the state");
+    Ask(w, b, "GET", "/api/state", "", ANA, ana, "moving%20Dump%201");
+    st = Body(Ask(w, b, "GET", "/api/state", "", HOST, kyle)); for (size_t i = 0; i < st["team"]["people"].Size(); i++) if (st["team"]["people"][i]["name"].Str() == "Ana") CHECK(st["team"]["people"][i]["doing"].Str() == "moving Dump 1", "what Ana is doing shows to the others");
+    w.Later(30); Ask(w, b, "GET", "/api/state", "", HOST, kyle); st = Body(Ask(w, b, "GET", "/api/state", "", HOST, kyle));
+    for (size_t i = 0; i < st["team"]["people"].Size(); i++) CHECK(st["team"]["people"][i]["away"].Bool() == (st["team"]["people"][i]["name"].Str() != "Kyle"), "a page not heard from for 30 s shows as away");
+    // a PIN: other devices see nothing until they give it, and guessing is slowed down
+    r = Ask(w, b, "POST", "/api/team", R"({"op":"access","pin":"12"})", HOST, kyle); CHECK(r.code == 400, "a PIN of 2 is too short");
+    r = Ask(w, b, "POST", "/api/team", R"({"op":"access","pin":"4321"})", HOST, kyle); CHECK(r.code == 200, "the host sets a PIN");
+    CHECK(Body(Ask(w, b, "GET", "/api/state", "", HOST, kyle))["team"]["pin"].Str() == "4321", "the host sees it");
+    r = Ask(w, b, "GET", "/api/state", "", ANA, ana); CHECK(r.code == 401 && Body(r)["needPin"].Bool(), "Ana must give the new PIN: %d", r.code);
+    CHECK(Ask(w, b, "GET", "/api/plan", "", ANA, ana).code == 401 && Ask(w, b, "GET", "/api/trails", "", ANA).code == 401, "nor the plan nor anything else without it");
+    CHECK(Ask(w, b, "GET", "/", "", ANA).code == 200, "the page itself shows, to ask for it");
+    r = Ask(w, b, "POST", "/api/hello", "{\"name\":\"Ana\",\"token\":\"" + ana + "\",\"pin\":\"1111\"}", ANA); CHECK(r.code == 403 && Body(r)["needPin"].Bool(), "a wrong PIN is refused");
+    r = Ask(w, b, "POST", "/api/hello", "{\"name\":\"Ana\",\"token\":\"" + ana + "\",\"pin\":\"4321\"}", ANA); CHECK(r.code == 200 && Body(r)["token"].Str() == ana, "the right one lets her in: %s", r.body.c_str());
+    CHECK(Ask(w, b, "GET", "/api/state", "", ANA, ana).code == 200, "she sees the board again");
+    CHECK(Body(Ask(w, b, "GET", "/api/state", "", ANA, ana))["team"]["pin"].t == Json::NUL, "others are not shown the PIN");
+    const std::string EVE = "192.168.1.66";
+    for (int i = 0; i < 5; i++) Ask(w, b, "POST", "/api/hello", R"({"name":"Eve","pin":"0000"})", EVE);
+    r = Ask(w, b, "POST", "/api/hello", R"({"name":"Eve","pin":"4321"})", EVE); CHECK(r.code == 403 && Body(r)["error"].Str().find("wait") != std::string::npos, "after 5 wrong PINs even the right one waits: %s", r.body.c_str());
+    w.Later(31); r = Ask(w, b, "POST", "/api/hello", R"({"name":"Eve","pin":"4321"})", EVE); CHECK(r.code == 200, "half a minute later it is let in");
+    r = Ask(w, b, "POST", "/api/team", R"({"op":"access","others":"watch"})", HOST, kyle, "", false); CHECK(r.code == 403 && w.GetAccess().othersManage, "no X-Fleet-Board header: refused (a stray web page)");
+    r = Ask(w, b, "GET", "/api/state?t=" + ana, "", ANA); CHECK(r.code == 200, "a plain link (Save a copy) carries the token in the address");
+    r = Ask(w, b, "POST", "/api/cmd", R"({"op":"stopall"})", ANA, "", "", true); CHECK(r.code == 401, "but a command never: without its token Ana is a stranger");
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestSpotter(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
-    TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestSpotter();
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestSpotter(); if (s == "team") TestTeam(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestSpotter(); TestTeam();
     TestStakedRoads(); TestGoto(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
     if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); }
     if (!quick && !smoke) TestLongLane();

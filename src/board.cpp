@@ -80,9 +80,12 @@ Board::~Board() {}
 
 void Board::Log(int level, const char* fmt, ...) {
     char b[400]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
-    log.push_back({now, level, b}); logSeq++;
+    log.push_back({now, level, b, actor.name}); logSeq++;
     while (log.size() > 300) log.pop_front();
-    if (logFn) logFn(b);
+    if (logFn) { if (actor.name.empty() || !strncmp(b, actor.name.c_str(), actor.name.size())) logFn(b); else logFn((std::string(b) + " (" + actor.name + ")").c_str()); }
+}
+void Board::Note(int level, const std::string& text, const std::string& who) {
+    std::lock_guard<std::mutex> l(mu); Actor was = actor; actor.name = who; Log(level, "%s", text.c_str()); actor = was;
 }
 Place* Board::FindPlace(int id) { for (auto& p : places) if (p.id == id) return &p; return nullptr; }
 const Place* Board::FindPlace(int id) const { for (auto& p : places) if (p.id == id) return &p; return nullptr; }
@@ -1188,11 +1191,11 @@ std::string Board::PlanJson() {
     { Json sp = Json::Obj(); sp.Set("near", spot.near); sp.Set("stop", spot.stop); sp.Set("autoStop", spot.autoStop); o.Set("spotter", sp); }
     return o.Dump();
 }
-bool Board::LoadPlan(const std::string& text, std::string* err) {
+bool Board::LoadPlan(const std::string& text, std::string* err, const Actor& who) {
     Json j; if (!Json::Parse(text, j, err)) return false;
     if (!j.Has("fleetBoardPlan")) { if (err) *err = "not a Fleet Board plan"; return false; }
     Json cmd = Json::Obj(); cmd.Set("op", "plan.load"); cmd.Set("plan", j);
-    Json r = Command(cmd);
+    Json r = Command(cmd, who);
     if (!r["ok"].Bool() && err) *err = r["error"].Str();
     return r["ok"].Bool();
 }
@@ -1200,7 +1203,8 @@ bool Board::LoadPlan(const std::string& text, std::string* err) {
 std::string Board::State(bool full) {
     std::lock_guard<std::mutex> l(mu);
     Json o = Json::Obj();
-    o.Set("t", now); o.Set("host", host); o.Set("seated", seated); o.Set("logSeq", logSeq);
+    Revise();
+    o.Set("t", now); o.Set("host", host); o.Set("seated", seated); o.Set("logSeq", logSeq); o.Set("planSeq", planSeq);   // planSeq: the plan changed, ask for it in full
     Json ms = Json::Arr();
     for (auto& kv : mach) {
         const MachineView& m = kv.second; Json x = Json::Obj();
@@ -1238,7 +1242,7 @@ std::string Board::State(bool full) {
     o.Set("machines", ms);
     Json js = Json::Arr();
     for (auto& jb : jobs) {
-        Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb));
+        Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
         int loads = 0;
         double td = 0, tl = 0, tu = 0, tw = 0, tb = 0;
         for (auto& t : jb.trucks) {
@@ -1287,14 +1291,15 @@ std::string Board::State(bool full) {
     o.Set("badSpots", bad);
     if (full) {
         CheckPlaces();
-        Json a = Json::Arr(); for (auto& p : places) { Json x = PlaceJ(p); auto it = checks.find(p.id); if (it != checks.end() && it->second.j.t == Json::OBJ) x.Set("ground", it->second.j); a.Push(x); } o.Set("places", a);
+        auto ver = [&](Json& x, const std::string& key) { if (const Ver* v = VerOf(key)) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); } };
+        Json a = Json::Arr(); for (auto& p : places) { Json x = PlaceJ(p); ver(x, "place:" + std::to_string(p.id)); auto it = checks.find(p.id); if (it != checks.end() && it->second.j.t == Json::OBJ) x.Set("ground", it->second.j); a.Push(x); } o.Set("places", a);
         // every road, however it was made: staked out in the game (ids below 0) or on the board; the net has them in this order
         Json b = Json::Arr(); size_t k = 0;
         auto add = [&](Json x) {
             Json secs = Json::Arr(); bool known = net && k < net->info.size() && net->info[k].secs.size() + 1 == x["pts"].Size() && !graphDirty;
             if (known) { for (int s : net->info[k].secs) secs.Push(s); x.Set("bad", net->info[k].bad); if (x["src"].Str() == "game") x.Set("oneLane", net->info[k].oneLane); }
             else for (size_t i = 0; i + 1 < x["pts"].Size(); i++) secs.Push(-1);
-            x.Set("secs", secs); b.Push(x); k++;
+            x.Set("secs", secs); ver(x, "road:" + std::to_string((int)x["id"].Num())); b.Push(x); k++;
         };
         for (auto& r : staked) {
             auto p = prefs.find(r.key); Road q; q.id = r.id; q.name = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; q.pts = r.pts; int lanes = p == prefs.end() ? 0 : p->second.lanes; q.oneLane = lanes != 2;
@@ -1308,7 +1313,7 @@ std::string Board::State(bool full) {
         o.Set("settings", SettingsJ());
     }
     Json lg = Json::Arr();
-    for (auto& ln : log) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); lg.Push(x); }
+    for (auto& ln : log) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); if (!ln.who.empty()) x.Set("who", ln.who); lg.Push(x); }
     o.Set("log", lg);
     o.Set("works", WorksJ());
     o.Set("spotter", SpotterJ());
@@ -1348,11 +1353,78 @@ std::string Board::StatsCsv() {
     return out;
 }
 
-Json Board::Command(const Json& cmd) {
+Json Board::Command(const Json& cmd, const Actor& who) {
     std::lock_guard<std::mutex> l(mu);
+    Revise();   // (changes made since the last look are not this person's)
+    actor = who; Json st = Stale(cmd); if (st.t == Json::OBJ) { actor = Actor(); return st; }
+    std::string op = cmd["op"].Str(), kind = op.substr(0, op.find('.')); const Ver* was = VerOf(kind + ":" + std::to_string((int)cmd["id"].Num())); std::string oldName = was ? was->name : "";
+    int seq0 = logSeq; actor = who;
     Json r = CommandLocked(cmd);
     if (r["ok"].Bool() && cmd["op"].Str() != "lab.watch") dirty = true;
+    Revise();
+    if (r["ok"].Bool() && !who.name.empty() && logSeq == seq0) Tell(cmd, r, oldName);
+    actor = Actor();
+    // the new version of what was edited, so that the page's next edit of it is not taken for an old one
+    int id = (int)(r.Has("id") ? r["id"].Num() : cmd["id"].Num());
+    if (r["ok"].Bool() && (kind == "place" || kind == "road" || kind == "job") && id) if (const Ver* v = VerOf(kind + ":" + std::to_string(id))) r.Set("ver", v->v);
     return r;
+}
+
+// ---- several people at once
+// What an edit is about, written down: a change in it is a new version. A job's running or not is left out: that changes as
+// it runs, and starting or stopping is never an edit made on an old view.
+void Board::Revise() {
+    std::set<std::string> seen; bool changed = false;
+    auto see = [&](const std::string& key, const std::string& sig, const std::string& name) {
+        seen.insert(key); Ver& v = vers[key]; v.name = name;
+        if (v.v && v.sig == sig && !v.gone) return;
+        v.v++; v.sig = sig; v.gone = false; v.by.push_back({v.v, actor}); if (v.by.size() > 16) v.by.pop_front(); changed = true;
+    };
+    for (auto& p : places) see("place:" + std::to_string(p.id), PlaceJ(p).Dump(), p.name);
+    for (auto& r : roads) see("road:" + std::to_string(r.id), RoadJ(r).Dump(), r.name);
+    for (auto& r : staked) { auto p = prefs.find(r.key); std::string n = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; see("road:" + std::to_string(r.id), n + "|" + std::to_string(p == prefs.end() ? 0 : p->second.lanes), n); }
+    for (auto& j : jobs) { Json x = JobJ(j); x.Set("active", false); x.Set("paused", false); see("job:" + std::to_string(j.id), x.Dump(), j.name); }
+    for (auto& kv : vers) if (!kv.second.gone && !seen.count(kv.first)) { Ver& v = kv.second; v.gone = true; v.v++; v.by.push_back({v.v, actor}); if (v.by.size() > 16) v.by.pop_front(); changed = true; }
+    if (changed) planSeq++;
+}
+// an edit made on an old view: refused when someone else changed the thing since (the page sends the version it saw)
+Json Board::Stale(const Json& c) {
+    std::string op = c["op"].Str(), kind = op.substr(0, op.find('.'));
+    if (!c.Has("ver") || !c.Has("id") || (kind != "place" && kind != "road" && kind != "job") || op == "job.start" || op == "job.stop" || op == "job.pause" || op == "job.resume") return Json();
+    const Ver* v = VerOf(kind + ":" + std::to_string((int)c["id"].Num())); int saw = (int)c["ver"].Num();
+    if (!v || saw >= v->v) return Json();
+    const Actor* other = nullptr; bool someone = false;
+    for (auto& b : v->by) if (b.first > saw && (b.second.id.empty() || b.second.id != actor.id)) { someone = true; if (!b.second.name.empty()) other = &b.second; }
+    if (!someone) return Json();   // only this person's own changes since: theirs, not lost
+    std::string what = v->name.empty() ? "it" : v->name, by = other ? other->name : "someone else";
+    Json o = Json::Obj(); o.Set("ok", false); o.Set("stale", true); o.Set("ver", v->v); if (other) o.Set("by", other->name);
+    o.Set("error", v->gone ? by + " deleted " + what + " a moment ago: your change was not made"
+                           : by + " changed " + what + " while you were at it: your change was not made. The board shows theirs now; do yours again if it is still wanted");
+    return o;
+}
+// a line in the log for an edit that says nothing itself: "Ana moved Dump 2"
+void Board::Tell(const Json& c, const Json& r, const std::string& oldName) {
+    std::string op = c["op"].Str(), who = actor.name, kind = op.substr(0, op.find('.')); int id = (int)(r.Has("id") ? r["id"].Num() : c["id"].Num());
+    const Ver* v = VerOf(kind + ":" + std::to_string(id)); std::string name = v ? v->name : "";
+    auto say = [&](const std::string& s) { Log(0, "%s %s", who.c_str(), s.c_str()); };
+    bool made = v && v->v == 1;
+    if (op == "place.set" || op == "road.set" || op == "job.set") {
+        if (made) say("added " + name);
+        else if (c.Has("pts")) say("reshaped " + name);
+        else if (c.Has("x")) say("moved " + name);
+        else if (c.Has("h")) say("turned " + name);
+        else if (c.Has("name")) say("renamed " + (oldName.empty() ? std::string("it") : oldName) + " to " + name);
+        else if (c.Has("oneLane")) say("made " + name + (c["oneLane"].t == Json::NUL ? " one or two lanes by its ground" : c["oneLane"].Bool() ? " one lane" : " two lanes"));
+        else if (c.Has("addTruck")) say("put " + c["addTruck"].Str() + " on " + name);
+        else if (c.Has("removeTruck")) say("took " + c["removeTruck"].Str() + " off " + name);
+        else say("changed " + name);
+    }
+    else if (op == "place.del" || op == "road.del" || op == "job.del") say("deleted " + name);
+    else if (op == "place.better") say("moved " + name + " to better ground");
+    else if (op == "truck.send") say("sent " + c["name"].Str() + " on");
+    else if (op == "machine.goto" || op == "truck.park") { const Place* p = FindPlace((int)c["place"].Num()); say("sent " + c["name"].Str() + " to " + (p ? p->name : c["label"].Str().empty() ? std::string("a point on the map") : c["label"].Str())); }
+    else if (op == "settings.set") say("changed the driving settings");
+    else if (op == "machine.test") say("tested " + c["name"].Str() + ": " + c["what"].Str());
 }
 
 void Board::JobChanged(Job& j) {
