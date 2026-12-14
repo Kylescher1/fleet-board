@@ -65,7 +65,7 @@ Each place can be dragged to move it, and turned by its round handle (Shift snap
 - **Getting into a machine** takes it back from the board until you get out. You can change this in Settings.
 - **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them.
   - "Ahead" is anyone within 4.3 m of the route, so a truck stops 12 m short rather than driving up beside someone and freezing there.
-  - Someone walking towards or across the route counts where they will be over the next 6 s as well as where they are: the truck slows early and stops well short.
+  - Someone walking towards or across the route counts where they will be over the next 4 s as well as where they are: the truck slows early and stops well short.
   - Once stopped for a person it does not creep up to them. It waits until they are clear of the route, or walking away and more than 4 m off, and then a moment longer.
   - It also waits while someone walks about within 6.5 m of the truck, unless they are walking away from it.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.

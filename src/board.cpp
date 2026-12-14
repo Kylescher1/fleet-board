@@ -342,7 +342,8 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
             double s0 = r.path.Project(o.o.p, r.s, r.s + LOOK + 30); V2 a = r.path.At(s0), b = r.path.At(s0 + 1);
             if (Len(b - a) < 0.1 || Dot(Dir(o.o.h), (b - a) * (1 / Len(b - a))) > -0.85) continue;
         }
-        const double T = jobLoader ? 1.5 : person ? 6 : board ? 5 : 7, grow = person ? 0.3 : board ? 0 : 0.4;   // (how much wider each second, for what is not known)
+        // (people only 4 s ahead: they stop and turn where they like, and further on a truck would wait for every walk beside its road)
+        const double T = jobLoader ? 1.5 : person ? 4 : board ? 5 : 7, grow = person ? 0.3 : board ? 0 : 0.4;   // (how much wider each second, for what is not known)
         if (Dist(o.o.p, m.o.p) > LOOK + 20 + T * (vo + 2 * std::fabs(o.hRate))) continue;   // (it cannot get near the route ahead in that time)
         double t1 = -1, t2 = -1, dmin = 1e9, dmax = -1e9; bool stays = false;
         for (double t = 0.5; t <= T + 1e-9; t += 0.5) {
