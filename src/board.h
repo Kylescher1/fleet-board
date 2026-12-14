@@ -41,6 +41,7 @@ struct Obs {
     double axleBack = 0;             // a truck that tips: its rearmost axle, metres behind its place when it stands straight (0: not known)
     bool geomKnown = false; double lf = 0, lr = 0, maxSteer = 0, len = 0;   // Wheels: lf = wheelbase, lr = 0, maxSteer rad. Else as Geometry
     std::string whyNot;              // not drivable: why, in words for the page ("" when it is)
+    bool remote = false;             // multiplayer: another player's game runs it, so its place comes over the network (late, in steps, or not at all)
 };
 struct Snapshot {
     double t = 0;                    // seconds (site ticks / 60)
@@ -183,6 +184,8 @@ struct MachineView {                 // what the board keeps about each machine 
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
     V2 stillP; double stillSince = -1;   // where it has stood (within a metre) since when
     V2 workP; double workSince = -1, workR = 0;   // and the ground it has kept to (within 7 m) since when, as far out as it went
+    // another player's machine (Obs::remote): the last news of it, i.e. when its place last changed, and how it went then
+    struct Remote { V2 p; double h = 0, t = -1; V2 vel; bool moving = false, aged = false, gone = false, said = false; double jumpT = -100; } rem;
 };
 // ---- road works: dozers grade roads in passes; the board keeps an eye on how worn each road is (board_works.cpp)
 struct GradeJob {
@@ -212,6 +215,9 @@ struct GradeRun {
     std::vector<Path> plan;          // clearing: one pass through each stand of trees, worked out when it starts
     int rounds = 0;                  // clearing: how often it went over the road again for trees still standing
 };
+// another player's machine whose news stops while it moves is kept clear of where it may have gone for REMOTE_AGE s.
+// After that (and for one that stands) it counts as standing where it was last seen, so trucks go round it and on.
+constexpr double REMOTE_FROZEN = 1.5, REMOTE_AGE = 8, REMOTE_LEAD = 1.5, REMOTE_JUMP = 12;   // s, s, s, m/s (no machine goes faster)
 // a person whose place has not changed at all for this long may be a figure left behind (a player who got into a machine,
 // or left): the page says so, and the host may have the trucks pass it by for IGNORE_FOR, only while it stays put
 constexpr double STALE_AFTER = 60, IGNORE_FOR = 120;
@@ -331,6 +337,9 @@ private:
     void Unstick(TruckRun& r, const MachineView& m, Controls& c, const char* how); bool Freeing(TruckRun& r, const MachineView& m, Controls& c);
     void LearnBad(const TruckRun& r, V2 at, const char* what); void ForgetChanged(const CostGrid& was, const CostGrid& now);
     bool Predict(const std::string& name, const MachineView& o, double t, V2& p, double& h, double& g) const;   // where it will be in t s
+    void RemoteNews(MachineView& mv, const Obs& o);                          // another player's machine: lag, freezes, jumps
+    double RemoteSwept(const MachineView& o, std::vector<V2>& body) const;   // adds where it may be by now; returns the extra room to keep
+    std::string RemoteNote(const TruckRun& r) const;                         // what the card says about one it waits for
     void BackTo(TruckRun& r, double v, double want, double most, Controls& c);
     void SpeedTo(TruckRun& r, double vNow, double want, Controls& c);
     void StopRun(TruckRun& r, const char* why);

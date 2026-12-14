@@ -124,6 +124,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         if (IsPart(o.name)) continue;
         MachineView& mv = mach[o.name];
         if (mv.seen < 0) mv.prevP = o.p, mv.prevT = now, mv.prevH = o.h;
+        if (o.remote && o.kind != Kind::Person) RemoteNews(mv, o); else mv.rem = MachineView::Remote();
         mv.o = o; mv.seen = now;
         if (mv.stillSince < 0 || Dist(o.p, mv.stillP) > 1.0) { mv.stillP = o.p; mv.stillSince = now; }
         if (mv.workSince < 0 || Dist(o.p, mv.workP) > 7) { mv.workP = o.p; mv.workSince = now; mv.workR = 0; } else mv.workR = std::max(mv.workR, Dist(o.p, mv.workP));
@@ -137,10 +138,22 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             mv.prevP = o.p; mv.prevT = now;
         }
         if (!o.vKnown) mv.o.v = mv.vEst;
+        if (mv.rem.moving) { V2 u = mv.rem.vel; mv.o.v = Len(u) * (Dot(u, Dir(mv.o.h)) >= 0 || !o.headingKnown ? 1 : -1); }   // its news stopped, not it
         if (std::fabs(mv.o.v) > 0.3 || std::fabs(mv.hRate) > 10 * DEG) mv.movedT = now;
         if (!o.headingKnown && mv.hMotionKnown) mv.o.h = mv.hMotion;   // shown on the map; never driven by this
         if (mv.trail.empty() || Dist(mv.trail.back(), o.p) > 3) { mv.trail.push_back(o.p); if (mv.trail.size() > 700) mv.trail.erase(mv.trail.begin(), mv.trail.begin() + 100); }
         if (mv.recording && mv.rec.size() < 5000 && (mv.rec.empty() || Dist(mv.rec.back(), o.p) > 4)) mv.rec.push_back(o.p);
+    }
+    // another player's machine: no news while it moved ages out; one that is no longer on the site is gone at once, not
+    // after the 10 s a machine is kept for the map, and nobody waits for it any more
+    for (auto& kv : mach) {
+        MachineView::Remote& R = kv.second.rem; if (R.t < 0) continue;
+        if (now - kv.second.seen > 1) {
+            if (!R.gone) { R.gone = true; Log(1, "%s (another player's) is no longer on the site", kv.first.c_str()); for (auto& rk : runs) if (rk.second.blockedBy == kv.first) rk.second.blockedBy.clear(); }
+        } else if (!R.aged && now - R.t > REMOTE_AGE) {
+            R.aged = true; R.said = R.moving; if (R.moving) Log(1, "%s (another player's): no news of it for %.0f s, taken as standing where it was last seen", kv.first.c_str(), now - R.t);
+            R.moving = false; R.vel = V2();
+        }
     }
     for (auto it = mach.begin(); it != mach.end();) { if (now - it->second.seen > 10 || it->second.seen > now + 1) it = mach.erase(it); else ++it; }
     for (auto it = ignored.begin(); it != ignored.end();) {   // the time is up, it moved, or it is gone: counted again
@@ -386,6 +399,7 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
         // a machine nobody here drives (a player, say) that is under way or has just moved, or that the player sits in: more room
         const bool unruly = !person && !board && !jobLoader && o.o.kind != Kind::Other && (moving || kv.first == seated || now - o.movedT < 10);
         std::vector<V2> body = BodyAt(o.o, o.o.p, o.o.h, o.o.g);
+        const double extra = o.rem.t >= 0 ? RemoteSwept(o, body) : 0;   // another player's machine: where it may be by now, and more room
         if (person) {   // someone right beside or under any part of the truck: do not move at all
             bool close = false, near = false;   // (and someone walking about close by, not away from it: it waits until they are clear)
             for (const V2& q : own) { double d = Dist(q, o.o.p); if (d < 4) close = true; if (d < 6.5) near = true; }
@@ -398,9 +412,9 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
         // Beyond the route's end the truck does not go: a machine standing there matters only when it is so close that the
         // truck could not stand at the end (3.5 m from its body to our nose; 4 m more when only its middle is known)
         const bool standing = !person && std::fabs(o.o.v) < 0.3;
-        const double keep = mutual && kv.first == r.blockedBy ? 3 : person ? set.keepDist + 4 : unruly ? set.keepDist + (moving ? 4 : 2) : set.keepDist;
+        const double keep = mutual && kv.first == r.blockedBy ? 3 + extra : person ? set.keepDist + 4 : set.keepDist + std::max(extra, unruly ? moving ? 4.0 : 2.0 : 0.0);
         // (people: wide enough that it never drives up beside someone and then has to stand there, 4 m from them)
-        const double keepEnd = standing ? std::min(keep, body.size() > 1 ? 3.5 : 7.5) : keep, wide = person ? 4.3 : unruly ? 3.8 : 3.0;
+        const double keepEnd = standing ? std::min(keep, body.size() > 1 ? 3.5 : 7.5) : keep, wide = person ? 4.3 : 3.0 + std::max(extra, unruly ? 0.8 : 0.0);
         auto hold = [&](double near, double gapKept) {
             double gap = near - 1.5, v = gap < gapKept ? 0 : std::sqrt(2 * 0.9 * (gap - gapKept));   // our nose is about 1.5 m ahead of our position
             if (person && gap < gapKept + 8 && std::fabs(m.o.v) < 0.3) v = 0;   // stopped for someone: it does not creep up to them
@@ -498,6 +512,43 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
     if (lim < 0.3 && !by.empty()) { if (r.blockedBy != by) { r.blockedBy = by; r.blockedSince = now; } }
     else r.blockedBy.clear();
     return lim;
+}
+
+// ---- machines another player's game runs (multiplayer). Their place reaches this game late and in steps; it can stand
+// still while the machine goes on (a freeze), then leap to where it got to (a jump), or stay put after its player left.
+// The last news is when its place last changed: its speed then is kept while the news stops, for REMOTE_AGE s.
+void Board::RemoteNews(MachineView& mv, const Obs& o) {
+    MachineView::Remote& R = mv.rem;
+    if (R.t < 0 || R.gone || mv.seen < 0) { R = MachineView::Remote(); R.p = o.p; R.h = o.h; R.t = now; return; }   // first news
+    double d = Dist(o.p, R.p), dt = std::max(now - R.t, 1.0 / 60);
+    if (d < 0.03 && !(o.headingKnown && std::fabs(Wrap(o.h - R.h)) > 0.01)) return;   // no news
+    if (d > 4 && (d > REMOTE_JUMP * dt || dt > REMOTE_FROZEN)) {   // faster than any machine goes, or all at once after a freeze: it jumped. How fast that was tells nothing
+        Log(1, "%s (another player's) jumped %.0f m after %.1f s without news", o.name.c_str(), d, now - R.t);
+        R.jumpT = now; R.vel = V2(); R.moving = false; mv.prevP = o.p; mv.prevT = now; mv.vEst = 0;
+    } else {
+        V2 v = (o.p - R.p) * (1 / dt); if (dt > REMOTE_FROZEN) v = V2();   // a little way after a long pause: not how fast it goes
+        R.vel = R.moving ? R.vel * 0.5 + v * 0.5 : v; R.moving = Len(R.vel) > 0.3;
+        if (R.said) Log(1, "%s (another player's): news of it again", o.name.c_str());
+    }
+    R.aged = R.said = false; R.p = o.p; R.h = o.h; R.t = now;
+}
+double Board::RemoteSwept(const MachineView& o, std::vector<V2>& body) const {
+    const MachineView::Remote& R = o.rem; double extra = 0;
+    if (now - R.jumpT < 3) extra += 2;   // it has just jumped: where it is now is not sure either
+    if (!R.moving) return extra;
+    extra += 1;   // its place is a little late at best
+    double sp = Len(R.vel), ahead = std::min(25.0, sp * (std::min(now - R.t, REMOTE_AGE) + REMOTE_LEAD)); V2 u = R.vel * (1 / sp);
+    const size_t n = body.size();
+    for (double a = 2; a < ahead + 2; a += 2) for (size_t i = 0; i < n; i++) body.push_back(body[i] + u * std::min(a, ahead));
+    return extra;
+}
+std::string Board::RemoteNote(const TruckRun& r) const {
+    const MachineView* b = r.blockedBy.empty() ? nullptr : Mach(r.blockedBy); if (!b || b->rem.t < 0) return "";
+    char t[200]; const double quiet = now - b->rem.t, wait = now - r.blockedSince;
+    if (b->rem.aged) snprintf(t, sizeof t, " (another player's; no news of it for %.0f s, so taken as standing there), waiting %.0f s", quiet, wait);
+    else if (b->rem.moving && quiet > REMOTE_FROZEN) snprintf(t, sizeof t, " (another player's; no news of it for %.0f s: kept clear of where it may have gone, for up to %.0f s), waiting %.0f s", quiet, REMOTE_AGE, wait);
+    else snprintf(t, sizeof t, " (another player's), waiting %.0f s", wait);
+    return t;
 }
 
 // what is behind a machine that backs up straight: how fast it may go
@@ -956,7 +1007,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         }
         if (vObs < vmax) {
             bool person = what.rfind("a person", 0) == 0, noRoom = what == r.noRound || (person && r.noRound == "a person");
-            vmax = vObs; if (vObs < 0.5 && r.waitingFor.empty()) r.waitingFor = "waiting: " + what + (person ? "" : " in the way") + (noRoom ? " (no room to go round it)" : "");
+            vmax = vObs; if (vObs < 0.5 && r.waitingFor.empty()) r.waitingFor = "waiting: " + what + (person ? "" : " in the way") + (person ? std::string() : RemoteNote(r)) + (noRoom ? " (no room to go round it)" : "");
         }
         // held up by its own job's loader: the loader may be waiting for this very truck, so say so plainly
         {
@@ -1242,11 +1293,13 @@ std::string Board::State(bool full) {
             double still = StillFor(m); x.Set("still", std::floor(still)); x.Set("stale", still >= STALE_AFTER);
             auto ig = ignored.find(kv.first); if (ig != ignored.end() && Ignored(kv.first, m)) x.Set("ignored", std::ceil(ig->second.until - now));
         }
+        if (m.rem.t >= 0) { Json q = Json::Obj(); q.Set("quiet", now - m.rem.t); q.Set("moving", m.rem.moving); q.Set("aged", m.rem.aged); q.Set("jumped", now - m.rem.jumpT < 3); x.Set("remote", q); }   // another player's: how long without news
         auto it = runs.find(kv.first);
         if (it != runs.end()) {
             const TruckRun& r = it->second; Json rr = Json::Obj();
             rr.Set("job", r.job); rr.Set("st", RunName(r.st)); rr.Set("why", r.why); rr.Set("loads", r.loads);
             rr.Set("buckets", r.bucketsIn); rr.Set("yield", r.yielding); rr.Set("driving", r.controlling); rr.Set("cycle", r.lastCycle);
+            if (!r.blockedBy.empty()) { rr.Set("waitFor", r.blockedBy); rr.Set("waitSince", r.blockedSince); }
             if (!r.path.pts.empty() && r.st != Run::Loading && r.st != Run::Tipping && r.st != Run::Lowering && r.st != Run::Parked) {
                 Json pp = Json::Arr(); double last = -1e9;
                 for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; Json q = Json::Arr(); q.Push(p.p.x); q.Push(p.p.z); pp.Push(q); }

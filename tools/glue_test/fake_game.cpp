@@ -30,9 +30,11 @@ static int PlayerPos(uintptr_t, double xyz[3]) { memcpy(xyz, g_player, sizeof g_
 // FB_GHOST=1: a multiplayer game this game hosts, with a guest (player 1) whose figure is left standing when they get into
 // a machine (the bug: trucks waited behind players on foot who were not there)
 static bool g_ghost = getenv("FB_GHOST") != nullptr;
-static int Session(int* p) { if (p) *p = 0; return g_ghost ? 1 : 0; }
+// FB_MP=1: a multiplayer game this one hosts, where player 1's game runs hauler_9 (see Remote below)
+static bool g_mp = getenv("FB_MP") != nullptr; static uintptr_t g_remote = 0;
+static int Session(int* p) { if (p) *p = 0; return g_ghost || g_mp ? 1 : 0; }
 int32_t* g_owner = nullptr; uintptr_t* g_list = nullptr; size_t g_n = 0;   // whose game runs each machine
-static int Simulator(uintptr_t, uintptr_t m) { for (size_t i = 0; i < g_n; i++) if (g_list[i] == m) return g_owner[i]; return -2; }
+static int Simulator(uintptr_t, uintptr_t m) { if (g_mp) return m == g_remote ? 1 : 0; for (size_t i = 0; i < g_n; i++) if (g_list[i] == m) return g_owner[i]; return -2; }
 // the step's one call of the function that resets the run flags (exe+0xEE84C0): ML_TICK first, then the reset
 static uint8_t g_run[64]; static void (*g_hook)(uintptr_t) = nullptr;
 static void ResetPart(uintptr_t site) { ((void (*)(uintptr_t))g_tick)(site); memset(g_run, 0, sizeof g_run); }
@@ -105,6 +107,7 @@ int main(int argc, char** argv) {
     Add("hauler_2", 40, -30, -90); Add("hauler_3", 56, -30, -90); Add("dozer_1", -30, 20, 45);
     size_t figs = ms.size();   // the players' figures stand after the machines here: the host's, then the guest's
     if (g_ghost) { Figure(Add("walker", 80, 60, 0), 80, 60); Figure(Add("walker_2", 33, -30, 0), 33, -30); }
+    if (g_mp) g_remote = (uintptr_t)Add("hauler_9", 20, -75, 0).mem;   // last in the list, so that it can leave it
     uint8_t* site = (uint8_t*)calloc(1, 0x25000);
     uintptr_t* list = (uintptr_t*)calloc(ms.size(), 8); for (size_t i = 0; i < ms.size(); i++) list[i] = (uintptr_t)ms[i].mem;
     uint8_t* ctl = (uint8_t*)calloc(ms.size(), 0xE4);
@@ -133,7 +136,7 @@ int main(int argc, char** argv) {
         if (g_hook) g_hook((uintptr_t)site); else ResetPart((uintptr_t)site);
         double dt = 1 / 60.0;
         for (size_t i = 0; i < ms.size(); i++) {
-            Mach& k = ms[i]; if (k.name.rfind("hauler", 0) != 0) continue;
+            Mach& k = ms[i]; if (k.name.rfind("hauler", 0) != 0 || (uintptr_t)k.mem == g_remote) continue;
             float* c = (float*)(ctl + 0xE4 * i);
             double drive = c[0], steer = c[1], tip = c[2], brake = c[4];
             // nobody in it: the engine runs only while its flag is set, and without it drive and tip are dropped
@@ -148,6 +151,19 @@ int main(int argc, char** argv) {
             if (k.bed > 35 && !wasUp[i]) { wasUp[i] = true; dumps++; printf("t=%.0f %s tipped (%.0f deg)\n", t / 60.0, k.name.c_str(), k.bed); }
             if (k.bed < 2) wasUp[i] = false;
             Write(k);
+        }
+        // player 1's hauler_9 as this game hears of it: news ten times a second; it drives north across the yard at 3 m/s,
+        // the news stops at 12 s (it drives on), comes back at 20 s where it got to (a jump), stops for good at 40 s (its
+        // player left, the machine stays) and at 100 s it is gone from the site
+        if (g_mp) {
+            Mach& k = ms.back(); double ts = t / 60.0; static double tz = -75; static bool gone = false;
+            if (ts > 5 && ts < 45) tz += 3.0 / 60;
+            bool news = t % 6 == 0 && ts < 40 && !(ts > 12 && ts < 20);
+            if (news) { k.z = tz; Write(k); }
+            if (ts >= 100 && !gone) {
+                put(0x15778, (uintptr_t)(list + 5)); put(0x15980, (uintptr_t)(ctl + 0xE4 * 5)); put(0x156A0, 5);
+                printf("t=%.0f hauler_9 left the site\n", ts); gone = true;
+            }
         }
         // Steady Loader, as the link expects it: load the truck that stands ready, 2 s a bucket
         if (t % 6 == 0) {

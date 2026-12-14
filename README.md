@@ -102,6 +102,11 @@ Road works lists each road's condition, plus warnings read from the survey:
 - **Players in machines:** in multiplayer, a player who gets into a machine leaves their figure standing where they got in. On the host's game the board does not count that figure while the player drives, unless it moves. A figure the game says has left the site is not counted either.
 - **A figure that never moves:** if someone has not moved at all for a minute, the truck's line and the person's card say "not moved for 1 min". It may be a figure the game left behind. On the host's board, that person's card has **Ignore for 2 minutes**, but only if you are sure nobody stands there. The trucks then pass it by. If it moves even a little, they keep away from it again at once. People who walk about, or who moved in the last minute, can't be ignored.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's own board just watches. To manage the site together, guests open the host's board (see below).
+  Machines other players drive reach the host late, in steps, or not at all, so the board keeps more room from them
+  and, while one moves, also from where it is heading. If news of a moving one stops, the board keeps clear of where
+  it may have got to for 8 s; after that it counts it as standing where it was last seen, and trucks go round it. A
+  sudden leap is logged and is not taken for speed. A machine that leaves the site holds nobody up after a second.
+  A truck held up by one says so on its card, with how long it has waited and how long there has been no news.
 
 ### Several people on one board
 
