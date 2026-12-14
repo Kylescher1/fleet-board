@@ -1,7 +1,13 @@
 // Tests core.h against a made-up loader whose physics differ from what the core assumes.
 #include "core.h"
+#ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+static inline double NowMs() { static LARGE_INTEGER f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return q; }(); LARGE_INTEGER q; QueryPerformanceCounter(&q); return 1e3 * q.QuadPart / f.QuadPart; }
+#else
+#include <chrono>
+static inline double NowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+#endif
 #include <random>
 static double tickMax = 0; static long long tickN = 0, tickOver = 0;
 #include <cstring>
@@ -54,7 +60,7 @@ int main(int c, char** a) {
         if (!k.Start(w.See())) continue; double t = 0, leave = -1, last = 0; St firstHit = OFF; double hitAt = 0, hitS = 0, hitZ = 0; int dn = 0; w.person = crowd;
         while (t < 1200 && k.state != OFF && k.st.dumps < 8) {
             if (crowd) { double ph = t * 0.05; V2 to = (w.dig_p + w.k.p) * 0.5 + V2{6 * sin(ph), 6 * cos(ph * 1.3)}; V2 d = to - w.man; double l = std::hypot(d.x, d.z), st = 1.4 * DT; w.man = t == 0 || l < st ? to : w.man + d * (st / l); }   // walks there (a new truck far off must not make him jump)
-            LARGE_INTEGER q0, q1, qf; QueryPerformanceCounter(&q0); Out o = k.Tick(w.See()); QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf); { double ms = 1e3 * (q1.QuadPart - q0.QuadPart) / qf.QuadPart; tickN++; if (ms > 1) tickOver++; tickMax = std::max(tickMax, ms); } double ht = w.hitT; w.manHeld = k.held; w.Step(o); t += DT; if (w.hitT > ht && ht == 0) { firstHit = k.state; hitAt = Along(k.line, w.p.p); V2 d = w.Org() - w.k.p; hitS = Dot(d, Left(w.k.h)); hitZ = Dot(d, Dir(w.k.h)); } if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
+            double t0 = NowMs(); Out o = k.Tick(w.See()); double ms = NowMs() - t0; tickN++; if (ms > 1) tickOver++; tickMax = std::max(tickMax, ms); double ht = w.hitT; w.manHeld = k.held; w.Step(o); t += DT; if (w.hitT > ht && ht == 0) { firstHit = k.state; hitAt = Along(k.line, w.p.p); V2 d = w.Org() - w.k.p; hitS = Dot(d, Left(w.k.h)); hitZ = Dot(d, Dir(w.k.h)); } if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
             if (one >= 0 && (int)(t * 60) % 60 == 0 && c > 4) printf("%.0f %s v %.2f along %.2f side %.2f g %.0f kg %.0f lift %.0f tilt %.0f\n", t, Name(k.state), w.v, Along(k.DigLine(0), w.p.p), Side(k.DigLine(0), w.p.p), w.p.g / DEG, w.kg, w.lift / DEG, w.tilt / DEG);
             if (k.st.digs > dn) { dn = k.st.digs; w.face[k.lane] += 0.25; }
             if (k.st.dumps > (int)(last)) { last = k.st.dumps; cyc.push_back(t); }
