@@ -555,12 +555,62 @@ static void TestRealGround() {
     printf("    longest tick %.2f ms, %d over 3 ms\n", worst, nslow); CHECK(slow < 80, "the game's tick is not held up: %.0f ms in slow ticks", slow);
 }
 
+static void TestSpotter() {
+    printf("safety spotter: near misses, people on busy roads, last-resort stop\n");
+    auto spotJ = [](Board& b) { Json s = StateOf(b); return s["spotter"]; };
+    {   // 1. a hauler the player drives passes a person 3 m off: logged once, nothing stopped (the board cannot stop it)
+        sim::World w; w.board.PlanOnOwnThread(false);
+        w.Add("hauler_2", {0, -40}, 0); w.Add("walker_3", {3, 0}, 0); w.Find("walker_3")->pause = 1e9; w.seated = "hauler_2";
+        for (int k = 0; k < 60 * 20; k++) { auto* h = w.Find("hauler_2"); h->in.drive = 0.45; h->in.steer = 0; h->in.brake = 0; w.Step(1.0 / 60); }
+        Json sp = spotJ(w.board);
+        printf("    driven by the player: %d near miss(es), closest %.1f m at %.0f km/h\n", (int)sp["total"].Num(), sp["misses"][(size_t)0]["dist"].Num(), sp["misses"][(size_t)0]["kmh"].Num());
+        CHECK((int)sp["total"].Num() == 1 && !sp["misses"][(size_t)0]["driven"].Bool(), "one near miss, not the board's: %s", sp.Dump().c_str());
+        CHECK(sp["misses"][(size_t)0]["dist"].Num() < 3.3, "the closest it came is kept (%.1f m)", sp["misses"][(size_t)0]["dist"].Num());
+        CHECK(sp["stoppedAgo"].t == Json::NUL, "no stop for a machine the board does not drive");
+        CHECK(Cmd(w.board, R"({"op":"spotter.clear"})")["ok"].Bool() && (int)spotJ(w.board)["total"].Num() == 0, "cleared");
+    }
+    {   // 2. the board drives a truck up a road with someone standing on it: a warning; the truck's own rules hold it, no stop needed
+        sim::World w; w.board.PlanOnOwnThread(false);
+        w.Add("hauler_2", {40, -60}, 0); w.Add("walker_3", {40, 30}, 0); w.Find("walker_3")->pause = 1e9;
+        CHECK(Cmd(w.board, R"({"op":"road.set","name":"Haul road","pts":[[40,-70],[40,0],[40,70]],"oneLane":false})")["ok"].Bool(), "road");
+        w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":40,"z":65})")["ok"].Bool(), "goto");
+        bool warned = false; double closest = 1e9;
+        for (int k = 0; k < 60 * 40; k++) { w.Step(1.0 / 60); Json sp = k % 30 ? Json() : spotJ(w.board); if (k % 30 == 0 && sp["onRoads"].Size()) warned = true; closest = std::min(closest, Dist(w.Find("hauler_2")->p, w.Find("walker_3")->p)); }
+        Json sp = spotJ(w.board);
+        printf("    a person on a road the board drives on: warned %s, the truck stayed %.1f m away, %d near miss(es)\n", warned ? "yes" : "no", closest, (int)sp["total"].Num());
+        CHECK(warned, "a person on a busy road is reported");
+        CHECK(sp["stoppedAgo"].t == Json::NUL, "the truck's own rules were enough: no stop all");
+    }
+    {   // 3. the last resort: someone turns up right in front of a truck the board drives
+        sim::World w; w.board.PlanOnOwnThread(false);
+        w.Add("hauler_2", {0, -60}, 0); w.Add("walker_3", {200, 200}, 0); w.Find("walker_3")->pause = 1e9; w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60})")["ok"].Bool(), "goto");
+        for (int k = 0; k < 60 * 12; k++) w.Step(1.0 / 60);
+        auto* h = w.Find("hauler_2"); double v0 = h->v;
+        w.Find("walker_3")->p = h->p + Dir(h->hf) * 3.0;   // (out from behind something)
+        for (int k = 0; k < 60 * 5; k++) w.Step(1.0 / 60);
+        Json sp = spotJ(w.board); auto r = w.board.Runs().find("hauler_2");
+        printf("    someone 3 m in front of a truck at %.1f m/s: %s, it is now at %.2f m/s\n", v0, sp["stoppedAgo"].t == Json::NUM ? "everything stopped" : "no stop", w.Find("hauler_2")->v);
+        CHECK(v0 > 1, "it was moving (%.2f)", v0);
+        CHECK(sp["stoppedAgo"].t == Json::NUM, "the spotter stopped everything: %s", sp.Dump().c_str());
+        CHECK(r == w.board.Runs().end() || r->second.st == Run::Idle, "the truck's run is over");
+        CHECK(std::fabs(w.Find("hauler_2")->v) < 0.05, "and it stands");
+    }
+    {   // 4. settings: kept within bounds and saved with the plan
+        Board b; CHECK(Cmd(b, R"({"op":"spotter.set","near":7,"stop":9,"autoStop":false})")["ok"].Bool(), "set");
+        Json s; Json::Parse(b.PlanJson(), s); CHECK(s["spotter"]["near"].Num() == 7 && s["spotter"]["stop"].Num() == 4 && !s["spotter"]["autoStop"].Bool(), "bounded and saved: %s", s["spotter"].Dump().c_str());
+        Board b2; std::string e; CHECK(b2.LoadPlan(b.PlanJson(), &e), "%s", e.c_str());
+        Json s2; Json::Parse(b2.PlanJson(), s2); CHECK(s2["spotter"]["near"].Num() == 7 && !s2["spotter"]["autoStop"].Bool(), "loaded back");
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "spot") TestSpotter(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestSpotter(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

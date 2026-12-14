@@ -159,6 +159,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     }
     for (auto it = runs.begin(); it != runs.end();)   // runs of trucks taken off every job, once their brakes are on
         if (it->second.job == 0 && !it->second.releaseOnce && (it->second.st == Run::Idle || it->second.st == Run::Parked) && !it->second.controlling) it = runs.erase(it); else ++it;
+    SpotterTick();                    // people against moving machines (board_spotter.cpp)
     return out;
 }
 
@@ -831,6 +832,7 @@ std::string Board::PlanJson() {
     for (auto& kv : prefs) if (kv.second.lanes || !kv.second.name.empty()) { Json x = Json::Obj(); x.Set("key", kv.first); x.Set("id", kv.second.id); x.Set("name", kv.second.name); x.Set("lanes", kv.second.lanes); g.Push(x); }
     o.Set("stakedRoads", g);
     o.Set("settings", SettingsJ());
+    { Json sp = Json::Obj(); sp.Set("near", spot.near); sp.Set("stop", spot.stop); sp.Set("autoStop", spot.autoStop); o.Set("spotter", sp); }
     return o.Dump();
 }
 bool Board::LoadPlan(const std::string& text, std::string* err) {
@@ -920,6 +922,7 @@ std::string Board::State(bool full) {
     Json lg = Json::Arr();
     for (auto& ln : log) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); lg.Push(x); }
     o.Set("log", lg);
+    o.Set("spotter", SpotterJ());
     return o.Dump();
 }
 std::string Board::Trails() {
@@ -962,6 +965,7 @@ static Json Ok() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 
 Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
+    if (op.rfind("spotter.", 0) == 0) return SpotterCommand(c);   // the safety spotter (board_spotter.cpp)
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
     auto nameFree = [&](PlaceKind k) {
         const char* base = k == PlaceKind::Dig ? "Dig" : k == PlaceKind::Load ? "Load" : k == PlaceKind::Dump ? "Dump" : "Park";
@@ -1207,6 +1211,7 @@ Json Board::CommandLocked(const Json& c) {
             }
             nid = std::max(nid, (int)p["nextId"].Num(1));
             ReadSettings(p["settings"]);
+            if (p.Has("spotter")) { Json sc = p["spotter"]; sc.Set("op", "spotter.set"); SpotterCommand(sc); }
         }
         places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
         runs.clear();

@@ -239,6 +239,15 @@ private:
     void ReadSettings(const Json& j);
     Json CommandLocked(const Json& cmd);
     std::string LoaderStatus(const Job& j) const;
+
+    // ---- the safety spotter (board_spotter.cpp): watches people against every moving machine
+    struct NearMiss { double t = 0; std::string person, machine; V2 p; double dist = 0, speed = 0; bool driven = false; };
+    struct Spotter { double near = 5, stop = 2.5; bool autoStop = true; };   // m: what counts as a near miss; how close a board-driven machine may come before everything stops
+    Spotter spot; std::deque<NearMiss> misses; int missTotal = 0; std::map<std::string, double> missAt; double spotT = -1, autoStoppedAt = -1e9;
+    std::vector<std::pair<std::string, std::string>> onRoads;   // people standing on a road with board traffic on it: person, road
+    void SpotterTick();
+    Json SpotterJ() const;
+    Json SpotterCommand(const Json& c);
 };
 
 // the lengths a driver needs per machine kind (from the game's machine files; hauler.toml, large_loader.toml)
