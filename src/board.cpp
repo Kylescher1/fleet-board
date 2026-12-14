@@ -99,6 +99,8 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         // site reloaded or switched: stop active jobs/runs/tests and clear stale timestamps & locks
         for (auto& j : jobs) { j.active = false; j.paused = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
         for (auto& kv : runs) StopRun(kv.second, "site reloaded");
+        for (auto& j : gradeJobs) j.active = false;
+        for (auto& kv : grades) if (kv.second.st != Grade::Idle) StopGrade(kv.second, "site reloaded");
         for (auto& kv : tests) kv.second.until = 0;
         for (auto& kv : loaders) { kv.second.repT = -1; kv.second.orderVersion++; }
         locks.clear(); goalLock.clear(); mach.clear();
