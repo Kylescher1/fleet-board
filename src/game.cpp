@@ -282,7 +282,21 @@ void OnTick(uintptr_t site) {
     if (site != lastSite) { lastSite = site; figuresSeen.clear(); drives.clear(); saidLost = saidOwners = false; navSeen = 0; }
     if (ml->KeyPressed(MOD, "open the board")) {
         std::string url = Url();
-        std::thread([url] { ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }).detach();
+        std::thread([url] {
+#ifdef _WIN32
+            HMODULE ole = LoadLibraryA("ole32.dll");
+            using CoInitExFn = HRESULT(WINAPI*)(LPVOID, DWORD);
+            using CoUninitFn = void(WINAPI*)();
+            CoInitExFn coInit = ole ? (CoInitExFn)(void*)GetProcAddress(ole, "CoInitializeEx") : nullptr;
+            CoUninitFn coUninit = ole ? (CoUninitFn)(void*)GetProcAddress(ole, "CoUninitialize") : nullptr;
+            bool comOk = coInit && SUCCEEDED(coInit(nullptr, 0x2 | 0x4));   // COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
+#endif
+            ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#ifdef _WIN32
+            if (comOk && coUninit) coUninit();
+            if (ole) FreeLibrary(ole);
+#endif
+        }).detach();
     }
     if (ml->KeyPressed(MOD, "stop everything")) {
         Json c = Json::Obj(); c.Set("op", "stopall"); board->Command(c);
