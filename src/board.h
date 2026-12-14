@@ -47,6 +47,7 @@ struct Snapshot {
     std::vector<Obs> m;
     std::string seated;              // the machine the player drives ("" on foot)
     bool host = true;                // false on a multiplayer guest's game: the board then drives nothing
+    bool reset = false;              // true when the site pointer changed (save reloaded / new site)
 };
 // ---- the ground and the roads staked out in the game, for finding the way (survey.cpp fills it, off the main thread)
 struct NavGrid {                     // w x h samples, row after row along x: sample (i, k) is at x0 + i * step, z0 + k * step
@@ -204,6 +205,7 @@ public:
     std::string PlanJson();                           // the plan (places, roads, jobs, settings) for saving
     bool LoadPlan(const std::string& text, std::string* err);
     bool Dirty() { std::lock_guard<std::mutex> l(mu); bool d = dirty; dirty = false; return d; }
+    bool DriveWhileSeated() { std::lock_guard<std::mutex> l(mu); return set.driveWhileSeated; }
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);

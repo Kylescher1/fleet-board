@@ -195,7 +195,7 @@ void ReadSettings() {
     lan = Yes(Setting("allow other devices", "false"));
     driveMachines = Yes(Setting("drive machines", "true"));
     tipOffset = Offset(Setting("hauler tip input", "+08"), 0x08);
-    if (tipOffset >= (int)CTL_STRIDE) tipOffset = -1;
+    if (tipOffset + 4 > (int)CTL_STRIDE) tipOffset = -1;
     tipReversed = Yes(Setting("hauler tip reversed", "false"));
     bladeOffset = Offset(Setting("dozer blade input", "+08"), 0x08);   // not seen in the game yet: the lift lever every machine has
     if (bladeOffset >= (int)CTL_STRIDE || bladeOffset == (int)CTL_LEFT || bladeOffset == (int)CTL_RIGHT) bladeOffset = -1;
@@ -269,6 +269,7 @@ void OnTick(uintptr_t site) {
     if (!started) Start();
     if (failed || !board) return;
     if (survey) survey->SetSite(site);
+    bool siteChanged = (lastSite != 0 && site != lastSite);
     if (site != lastSite) { lastSite = site; figuresSeen.clear(); drives.clear(); saidLost = saidOwners = false; navSeen = 0; }
     if (survey) { NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd)); }
     if (ml->KeyPressed(MOD, "open the board")) ShellExecuteA(nullptr, "open", Url().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -278,6 +279,7 @@ void OnTick(uintptr_t site) {
     }
 
     Snapshot snap;
+    snap.reset = siteChanged;
     int myPlayer = 0; bool session = false;   // session: playing with others
     if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { session = true; myPlayer = p; snap.host = (p == 0); } }
     if (!known) { board->Tick(snap); return; }   // a game build this glue does not know: the page still works, empty
@@ -389,10 +391,11 @@ void OnTick(uintptr_t site) {
 
     std::vector<Controls> out = board->Tick(snap);
     if (!snap.host || !driveMachines) return;
+    const bool allowSeated = board->DriveWhileSeated();
     for (Controls c : out) {
         if (lost) { c.drive = 0; c.steer = 0; c.tip = 0; c.brake = 1; }
         auto it = byName.find(c.name); if (it == byName.end() || it->second.idx >= (int)nctl) continue;
-        if (it->second.idx == seat) continue;   // never fight the player's own hands
+        if (it->second.idx == seat && !allowSeated) continue;   // never fight the player's own hands unless driveWhileSeated is enabled
         const Seen& sn = it->second; if (!sn.spec && !sn.mod) continue;   // only machines whose inputs are known
         uintptr_t a = cb + CTL_STRIDE * (size_t)sn.idx;
         auto put = [&](uintptr_t off, double v) { float f = (float)v; WriteRaw(a + off, &f, 4); };

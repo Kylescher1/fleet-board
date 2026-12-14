@@ -95,6 +95,17 @@ const MachineView* Board::Mach(const std::string& n) const { auto it = mach.find
 // the tick
 std::vector<Controls> Board::Tick(const Snapshot& snap) {
     std::lock_guard<std::mutex> l(mu);
+    if (snap.reset || snap.t < now - 0.5) {
+        // site reloaded or switched: stop active jobs/runs/tests and clear stale timestamps & locks
+        for (auto& j : jobs) { j.active = false; j.paused = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
+        for (auto& kv : runs) StopRun(kv.second, "site reloaded");
+        for (auto& kv : tests) kv.second.until = 0;
+        for (auto& kv : loaders) { kv.second.repT = -1; kv.second.orderVersion++; }
+        locks.clear(); goalLock.clear(); mach.clear();
+        lastSetOff = snap.t - 100;
+        if (now > 0) Log(1, "site reloaded: active jobs stopped and timers reset");
+        now = snap.t;
+    }
     double dt = Cl(snap.t - now, 0, 0.5); (void)dt;
     now = snap.t; seated = snap.seated;
     if (host != snap.host) { host = snap.host; Log(1, host ? "this game drives the site again" : "a guest's game: the board watches, the host's game drives"); }
@@ -113,7 +124,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         if (!o.vKnown) mv.o.v = mv.vEst;
         if (!o.headingKnown && mv.hMotionKnown) mv.o.h = mv.hMotion;   // shown on the map; never driven by this
         if (mv.trail.empty() || Dist(mv.trail.back(), o.p) > 3) { mv.trail.push_back(o.p); if (mv.trail.size() > 700) mv.trail.erase(mv.trail.begin(), mv.trail.begin() + 100); }
-        if (mv.recording && (mv.rec.empty() || Dist(mv.rec.back(), o.p) > 4)) mv.rec.push_back(o.p);
+        if (mv.recording && mv.rec.size() < 5000 && (mv.rec.empty() || Dist(mv.rec.back(), o.p) > 4)) mv.rec.push_back(o.p);
     }
     for (auto it = mach.begin(); it != mach.end();) { if (now - it->second.seen > 10 || it->second.seen > now + 1) it = mach.erase(it); else ++it; }
     PumpNav();
@@ -125,6 +136,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         Controls c; c.name = r.name;
         if (!m || now - m->seen > 1) {
             if (r.st != Run::Idle) r.why = "not on the site";
+            ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
             r.controlling = false; continue;
         }
         StepTruck(r, *m, c);
@@ -160,7 +172,10 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         it = tests.erase(it);
     }
     for (auto it = runs.begin(); it != runs.end();)   // runs of trucks taken off every job, once their brakes are on
-        if (it->second.job == 0 && !it->second.releaseOnce && (it->second.st == Run::Idle || it->second.st == Run::Parked) && !it->second.controlling) it = runs.erase(it); else ++it;
+        if (it->second.job == 0 && !it->second.releaseOnce && (it->second.st == Run::Idle || it->second.st == Run::Parked) && !it->second.controlling) {
+            ReleaseLocks(it->second, true); ReleaseGoal(it->second); ReleaseLeaving(it->second);
+            it = runs.erase(it);
+        } else ++it;
     return out;
 }
 
@@ -181,7 +196,7 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
     double blade = what == "bladeup" ? 1 : what == "bladedown" ? -1 : 0;
     if (!drive && !steer && !tip && !blade) return "what: creep, back, left, right, tip, lower, bladeup or bladedown";
     auto gr = grades.find(name); if (gr != grades.end() && gr->second.controlling) return "it is grading a road: stop that first";
-    if (drive != 0)
+    if (drive != 0 || steer != 0)
         for (auto& kv : mach) {
             if (kv.first == name || IsPart(kv.first) || now - kv.second.seen > 1) continue;
             if (Dist(kv.second.o.p, m->o.p) < 10) return kv.first + " is within 10 m: move it first";
@@ -198,7 +213,7 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
 void Board::StopRun(TruckRun& r, const char* why) {
     ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
     if (r.controlling) r.releaseOnce = true;
-    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.giveWay.clear(); r.ask = r.planning = r.backing = r.backingIn = false; r.lastFail.clear();
+    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.giveWay.clear(); r.ask = r.planning = r.backing = r.backingIn = false; r.lastFail.clear(); r.upAt = -1;
 }
 void Board::ReleaseGoal(TruckRun& r) {
     if (!r.holdsGoal) return;
@@ -445,9 +460,9 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (r.st != Run::Idle) StopRun(r, j ? "job stopped" : "no job");
         r.controlling = false; return;
     }
-    if (!m.o.drivable || !m.o.headingKnown) { r.controlling = false; r.why = m.o.whyNot.empty() ? "the board cannot drive this machine (no pose for its kind)" : m.o.whyNot; return; }
-    if (m.o.name == seated && !set.driveWhileSeated && r.st == Run::Parked) { r.st = Run::Idle; r.controlling = false; r.why.clear(); return; }   // yours again
-    if (m.o.name == seated && !set.driveWhileSeated) { r.controlling = false; r.why = "you are driving it: the board waits"; return; }
+    if (!m.o.drivable || !m.o.headingKnown) { ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r); r.controlling = false; r.why = m.o.whyNot.empty() ? "the board cannot drive this machine (no pose for its kind)" : m.o.whyNot; return; }
+    if (m.o.name == seated && !set.driveWhileSeated && r.st == Run::Parked) { ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r); r.st = Run::Idle; r.controlling = false; r.why.clear(); return; }   // yours again
+    if (m.o.name == seated && !set.driveWhileSeated) { ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r); r.controlling = false; r.why = "you are driving it: the board waits"; return; }
     r.controlling = true;
     if (j && j->paused && !sent) { c.brake = 1; c.park = std::fabs(m.o.v) < 0.1 ? 1 : 0; r.why = "paused"; return; }
 
@@ -749,7 +764,7 @@ int Board::LoaderOrder(const char* loader, FleetLoaderOrder* out) {
     return 1;
 }
 void Board::LoaderReport(const char* loader, const FleetLoaderReport* rep) {
-    if (!loader || !rep) return;
+    if (!loader || !rep || rep->version != FLEET_LINK_VERSION) return;
     std::lock_guard<std::mutex> l(mu);
     LoaderRun& lr = loaders[loader]; lr.name = loader;
     std::string prevProblem = lr.rep.problem;
@@ -1017,10 +1032,24 @@ Json Board::CommandLocked(const Json& c) {
         auto it = std::find_if(places.begin(), places.end(), [&](const Place& p) { return p.id == id; });
         if (it == places.end()) return Err("no such place");
         for (auto& j : jobs) {
-            if (j.dig == id) j.dig = 0;
-            if (j.load == id || j.dump == id) { if (j.load == id) j.load = 0; if (j.dump == id) j.dump = 0; if (j.active) { j.active = false; Log(1, "%s stopped: one of its places was deleted", j.name.c_str()); } }
+            bool changed = false;
+            if (j.dig == id) {
+                j.dig = 0; changed = true;
+                if (j.active && !j.loader.empty()) { j.active = false; Log(1, "%s stopped: its dig place was deleted", j.name.c_str()); }
+            }
+            if (j.load == id || j.dump == id) {
+                if (j.load == id) j.load = 0;
+                if (j.dump == id) j.dump = 0;
+                changed = true;
+                if (j.active) { j.active = false; Log(1, "%s stopped: one of its places was deleted", j.name.c_str()); }
+            }
+            if (changed && !j.loader.empty()) loaders[j.loader].orderVersion++;
         }
-        for (auto& kv : runs) if (kv.second.goal == id) StopRun(kv.second, "its place was deleted");
+        goalLock.erase(id);
+        for (auto& kv : runs) {
+            if (kv.second.leaving == id) kv.second.leaving = 0;
+            if (kv.second.goal == id) StopRun(kv.second, "its place was deleted");
+        }
         places.erase(it); return Ok();
     }
     if (op == "road.set" && c["id"].Num() < 0) {   // a road staked out in the game: its sticks are moved in the game
@@ -1059,9 +1088,11 @@ Json Board::CommandLocked(const Json& c) {
         if (!j) { jobs.push_back(Job{nextId++}); j = &jobs.back(); j->name = "Job " + std::to_string(j->id); }
         if (c.Has("name") && !c["name"].Str().empty()) j->name = c["name"].Str().substr(0, 40);
         if (c.Has("loader")) {
+            std::string prevLoader = j->loader;
             std::string l = c["loader"].Str();
             for (auto& o : jobs) if (&o != j && o.loader == l && !l.empty()) { o.loader.clear(); o.active = false; Log(1, "%s moved from %s to %s", l.c_str(), o.name.c_str(), j->name.c_str()); }
             j->loader = l;
+            if (!prevLoader.empty() && prevLoader != l) loaders[prevLoader].orderVersion++;
         }
         auto setPlace = [&](const char* k, int& slot, PlaceKind want) {
             if (!c.Has(k)) return true;
@@ -1089,6 +1120,7 @@ Json Board::CommandLocked(const Json& c) {
     if (op == "job.start" || op == "job.stop" || op == "job.pause" || op == "job.resume") {
         Job* j = FindJob((int)c["id"].Num()); if (!j) return Err("no such job");
         if (op == "job.start") {
+            if (!host) return Err("only the host's game can start jobs");
             if (!j->load || !j->dump) return Err("set a load place and a dump place first");
             if (j->trucks.empty() && j->loader.empty()) return Err("add a truck or a loader first");
             if (!j->loader.empty() && !j->dig) return Err("set the loader's dig place first");
@@ -1209,32 +1241,54 @@ Json Board::CommandLocked(const Json& c) {
     if (op == "lab.watch") { labWatch = c["name"].Str(); return Ok(); }
     if (op == "machine.test") { std::string e = StartTest(c["name"].Str(), c["what"].Str()); return e.empty() ? Ok() : Err(e); }
     if (op == "plan.clear" || op == "plan.load") {
-        for (auto& kv : runs) StopRun(kv.second, "plan replaced");
+        for (auto& j : jobs) { j.active = false; j.paused = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
+        for (auto& kv : runs) { StopRun(kv.second, "plan replaced"); kv.second.job = 0; }
+        for (auto& kv : tests) kv.second.until = 0;
         std::vector<Place> np; std::vector<Road> nr; std::vector<Job> nj; int nid = 1;
         if (op == "plan.load") {
             const Json& p = c["plan"];
             for (size_t i = 0; i < p["places"].Size(); i++) {
                 const Json& q = p["places"][i]; Place x; if (!PlaceKindFrom(q["kind"].Str(), x.kind)) continue;
-                x.id = (int)q["id"].Num(); x.name = q["name"].Str(); x.p = {q["x"].Num(), q["z"].Num()}; x.h = q["h"].Num() * DEG;
-                x.hasGrade = q["grade"].t == Json::NUM; x.grade = q["grade"].Num(); np.push_back(x); nid = std::max(nid, x.id + 1);
+                x.id = (int)q["id"].Num(); if (x.id <= 0) continue;
+                x.name = q["name"].Str().substr(0, 40);
+                double px = q["x"].Num(), pz = q["z"].Num(), ph = q["h"].Num();
+                if (!std::isfinite(px) || !std::isfinite(pz) || !std::isfinite(ph)) continue;
+                x.p = {px, pz}; x.h = Wrap(ph * DEG);
+                double gr = q["grade"].Num();
+                x.hasGrade = q["grade"].t == Json::NUM && std::isfinite(gr); x.grade = x.hasGrade ? gr : 0;
+                np.push_back(x); nid = std::max(nid, x.id + 1);
             }
             for (size_t i = 0; i < p["roads"].Size(); i++) {
-                const Json& q = p["roads"][i]; Road x; x.id = (int)q["id"].Num(); x.name = q["name"].Str(); x.oneLane = q["oneLane"].Bool(true);
-                for (size_t k = 0; k < q["pts"].Size(); k++) x.pts.push_back({q["pts"][k][(size_t)0].Num(), q["pts"][k][(size_t)1].Num()});
+                const Json& q = p["roads"][i]; Road x; x.id = (int)q["id"].Num(); if (x.id <= 0) continue;
+                x.name = q["name"].Str().substr(0, 40); x.oneLane = q["oneLane"].Bool(true);
+                for (size_t k = 0; k < q["pts"].Size(); k++) {
+                    double px = q["pts"][k][(size_t)0].Num(), pz = q["pts"][k][(size_t)1].Num();
+                    if (std::isfinite(px) && std::isfinite(pz)) x.pts.push_back({px, pz});
+                }
                 if (x.pts.size() >= 2) { nr.push_back(x); nid = std::max(nid, x.id + 1); }
             }
+            auto hasPlace = [&](int id, PlaceKind k) { for (auto& pl : np) if (pl.id == id && pl.kind == k) return true; return false; };
             for (size_t i = 0; i < p["jobs"].Size(); i++) {
-                const Json& q = p["jobs"][i]; Job x; x.id = (int)q["id"].Num(); x.name = q["name"].Str(); x.loader = q["loader"].Str();
-                x.dig = (int)q["dig"].Num(); x.load = (int)q["load"].Num(); x.dump = (int)q["dump"].Num();
-                x.buckets = (int)Cl(q["buckets"].Num(2), 1, 20); x.truckKg = q["truckKg"].Num();
-                for (size_t k = 0; k < q["trucks"].Size(); k++) x.trucks.push_back(q["trucks"][k].Str());
+                const Json& q = p["jobs"][i]; Job x; x.id = (int)q["id"].Num(); if (x.id <= 0) continue;
+                x.name = q["name"].Str().substr(0, 40); x.loader = q["loader"].Str();
+                int digId = (int)q["dig"].Num(), loadId = (int)q["load"].Num(), dumpId = (int)q["dump"].Num();
+                x.dig = hasPlace(digId, PlaceKind::Dig) ? digId : 0;
+                x.load = hasPlace(loadId, PlaceKind::Load) ? loadId : 0;
+                x.dump = hasPlace(dumpId, PlaceKind::Dump) ? dumpId : 0;
+                x.buckets = (int)Cl(q["buckets"].Num(2), 1, 20);
+                double tkg = q["truckKg"].Num(); x.truckKg = std::isfinite(tkg) ? Cl(tkg, 0, 200000) : 0;
+                for (size_t k = 0; k < q["trucks"].Size() && x.trucks.size() < FLEET_MAX_TRUCKS; k++) {
+                    std::string t = q["trucks"][k].Str();
+                    if (!t.empty() && std::find(x.trucks.begin(), x.trucks.end(), t) == x.trucks.end()) x.trucks.push_back(t);
+                }
                 nj.push_back(x); nid = std::max(nid, x.id + 1);
             }
             nid = std::max(nid, (int)p["nextId"].Num(1));
             ReadSettings(p["settings"]);
         }
         places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
-        runs.clear();
+        // keep runs with releaseOnce pending so the next Tick() still writes brake+park before erasing them
+        for (auto it = runs.begin(); it != runs.end();) if (!it->second.releaseOnce) it = runs.erase(it); else ++it;
         for (auto& kv : prefs) { kv.second.name.clear(); kv.second.lanes = 0; }
         if (op == "plan.load") for (size_t i = 0; i < c["plan"]["stakedRoads"].Size(); i++) {
             const Json& q = c["plan"]["stakedRoads"][i]; std::string key = q["key"].Str(); if (key.empty()) continue;

@@ -27,14 +27,19 @@ class BoardLink {
 public:
     // what the board wants of `loader`; false when the board is not there or has no job for it
     bool Order(const char* loader, FleetLoaderOrder* out) {
-        if (!loader) return false;
+        if (!loader || !out) return false;
         std::snprintf(name_, sizeof name_, "%s", loader);
         if (!Find()) return false;
         std::memset(out, 0, sizeof *out);
         return order_(loader, out) == 1 && out->version == FLEET_LINK_VERSION;
     }
     // true once each time the job changed (a new dig place, other trucks...): re-read the order then
-    bool Changed(const FleetLoaderOrder& o) { bool c = !seen_ || o.order_version != lastVersion_; seen_ = true; lastVersion_ = o.order_version; return c; }
+    bool Changed(const FleetLoaderOrder& o) {
+        Slot* s = SlotFor(name_);
+        bool c = !s->seen || o.order_version != s->lastVersion;
+        s->seen = true; s->lastVersion = o.order_version;
+        return c;
+    }
     // the truck standing ready at the load place (the first, when there are several), or null
     static const FleetLoaderTruck* ReadyTruck(const FleetLoaderOrder& o) {
         for (int i = 0; i < o.truck_count && i < FLEET_MAX_TRUCKS; i++) if (o.trucks[i].ready) return &o.trucks[i];
@@ -68,6 +73,12 @@ private:
         report_ = (FleetBoardLoaderReportFn)(void*)GetProcAddress(h, "FleetBoardLoaderReport");
         return order_ && report_;
     }
+    struct Slot { char name[48] = {}; unsigned lastVersion = 0; bool seen = false; };
+    Slot* SlotFor(const char* loader) {
+        for (int i = 0; i < 4; i++) if (slots_[i].seen && std::strcmp(slots_[i].name, loader) == 0) return &slots_[i];
+        for (int i = 0; i < 4; i++) if (!slots_[i].seen) { std::snprintf(slots_[i].name, sizeof slots_[i].name, "%s", loader); return &slots_[i]; }
+        std::snprintf(slots_[0].name, sizeof slots_[0].name, "%s", loader); slots_[0].seen = false; return &slots_[0];
+    }
     FleetBoardLoaderOrderFn order_ = nullptr; FleetBoardLoaderReportFn report_ = nullptr;
-    char name_[48] = {}; unsigned tries_ = 0, lastVersion_ = 0; bool seen_ = false;
+    char name_[48] = {}; unsigned tries_ = 0; Slot slots_[4];
 };
