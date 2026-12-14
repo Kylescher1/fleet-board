@@ -64,7 +64,19 @@ Each place can be dragged to move it, and turned by its round handle (Shift snap
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
 - **Getting into a machine** takes it back from the board until you get out. You can change this in Settings.
 - **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them.
-- **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.
+- **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's own board just watches. To manage the site together, guests open the host's board (see below).
+
+### Several people on one board
+
+Anyone who can open the board's page is a person on it: a page asks for a name once (kept in that browser), and the button at the top shows who is here. Everything shows live on every page, and the log says who did what: *Ana moved Dump 2*, *STOP: every job stopped … (Bea)*.
+
+- **The host** is the browser on the game's own computer (`127.0.0.1`). It always manages.
+- **Others** watch or manage, as the host sets it in **Settings → People**: *Others can: watch / manage*, and per person if you like. Watchers see everything but change nothing: the board itself refuses their changes, whatever their page does.
+- **Join PIN** (optional, in the same place): other devices then see nothing until they type it. Five wrong tries in a row wait half a minute.
+- **STOP ALL** works for everyone who can see the board, watchers too, unless the host sets *STOP ALL works for: managers only*.
+- **Two people editing the same thing:** each change is checked against the version the editor saw. If someone else changed that place, road or job in between, the later edit is refused with a message (*Ana changed Dump 2 while you were at it: your change was not made*), and the page shows Ana's version. A place you are dragging stays in your hand while others change things; the others see *Ana · moving Dump 2* in People.
+- **Guests in a multiplayer game:** a guest's own mod only watches; nothing is sent over the game's network. To manage, the host sets `allow other devices = true` in `mod_configs\fleet_board.ini` and restarts the game; **Settings → People** on the host's board then shows the address to share, such as `http://192.168.1.20:8787/`. The guest opens it in a browser. That works on the same home network, or across the internet over a VPN such as Tailscale or ZeroTier. Use the IP address, not a computer name: the board answers only to addresses. The first time, Windows may ask whether to let the game through its firewall: allow it on private networks.
+- Who may do what is kept in `mods\fleet_board\team.json`, beside the plan. Loading a plan does not change it.
 
 ## The map
 
@@ -94,7 +106,7 @@ Each test lasts 2–3 seconds and then puts the brakes on. A test refuses to run
 | open the board | F5 | opens the page in your browser (behind the game when that is full screen: Alt+Tab to it) |
 | stop everything | Ctrl+End | same as STOP ALL |
 | port | 8787 | the page is at `http://127.0.0.1:<port>/` |
-| allow other devices | false | `true`: a phone or tablet on your home network can open `http://<PC's IP>:<port>/` |
+| allow other devices | false | `true`: a phone, a tablet or another player on your network can open `http://<PC's IP>:<port>/` (Settings → People shows the address). Off, the board listens on this computer only |
 | drive machines | true | `false`: watch only |
 | hauler tip input | +08 | the control input that tips a hauler's body (see above) |
 | hauler tip reversed | false | |
@@ -132,6 +144,7 @@ Without the board, Steady Loader runs as before.
 - 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 30 loads in 40 minutes.
 - Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground, trucks coming back from the dump "straight across" can still drive onto a one-lane road without taking their turn.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
+- Two people at once in Chromium against the simulator, one on its own computer and one over the network address: each sees the other's changes within a second, the watcher's changes are refused by the board, STOP ALL works for the watcher, an edit made on an old view is refused with a message, and a place being dragged is not pulled away by someone else's change. The server's side of it (roles, PIN, refused commands, versions, who did what) has its own checks: `FLEET_ONLY=team ./build/tests`.
 - The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):
   - it reads positions, headings, hinges, body angle and the loader's bucket;
@@ -146,7 +159,8 @@ Without the board, Steady Loader runs as before.
 - That the game obeys inputs written to a machine nobody sits in. The lab's **Creep** test shows this.
 - Which input tips the body.
 - Where a hauler keeps its load.
-- The MSVC build. It was compiled here with MinGW only.
+- The MSVC build. It was compiled here with MinGW only. (The several-people code in `src/web.cpp` was not compiled for Windows at all here.)
+- A guest of a real multiplayer game opening the host's board over the network, and the Windows firewall's question.
 - Nothing is left to check about the map's direction: north is up (the game's -z) and east is +x, as the game's own mission texts name the ore and the pillars. *Settings → flip it* is there if it ever looks mirrored.
 
 **Known limits:**
@@ -158,7 +172,8 @@ Without the board, Steady Loader runs as before.
 
 ```
 make test                 # the simulator checks (make && ./build/tests quick: without the long haul runs)
-./build/fleet_sim         # the board on a simulated quarry: http://127.0.0.1:8787/ (--trucks N, --speed X, --nojob)
+./build/fleet_sim         # the board on a simulated quarry: http://127.0.0.1:8787/ (--trucks N, --speed X, --nojob, --lan: others on the network too)
+FLEET_ONLY=team ./build/tests   # several people: roles, PIN, refused commands, versions, who did what
 make dll                  # cross-build fleet_board.dll with MinGW
 ```
 

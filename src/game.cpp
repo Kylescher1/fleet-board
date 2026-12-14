@@ -211,6 +211,7 @@ void Start() {
     std::string page = dir + "web\\index.html";
     if (GetFileAttributesA(page.c_str()) != INVALID_FILE_ATTRIBUTES) wc.pageFile = page;
     wc.planFile = dir + "plan.json";
+    wc.teamFile = dir + "team.json";   // who may do what, as the host set it on the page
     if (known) { survey = new Survey(); survey->Start(nullptr, &LogLine); wc.survey = survey; }
     web = new WebServer();
     wc.wait = true;

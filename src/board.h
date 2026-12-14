@@ -151,7 +151,8 @@ struct MachineView {                 // what the board keeps about each machine 
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
 };
-struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
+struct LogLine { double t; int level; std::string text; std::string who; };   // level 0 info, 1 notice, 2 problem; who: the person whose command it came from
+struct Actor { std::string id, name; };   // who sent a command: the web server knows them (web.h, Team); "" = this computer's own tools
 
 struct Net; struct CostGrid; class NavWorker; struct NavOut;   // nav.h
 class Board {
@@ -164,9 +165,11 @@ public:
     // ---- the browser side (any thread)
     std::string State(bool full);                     // JSON for /api/state
     std::string Trails();                             // JSON for /api/trails
-    Json Command(const Json& cmd);                    // /api/cmd: {"op": ...}; returns {"ok":true,...} or {"ok":false,"error":...}
+    Json Command(const Json& cmd, const Actor& who = Actor());   // /api/cmd: {"op": ...}; returns {"ok":true,...} or {"ok":false,"error":...}
+                                                      // with "ver" (as State gave it) an edit of a place, road or job someone else changed since is refused: {"stale":true}
     std::string PlanJson();                           // the plan (places, roads, jobs, settings) for saving
-    bool LoadPlan(const std::string& text, std::string* err);
+    bool LoadPlan(const std::string& text, std::string* err, const Actor& who = Actor());
+    void Note(int level, const std::string& text, const std::string& who = "");   // a line in the log from outside the board (someone joined)
     bool Dirty() { std::lock_guard<std::mutex> l(mu); bool d = dirty; dirty = false; return d; }
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
@@ -238,6 +241,11 @@ private:
     Json PlaceJ(const Place& p) const; Json RoadJ(const Road& r) const; Json JobJ(const Job& j) const; Json SettingsJ() const;
     void ReadSettings(const Json& j);
     Json CommandLocked(const Json& cmd);
+    // several people at once: every place, road and job has a version, so that an edit made on an old view of it is refused
+    struct Ver { int v = 0; std::string sig, name; bool gone = false; std::deque<std::pair<int, Actor>> by; };   // by: the latest changes, version and who
+    std::map<std::string, Ver> vers; int planSeq = 0; Actor actor;   // actor: whose command runs now
+    void Revise(); Json Stale(const Json& c); void Tell(const Json& c, const Json& r, const std::string& oldName);
+    const Ver* VerOf(const std::string& key) const { auto it = vers.find(key); return it == vers.end() ? nullptr : &it->second; }
     std::string LoaderStatus(const Job& j) const;
 };
 

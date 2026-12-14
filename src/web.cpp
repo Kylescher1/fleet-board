@@ -53,7 +53,7 @@ static bool WriteFileAtomic(const std::string& path, const std::string& text) {
 
 bool WebServer::Start(Board* board, const WebConfig& c) {
     Stop();
-    b = board; cfg = c;
+    b = board; cfg = c; team.Use(b, cfg.lan, cfg.teamFile);
 #ifdef _WIN32
     WSADATA wd; if (WSAStartup(MAKEWORD(2, 2), &wd)) { Say("web: no network (WSAStartup failed)"); return false; }
 #endif
@@ -115,14 +115,16 @@ void WebServer::Loop() {
             if (!cfg.planFile.empty() && b->Dirty() && !WriteFileAtomic(cfg.planFile, b->PlanJson())) Say("web: could not write %s", cfg.planFile.c_str());
         }
         if (n <= 0 || !FD_ISSET((sock_t)ls, &rs)) continue;
-        sock_t c = accept((sock_t)ls, nullptr, nullptr);
+        sockaddr_in pa{}; socklen_t pl = sizeof pa;
+        sock_t c = accept((sock_t)ls, (sockaddr*)&pa, &pl);
         if (c == INVALID_SOCKET) continue;
+        unsigned ip = ntohl(pa.sin_addr.s_addr); char peer[20]; snprintf(peer, sizeof peer, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);   // who is at the other end (team.h)
 #ifdef _WIN32
         DWORD to = 3000; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof to);
 #else
         timeval to{3, 0}; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
 #endif
-        Handle((intptr_t)c);
+        Handle((intptr_t)c, peer);
         CLOSESOCK(c);
     }
 }
@@ -132,7 +134,7 @@ static void SendAll(sock_t c, const std::string& s) {
     while (o < s.size()) { int k = send(c, s.data() + o, (int)std::min<size_t>(s.size() - o, 1 << 16), 0); if (k <= 0) return; o += (size_t)k; }
 }
 static void Reply(sock_t c, int code, const char* type, const std::string& body, const char* extra = "") {
-    const char* msg = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 413 ? "Too Large" : "Error";
+    const char* msg = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 413 ? "Too Large" : "Error";
     char h[512];
     snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n%s\r\n",
              code, msg, type, body.size(), extra);
@@ -149,7 +151,7 @@ static bool HostOk(const std::string& host, bool lan) {
     return true;
 }
 
-void WebServer::Handle(intptr_t sk) {
+void WebServer::Handle(intptr_t sk, const std::string& peer) {
     sock_t c = (sock_t)sk;
     std::string req; char buf[8192]; size_t headEnd = std::string::npos;
     while (headEnd == std::string::npos) {
@@ -159,7 +161,7 @@ void WebServer::Handle(intptr_t sk) {
     }
     std::string head = req.substr(0, headEnd), body = req.substr(headEnd + 4);
     std::istringstream hs(head); std::string method, target, ver; hs >> method >> target >> ver;
-    std::string line, host; size_t clen = 0; bool marked = false;
+    std::string line, host, token, doing; size_t clen = 0; bool marked = false;
     std::getline(hs, line);
     while (std::getline(hs, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -168,10 +170,12 @@ void WebServer::Handle(intptr_t sk) {
         if (k == "content-length") clen = (size_t)strtoul(v.c_str(), nullptr, 10);
         else if (k == "host") host = v;
         else if (k == "x-fleet-board") marked = true;
+        else if (k == "x-fleet-token") token = v; else if (k == "x-fleet-doing") doing = v.substr(0, 200);
     }
-    if (clen > 2 * 1024 * 1024) { Reply(c, 413, "text/plain", "too large"); return; }
-    while (body.size() < clen) { int k = recv(c, buf, sizeof buf, 0); if (k <= 0) break; body.append(buf, (size_t)k); }
     std::string path = target, query; size_t q = target.find('?'); if (q != std::string::npos) { path = target.substr(0, q); query = target.substr(q + 1); }
+    size_t most = path == "/api/plan" ? 2 * 1024 * 1024 : path == "/api/cmd" ? 256 * 1024 : 4096;   // no more than each kind of request needs
+    if (clen > most || body.size() > most) { Reply(c, 413, "text/plain", "too large"); return; }
+    while (body.size() < clen) { int k = recv(c, buf, sizeof buf, 0); if (k <= 0) break; body.append(buf, (size_t)k); }
     if (!HostOk(host, cfg.lan)) { Reply(c, 403, "text/plain", "Fleet Board answers only on this computer's own address"); return; }
     const char* J = "application/json; charset=utf-8";
 
@@ -180,19 +184,22 @@ void WebServer::Handle(intptr_t sk) {
         if (cfg.pageFile.empty() || !ReadFile(cfg.pageFile, page)) page = BuiltInPage();
         Reply(c, 200, "text/html; charset=utf-8", page); return;
     }
-    if (method == "GET" && path == "/api/state") { Reply(c, 200, J, b->State(query.find("full=1") != std::string::npos)); return; }
+    // several people at once (team.h): who this is, and whether they may
+    TeamReq tq{method, path, query, body, peer, token, doing, marked}; TeamOut to; Actor who;
+    if (!team.Check(tq, to, who)) { Reply(c, to.code, to.type.c_str(), to.body); return; }
+    if (method == "GET" && path == "/api/state") { Reply(c, 200, J, team.WithState(b->State(query.find("full=1") != std::string::npos), tq, port)); return; }
     if (method == "GET" && path == "/api/trails") { Reply(c, 200, J, b->Trails()); return; }
     if (method == "GET" && path == "/api/plan") { Reply(c, 200, J, b->PlanJson(), "Content-Disposition: attachment; filename=\"fleet_plan.json\"\r\n"); return; }
     if (method == "POST" && (path == "/api/cmd" || path == "/api/plan")) {
         if (!marked) { Reply(c, 403, "text/plain", "missing the X-Fleet-Board header"); return; }
         if (path == "/api/plan") {
-            std::string err; bool ok = b->LoadPlan(body, &err);
+            std::string err; bool ok = b->LoadPlan(body, &err, who);
             Json o = Json::Obj(); o.Set("ok", ok); if (!ok) o.Set("error", err);
             Reply(c, ok ? 200 : 400, J, o.Dump()); return;
         }
         Json cmd; std::string err;
         if (!Json::Parse(body, cmd, &err)) { Json o = Json::Obj(); o.Set("ok", false); o.Set("error", "bad JSON: " + err); Reply(c, 400, J, o.Dump()); return; }
-        Json r = b->Command(cmd);
+        Json r = b->Command(cmd, who);
         Reply(c, 200, J, r.Dump()); return;
     }
     if (method == "GET" && cfg.survey) {

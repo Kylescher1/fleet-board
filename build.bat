@@ -19,7 +19,7 @@ if errorlevel 1 (
 :havecl
 if not exist build mkdir build
 cl /nologo /O2 /MT /EHa /std:c++20 /utf-8 /DNDEBUG /W3 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /Isdk /Isrc ^
-   src\game.cpp src\board.cpp src\board_route.cpp src\nav.cpp src\json.cpp src\web.cpp src\web_page.cpp src\survey.cpp ^
+   src\game.cpp src\board.cpp src\board_route.cpp src\nav.cpp src\json.cpp src\team.cpp src\web.cpp src\web_page.cpp src\survey.cpp ^
    /Fobuild\ /Fe:build\fleet_board.dll /LD /link user32.lib ws2_32.lib shell32.lib
 if errorlevel 1 (echo Build failed. & exit /b 1)
 

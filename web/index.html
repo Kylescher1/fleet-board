@@ -335,6 +335,17 @@ canvas#map { touch-action: none; }
 .legs { display: inline-flex; gap: 3px; margin-left: 8px; vertical-align: 2px; } .legs i { width: 13px; height: 5px; border-radius: 3px; background: var(--rule); } .legs .past { background: #a9cdb8; } .legs .on { background: var(--ok); } .legs .on.wait { background: var(--warn); } .legs .on.bad { background: var(--bad); }
 .jfirst p { margin: 0 0 8px; line-height: 1.45; color: var(--ink2); font-size: 13px; } .jfirst ol { list-style: none; margin: 0 0 12px; padding: 0; font-size: 13px; color: var(--ink2); } .jfirst li { border-left: 3px solid var(--c); padding: 3px 0 3px 9px; margin: 5px 0; } .jfirst li b { color: var(--ink); }
 .jchip:focus-visible, .jgo:focus-visible, .jflow button.st:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* several people on one board */
+#people { border: 0; background: var(--bar2); color: #e9e3d6; border-radius: 8px; padding: 4px 9px; cursor: pointer; font: inherit; font-size: 12.5px; display: none; align-items: center; gap: 4px; white-space: nowrap; }
+#people.show { display: flex; } #people:hover { background: var(--bar3); color: #fff; } #people .dot { width: 8px; height: 8px; border-radius: 50%; background: #6bbf59; } #people.watch .dot { background: #d9a400; }
+body.viewer #tools .tool:not([data-tool=select]) { opacity: .35; pointer-events: none; }
+.ppl { list-style: none; margin: 0; padding: 0; } .ppl li { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--rule); font-size: var(--fs-m); } .ppl li:last-child { border-bottom: 0; }
+.ppl .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .ppl .away { opacity: .55; } .ppl .tag { font-size: 11.5px; color: var(--ink2); } .ppl select { font: inherit; font-size: 12.5px; }
+.share code { user-select: all; font-size: 13px; } #log .by { color: var(--ink2); font-size: 11.5px; margin-left: 6px; white-space: nowrap; }
+#whoami { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 60; background: var(--surface); color: var(--ink); border: 1px solid var(--rule2); border-radius: var(--r-l); box-shadow: var(--shadow-s); padding: 10px 12px; display: none; gap: 8px; align-items: center; font-size: var(--fs-m); max-width: 94vw; flex-wrap: wrap; }
+#whoami.show { display: flex; } #whoami input { font: inherit; padding: 4px 6px; width: 12em; }
+#join { position: fixed; inset: 0; z-index: 90; background: rgba(30,28,24,.86); display: none; align-items: center; justify-content: center; }
+#join.show { display: flex; } #join .box { background: var(--surface); color: var(--ink); border-radius: var(--r-l); padding: 18px 20px; max-width: 360px; width: 92vw; } #join input { font: inherit; padding: 5px 7px; width: 100%; box-sizing: border-box; margin: 4px 0 10px; } #join .err { color: #c0392b; min-height: 1.3em; font-size: var(--fs-m); }
 </style>
 </head>
 <body>
@@ -352,6 +363,7 @@ canvas#map { touch-action: none; }
     </div>
     <div id="topright">
       <button class="tbtn" id="alertBtn" aria-haspopup="true" aria-expanded="false" aria-controls="alerts" aria-label="Nothing needs you"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 11.5c1-1 1.3-2.2 1.3-4.2a3.5 3.5 0 0 1 7 0c0 2 .3 3.2 1.3 4.2zM6.7 13.8a1.5 1.5 0 0 0 2.6 0"/></svg><span id="alertText"></span></button>
+      <button id="people" title="Who is on the board"><span class="dot"></span><span id="peopleText"></span></button>
       <span id="status"><span class="conn" id="conn"></span><span id="connText">connecting…</span><span id="siteClock"></span></span>
       <button class="tbtn" id="helpBtn" title="How it works (?)">?</button>
       <button id="stopall" title="Stop every job and brake every machine the board drives (Shift+Esc)"><i aria-hidden="true"></i><span id="stopText">STOP ALL</span></button>
@@ -390,8 +402,13 @@ canvas#map { touch-action: none; }
 <div id="toasts"></div><div id="say" class="sr" role="status"></div><div id="sayNow" class="sr" role="alert"></div>
 <div id="menu"></div>
 <div id="modal"><div class="box" id="modalBox"></div></div>
+<div id="whoami" role="dialog" aria-label="Your name"><label for="whoName">Your name, so that the others see who does what:</label><input id="whoName" maxlength="24" autocomplete="nickname"><button class="btn sm pri" id="whoOk">OK</button><button class="btn sm" id="whoLater">Later</button></div>
+<div id="join" role="dialog" aria-label="Join the board"><form class="box" id="joinForm"><h3 style="margin-top:0">This board needs a PIN</h3><p class="muted">Ask the host for it: it is in the Settings of the board on the game's computer.</p><label for="joinName">Your name</label><input id="joinName" maxlength="24" autocomplete="nickname"><label for="joinPin">PIN</label><input id="joinPin" autocomplete="off" inputmode="text"><div class="err" id="joinErr"></div><button class="btn pri" type="submit">Join</button></form></div>
 
 <script>
+// several people on one board: every request of this page carries its token (who it is) and what it is doing right now
+const team = { token: sessionStorage.fbToken || "", doing: "", hello: null, asked: false, seq: -1 };
+{ const f0 = window.fetch.bind(window); window.fetch = (u, o = {}) => { if (typeof u === "string" && u.startsWith("/api/")) { const h = new Headers(o.headers || {}); if (team.token) h.set("X-Fleet-Token", team.token); if (team.doing) h.set("X-Fleet-Doing", encodeURIComponent(team.doing)); o = { ...o, headers: h }; } return f0(u, o); }; }
 "use strict";
 // ======================================================================================================== state
 const S = { machines: [], places: [], roads: [], links: [], jobs: [], sections: [], settings: {}, log: [], t: 0, seated: "", host: true };
@@ -440,10 +457,16 @@ function allRoads() {
 }
 
 // ======================================================================================================== API
+// an edit says which version of the thing it was made on: if someone else changed it since, the board refuses it (Board::Stale)
+const VER_OF = { "place.set": "places", "place.del": "places", "place.better": "places", "road.set": "roads", "road.del": "roads", "job.set": "jobs", "job.del": "jobs" };
+const verItem = (op, id) => VER_OF[op] && id != null ? (S[VER_OF[op]] || []).find((x) => x.id === id) : null;
 async function api(op, data = {}) {
+  const it = verItem(op, data.id);
+  if (it && it.ver != null && data.ver === undefined && !(op === "job.set" && Object.keys(data).every((k) => /^(id|addTruck|removeTruck)$/.test(k)))) data = { ...data, ver: it.ver };
   try {
     const r = await fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json", "X-Fleet-Board": "1" }, body: JSON.stringify({ op, ...data }) });
     const j = await r.json();
+    if (j.ok && it && j.ver != null) it.ver = j.ver;
     if (!j.ok) toast(/unknown op/.test(j.error || "") ? "The mod in the game is older than this page: restart the game to get the new one" : j.error || "That did not work", true);
     needFull = true; poll();
     return j;
@@ -456,6 +479,8 @@ async function poll() {
     const full = needFull || performance.now() - fullAt > 2500;
     const r = await fetch("/api/state" + (full ? "?full=1" : ""), { cache: "no-store" });
     const j = await r.json();
+    if (j.needPin) { joinShow(); lastOk = performance.now(); return; }   // (the game answers: it wants the PIN)
+    if (!full && j.planSeq !== S.planSeq) needFull = team.soon = true;   // someone changed the plan: look again at once, at all of it
     const now = performance.now();
     for (const m of S.machines) prev.set(m.name, { x: m.x, z: m.z, h: m.h, g: m.g, at: now });
     if (drag && /^(move|turn|roadpt)$/.test(drag.kind)) { delete j.places; delete j.roads; }   // being dragged right now: ours is newer
@@ -464,13 +489,103 @@ async function poll() {
     if (!connected) { connected = true; everConnected = true; setConn(); }
     lastOk = now;
     if (!view.fitted && (S.machines.length || S.places.length)) { if (!viewBack()) fitNow(); view.fitted = true; }
-    renderSide(); renderLog(); setConn();
+    renderSide(); renderLog(); setConn(); teamUpdate();
   } catch (e) {
     if (connected || !everConnected) { connected = false; setConn(); }
-  } finally { polling = false; }
+  } finally { polling = false; if (team.soon) { team.soon = false; setTimeout(poll, 0); } }
 }
 async function pollTrails() { if (!connected || !ui.trails) return; try { trails = await (await fetch("/api/trails", { cache: "no-store" })).json(); } catch (e) {} }
 setInterval(poll, 250); setInterval(pollTrails, 4000); poll();
+
+// ======================================================================================================== people
+// Every open page is a person: a name (asked once, kept in this browser) and a token from the board. The browser on the
+// game's own computer is the host and always manages; others watch or manage as the host sets it in Settings.
+const teamOf = () => S.team || null, iManage = () => !teamOf() || teamOf().me.manager !== false;
+async function hello(pin) {
+  if (team.hello) await team.hello;   // one at a time: a new name waits for the first hello, then says it
+  team.hello = (async () => {
+    try {
+      const r = await fetch("/api/hello", { method: "POST", headers: { "Content-Type": "application/json", "X-Fleet-Board": "1" }, body: JSON.stringify({ name: localStorage.fbName || "", token: team.token, ...(pin != null ? { pin } : {}) }) });
+      const j = await r.json();
+      if (j.needPin) { joinShow(pin != null || j.error !== "This board needs a PIN: ask the host for it" ? j.error : ""); return j; }
+      if (j.ok) { team.token = j.token; sessionStorage.fbToken = j.token; S.team = j.team; joinHide(); needFull = true; poll(); }
+      return j;
+    } catch (e) { return { ok: false }; } finally { team.hello = null; team.helloAt = performance.now(); }
+  })();
+  return team.hello;
+}
+hello();
+function joinShow(err) {
+  const J = $("join"); if (!J.classList.contains("show")) { J.classList.add("show"); $("joinName").value = localStorage.fbName || ""; ($("joinName").value ? $("joinPin") : $("joinName")).focus(); }
+  if (err !== undefined) $("joinErr").textContent = err;
+}
+function joinHide() { $("join").classList.remove("show"); }
+$("joinForm").onsubmit = async (e) => {
+  e.preventDefault(); const n = $("joinName").value.trim(); if (n) localStorage.fbName = n;
+  const j = await hello($("joinPin").value.trim()); if (j && j.ok) $("joinPin").value = "";
+};
+// the name card: asked at once on another device, and on the host's computer only once someone else is here
+function whoAsk(show) { const W = $("whoami"); if (show && !W.classList.contains("show")) { $("whoName").value = teamOf() && teamOf().me.name !== "Host" && teamOf().me.name !== "Guest" ? teamOf().me.name : ""; W.classList.add("show"); } else if (!show) W.classList.remove("show"); }
+async function setName(n) {
+  n = n.trim().slice(0, 24); if (!n) return; localStorage.fbName = n; whoAsk(false); team.asked = true;
+  const j = await hello(); if (j && j.ok && j.team.me.name !== n) toast(`Someone here is called ${n} already: you are ${j.team.me.name}`);
+}
+$("whoOk").onclick = () => setName($("whoName").value);
+$("whoName").onkeydown = (e) => { if (e.key === "Enter") setName($("whoName").value); if (e.key === "Escape") { whoAsk(false); team.asked = true; } };
+$("whoLater").onclick = () => { whoAsk(false); team.asked = true; };
+$("people").onclick = () => { setTab("settings"); setTimeout(() => { const el = $("pane").querySelector("#peopleSec"); if (el) el.scrollIntoView({ block: "start" }); }, 0); };
+addEventListener("pagehide", () => { if (team.token) fetch("/api/team", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", "X-Fleet-Board": "1" }, body: '{"op":"bye"}' }); });
+const othersHere = () => (teamOf() ? teamOf().people.filter((p) => !p.me && !p.away) : []);
+function teamUpdate() {
+  const t = teamOf(); if (!t) return;
+  if (!t.me.id && !team.hello && !(performance.now() - team.helloAt < 3000)) hello();   // the board forgot this page (the game restarted): say who it is again
+  document.body.classList.toggle("viewer", !t.me.manager);
+  const here = t.people.filter((p) => !p.away), b = $("people");
+  b.classList.toggle("show", here.length > 1 || !t.me.host); b.classList.toggle("watch", !t.me.manager);
+  $("peopleText").textContent = `${here.length} here${t.me.manager ? "" : " · you watch"}`;
+  b.title = here.map((p) => `${p.name}${p.me ? " (you)" : ""}: ${p.host ? "host" : p.manager ? "manages" : "watches"}${p.doing ? ", " + p.doing : ""}`).join("\n");
+  if (!team.asked && !localStorage.fbName && t.me.id && (!t.me.host || othersHere().length)) whoAsk(true);
+  if (!t.me.manager && ui.tool !== "select" && ui.tool !== "send") setTool("select");
+  const key = JSON.stringify([t.people.map((p) => [p.id, p.name, p.manager, p.away, p.role, p.doing]), t.others, t.pinSet, t.pin, t.stopAll, t.addrs, t.me.manager]);
+  if (key !== team.key) { team.key = key; if (ui.tab === "settings") renderSide(); }
+}
+// what this page is doing, for the others to see: set while a place or a road is being dragged
+function doingNow() {
+  if (!drag || !drag.moved) return "";
+  if (drag.kind === "move" || drag.kind === "turn") { const p = placeById(drag.id); return p ? (drag.kind === "move" ? "moving " : "turning ") + p.name : ""; }
+  if (drag.kind === "roadpt") { const r = roadById(drag.id); return r ? "reshaping " + r.label : ""; }
+  return "";
+}
+setInterval(() => { const d = doingNow(); if (d && d !== team.doing) { const busy = othersHere().find((p) => p.doing && p.doing.replace(/^\w+ /, "") === d.replace(/^\w+ /, "")); if (busy) toast(`${busy.name} is ${busy.doing} right now`, true, { key: "busy" }); } team.doing = d; }, 200);
+function peopleHtml() {
+  const t = teamOf(); if (!t) return "";
+  let h = `<h3 id="peopleSec">People</h3><div class="set-g"><div class="set-r"><ul class="ppl">`;
+  for (const p of t.people) {
+    const role = p.host ? "host" : p.manager ? "manages" : "watches";
+    h += `<li class="${p.away ? "away" : ""}"><span class="nm"><b>${esc(p.name)}</b>${p.me ? " (you)" : ""} <span class="tag">${role}${p.away ? ", away" : ""}${p.doing ? " · " + esc(p.doing) : ""}</span></span>`;
+    if (t.me.host && !p.host) h += `<select data-prole="${esc(p.id)}" aria-label="What ${esc(p.name)} may do"><option value="" ${!p.role ? "selected" : ""}>as set below</option><option value="manage" ${p.role === "manage" ? "selected" : ""}>manages</option><option value="watch" ${p.role === "watch" ? "selected" : ""}>watches</option></select>`;
+    h += `</li>`;
+  }
+  h += `</ul>${t.me.id ? `<div class="btns"><button class="btn sm" data-rename="1">Change your name</button></div>` : ""}</div>`;
+  if (t.me.host) {
+    h += `<div class="set-r"><div class="set-l"><label for="set-others">Others can</label><select id="set-others" data-acc="others"><option value="watch" ${t.others === "watch" ? "selected" : ""}>watch</option><option value="manage" ${t.others === "manage" ? "selected" : ""}>manage</option></select></div><p>This computer always manages. Watching: they see everything live, but change nothing. Managing: they set up places, roads and jobs, and send machines, as you do.</p></div>`;
+    h += `<div class="set-r"><div class="set-l"><label for="set-pin">Join PIN</label><input id="set-pin" data-acc="pin" value="${esc(t.pin || "")}" placeholder="none" maxlength="32" autocomplete="off" style="width:8em"></div><p>With a PIN, other devices see nothing until they type it. 4 characters or more; empty for none.</p></div>`;
+    h += `<div class="set-r"><div class="set-l"><label for="set-stopall">STOP ALL works for</label><select id="set-stopall" data-acc="stopAll"><option value="everyone" ${t.stopAll === "everyone" ? "selected" : ""}>everyone</option><option value="managers" ${t.stopAll === "managers" ? "selected" : ""}>managers only</option></select></div><p>Normally everyone who can see the board can stop everything, watchers too.</p></div>`;
+  } else h += `<div class="set-r"><p>${t.me.manager ? "You manage: you can change the plan and send machines." : "You watch: you see everything live but change nothing. The host can let you manage."} ${t.stopAll === "everyone" ? "STOP ALL works for you." : t.me.manager ? "" : "STOP ALL is for managers only on this board."}</p></div>`;
+  const url = (ip) => `http://${ip}:${t.port || location.port || 8787}/`;
+  if (t.me.host) h += `<div class="set-r share">${t.lan ? (t.addrs.length ? `<p>Others open the board at ${t.addrs.map((a) => `<code>${esc(url(a))}</code>`).join(" or ")}, on the same network (or a VPN). Guests in your multiplayer game manage the site this way: their own board only watches.</p>` : `<p>Others can open the board at this computer's network address, port ${t.port}. It could not be found here: see your network settings.</p>`)
+    : `<p>Other devices can't reach this board yet. To let them (a tablet, or a guest in your multiplayer game), set <code>allow other devices = true</code> in <code>mod_configs\\fleet_board.ini</code> and restart the game. Then the address to share shows here.</p>`}</div>`;
+  return h + `</div>`;
+}
+function bindPeople(P) {
+  P.querySelectorAll("[data-prole]").forEach((el) => (el.onchange = async () => { const r = await (await fetch("/api/team", { method: "POST", headers: { "Content-Type": "application/json", "X-Fleet-Board": "1" }, body: JSON.stringify({ op: "role", id: el.dataset.prole, role: el.value }) })).json(); if (!r.ok) toast(r.error, true); needFull = true; poll(); }));
+  P.querySelectorAll("[data-acc]").forEach((el) => (el.onchange = async () => {
+    const r = await (await fetch("/api/team", { method: "POST", headers: { "Content-Type": "application/json", "X-Fleet-Board": "1" }, body: JSON.stringify({ op: "access", [el.dataset.acc]: el.value.trim() }) })).json();
+    if (!r.ok) toast(r.error, true); else if (el.dataset.acc === "pin") toast(el.value.trim() ? "Other devices need the PIN now" : "No PIN now");
+    needFull = true; poll();
+  }));
+  P.querySelectorAll("[data-rename]").forEach((el) => (el.onclick = () => { team.asked = false; whoAsk(true); $("whoName").focus(); }));
+}
 
 function setConn() {
   const quiet = connected ? Math.round((performance.now() - lastOk) / 1000) : 0, late = quiet >= 3;   // the game has not answered for a while, though nothing failed
@@ -489,7 +604,7 @@ function bannerUpdate() {
   const b = $("banner"); let key = "", h = "";
   if (!connected && !everConnected) { key = "wait"; h = `<b>Waiting for the game…</b> Start Dirt Town with the Fleet Board mod and load a site. This page connects by itself, no need to reload it. <a href="#" data-bhelp="start">How it works</a>`; }
   else if (!connected) { key = "lost"; h = `<b>Lost the game.</b> The map shows the site as it was ${agoText((performance.now() - lastOk) / 1000)} ago, and no button here reaches the machines, STOP ALL included. The board reconnects by itself once the game runs again.`; }
-  else if (!S.host) { key = "guest"; h = `<b>You are a guest in a multiplayer game.</b> Only the host's game drives machines: this board just watches.`; }
+  else if (!S.host) { key = "guest"; h = `<b>You are a guest in a multiplayer game.</b> Only the host's game drives machines: this board just watches. To manage the site with the host, open the host's board instead: the host turns on <i>allow other devices</i> and gives you its address (Settings, People).`; }
   else if (groundSays && !ground.ok) {
     key = "ground-" + groundSays;
     h = groundSays === "old" ? `<b>No ground on the map.</b> The mod in the game is older than this page and doesn't send it: restart the game to get the new one. Machines, places and roads show as usual.`
@@ -1650,6 +1765,7 @@ cv.addEventListener("pointerdown", (e) => {
     drag = { kind: "new", w0: w, px, py, h: defaultHeading(w) }; return;
   }
   const hit = hitTest(px, py);
+  if (hit && (hit.type === "place" || (hit.type === "road" && hit.part === "pt")) && !iManage()) { select(hit); drag = { kind: "pan", px, py, cx: view.cx, cz: view.cz, moved: false }; return; }   // a watcher looks, and moves only the map
   if (hit && hit.type === "place") { select(hit); const p = placeById(hit.id); drag = { kind: hit.part === "turn" ? "turn" : "move", id: p.id, px, py, ox: p.x, oz: p.z, w0: w, moved: false }; return; }
   if (hit && hit.type === "road" && hit.part === "pt") { drag = { kind: "roadpt", id: hit.id, i: hit.i, moved: false }; return; }
   if (hit) { select(hit); }
@@ -2750,7 +2866,7 @@ async function resetSettings(only) {
 }
 async function undoReset() { const u = settingUndo; if (!u) return; const r = await api("settings.set", { settings: u }); if (r.ok) { Object.assign(S.settings, u); settingUndo = null; toast("Your own settings are back"); renderSide(true); } }
 function settingsHtml() {
-  const s = S.settings || {}, known = SETTING_LIST.some((q) => s[q[0]] != null); let h = "";
+  const s = S.settings || {}, known = SETTING_LIST.some((q) => s[q[0]] != null); let h = peopleHtml();
   if (!known) h += `<div class="note" style="margin:0 0 4px"><b>The driving settings live in the game.</b> They show here once it answers.</div>`;
   else if (!S.host) h += `<div class="note" style="margin:0 0 4px"><b>You are a guest:</b> the host's game drives the machines, with the host's settings. These count when your own game drives.</div>`;
   if (known) {
@@ -2768,7 +2884,7 @@ function settingsHtml() {
   h += `<h3>Map, in this browser</h3><div class="set-g"><div class="set-r"><div class="set-l"><label for="set-labels">Names on the map</label><input type="checkbox" id="set-labels" data-labels="1" ${ui.labels ? "checked" : ""}></div></div>`;
   h += `<div class="set-r"><div class="set-l"><label for="set-flip">Flip east and west</label><input type="checkbox" id="set-flip" data-flip="1" ${ui.flip ? "checked" : ""}></div><p>North is up. The map is read live from the game; the card at its top right switches what it shows.</p></div></div>`;
   h += `<h3>Look</h3><div class="set-g"><div class="set-r"><div class="set-l"><label for="themeSel">Panels</label><select id="themeSel" onchange="setTheme(this.value)">${[["auto", "Same as the computer"], ["light", "Light"], ["dark", "Dark"]].map(([v, t]) => `<option value="${v}" ${themePick() === v ? "selected" : ""}>${t}</option>`).join("")}</select></div></div></div>`;
-  h += `<h3>Plan</h3><div class="set-g"><div class="set-r"><p>Places, roads, jobs and the driving settings are kept in <code>mods\\fleet_board\\plan.json</code> and come back when the game starts. Jobs come back stopped.</p><div class="btns"><a class="btn" href="/api/plan" download="fleet_plan.json">Save a copy…</a><label class="btn" tabindex="0" role="button">Load a plan…<input type="file" accept=".json" data-import="1" hidden></label><button class="btn danger" data-clear="1">Clear the plan</button></div></div></div>`;
+  h += `<h3>Plan</h3><div class="set-g"><div class="set-r"><p>Places, roads, jobs and the driving settings are kept in <code>mods\\fleet_board\\plan.json</code> and come back when the game starts. Jobs come back stopped.</p><div class="btns"><a class="btn" href="/api/plan${team.token ? "?t=" + encodeURIComponent(team.token) : ""}" download="fleet_plan.json">Save a copy…</a><label class="btn" tabindex="0" role="button">Load a plan…<input type="file" accept=".json" data-import="1" hidden></label><button class="btn danger" data-clear="1">Clear the plan</button></div></div></div>`;
   h += `<h3>Help</h3><div class="set-g"><div class="set-r"><div class="btns"><button class="btn" data-help="start">How it works</button><button class="btn" data-help="keys">Keyboard</button>${S.host ? `<button class="btn" data-guideshow="1">Getting started list</button>` : ""}</div><p>Fleet Board for Dirt Town. This page talks to the game at ${esc(location.host)}.</p></div></div>`;
   return h;
 }
@@ -2815,7 +2931,7 @@ function bindSide() {
   P.querySelectorAll("[data-lanes]").forEach((el) => (el.onchange = () => api("road.set", { id: ui.sel.id, oneLane: el.dataset.lanes === "1" })));
   P.querySelectorAll("[data-del]").forEach((el) => (el.onclick = deleteSelected));
   P.querySelectorAll("[data-center]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); centerOn(p.x, p.z); }));
-  P.querySelectorAll("[data-set]").forEach((el) => (el.onchange = () => setSetting(el))); bindSettings(P);
+  P.querySelectorAll("[data-set]").forEach((el) => (el.onchange = () => setSetting(el))); bindSettings(P); bindPeople(P);
   P.querySelectorAll("[data-flip]").forEach((el) => (el.onchange = () => { ui.flip = el.checked; localStorage.fbFlip = ui.flip ? "1" : "0"; }));
   P.querySelectorAll("[data-labels]").forEach((el) => (el.onchange = () => { ui.labels = el.checked; localStorage.fbLabels = ui.labels ? "1" : "0"; }));
   P.querySelectorAll("[data-help]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); openHelp(el.dataset.help); }));
@@ -2865,7 +2981,7 @@ function renderLog(force) {
   logShown = S.logSeq;
   const sel = getSelection(); if (!force && sel && !sel.isCollapsed && el.contains(sel.anchorNode)) { logShown = -1; return; }   // text being copied stays
   const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4, names = logNames(), bad = L.filter(logProblem), show = logGroups(logFilter === "bad" ? bad : L).slice(-120);
-  el.innerHTML = show.map(({ l, n, t0 }) => `<div class="ln l${+l.level || 0} ${logProblem(l) ? "prob" : ""}"><span class="t" data-t="${+l.t}" title="${n > 1 ? `${n} times, first at ${fmtT(t0)}, last at` : "At"} ${fmtT(l.t)} site time">${ago(Math.max(0, S.t - l.t))}</span><span>${logText(l.text, names)}</span>${n > 1 ? `<span class="n" title="${n} times">×${n}</span>` : ""}</div>`).join("") || `<div class="muted" style="padding:6px 0">${logFilter === "bad" ? "No problems in the log." : "Nothing yet."}</div>`;
+  el.innerHTML = show.map(({ l, n, t0 }) => `<div class="ln l${+l.level || 0} ${logProblem(l) ? "prob" : ""}"><span class="t" data-t="${+l.t}" title="${n > 1 ? `${n} times, first at ${fmtT(t0)}, last at` : "At"} ${fmtT(l.t)} site time">${ago(Math.max(0, S.t - l.t))}</span><span>${logText(l.text, names)}${l.who && !l.text.startsWith(l.who + " ") ? `<span class="by">${esc(l.who)}</span>` : ""}</span>${n > 1 ? `<span class="n" title="${n} times">×${n}</span>` : ""}</div>`).join("") || `<div class="muted" style="padding:6px 0">${logFilter === "bad" ? "No problems in the log." : "Nothing yet."}</div>`;
   for (const b of $("logFilter").children) { const on = b.dataset.lf === logFilter; b.setAttribute("aria-pressed", on); if (b.dataset.lf === "bad") b.textContent = bad.length ? `Problems ${bad.length}` : "Problems"; }
   if (atBottom || force) el.scrollTop = el.scrollHeight;
 }
@@ -2955,7 +3071,7 @@ $("modal").onclick = (e) => {
 $("tools").addEventListener("click", () => { if (helpAt) closeModal(); }, true);   // a tool from the bar: away with the help, on with the tool
 // with the help open: Esc closes it and nothing else, a shortcut closes it and goes on; Del and Backspace must not delete what lies under it
 addEventListener("keydown", (e) => {
-  if (!helpAt || (e.key === "Escape" && e.shiftKey)) return;
+  if (!helpAt || (e.key === "Escape" && e.shiftKey) || e.target.closest?.("#whoami, #join")) return;   // (the name card stands above the help)
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeModal(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === "?") { e.stopPropagation(); if (helpAt === "welcome") openHelp(); else closeModal(); return; }

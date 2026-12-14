@@ -1,5 +1,6 @@
 // fleet_sim: the board on a simulated site, with the same web page and API the game mod serves.
-//   ./build/fleet_sim [--port 8787] [--speed 1] [--trucks 3] [--empty] [--nojob]
+//   ./build/fleet_sim [--port 8787] [--speed 1] [--trucks 3] [--empty] [--nojob] [--lan]
+// --lan: other devices on the network can open it too (as "allow other devices" in the game)
 // --empty: machines only, no places, roads or job (to try setting a site up from the page).
 #include "../sim/sim.h"
 #include "../src/web.h"
@@ -29,13 +30,14 @@ static void OnSig(int) { g_run = false; }
 static void Say(const char* s) { printf("%s\n", s); fflush(stdout); }
 
 int main(int argc, char** argv) {
-    int port = 8787, trucks = 3; double speed = 1; bool empty = false, nojob = false; const char *real = nullptr, *state = nullptr;
+    int port = 8787, trucks = 3; double speed = 1; bool empty = false, nojob = false, lan = false; const char *real = nullptr, *state = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--speed") && i + 1 < argc) speed = atof(argv[++i]);
         else if (!strcmp(argv[i], "--trucks") && i + 1 < argc) trucks = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--empty")) empty = true;
         else if (!strcmp(argv[i], "--nojob")) nojob = true;
+        else if (!strcmp(argv[i], "--lan")) lan = true;
         else if (!strcmp(argv[i], "--real") && i + 2 < argc) real = argv[++i], state = argv[++i];
     }
     signal(SIGINT, OnSig); signal(SIGTERM, OnSig);
@@ -47,7 +49,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < trucks; i++) w.Add("hauler_" + std::to_string(i + 2), {75.0 + 16 * i, -30.0}, -90);
         w.Add("walker", {-140, -70}, 0); w.Add("dozer_2", {-60, 25}, 30);
     } else w.Quarry(trucks, !nojob);
-    fb::WebServer web; fb::WebConfig cfg; cfg.port = port; cfg.log = Say;
+    fb::WebServer web; fb::WebConfig cfg; cfg.port = port; cfg.lan = lan; cfg.log = Say;
     // the page from disk when run from the source folder, so it can be edited and reloaded
     if (FILE* f = fopen("web/index.html", "rb")) { fclose(f); cfg.pageFile = "web/index.html"; }
     if (!web.Start(&w.board, cfg)) return 1;
