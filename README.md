@@ -59,6 +59,21 @@ There is one kind of road. The ones you staked in the game with grade sticks and
 
 Each place can be dragged to move it, and turned by its round handle (Shift snaps to 15° steps). Right-click the map for more. Press **?** for the keys.
 
+### Grade a road with a dozer
+
+In the **Jobs** tab, under **Road works**:
+
+1. Press **+ Grading job**, pick the dozer and the road (a road drawn on the board, or one staked out in the game), and set how wide a strip to grade.
+2. Press **Grade**. The dozer lifts its blade and drives to the road. Then it grades it in passes side by side: blade down going along, blade up between passes, turning on the spot at each end.
+3. Tick **Keep it up below N%** to send the dozer back by itself whenever the road wears below that mark.
+
+**Road condition** is shown for every road. It is worked out from three things:
+- how much haul traffic has gone over the road since it was last graded (loaded trucks count double; **Settings → gradeEveryTrips** sets what "worn out" means);
+- how much slower trucks run on it than their route planned;
+- the bumps in the ground along it, when the ground is known.
+
+The dozer follows the same safety rules as the trucks. It keeps its distance from anything ahead. While someone stands within 6 m of it, nothing moves, not even the blade. STOP ALL stops it too.
+
 ### Safety
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
@@ -87,6 +102,8 @@ Some things could not be checked without the game. The board has a **controls la
 
 Each test lasts 2–3 seconds and then puts the brakes on. A test refuses to run for the machine you sit in, a truck running a job, or a machine with anything else within 10 m.
 
+Dozers: select one, open **Controls lab**, and press **Blade down**. The blade should go down. If it doesn't, find the input that moves it as for the tip (above) and set `dozer blade input`. If it went up instead, set `dozer blade reversed = true`.
+
 ## Settings (`mod_configs\fleet_board.ini`)
 
 | Setting | Default | |
@@ -98,6 +115,8 @@ Each test lasts 2–3 seconds and then puts the brakes on. A test refuses to run
 | drive machines | true | `false`: watch only |
 | hauler tip input | +08 | the control input that tips a hauler's body (see above) |
 | hauler tip reversed | false | |
+| dozer blade input | +08 | the control input that moves a dozer's blade (not checked in the game yet: see above) |
+| dozer blade reversed | false | |
 | hauler load | none | offset of a hauler's load in kg, if you find it; until then the board counts buckets |
 
 The page's own settings (speeds, gaps, tipping, keep-right) are in its **Settings** tab. Places, roads, jobs and those settings are saved in `mods\fleet_board\plan.json`. Use **Save a copy** / **Load a plan** there to keep one plan per site.

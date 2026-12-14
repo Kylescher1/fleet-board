@@ -555,12 +555,91 @@ static void TestRealGround() {
     printf("    longest tick %.2f ms, %d over 3 ms\n", worst, nslow); CHECK(slow < 80, "the game's tick is not held up: %.0f ms in slow ticks", slow);
 }
 
+static Json WorksJob(Board& b, int id) { Json s = StateOf(b); for (size_t i = 0; i < s["works"]["jobs"].Size(); i++) if ((int)s["works"]["jobs"][i]["id"].Num() == id) return s["works"]["jobs"][i]; return Json(); }
+static Json WearOf(Board& b, int road) { Json s = StateOf(b); for (size_t i = 0; i < s["works"]["roads"].Size(); i++) if ((int)s["works"]["roads"][i]["road"].Num() == road) return s["works"]["roads"][i]; return Json(); }
+static void TestGrading() {
+    printf("road works: a dozer grades a road in passes, keeps clear of people, and comes back when the road wears\n");
+    sim::World w; w.board.PlanOnOwnThread(false);
+    { auto& x = w.Add("dozer_2", {-30, -25}, 0); x.steer = Obs::Steer::Tracks; x.geom = {1.5, 1.5, 0.5, 6}; x.geomKnown = x.canDrive = true; }
+    auto D = [&]() -> sim::SimM& { return *w.Find("dozer_2"); };   // (w.m moves when a machine is added)
+    w.Add("hauler_2", {60, -40}, 0);
+    NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
+    const std::vector<V2> line{{0, 0}, {0, 40}, {20, 80}}; const double len = 40 + std::hypot(20, 40);
+    Json r = Cmd(w.board, R"({"op":"road.set","pts":[[0,0],[0,40],[20,80]],"oneLane":false})"); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str());
+    int road = (int)r["id"].Num(); char c[300];
+    snprintf(c, sizeof c, R"({"op":"grade.set","dozer":"hauler_2","road":%d})", road); CHECK(!Cmd(w.board, c)["ok"].Bool(), "a hauler is not a dozer");
+    CHECK(!Cmd(w.board, R"({"op":"grade.set","dozer":"dozer_2","road":999})")["ok"].Bool(), "no such road");
+    snprintf(c, sizeof c, R"({"op":"grade.set","dozer":"dozer_2","road":%d,"width":7})", road); r = Cmd(w.board, c); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str());
+    int job = (int)r["id"].Num();
+    auto start = [&] { snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", job); Json a = Cmd(w.board, c); CHECK(a["ok"].Bool(), "start: %s", a.Dump().c_str()); };
+    auto offLine = [&](V2 p) { double best = 1e9; for (size_t i = 1; i < line.size(); i++) { double t = SegT(line[i - 1], line[i], p); best = std::min(best, Dist(p, line[i - 1] + (line[i] - line[i - 1]) * t)); } return best; };
+    auto runUntil = [&](const char* st, double secs, std::function<void()> each = nullptr) { for (int k = 0; k < secs * 60; k++) { w.Step(1.0 / 60); if (each) each(); if (k % 30 == 0 && WorksJob(w.board, job)["st"].Str() == st) return true; } return false; };
+
+    // 1. one grading: three passes over a 7 m strip, the blade down only on the road
+    start(); double worstOff = 0, cutBefore = -1; std::string sts;
+    bool done = runUntil("done", 900, [&] {
+        if (D().blade < 0) worstOff = std::max(worstOff, offLine(D().p));
+        if (cutBefore < 0 && WorksJob(w.board, job)["st"].Str() == "lowering the blade") cutBefore = D().cut;
+    });
+    Json jj = WorksJob(w.board, job);
+    printf("    %s after %.0f s: %d passes, %.0f m graded (%.0f m with the blade down in the sim), blade down at most %.1f m off the road's line\n", jj["st"].Str().c_str(), w.t, (int)jj["passes"].Num(), jj["metres"].Num(), D().cut, worstOff);
+    CHECK(done, "the job finishes (%s: %s)", jj["st"].Str().c_str(), jj["why"].Str().c_str());
+    CHECK((int)jj["passes"].Num() == 3, "7 m wide: three passes");
+    CHECK(cutBefore < 1, "the blade is up on the way to the road (%.1f m cut before)", cutBefore);
+    CHECK(D().cut > 0.85 * 3 * len, "every pass graded with the blade down (%.0f of %.0f m)", D().cut, 3 * len);
+    CHECK(worstOff < 7 / 2.0 + 1.5, "the blade is only down on the strip (%.1f m off)", worstOff);
+    CHECK(D().blade > 0, "the blade is up at the end");
+    for (int k = 0; k < 120; k++) w.Step(1.0 / 60);
+    CHECK(std::fabs(D().v) < 0.05 && D().in.brake == 1, "braked when done");
+    Json wr = WearOf(w.board, road);
+    CHECK(wr["cond"].Num() > 99 && wr["graded"].t == Json::NUM && (int)wr["timesGraded"].Num() == 1, "the road is like new: %s", wr.Dump().c_str());
+
+    // 2. a person on the road ahead: it stops short and nothing moves; it goes on when they leave; stop all stops it
+    start(); runUntil("grading", 300);
+    for (int k = 0; k < 60 * 4; k++) w.Step(1.0 / 60);
+    Json pj = WorksJob(w.board, job); V2 ahead = D().p + Dir(D().hf) * 12;
+    auto& walker = w.Add("walker_3", ahead, 0); walker.pause = 1e9; double closest = 1e9;
+    for (int k = 0; k < 60 * 15; k++) { w.Step(1.0 / 60); closest = std::min(closest, Dist(D().p, walker.p)); }
+    printf("    with a person %.0f m ahead on its pass: it stood %.1f m from them (%s)\n", 12.0, closest, WorksJob(w.board, job)["why"].Str().c_str());
+    CHECK(closest > 4.5 && std::fabs(D().v) < 0.05, "it stops well short of a person (%.1f m, %.2f m/s)", closest, D().v);
+    walker.p = {200, -200}; walker.walkTo = walker.p; V2 here = D().p;
+    for (int k = 0; k < 60 * 10; k++) w.Step(1.0 / 60);
+    CHECK(Dist(D().p, here) > 3, "goes on once they leave (%.1f m)", Dist(D().p, here));
+    Cmd(w.board, R"({"op":"stopall"})"); for (int k = 0; k < 60 * 4; k++) w.Step(1.0 / 60);
+    CHECK(std::fabs(D().v) < 0.05 && !WorksJob(w.board, job)["active"].Bool(), "stop all stops grading");
+
+    // 3. upkeep: graded once more, then haul trucks wear the road and the dozer comes back by itself
+    Cmd(w.board, R"({"op":"settings.set","settings":{"gradeEveryTrips":5}})");
+    snprintf(c, sizeof c, R"({"op":"grade.set","id":%d,"upkeep":true,"below":80})", job); CHECK(Cmd(w.board, c)["ok"].Bool(), "upkeep on");
+    start(); CHECK(runUntil("waiting for wear", 900), "graded, it waits for wear (%s)", WorksJob(w.board, job)["st"].Str().c_str());
+    auto* h = w.Find("hauler_2"); double before = WearOf(w.board, road)["cond"].Num(); bool back = false;
+    for (int lap = 0; lap < 6 && !back; lap++)
+        for (double a = 0; a <= 1 && !back; a += 1.0 / (60 * 12)) {   // up and down the road at about 7 m/s
+            double sa = lap % 2 ? 1 - a : a; V2 p = sa < 0.5 ? V2{0, 80 * sa} : V2{40 * (sa - 0.5), 40 + 80 * (sa - 0.5)};
+            h->p = p; h->v = 0; w.Step(1.0 / 60);
+            if (WorksJob(w.board, job)["active"].Bool()) back = true;
+        }
+    Json wn = WearOf(w.board, road);
+    printf("    after the trucks: %.1f trips, condition %.0f%% (from %.0f%%), the dozer %s\n", wn["trips"].Num(), wn["cond"].Num(), before, back ? "came back" : "did not come back");
+    CHECK(back, "a worn road brings the dozer back (%s)", wn.Dump().c_str());
+    CHECK(WorksJob(w.board, job)["st"].Str() != "waiting for wear", "grading again");
+    Cmd(w.board, R"({"op":"stopall"})");
+    // 4. the plan keeps the job
+    Board b2; std::string err; CHECK(b2.LoadPlan(w.board.PlanJson(), &err), "%s", err.c_str());
+    Json s2; Json::Parse(b2.PlanJson(), s2); CHECK(s2["gradeJobs"].Size() == 1 && s2["gradeJobs"][(size_t)0]["upkeep"].Bool(), "saved with the plan: %s", s2["gradeJobs"].Dump().c_str());
+    // 5. the controls lab moves the blade
+    for (int k = 0; k < 60 * 3; k++) w.Step(1.0 / 60);
+    double b0 = D().blade; CHECK(Cmd(w.board, R"({"op":"machine.test","name":"dozer_2","what":"bladedown"})")["ok"].Bool(), "blade test");
+    for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
+    CHECK(D().blade < b0 - 0.2, "the blade went down (%.2f to %.2f)", b0, D().blade);
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

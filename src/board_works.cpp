@@ -1,0 +1,386 @@
+// Fleet Board: road works. A dozer grades a road in passes, and the board keeps an eye on how worn each road is.
+//
+// A GRADING JOB is a dozer and a road (one drawn on the board, or one staked out in the game with grade sticks), and
+// how wide a strip of it to grade. The strip is cut into passes side by side, each one blade wide less an overlap.
+// For each pass the dozer:
+//   1. lifts its blade (Raise), so that it never drags it on the way;
+//   2. drives to the pass's start through the board's own routes, as "machine.goto" would (ToStart);
+//   3. lowers the blade (Lower), drives the pass at grading speed (Pass), and lifts the blade at its end (Lift).
+// Passes go up and down the road in turn: a tracked machine turns round on the spot between them. The person and
+// machine rules of the haul trucks hold here as well (ObstacleLimit): it keeps its distance to anything ahead on
+// its pass, and nothing moves, not even the blade, while someone stands near it.
+//
+// WEAR: each road keeps
+//   - the metres haul trucks have driven over it since it was last graded (loaded: counted twice), against its length
+//     times `gradeEveryTrips`;
+//   - how fast trucks on it really go against what their route planned for there (a rough road slows them down);
+//   - the mean bumps of the ground along it, from the survey, when the ground is known.
+// Its CONDITION (0 worn out .. 100 just graded) is a mix of the three. A job set to UPKEEP waits once it is done and
+// starts again by itself when the road's condition falls below its mark.
+//
+// Not known yet, from the game: which control input moves a dozer's blade ("dozer blade input", default +08, the
+// lift lever every machine has), and how far the blade is down. So the blade is driven down and up for a set time
+// (`bladeSeconds` up, 1.6 times that down, so that it surely meets the ground whatever height it starts from) and then held; the controls lab's "blade down" and "blade up" tests show what the input does.
+#include "board.h"
+#include "nav.h"
+#include <algorithm>
+#include <cmath>
+
+namespace fb {
+
+const char* GradeName(Grade g) {
+    switch (g) {
+    case Grade::Idle: return "idle"; case Grade::Raise: return "lifting the blade"; case Grade::ToStart: return "to the pass";
+    case Grade::Lower: return "lowering the blade"; case Grade::Pass: return "grading"; case Grade::Lift: return "lifting the blade";
+    case Grade::Done: return "done"; default: return "waiting for wear";
+    }
+}
+
+static Json WErr(const std::string& e) { Json o = Json::Obj(); o.Set("ok", false); o.Set("error", e); return o; }
+static Json WOk() { Json o = Json::Obj(); o.Set("ok", true); return o; }
+static double LineLen(const std::vector<V2>& p) { double l = 0; for (size_t i = 1; i < p.size(); i++) l += Dist(p[i - 1], p[i]); return l; }
+static double DistToLine(const std::vector<V2>& p, V2 q) {
+    double best = 1e18;
+    for (size_t i = 1; i < p.size(); i++) { double t = SegT(p[i - 1], p[i], q); best = std::min(best, Dist(q, p[i - 1] + (p[i] - p[i - 1]) * t)); }
+    return best;
+}
+
+bool Board::RoadLine(int id, std::vector<V2>& pts, std::string* name, bool* oneLane) const {
+    if (id > 0) for (auto& r : roads) if (r.id == id) { pts = r.pts; if (name) *name = r.name; if (oneLane) *oneLane = r.oneLane; return pts.size() >= 2; }
+    if (id < 0) for (auto& r : staked) if (r.id == id) {
+        pts = r.pts; if (oneLane) *oneLane = true;
+        if (name) { auto it = prefs.find(r.key); *name = it != prefs.end() && !it->second.name.empty() ? it->second.name : !r.name.empty() ? r.name : "staked road " + std::to_string(-id); }
+        return pts.size() >= 2;
+    }
+    return false;
+}
+GradeJob* Board::FindGradeJob(int id) { for (auto& j : gradeJobs) if (j.id == id) return &j; return nullptr; }
+
+// the strip is `width` wide round the road's line, its passes spread evenly over it (they overlap by 15% at least);
+// pass k runs `off` to the left of the line as the road is drawn,
+// even passes the way it is drawn and odd ones back
+Path Board::PassPath(const GradeJob& j, int pass, int passes) const {
+    Path P; std::vector<V2> line; if (!RoadLine(j.road, line)) return P;
+    double step = passes > 1 ? std::max(0.0, j.width - set.bladeWidth) / (passes - 1) : 0, off = -step * (passes - 1) / 2 + step * pass;   // the outer passes' blades reach the strip's edges
+    std::vector<V2> pts;
+    for (size_t i = 0; i < line.size(); i++) {
+        V2 a = line[i > 0 ? i - 1 : 0], b = line[std::min(i + 1, line.size() - 1)];
+        V2 d = b - a; double l = Len(d); if (l < 1e-6) continue;
+        V2 left{d.z / l, -d.x / l};   // Left(HeadingOf(d))
+        pts.push_back(line[i] + left * off);
+    }
+    if (pass % 2) std::reverse(pts.begin(), pts.end());
+    double s = 0;
+    for (size_t i = 0; i < pts.size(); i++) { if (i) s += Dist(pts[i - 1], pts[i]); PathPt q; q.p = pts[i]; q.s = s; P.pts.push_back(q); }
+    P.direct = true;
+    return P;
+}
+
+double Board::Condition(int road, const RoadWear& w, double len, Json* parts) const {
+    double traffic = Cl(w.metres / std::max(1.0, len * set.gradeEveryTrips), 0, 1);
+    double slow = w.slowN >= 20 ? Cl((0.9 - w.slow) / 0.4, 0, 1) : 0;
+    double rough = w.rough >= 0 ? Cl((w.rough - 0.04) / 0.16, 0, 1) : -1;
+    double bad = rough >= 0 ? 0.45 * traffic + 0.2 * slow + 0.35 * rough : 0.7 * traffic + 0.3 * slow;
+    if (parts) { parts->Set("traffic", traffic); parts->Set("slow", slow); parts->Set("rough", rough >= 0 ? Json(rough) : Json()); }
+    return 100 * (1 - Cl(bad, 0, 1));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// wear: twice a second, from where the haul trucks went and how fast
+void Board::WearTick() {
+    if (wearT >= 0 && now - wearT < 0.5) return;
+    wearT = now;
+    struct L { int id; std::vector<V2> pts; double len; };
+    std::vector<L> ls;
+    for (auto& r : roads) if (r.pts.size() >= 2) ls.push_back({r.id, r.pts, LineLen(r.pts)});
+    for (auto& r : staked) if (r.pts.size() >= 2) ls.push_back({r.id, r.pts, LineLen(r.pts)});
+    for (auto& l : ls) {
+        RoadWear& w = wear[l.id];
+        if (ground && w.roughOf != ground.get()) {   // new ground: the bumps along it, every 2 m
+            double sum = 0; int n = 0;
+            for (size_t i = 1; i < l.pts.size(); i++) {
+                double sl = Dist(l.pts[i - 1], l.pts[i]);
+                for (double a = 0; a < sl; a += 2) { V2 q = l.pts[i - 1] + (l.pts[i] - l.pts[i - 1]) * (a / sl); if (ground->In(q, 1)) { sum += ground->rough[ground->At(q)]; n++; } }
+            }
+            w.rough = n ? sum / n : -1; w.roughOf = ground.get();
+        }
+    }
+    for (auto& kv : mach) {
+        const MachineView& m = kv.second;
+        if (now - m.seen > 1 || (m.o.kind != Kind::Hauler && m.o.kind != Kind::Truck)) { wearPrev.erase(kv.first); continue; }
+        auto pv = wearPrev.find(kv.first);
+        if (pv == wearPrev.end()) { wearPrev[kv.first] = m.o.p; continue; }
+        double d = Dist(m.o.p, pv->second); pv->second = m.o.p;
+        if (d < 0.2 || d > 30) continue;   // standing, or put somewhere else
+        auto rn = runs.find(kv.first); bool loaded = (rn != runs.end() && rn->second.loaded) || (m.o.kgKnown && m.o.kg > 2000);
+        for (auto& l : ls) {
+            if (DistToLine(l.pts, m.o.p) > 4) continue;
+            RoadWear& w = wear[l.id]; w.metres += d * (loaded ? 2 : 1);
+            // its speed against the route's plan for here, on the open part of a route, not held up by anything
+            if (rn == runs.end()) continue;
+            const TruckRun& r = rn->second; const Path& P = r.path;
+            if (!r.controlling || !P.planned || P.pts.empty() || !(r.st == Run::ToLoad || r.st == Run::ToDump) || r.backing || r.yielding || !r.waitingFor.empty() || !r.blockedBy.empty()) continue;
+            if (r.s < 15 || P.Length() - r.s < 25) continue;
+            double plan = set.maxSpeed / 3.6;
+            for (const PathPt& q : P.pts) if (q.s > r.s - 5 && q.s < r.s + 10) plan = std::min(plan, q.v);
+            for (const Span& sp : P.spans) if (r.s >= sp.s0 && r.s <= sp.s1) plan = std::min(plan, set.laneSpeed / 3.6);
+            if (plan < 1.5) continue;
+            double ratio = Cl(std::fabs(m.o.v) / plan, 0, 1.2);
+            w.slowN++; w.slow += (ratio - w.slow) / std::min(w.slowN, 60);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+void Board::StopGrade(GradeRun& g, const char* why) {
+    if (g.transit) {   // its trip to the pass is a run of the board's own: end that too
+        auto it = runs.find(g.tr.name);
+        if (it != runs.end() && it->second.job == 0) StopRun(it->second, why);
+        g.transit = false;
+    }
+    if (g.controlling) g.releaseOnce = true;
+    g.controlling = false; g.st = Grade::Idle; g.why = why; g.tr.path = Path(); g.tr.s = 0;
+}
+void Board::WorksStopAll() {
+    for (auto& j : gradeJobs) j.active = false;
+    for (auto& kv : grades) if (kv.second.st != Grade::Idle) StopGrade(kv.second, "everything stopped");
+}
+void Board::WorksRelease(const std::string& machine, const char* why) {
+    auto it = grades.find(machine); if (it == grades.end()) return;
+    GradeJob* j = FindGradeJob(it->second.job); if (j) j->active = false;
+    if (it->second.st != Grade::Idle) { StopGrade(it->second, why); if (j) Log(1, "%s stopped: %s", j->name.c_str(), why); }
+}
+
+void Board::WorksTick(std::vector<Controls>& out) {
+    WearTick();
+    for (auto& j : gradeJobs) {
+        if (j.dozer.empty()) continue;
+        GradeRun& g = grades[j.dozer];
+        if (g.job != j.id) { if (g.st != Grade::Idle && g.job) continue; g = GradeRun(); g.job = j.id; g.tr.name = j.dozer; }
+        // upkeep: a finished job waits for its road to wear, and starts again
+        if (j.upkeep && !j.active && (g.st == Grade::Done || g.st == Grade::Waiting || g.st == Grade::Idle) && g.why != "everything stopped") {
+            std::vector<V2> line; RoadLine(j.road, line);
+            auto wi = wear.find(j.road);
+            if (!line.empty() && wi != wear.end() && wi->second.graded >= 0) {
+                double cond = Condition(j.road, wi->second, LineLen(line));
+                if (cond < j.below) {
+                    const MachineView* m = Mach(j.dozer); auto rn = runs.find(j.dozer);
+                    bool free = m && now - m->seen < 1 && j.dozer != seated && (rn == runs.end() || (!rn->second.controlling && rn->second.st == Run::Idle));
+                    if (free) { j.active = true; g.st = Grade::Idle; Log(0, "%s: the road is worn (%.0f%%), %s grades it again", j.name.c_str(), cond, j.dozer.c_str()); }
+                    else g.why = "the road is worn: waiting for " + j.dozer;
+                } else { g.st = Grade::Waiting; char b[80]; snprintf(b, sizeof b, "road at %.0f%%, grades again below %.0f%%", cond, j.below); g.why = b; }
+            }
+        }
+    }
+    for (auto& kv : grades) {
+        GradeRun& g = kv.second; GradeJob* j = FindGradeJob(g.job);
+        if (!j || j->dozer != kv.first) { if (g.st != Grade::Idle) StopGrade(g, "its job was deleted"); }
+        else if (!j->active && g.st != Grade::Idle && g.st != Grade::Done && g.st != Grade::Waiting) StopGrade(g, "job stopped");
+        Controls c; c.name = kv.first;
+        const MachineView* m = Mach(kv.first);
+        if (j && j->active && j->dozer == kv.first) {
+            if (!m || now - m->seen > 1) { g.why = "not on the site"; g.controlling = false; }
+            else StepGrade(g, *j, *m, c);
+        }
+        if (!host) { g.controlling = false; g.releaseOnce = false; continue; }
+        if (g.controlling) out.push_back(c);
+        else if (g.releaseOnce) { Controls z; z.name = kv.first; z.brake = 1; z.park = 1; out.push_back(z); g.releaseOnce = false; }
+    }
+}
+
+void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& c) {
+    g.controlling = false;
+    if (!m.o.drivable || !m.o.headingKnown) { g.why = m.o.whyNot.empty() ? "the board cannot drive this machine" : m.o.whyNot; return; }
+    if (m.o.name == seated && !set.driveWhileSeated) { g.why = "you are driving it: the board waits"; if (g.transit) { auto it = runs.find(m.o.name); if (it != runs.end()) StopRun(it->second, ""); g.transit = false; g.st = Grade::ToStart; } return; }
+    std::vector<V2> line; std::string rname; if (!RoadLine(j.road, line, &rname)) { j.active = false; StopGrade(g, "its road was deleted"); Log(1, "%s stopped: its road is gone", j.name.c_str()); return; }
+    // someone near it: nothing moves, not even the blade
+    bool person = false;
+    for (auto& kv : mach) if (kv.second.o.kind == Kind::Person && now - kv.second.seen < 1 && Dist(kv.second.o.p, m.o.p) < 6) person = true;
+    // sent somewhere else from the board, or put on a haul job: the grading ends
+    auto rn = runs.find(m.o.name);
+    if (rn != runs.end() && !g.transit && (rn->second.controlling || rn->second.st != Run::Idle)) { j.active = false; StopGrade(g, "sent elsewhere"); g.releaseOnce = false; Log(1, "%s stopped: %s was given something else to do", j.name.c_str(), m.o.name.c_str()); return; }
+    double v = m.o.v;
+    auto hold = [&](const std::string& why) { c.brake = 1; c.park = std::fabs(v) < 0.1 ? 1 : 0; g.why = why; };
+
+    switch (g.st) {
+    case Grade::Idle: case Grade::Done: case Grade::Waiting: {   // (re)starting: the passes it takes for the width
+        g.passes = std::max(1, (int)std::ceil((j.width - set.bladeWidth) / (set.bladeWidth * 0.85) - 1e-6) + 1);
+        g.pass = 0; g.metres = 0; g.st = Grade::Raise; g.t0 = now; g.controlling = true;
+        Log(0, "%s: %s grades %s in %d pass%s", j.name.c_str(), m.o.name.c_str(), rname.c_str(), g.passes, g.passes == 1 ? "" : "es");
+        hold("starting"); return;
+    }
+    case Grade::Raise:
+        g.controlling = true;
+        if (person) { hold("waiting: a person is near"); g.t0 = now; return; }
+        hold("lifting the blade"); c.blade = 1;
+        if (now - g.t0 >= set.bladeSeconds) { g.st = Grade::ToStart; g.t0 = now; }
+        return;
+    case Grade::ToStart: {
+        g.tr.path = PassPath(j, g.pass, g.passes);
+        if (g.tr.path.pts.size() < 2) { j.active = false; StopGrade(g, "the road is too short"); return; }
+        V2 a = g.tr.path.pts.front().p, b = g.tr.path.pts[1].p;
+        if (!g.transit && Dist(m.o.p, a) > 8) {   // far off: the board's routes take it there, braked while it works out the way
+            TruckRun& r = runs[m.o.name]; r.name = m.o.name; StopRun(r, ""); r.job = 0; r.releaseOnce = false;
+            r.dest = Dest{a, HeadingOf(b - a), true, rname + ", pass " + std::to_string(g.pass + 1)};
+            StartLeg(r, m, Run::ToPark, -1, "to grade");
+            g.transit = true; g.why = "on its way to " + rname; return;
+        }
+        if (g.transit) {
+            auto it = runs.find(m.o.name);
+            if (it == runs.end()) { g.transit = false; return; }
+            TruckRun& r = it->second;
+            if (r.st == Run::Parked || (r.st == Run::Idle && Dist(m.o.p, a) < 8)) {   // there: the board's run lets go, the job takes it on
+                runs.erase(it); g.transit = false;
+            } else { g.why = r.why.empty() ? "on its way to " + rname : r.why; return; }   // runs[] drives it meanwhile
+        }
+        g.controlling = true; g.tr.s = 0; g.tr.iv = 0; g.st = Grade::Lower; g.t0 = now;
+        hold("at the pass"); return;
+    }
+    case Grade::Lower: {
+        g.controlling = true;
+        if (person) { hold("waiting: a person is near"); g.t0 = now; return; }
+        // first turned to the pass's way (it turns on the spot), then the blade comes down
+        V2 a = g.tr.path.pts.front().p, b = g.tr.path.pts[1].p; double off = Wrap(HeadingOf(b - a) - m.o.h);
+        if (std::fabs(off) > 12 * DEG && m.o.steer == Obs::Steer::Tracks) { c.steer = Cl(-off / (30 * DEG), -1, 1); c.drive = 0; c.brake = 0; g.why = "turning to the pass"; g.t0 = now; return; }
+        hold("lowering the blade"); c.blade = -1;
+        if (now - g.t0 >= 1.6 * set.bladeSeconds) { g.st = Grade::Pass; g.t0 = now; g.tr.lastMoveT = now; g.tr.lastMoveP = m.o.p; }
+        return;
+    }
+    case Grade::Pass: {
+        g.controlling = true;
+        std::string what; double lim = ObstacleLimit(g.tr, m, what);
+        if (person) lim = 0, what = "a person";
+        double s0 = g.tr.s;
+        double left = Follow(g.tr, m, g.tr.path.Length(), c, std::min(set.gradeSpeed / 3.6, lim));
+        if (g.tr.s > s0) g.metres += g.tr.s - s0;
+        char b[120]; snprintf(b, sizeof b, "grading %s: pass %d of %d", rname.c_str(), g.pass + 1, g.passes); g.why = b;
+        if (lim < 0.3) g.why = "waiting: " + what + " ahead";
+        if (Dist(m.o.p, g.tr.lastMoveP) > 1) { g.tr.lastMoveP = m.o.p; g.tr.lastMoveT = now; }
+        else if (lim >= 0.3 && now - g.tr.lastMoveT > 25) { g.why = "stuck on the pass: lifting the blade"; g.st = Grade::Lift; g.t0 = now; Log(1, "%s: %s does not move on pass %d: lifts its blade and goes on", j.name.c_str(), m.o.name.c_str(), g.pass + 1); return; }
+        if (left < 0.8 && std::fabs(v) < 0.3) { g.st = Grade::Lift; g.t0 = now; }
+        return;
+    }
+    case Grade::Lift:
+        g.controlling = true;
+        if (person) { hold("waiting: a person is near"); g.t0 = now; return; }
+        hold("lifting the blade"); c.blade = 1;
+        if (now - g.t0 < set.bladeSeconds) return;
+        if (++g.pass < g.passes) { g.st = Grade::ToStart; g.t0 = now; return; }
+        {   // the road is graded: its wear starts again from nothing
+            RoadWear& w = wear[j.road]; w.metres = 0; w.slow = 1; w.slowN = 0; w.roughOf = nullptr; w.graded = now; w.jobs++;
+            j.active = false; g.st = j.upkeep ? Grade::Waiting : Grade::Done; g.why = "graded " + rname; g.controlling = false; g.releaseOnce = true;
+            Log(0, "%s: %s finished grading %s (%d passes, %.0f m)", j.name.c_str(), m.o.name.c_str(), rname.c_str(), g.passes, g.metres);
+        }
+        return;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+Json Board::GradeJobsJ() const {
+    Json a = Json::Arr();
+    for (auto& j : gradeJobs) {
+        Json x = Json::Obj(); x.Set("id", j.id); x.Set("name", j.name); x.Set("dozer", j.dozer); x.Set("road", j.road);
+        x.Set("width", j.width); x.Set("upkeep", j.upkeep); x.Set("below", j.below); a.Push(x);
+    }
+    return a;
+}
+Json Board::WorksJ() const {
+    Json o = Json::Obj(), a = Json::Arr();
+    for (auto& j : gradeJobs) {
+        Json x = Json::Obj(); x.Set("id", j.id); x.Set("name", j.name); x.Set("dozer", j.dozer); x.Set("road", j.road);
+        x.Set("width", j.width); x.Set("upkeep", j.upkeep); x.Set("below", j.below); x.Set("active", j.active);
+        auto it = grades.find(j.dozer);
+        if (it != grades.end() && it->second.job == j.id) {
+            const GradeRun& g = it->second; x.Set("st", GradeName(g.st)); x.Set("why", g.why); x.Set("pass", g.pass); x.Set("passes", g.passes); x.Set("metres", g.metres);
+            if (g.st == Grade::Pass && !g.tr.path.pts.empty()) { Json pp = Json::Arr(); for (auto& p : g.tr.path.pts) { Json q = Json::Arr(); q.Push(p.p.x); q.Push(p.p.z); pp.Push(q); } x.Set("path", pp); }
+        }
+        a.Push(x);
+    }
+    o.Set("jobs", a);
+    Json r = Json::Arr();
+    auto one = [&](int id) {
+        std::vector<V2> line; std::string name; if (!RoadLine(id, line, &name)) return;
+        auto it = wear.find(id); RoadWear w = it != wear.end() ? it->second : RoadWear(); double len = LineLen(line);
+        Json x = Json::Obj(), parts = Json::Obj(); x.Set("road", id); x.Set("name", name); x.Set("len", len);
+        x.Set("cond", Condition(id, w, len, &parts)); x.Set("parts", parts);
+        x.Set("trips", w.metres / std::max(1.0, len)); x.Set("slow", w.slowN >= 20 ? Json(w.slow) : Json()); x.Set("rough", w.rough >= 0 ? Json(w.rough) : Json());
+        x.Set("graded", w.graded >= 0 ? Json(now - w.graded) : Json()); x.Set("timesGraded", w.jobs);
+        r.Push(x);
+    };
+    for (auto& rd : roads) one(rd.id);
+    for (auto& rd : staked) one(rd.id);
+    o.Set("roads", r);
+    return o;
+}
+
+void Board::WorksLoad(const Json& plan) {
+    for (auto& kv : grades) if (kv.second.st != Grade::Idle) StopGrade(kv.second, "plan replaced");
+    gradeJobs.clear(); grades.clear(); wear.clear(); wearPrev.clear();
+    for (size_t i = 0; i < plan["gradeJobs"].Size(); i++) {
+        const Json& q = plan["gradeJobs"][i]; GradeJob x;
+        x.id = (int)q["id"].Num(); x.name = q["name"].Str().substr(0, 40); x.dozer = q["dozer"].Str(); x.road = (int)q["road"].Num();
+        x.width = Cl(q["width"].Num(7), 1, 40); x.upkeep = q["upkeep"].Bool(); x.below = Cl(q["below"].Num(60), 5, 95);
+        if (x.id <= 0) continue;
+        gradeJobs.push_back(x); nextId = std::max(nextId, x.id + 1);
+    }
+}
+
+Json Board::WorksCommand(const Json& c) {
+    std::string op = c["op"].Str();
+    if (op == "grade.set") {   // {id?, name?, dozer?, road?, width?, upkeep?, below?}
+        GradeJob* j = c.Has("id") ? FindGradeJob((int)c["id"].Num()) : nullptr;
+        if (c.Has("id") && !j) return WErr("no such grading job");
+        GradeJob nj; bool fresh = !j; if (fresh) { nj.id = nextId++; nj.name = "Grading " + std::to_string((int)gradeJobs.size() + 1); j = &nj; }
+        if (j->active && (c.Has("dozer") || c.Has("road") || c.Has("width"))) return WErr("stop the job first");
+        if (c.Has("name")) { std::string n = c["name"].Str().substr(0, 40); if (!n.empty()) j->name = n; }
+        if (c.Has("road")) { std::vector<V2> l; int id = (int)c["road"].Num(); if (!RoadLine(id, l)) return WErr("no such road"); j->road = id; }
+        if (c.Has("dozer")) {
+            std::string d = c["dozer"].Str();
+            if (!d.empty()) {
+                const MachineView* m = Mach(d); if (m && m->o.kind != Kind::Dozer) return WErr(d + " is not a dozer");
+                for (auto& o : gradeJobs) if (o.id != j->id && o.dozer == d && o.active) return WErr(d + " is on " + o.name + " already");
+            }
+            j->dozer = d;
+        }
+        if (c.Has("width")) j->width = Cl(c["width"].Num(7), 1, 40);
+        if (c.Has("upkeep")) j->upkeep = c["upkeep"].Bool();
+        if (c.Has("below")) j->below = Cl(c["below"].Num(60), 5, 95);
+        if (fresh) gradeJobs.push_back(nj);
+        Json o = WOk(); o.Set("id", fresh ? nj.id : j->id); return o;
+    }
+    if (op == "grade.start" || op == "grade.stop" || op == "grade.delete") {
+        GradeJob* j = FindGradeJob((int)c["id"].Num()); if (!j) return WErr("no such grading job");
+        if (op == "grade.start") {
+            if (!host) return WErr("only the host's game drives machines");
+            if (j->dozer.empty()) return WErr("pick a dozer first");
+            std::vector<V2> l; if (!RoadLine(j->road, l)) return WErr("pick a road first");
+            const MachineView* m = Mach(j->dozer); if (!m || now - m->seen > 1) return WErr(j->dozer + " is not on the site");
+            if (!m->o.drivable) return WErr(m->o.whyNot.empty() ? "the board cannot drive " + j->dozer : m->o.whyNot);
+            if (j->dozer == seated && !set.driveWhileSeated) return WErr("you are in it: get out first");
+            for (auto& o : gradeJobs) if (o.id != j->id && o.dozer == j->dozer && o.active) return WErr(j->dozer + " is on " + o.name + " already");
+            auto rn = runs.find(j->dozer);
+            if (rn != runs.end() && (rn->second.controlling || (rn->second.st != Run::Idle && rn->second.st != Run::Parked))) return WErr(j->dozer + " is busy: stop it first");
+            if (rn != runs.end()) runs.erase(rn);
+            auto t = tests.find(j->dozer); if (t != tests.end()) t->second.until = 0;
+            GradeRun& g = grades[j->dozer]; if (g.st != Grade::Idle) StopGrade(g, ""); g = GradeRun(); g.job = j->id; g.tr.name = j->dozer;
+            j->active = true; Log(0, "%s started", j->name.c_str());
+            return WOk();
+        }
+        if (op == "grade.stop") {
+            j->active = false; auto it = grades.find(j->dozer);
+            if (it != grades.end() && it->second.job == j->id) { StopGrade(it->second, "job stopped"); if (j->upkeep) it->second.why = "everything stopped"; }   // (no upkeep restart until started again)
+            Log(0, "%s stopped", j->name.c_str()); return WOk();
+        }
+        auto it = grades.find(j->dozer);
+        if (it != grades.end() && it->second.job == j->id) { StopGrade(it->second, "job deleted"); it->second.job = 0; }
+        gradeJobs.erase(std::remove_if(gradeJobs.begin(), gradeJobs.end(), [&](const GradeJob& x) { return x.id == j->id; }), gradeJobs.end());
+        return WOk();
+    }
+    if (op == "grade.wear") {   // forget a road's wear (it was graded by hand): {road}
+        int id = (int)c["road"].Num(); std::vector<V2> l; if (!RoadLine(id, l)) return WErr("no such road");
+        RoadWear& w = wear[id]; w.metres = 0; w.slow = 1; w.slowN = 0; w.roughOf = nullptr; w.graded = now; return WOk();
+    }
+    return WErr("unknown op '" + op + "'");
+}
+
+}  // namespace fb
