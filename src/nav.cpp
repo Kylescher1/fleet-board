@@ -387,6 +387,28 @@ void MakeSpans(Path& path, const Net& n) {
         }
         if (sec >= 0) { a.sec = sec; added[i] = 1; }
     }
+    // A way round something that stands on a one-lane road leaves it for the ground beside it and comes back onto it past that
+    // (PlanForward's rejoin). Those metres are still in the narrow road: a truck there is in that section, not before it, and keeps
+    // it; were the section cut in two there, the truck would look as if it waited to go in at an end and the road be given to
+    // another coming the other way, nose to nose. A stretch off the road between two pieces of one section, beside it all along, is its
+    for (size_t i = 0; i + 1 < path.pts.size(); i++) {
+        const int sec = path.pts[i].sec; if (sec < 0 || path.pts[i + 1].sec >= 0) continue;
+        size_t j = i + 1; while (j < path.pts.size() && path.pts[j].sec < 0) j++;
+        if (j >= path.pts.size() || path.pts[j].sec != sec || path.pts[j].s - path.pts[i].s > 150) { i = j - 1; continue; }
+        const auto& ends = n.secEnds[sec]; auto isEnd = [&](int nd) { return std::find(ends.begin(), ends.end(), nd) != ends.end(); };
+        bool beside = true;
+        for (size_t k = i + 1; k < j && beside; k++) {
+            double best = 1e9;
+            for (auto& E : n.edges) {
+                if (E.sec != sec) continue; V2 x = n.nodes[E.a].p, y = n.nodes[E.b].p; double u = SegT(x, y, path.pts[k].p);
+                if ((u <= 0 && isEnd(E.a)) || (u >= 1 && isEnd(E.b))) continue;   // beyond the road's end: open ground
+                best = std::min(best, Dist(path.pts[k].p, x + (y - x) * u));
+            }
+            beside = best < 12;
+        }
+        if (beside) for (size_t k = i + 1; k < j; k++) { path.pts[k].sec = sec; added[k] = 1; }
+        i = j - 1;
+    }
     for (size_t i = 0; i + 1 < path.pts.size();) {
         int sec = path.pts[i].sec; if (sec < 0) { i++; continue; }
         size_t j = i; while (j + 1 < path.pts.size() && path.pts[j].sec == sec) j++;
