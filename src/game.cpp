@@ -311,8 +311,8 @@ void OnTick(uintptr_t site) {
     snap.reset = siteChanged;
     int myPlayer = 0; bool session = false;   // session: playing with others
     if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { session = true; myPlayer = p; snap.host = (p == 0); } }
-    // Only the host drives machines and needs NavGrid updates; skipping TakeNav on guests stops Survey from scanning the whole map every 10 s when their browser is closed
-    if (survey && snap.host) { NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd)); }
+    // Host always needs NavGrid for AI routing; guests only pull NavGrid while a browser dashboard is actively open (so road wear, trees/wet warnings, and pile height still show on a guest's dashboard, with zero work when closed)
+    if (survey && (snap.host || survey->Wanted())) { NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd)); }
     if (!known) { board->Tick(snap); return; }   // a game build this glue does not know: the page still works, empty
 
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;

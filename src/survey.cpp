@@ -227,6 +227,9 @@ void Survey::MakeNav() {
     }
     now.roads = staked; std::lock_guard<std::mutex> l(mu); nav = now; navVer++;
 }
+bool Survey::Wanted() const {
+    return NowMs() - askedAt.load(std::memory_order_relaxed) < 12000;
+}
 bool Survey::TakeNav(uint32_t* seen, NavData* out) {
     navAskedAt = NowMs(); if (navVer == *seen) return false;
     std::lock_guard<std::mutex> l(mu); *seen = navVer; *out = nav; return true;

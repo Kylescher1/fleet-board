@@ -28,6 +28,7 @@ public:
     void Stop();
     void SetSite(uintptr_t s) { site = s; }
     bool TakeNav(uint32_t* seen, NavData* out);   // what Board::SetNav needs, when it changed since *seen. Quick: called every tick
+    bool Wanted() const;                          // true while a browser page has recently asked for map/terrain data
     bool Handle(const std::string& path, const std::string& query, std::string* type, std::string* body, int* code);
 private:
     bool Read(uint64_t a, void* out, size_t n) const;
