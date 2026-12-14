@@ -185,10 +185,12 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         if (!jb.draining) continue;
         bool anyBusy = false;
         for (const auto& tn : jb.trucks) {
+            const MachineView* m = Mach(tn);
+            if (!m || now - m->seen > 5) continue;   // truck left the site: don't hold drain open forever
             auto it = runs.find(tn);
             if (it == runs.end()) continue;
             const TruckRun& r = it->second;
-            if (r.st != Run::Idle && r.st != Run::Parked) { anyBusy = true; break; }
+            if (r.loaded || (r.st != Run::Idle && r.st != Run::Parked)) { anyBusy = true; break; }
         }
         if (!anyBusy) {
             jb.active = false; jb.draining = false;
@@ -574,6 +576,15 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         }
         // one-lane sections ahead
         ReleaseLocks(r, false);
+        if (j && j->draining && !r.loaded && r.st == Run::ToLoad && !NearestPark(m.o.p)) {
+            bool inOneLane = false;
+            for (auto& sp : r.path.spans) if (r.s > sp.s0 - 2 && r.s < sp.s1 + 11) inOneLane = true;
+            if (!inOneLane) {
+                StopRun(r, "finished for the shift");
+                c.brake = 1; c.park = 1;
+                return;
+            }
+        }
         {   // it stops short of the next one anyway: it does not keep that road from others meanwhile
             bool inside = false; for (auto& sp : r.path.spans) if (r.held.count(sp.sec) && r.s > sp.s0 - 2 && r.s < sp.s1 + 11) inside = true;
             if (!inside) for (auto& sp : r.path.spans) if (sp.s0 > r.s + 2 && sStop < sp.s0 && r.held.count(sp.sec) && !PassingWaiters(r, m, sp.sec)) { SecLock& k = locks[sp.sec]; k.users.erase(r.name); if (k.users.empty()) k.entry = -1; r.held.erase(sp.sec); }
@@ -1196,14 +1207,13 @@ Json Board::CommandLocked(const Json& c) {
             if (!j->load || !j->dump) return Err("set a load place and a dump place first");
             if (j->trucks.empty() && j->loader.empty()) return Err("add a truck or a loader first");
             if (!j->loader.empty() && !j->dig) return Err("set the loader's dig place first");
-            if (!j->active) {
-                j->activeS = 0;
-                for (const auto& tn : j->trucks) {
-                    auto it = runs.find(tn);
-                    if (it != runs.end()) {
-                        it->second.tDriving = it->second.tWaitLoad = it->second.tWaitDump = it->second.tWaitLane = it->second.tBlocked = 0;
-                        if (it->second.st == Run::Parked) StopRun(it->second, "job started");
-                    }
+            bool fresh = !j->active;
+            if (fresh) j->activeS = 0;
+            for (const auto& tn : j->trucks) {
+                auto it = runs.find(tn);
+                if (it != runs.end()) {
+                    if (fresh) it->second.tDriving = it->second.tWaitLoad = it->second.tWaitDump = it->second.tWaitLane = it->second.tBlocked = 0;
+                    if (it->second.st == Run::Parked || (j->draining && it->second.st == Run::ToPark)) StopRun(it->second, "job started");
                 }
             }
             j->active = true; j->paused = false; j->draining = false; Log(1, "%s started", j->name.c_str());
@@ -1218,10 +1228,17 @@ Json Board::CommandLocked(const Json& c) {
                 if (it == runs.end()) continue;
                 TruckRun& r = it->second;
                 if (r.st == Run::ToDump || r.st == Run::Tipping || r.st == Run::Lowering || r.st == Run::ToPark || r.st == Run::Parked) continue;
+                if (r.st == Run::Blocked && (r.loaded || r.resume == Run::ToDump || r.resume == Run::ToPark)) continue;
+                if (r.st == Run::Idle && r.loaded) continue;   // let StepTruck send it to dump
                 if (r.st == Run::Loading && (r.loaded || r.bucketsIn > 0)) { r.sendNow = true; continue; }
                 int pk = m ? NearestPark(m->o.p) : 0;
                 if (pk && m) StartLeg(r, *m, Run::ToPark, pk, "finishing up, to park at");
-                else StopRun(r, "finished for the shift");
+                else if (r.st == Run::ToLoad && m && !r.path.pts.empty()) {
+                    bool inOneLane = false;
+                    for (auto& sp : r.path.spans) if (r.s > sp.s0 - 2 && r.s < sp.s1 + 11) inOneLane = true;
+                    if (inOneLane) continue;   // let StepTruck exit the one-lane section before stopping
+                    StopRun(r, "finished for the shift");
+                } else StopRun(r, "finished for the shift");
             }
         }
         else { j->paused = false; Log(1, "%s goes on", j->name.c_str()); }
