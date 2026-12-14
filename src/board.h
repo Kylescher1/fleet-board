@@ -47,6 +47,7 @@ struct Snapshot {
     std::vector<Obs> m;
     std::string seated;              // the machine the player drives ("" on foot)
     bool host = true;                // false on a multiplayer guest's game: the board then drives nothing
+    bool reset = false;              // true when the site pointer changed (save reloaded / new site)
 };
 // ---- the ground and the roads staked out in the game, for finding the way (survey.cpp fills it, off the main thread)
 struct NavGrid {                     // w x h samples, row after row along x: sample (i, k) is at x0 + i * step, z0 + k * step
@@ -119,6 +120,10 @@ struct Path {
     bool planned = false; double back = 0;   // found over the real ground (nav.cpp); back: first reverse this many metres, straight
     std::vector<V2> backOut;                 // when set, that first reverse goes along this line (the rear axle's), bends and all
     std::vector<V2> backIn;                  // and from its end it reverses along this line to the place (a tip on an edge, say)
+    // a turn in several goes where there is no room for a loop (forward, back, forward...): driven first, before all of the above.
+    // Each leg is the front axle's line with its heading and the curve it is steered on (1/m, + left) at each point
+    struct Leg { std::vector<V2> p; std::vector<float> h, k; bool rev = false; };
+    std::vector<Leg> turn;
     double Length() const { return pts.empty() ? 0 : pts.back().s; }
     V2 At(double s) const;
     double Project(V2 p, double from, double to, double* lateral = nullptr) const;   // nearest s within [from, to]
@@ -143,13 +148,24 @@ struct TruckRun {
     double kgTop = 0, kgLow = 0, kgFellAt = 0, jerkAt = -1; int jerks = 0; V2 jerkP; bool onEdge = false; int inTries = 0;   // emptying the body
     Dest dest;                       // where it goes when goal is -1 (machine.goto)
     Run resume = Run::Idle;          // blocked: what it was doing
+    double personT = -100;           // when it last stood for a person: it waits until they are clear, it does not creep at them
     std::string giveWay;             // the truck it lets go first where their routes cross: settled once, so that the two do not change their minds in turn
     double dodgeAt = 0;              // no new way round a standing machine before this
+    // looking ahead while it drives: something that stands on its route further on. A way round it from a little ahead is asked for,
+    // and taken only if it is clear and not much longer; meanwhile it drives on along the old one
+    bool peeking = false; int peekId = 0; double peekAt = 0, peekS = 0; int peekLate = 0; std::string peekFor, noRound; std::map<std::string, double> peekNo;
     bool ask = false; int planId = 0; bool planning = false; std::string legWhy, lastFail;   // a route is wanted, or being worked out: it stands braked
-    bool mustBack = false; V2 stuckAt; int frees = 0; double behindT = 0, noBackUntil = 0, swapT = 0;   // stuck: backs away from there and finds another way, three times at most
+    bool mustBack = false; V2 stuckAt; double behindT = 0, noBackUntil = 0, swapT = 0;   // stuck: backs away from there and finds another way
+    // stuck at run time (Unstick): how often on this leg, since when it pushes without moving, how long it has tried without headway; backing up its own track (freeLine, for
+    // the rear axle); a stricter way asked for (as if loaded: gentle climbs, firm ground; a wider berth); blocked by it, and how often;
+    // headway: where it was headT ago, and the last machine that held it up (blocker, blockerT): no headway behind one for long, it goes round
+    int unstuck = 0; double pushT = -1, tryT = 0, tryAt = 0, headT = -1, blockerT = -1; V2 headP; std::string blocker; bool freeing = false; std::vector<V2> freeLine; double freeT = 0; bool strict = false, stuckBlocked = false; int blockedN = 0; double retryIn = 30;
     int backTries = 0;               // how often it stalled backing out and looked for another way
     bool backing = false, backingIn = false; double backS = 0; V2 backP; double backH = 0;
+    int turnGoes = 0; double turnSince = -1, turnT = 0, turnG = 0;   // a turn in several goes: how often it was planned again, since when it has been at it (-1: not turning)
 };
+// ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
+struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };
 struct LoaderRun {
     std::string name; int job = 0;
     FleetLoaderReport rep{}; double repT = -1;   // the last report from Steady Loader (fleet_link.h)
@@ -157,7 +173,12 @@ struct LoaderRun {
 };
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
+    double prevH = 0, hRate = 0;     // how fast it turns (rad/s, left +): a loader or digger that swings round
+    V2 vel;                          // which way and how fast it goes (m/s), from where it went: people walking, say
+    double movedT = -100;            // when it last moved or turned
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
+    V2 stillP; double stillSince = -1;   // where it has stood (within a metre) since when
+    V2 workP; double workSince = -1, workR = 0;   // and the ground it has kept to (within 7 m) since when, as far out as it went
 };
 // ---- road works: dozers grade roads in passes; the board keeps an eye on how worn each road is (board_works.cpp)
 struct GradeJob {
@@ -194,7 +215,7 @@ struct RoadWear {
 };
 struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
 
-struct Net; struct CostGrid; class NavWorker; struct NavOut;   // nav.h
+struct Net; struct CostGrid; class NavWorker; struct NavOut; struct RouteAnswer;   // nav.h
 class Board {
 public:
     Board(); ~Board();
@@ -209,6 +230,7 @@ public:
     std::string PlanJson();                           // the plan (places, roads, jobs, settings) for saving
     bool LoadPlan(const std::string& text, std::string* err);
     bool Dirty() { std::lock_guard<std::mutex> l(mu); bool d = dirty; dirty = false; return d; }
+    bool DriveWhileSeated() { std::lock_guard<std::mutex> l(mu); return set.driveWhileSeated; }
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
@@ -241,12 +263,19 @@ private:
     std::vector<StakedRoad> staked; std::map<std::string, RoadPref> prefs; int lastStaked = 0;
     std::shared_ptr<const NavGrid> navGrid; bool gridDirty = false, netBusy = false; int netId = 0; double navMs = 0;
     std::shared_ptr<const CostGrid> ground; std::shared_ptr<NavOut> navOut; std::unique_ptr<NavWorker> worker; bool ownThread = true;
-    void PumpNav(); void InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g); void AskRoute(TruckRun& r, const MachineView& m);
+    void PumpNav(); void InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g); void AskRoute(TruckRun& r, const MachineView& m, const V2* from = nullptr, double fromH = 0);
+    // what stands about that a route should keep clear of: points along each body, how far to keep from them where it can and at least
+    // (ahead: only what has stood a few seconds, for looking ahead along a route)
+    struct Stand { std::string name; std::vector<V2> pts; double soft = 0, hard = 0; };
+    std::vector<Stand> Standing(const TruckRun& r, bool ahead) const;
+    void LookAhead(TruckRun& r, const MachineView& m); bool TakePeek(TruckRun& r, RouteAnswer& a);
     bool GoalOf(const TruckRun& r, Place& out) const; Json DestJ(const TruckRun& r) const;
     bool SideStep(TruckRun& r, const MachineView& m, const MachineView& b);
     bool TipEdge(const MachineView& m, Place& gp, std::string* into) const;   // a tip at a drop: the place moved so that the body hangs over it
     std::string tipInto;             // (while one backs in to a tip: the feeder or crusher it tips into, which is meant to be right behind it)
     bool BackIn(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);
+    void HingeRate(TruckRun& r, const MachineView& m, Controls& c);   // brings the hinge round only as fast as it rolls
+    bool Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);   // the next leg of path.turn; false: wait for a new route
     double BackAlong(TruckRun& r, const MachineView& m, const std::vector<V2>& line, Controls& c, double& lat, double& hr, double& want, std::string& what);
     double BehindLimit(const MachineView& m, std::string& what) const;
     std::string FreeRoadName() const; void RoadsChanged();
@@ -271,6 +300,10 @@ private:
     void StepTruck(TruckRun& r, const MachineView& m, Controls& c);
     double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax);
     double ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what);
+    std::vector<BadSpot> badSpots; int nextBad = 1;
+    void Unstick(TruckRun& r, const MachineView& m, Controls& c, const char* how); bool Freeing(TruckRun& r, const MachineView& m, Controls& c);
+    void LearnBad(const TruckRun& r, V2 at, const char* what); void ForgetChanged(const CostGrid& was, const CostGrid& now);
+    bool Predict(const std::string& name, const MachineView& o, double t, V2& p, double& h, double& g) const;   // where it will be in t s
     void BackTo(TruckRun& r, double v, double want, double most, Controls& c);
     void SpeedTo(TruckRun& r, double vNow, double want, Controls& c);
     void StopRun(TruckRun& r, const char* why);
