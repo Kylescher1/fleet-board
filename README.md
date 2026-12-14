@@ -94,12 +94,13 @@ Road works lists each road's condition, plus warnings read from the survey:
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
 - **Getting into a machine** takes it back from the board until you get out. You can change this in Settings.
-- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them. Someone who has stood still on a truck's way for a few seconds is driven round, 5 m clear.
-- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them.
+- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them. Someone who has stood still on a truck's way for a few seconds is driven round, 5 m clear. A truck that waits for someone says who and how far: "waiting: a person (walker_2) 6 m ahead". The person's card lists the trucks that wait for them.
   - "Ahead" is anyone within 4.3 m of the route, so a truck stops 12 m short rather than driving up beside someone and freezing there.
   - Someone walking towards or across the route counts where they will be over the next 4 s as well as where they are: the truck slows early and stops well short.
   - Once stopped for a person it does not creep up to them. It waits until they are clear of the route, or walking away and more than 4 m off, and then a moment longer.
   - It also waits while someone walks about within 6.5 m of the truck, unless they are walking away from it.
+- **Players in machines:** in multiplayer, a player who gets into a machine leaves their figure standing where they got in. On the host's game the board does not count that figure while the player drives, unless it moves. A figure the game says has left the site is not counted either.
+- **A figure that never moves:** if someone has not moved at all for a minute, the truck's line and the person's card say "not moved for 1 min". It may be a figure the game left behind. On the host's board, that person's card has **Ignore for 2 minutes**, but only if you are sure nobody stands there. The trucks then pass it by. If it moves even a little, they keep away from it again at once. People who walk about, or who moved in the last minute, can't be ignored.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's own board just watches. To manage the site together, guests open the host's board (see below).
 
 ### Several people on one board
@@ -224,7 +225,8 @@ Without the board, Steady Loader runs as before.
   - it reads positions, headings, hinges, body angle and the loader's bucket;
   - it drives haulers through their control inputs;
   - it does the load hand-over through the Steady Loader link;
-  - it tips and brings the trucks back.
+  - it tips and brings the trucks back;
+  - in a multiplayer game (`tools/glue_test/ghost.sh`), a guest gets into a dozer and leaves their figure 7 m in front of a hauler. Before this fix the hauler waited the whole 57 s until the guest got out. Now it drives off within 4 s, and the figure counts again once the guest is out and walking.
 
 **Measured in your game earlier:** the site and machine offsets, the control inputs (drive, steer, brake, park), and the loader's and hauler's frames.
 

@@ -2329,6 +2329,8 @@ function machineActions(m) {
     for (const jb of S.jobs) if (jb !== j) a.push({ text: `Add to ${jb.name}`, fn: () => api("job.set", { id: jb.id, addTruck: m.name }) });
     if (j) a.push({ text: `Take off ${j.name}`, fn: () => api("job.set", { id: j.id, removeTruck: m.name }) });
   }
+  if (m.kind === "person" && m.ignored) a.push({ text: "Keep trucks away from it again", pri: true, fn: () => api("person.ignore", { name: m.name, on: false }) });
+  else if (m.kind === "person" && m.stale) a.push({ text: "Ignore for 2 minutes", fn: () => { if (confirm(`Let the trucks pass ${nice(m.name)} for 2 minutes? Only if you are sure nobody stands there: it has not moved at all for ${fleetAgo(m.still)}, so it may be a figure the game left behind. If it moves, the trucks keep away again at once.`)) api("person.ignore", { name: m.name }).then((r) => r.ok && toast(`Trucks pass ${nice(m.name)} for 2 minutes`)); } });
   if (m.kind !== "person") {
     a.push({ text: m.rec ? "Stop recording: make it a road" : "Record a road as it drives", fn: () => api(m.rec ? "record.stop" : "record.start", { name: m.name, oneLane: ui.oneLane }).then((r) => r.ok && m.rec && toast("Road recorded")) });
     if (m.run && m.run.st !== "idle" || jobOfLoader(m.name)) a.push({ text: onTrip(m) ? "Stop here" : "Stop it", fn: () => api("machine.stop", { name: m.name }) });
@@ -2389,10 +2391,12 @@ function stateOf(m) {
 // the mod's own words about a run, made plain: machine names as the page writes them, the reason up front, the rest in `full`
 const fleetCap = (t) => String(t || "").replace(/^./, (c) => c.toUpperCase());
 const fleetNames = (t) => String(t || "").replace(/\b[a-z0-9]+(?:_[a-z0-9]+)+\b/gi, (n) => (machine(n) ? nice(n) : n));
+const personIn = (w) => { const q = /^waiting: a person \(([^,)]+)/.exec(w || ""); return q ? q[1] : null; };   // the person a truck waits for
 const fleetWho = (n) => (machine(n) ? nice(n) : fleetNames(n));
 function fleetSay(m) {
   const r = m.run, w = r.why || "", to = (r.dest && r.dest.name) || ""; let q;
   const say = (short, full) => ({ short, full: full || short });
+  if ((q = w.match(/^waiting: a person \(([^,)]+)(?:, not moved for (\d+) min)?\)(?: (.+))?$/))) return say(`A person (${fleetWho(q[1])})${q[3] ? " " + q[3] : ""}`, `Waiting: a person (${fleetWho(q[1])})${q[3] ? " " + q[3] : " in the way"}${q[2] ? `. Not moved at all for ${q[2]} min: it may be a figure left behind` : ""}`);
   if ((q = w.match(/^waiting: (.+?)( \(crossing\))? in the way/))) return say(`${fleetCap(fleetWho(q[1]))} in the way`, `${fleetCap(fleetWho(q[1]))} is in the way${q[2] ? ", crossing" : ""}`);
   if ((q = w.match(/^giving way on a one-lane road \((.+?) coming\)/))) return say(`Giving way to ${fleetWho(q[1])}`, `Giving way on a one-lane road: ${fleetWho(q[1])} is coming`);
   if ((q = w.match(/^waiting its turn at (.+?) \((.+?) is there\)/))) return say(`In line behind ${fleetWho(q[2])}`, `Waiting its turn at ${q[1]}: ${fleetWho(q[2])} is there`);
@@ -2424,7 +2428,7 @@ function fleetWatch() {
     const d = Math.hypot(m.x - g.x, m.z - g.z); if (d > 0.15) { if (d < 80) g.driven += d; g.x = m.x; g.z = m.z; }
     if (Math.hypot(m.x - g.ax, m.z - g.az) > 3) { g.ax = m.x; g.az = m.z; g.since = S.t; }
     if (r.path && r.path.length > 1) { const left = wayLeft(m); g.pct = Math.max(0, Math.min(1, g.driven / (g.driven + left || 1))); }
-    if (/in the way|to clear the way/.test(r.why || "")) { g.held = fleetSay(m); g.heldAt = S.t; }
+    if (/in the way|to clear the way|^waiting: a person/.test(r.why || "")) { g.held = fleetSay(m); g.heldAt = S.t; }
   }
   try { sessionStorage.fbFleetLogs = JSON.stringify(fleetLogs); } catch (e) {}
 }
@@ -2581,6 +2585,12 @@ function machineCard(m) {
   if (sell) h += `<div class="say">Tip ore into its hopper</div>`;
   else if (!q.cannot && !(q.need && !q.need.go)) h += `<div class="say"><span class="pil ${q.cls}">${esc(q.full || q.text)}</span></div>`;
   if (q && q.leg) { const d = m.run.dest, w = m.run.path || trip ? wayText(m) : ""; h += `<div class="trip"><div class="grow"><b>&#x2691; ${d && d.name ? "To " + esc(d.name) : d ? `To x ${d.x.toFixed(0)} · z ${d.z.toFixed(0)}` : "On its way"}</b>${w}${fleetBar(m, q.cls)}</div>${trip && fleetMine() ? `<button class="btn danger" data-stop="1">&#x25A0; Stop</button>` : ""}</div>`; }
+  if (m.kind === "person") {   // who waits for them, and whether they may be a figure left behind
+    const by = S.machines.filter((t) => t.run && personIn(t.run.why) === m.name).map((t) => nice(t.name));
+    if (by.length) h += `<div class="small">${esc(by.join(", "))} ${by.length > 1 ? "wait" : "waits"} for this person</div>`;
+    if (m.ignored) h += `<div class="note"><b>Trucks pass by it</b> for ${m.ignored} s more, as long as it does not move.</div>`;
+    else if (m.stale) h += `<div class="note"><b>Has not moved at all for ${fleetAgo(m.still)}.</b> It may be a figure the game left behind (a player who got into a machine, or left). ${fleetMine() ? "If you are sure nobody stands there, you can let the trucks pass it for 2 minutes." : ""}</div>`;
+  }
   if (movable(m) && !canGo(m)) h += `<div class="note"><b>Can't be sent:</b> ${esc(whyNot(m))}.</div>`;
   const t = []; if (!sell) t.push([kmh(m.v) + " <small>km/h</small>", "speed"]);
   if (m.kg != null) t.push(m.kg > 50 ? [(m.kg / 1000).toFixed(1) + " <small>t</small>", "load"] : ["0 <small>t</small>", "empty"]);

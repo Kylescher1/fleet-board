@@ -179,6 +179,7 @@ struct MachineView {                 // what the board keeps about each machine 
     double prevH = 0, hRate = 0;     // how fast it turns (rad/s, left +): a loader or digger that swings round
     V2 vel;                          // which way and how fast it goes (m/s), from where it went: people walking, say
     double movedT = -100;            // when it last moved or turned
+    V2 restP; double restSince = -1;   // a person: where they have stood, not a centimetre off, and since when
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
     V2 stillP; double stillSince = -1;   // where it has stood (within a metre) since when
     V2 workP; double workSince = -1, workR = 0;   // and the ground it has kept to (within 7 m) since when, as far out as it went
@@ -211,6 +212,9 @@ struct GradeRun {
     std::vector<Path> plan;          // clearing: one pass through each stand of trees, worked out when it starts
     int rounds = 0;                  // clearing: how often it went over the road again for trees still standing
 };
+// a person whose place has not changed at all for this long may be a figure left behind (a player who got into a machine,
+// or left): the page says so, and the host may have the trucks pass it by for IGNORE_FOR, only while it stays put
+constexpr double STALE_AFTER = 60, IGNORE_FOR = 120;
 struct RoadWear {
     double metres = 0;               // driven by haul trucks over it since it was last graded (a loaded truck counts twice)
     double slow = 1; int slowN = 0;  // trucks' speed against what their route planned for it (1: as planned), a running mean
@@ -296,6 +300,13 @@ private:
     double BehindLimit(const MachineView& m, std::string& what) const;
     std::string FreeRoadName() const; void RoadsChanged();
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
+    // people the trucks pass by for a while, at the host's word: only one that has not moved at all for a long time (a figure
+    // the game left behind, it may be), and only while it stays exactly where it was (it moves: it counts again at once)
+    struct Ignore { double until = 0; V2 at; };
+    std::map<std::string, Ignore> ignored;
+    double StillFor(const MachineView& o) const { return o.o.kind == Kind::Person && o.restSince >= 0 ? now - o.restSince : 0; }
+    bool Ignored(const std::string& name, const MachineView& o) const;
+    std::string PersonWhat(const std::string& name, const MachineView& o, const char* where) const;   // "a person (walker_2) 6 m ahead"
 
     void Log(int level, const char* fmt, ...);
     Place* FindPlace(int id); const Place* FindPlace(int id) const; int NearestPark(V2 p) const; Job* FindJob(int id); Job* JobOfTruck(const std::string& t); Job* JobOfLoader(const std::string& l);
