@@ -1,7 +1,7 @@
 # Builds web_page.cpp from web/index.html: the page the DLL serves when web\index.html is not beside it.
 import sys
 src, dst = sys.argv[1], sys.argv[2]
-data = open(src, 'rb').read()
+data = open(src, 'rb').read().replace(b'\r\n', b'\n')
 text = data.decode('utf-8')
 chunks, cur, size = [], [], 0
 for ch in text:   # MSVC limits one string literal (16 KB); pieces of at most 15000 bytes, cut between characters

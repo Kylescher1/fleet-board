@@ -674,6 +674,13 @@ static void TestLaneLayouts() {
 // the ground counts: hills, soft ground, and where places are put
 static void TestTerrain() {
     printf("terrain\n");
+    {
+        Path p; p.pts = {{{0, 0}, 0}, {{0, 10}, 10}, {{10, 10}, 20}};
+        double lat = 0;
+        CHECK(p.Project({-2, 10}, 10, 15, &lat) == 10 && lat == -2, "at a bend the incoming segment wins ties");
+        CHECK(p.Project({4, 10}, 11, 13) == 13 && p.At(13).x == 3, "clip to the requested path window");
+        CHECK(p.Project({}, 21, 25, &lat) == 21 && lat == 0, "window beyond the end");
+    }
     auto plan = [](std::shared_ptr<NavGrid> g, V2 a, V2 b, bool full, std::vector<RoadIn> roads = {}) { auto c = MakeCostGrid(*g); auto n = BuildNet(roads, c.get()); RouteAsk q; q.from = a; q.h = HeadingOf(b - a); q.to = b; q.hasH = false; q.radius = 9; q.loaded = full; RouteAnswer r = PlanRoute(q, *n, *c); CHECK(r.ok, "a way: %s", r.why.c_str()); return r.ok ? LookAt(r.path, *c) : RouteLook{}; };
     // a 6 m step up: a short 30% ramp straight on, a long 8% one off to the side, a bank nothing climbs between
     auto step = Land(400, [](double x, double z) { double len = std::fabs(x) < 14 ? 20 : x > 40 && x < 75 ? 75 : 3; return 6 * Cl((z + len / 2) / len, 0, 1); });
@@ -1206,6 +1213,17 @@ static void TestTurns() {
         {"one-lane road ending at an 18 m pad, facing the end, hauler", cut(12, 100, 18, 18), hauler, {0, 10}, 0, {0, -125}, 180, {{0, -130}, {0, -60}, {0, 8}}},
         {"one-lane road ending at an 18 m pad, rigid truck", cut(12, 100, 18, 18), truck, {0, 10}, 0, {0, -125}, 180, {{0, -130}, {0, -60}, {0, 8}}},
     };
+    if (!only || atoi(only) == 3) {
+        auto grid = MakeCostGrid(*Land(320, cs[3].y));
+        RouteAsk q; q.from = cs[3].p; q.to = cs[3].to; q.toH = PI; q.canBack = false; q.radius = 3.5; q.wb = 3;
+        q.noBackOut = true;
+        CHECK(!PlanRoute(q, *BuildNet({}, grid.get()), *grid).ok, "no pivot into a wall when reversing is forbidden");
+        q.noBackOut = false;
+        q.avoid.push_back({{0, -60}, 6, 4});
+        CHECK(!PlanRoute(q, *BuildNet({}, grid.get()), *grid).ok, "no reverse through a standing machine");
+        q.avoid.clear();
+        CHECK(!PlanRoute(q, *BuildNet({{{{0, -40}, {0, -90}}, 1}}, grid.get()), *grid).ok, "no unreserved reverse onto a road");
+    }
     int ok = 0, n = 0; double wallAll = 0;
     for (size_t ci = 0; ci < cs.size(); ci++) {
         if (only && atoi(only) != (int)ci) continue;
@@ -1244,6 +1262,29 @@ static void TestTurns() {
 
 static void TestSafetyRegressions() {
     printf("safety regressions: plan.clear braking, site reload, seat locks, dig delete, guest start\n");
+    {
+        Board b; Snapshot s; Obs truck; truck.name = "hauler_2"; truck.kind = Kind::Hauler;
+        truck.drivable = truck.headingKnown = truck.vKnown = true;
+        s.m.push_back(truck); b.Tick(s);
+        CHECK(Cmd(b, R"({"op":"machine.test","name":"hauler_2","what":"creep"})")["ok"].Bool(), "start lab test");
+        s.t = 0.2; s.m[0].drivable = false;
+        CHECK(b.Tick(s).empty(), "no lab input or release brake after a player takes over");
+        s.t = 0.4; s.m[0].drivable = true;
+        CHECK(b.Tick(s).empty(), "lab test stays cancelled when control returns");
+        Cmd(b, R"({"op":"spotter.set","autoStop":true,"near":2,"stop":4})");
+        Cmd(b, R"({"op":"machine.test","name":"hauler_2","what":"creep"})");
+        Obs person; person.name = "walker_2"; person.kind = Kind::Person; person.p = {3, 0};
+        s.t = 0.6; s.m[0].v = 1; s.m.push_back(person);
+        auto out = b.Tick(s);
+        CHECK(out.size() == 1 && out[0].drive == 0 && out[0].brake == 1, "spotter brakes on the triggering tick even beyond the near-miss radius");
+        b.PlanOnOwnThread(false);
+        NavData nav; nav.grid = Land(100, Flat); nav.roads.push_back({"old", "Old road", {{0, 0}, {0, 20}}});
+        b.SetNav(nav); b.Tick(s);
+        CHECK(b.Ground() && !b.TheNet()->edges.empty(), "old site surveyed");
+        s.reset = true; s.m.pop_back(); b.Tick(s);
+        CHECK(!b.Ground() && b.TheNet()->edges.empty(), "discard the old survey and grade sticks on reload");
+        CHECK(StateOf(b)["spotter"]["total"].Num() == 0, "no near misses carried to the new site");
+    }
     // 1. plan.clear while driving must still emit a brake+park frame on the next tick
     {
         sim::World w; w.Quarry(1);

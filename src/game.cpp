@@ -277,16 +277,13 @@ struct Seen { uintptr_t m; int idx; const Spec* spec; V2 p; float row[16]; ModTr
 // place): while that player drives, it is not a person, unless it moves (sx, sz: where it stood when they got in).
 struct Figure { double x = 0, z = 0; bool moved = false, seated = false; double sx = 0, sz = 0; };
 std::map<uintptr_t, Figure> figuresSeen;
-uintptr_t lastSite = 0;
+uintptr_t lastSite = 0; double lastSiteTime = 0;
 bool ownTick = false;   // the step comes from the board's own hooks, not from the loader's event
 bool saidLost = false, saidOwners = false; uint32_t navSeen = 0, roadLinesTick = 0;
 void OnTick(uintptr_t site) {
     if (!site || failed) return;
     if (!started) Start();
     if (failed || !board) return;
-    if (survey) survey->SetSite(site);
-    bool siteChanged = (lastSite != 0 && site != lastSite);
-    if (site != lastSite) { lastSite = site; figuresSeen.clear(); drives.clear(); saidLost = saidOwners = false; navSeen = 0; }
     if (survey && ++roadLinesTick % 120 == 1) survey->SetRoadLines(board->RoadLines());   // the drawn roads, for the fine ground along them
     if (ml->KeyPressed(MOD, "open the board")) {
         std::string url = Url();
@@ -315,11 +312,8 @@ void OnTick(uintptr_t site) {
     ClearMemCache();
 #endif
     Snapshot snap;
-    snap.reset = siteChanged;
     int myPlayer = 0; bool session = false;   // session: playing with others
     if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { session = true; myPlayer = p; snap.host = (p == 0); } }
-    // Host always needs NavGrid for AI routing; guests only pull NavGrid while a browser dashboard is actively open (so road wear, trees/wet warnings, and pile height still show on a guest's dashboard, with zero work when closed)
-    if (survey && (snap.host || survey->Wanted())) { NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd)); }
     if (!known) { board->Tick(snap); return; }   // a game build this glue does not know: the page still works, empty
 
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
@@ -333,7 +327,20 @@ void OnTick(uintptr_t site) {
     int64_t me = figs;
     if (me >= 0) me += RdOr<int>(site + build->player, 0);
     bool onFoot = seat < 0 || seat == me, placed = false;
-    snap.t = RdOr<int>(site + build->tick, 0) / 60.0;
+    int tick = 0;
+    if (!Rd(site + build->tick, tick)) return;
+    snap.t = tick / 60.0;
+    snap.reset = lastSite && (site != lastSite || snap.t < lastSiteTime - 0.5);
+    if (site != lastSite || snap.reset) {
+        lastSite = site; figuresSeen.clear(); drives.clear(); modTrucks.clear();
+        saidLost = saidOwners = false; navSeen = 0;
+        if (survey) survey->SetSite(site);
+    }
+    lastSiteTime = snap.t;
+    // Guests need navigation only while a dashboard is open. Tick discards old routes on reset.
+    if (!snap.reset && survey && (snap.host || survey->Wanted())) {
+        NavData nd; if (survey->TakeNav(&navSeen, &nd)) board->SetNav(std::move(nd));
+    }
 
     // playing with others: whose game runs each machine. From the game's own list: a loader that does not know this build
     // cannot say (it answers -2 for every machine). Not exactly one entry a machine: not what we think it is, so no answer
@@ -356,6 +363,7 @@ void OnTick(uintptr_t site) {
         int who = ownerOf(i, m); if (who > 0 && who != myPlayer) driving.insert(who);
     }
 
+    snap.m.reserve(n + 1);
     std::map<std::string, Seen> byName;
     for (size_t i = 0; i < n; i++) {
         uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
@@ -431,10 +439,13 @@ void OnTick(uintptr_t site) {
         if (session) { int who = ownerOf(i, m); o.remote = who >= 0 && who != myPlayer; }
         if (i < nctl) { o.nctl = (int)(CTL_STRIDE / 4); ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }   // the whole row (57 inputs)
         if (sp && !strcmp(sp->name, "dozer")) { o.bladeCtl = bladeOffset >= 0; o.bladeInput = bladeOffset; }
+        // Only build the write-back table for machines we still own this frame.
+        // A pending stop or lab input can outlive a multiplayer ownership change.
+        if (!snap.host || !o.drivable) { snap.m.push_back(std::move(o)); continue; }
         Seen sn{m, (int)i, sp, o.p, {}}; memcpy(sn.row, o.ctl, sizeof sn.row);
         if (mt && mt->ok && o.geomKnown) { sn.mod = mt; sn.h = o.h; sn.g = o.g; Drive& d = drives[nm]; if (d.lastT >= 0 && snap.t > d.lastT) sn.v = Dot(o.p - d.last, Dir(o.h)) / (snap.t - d.lastT); d.last = o.p; d.lastT = snap.t; }
         byName[nm] = sn;
-        snap.m.push_back(o);
+        snap.m.push_back(std::move(o));
     }
     // (the loader's PlayerPos answers 0, 0, 0 for a player on foot in this build, so it is only good when it does not)
     if (onFoot && !placed) {

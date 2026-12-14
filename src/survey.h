@@ -2,7 +2,7 @@
 //
 // It works on a thread of its own and copies the game's memory with ReadProcessMemory, which answers "no" for memory
 // that has gone (a site being closed) instead of crashing, so the game's own threads never wait for it. It only READS,
-// and only while a page is asking for the map. The map is sent in tiles, and a page gets only those that changed.
+// and only while a page or the route planner needs it. The map is sent in tiles, and a page gets only those that changed.
 //
 //   GET /api/terrain?since=V&gen=G   heights, top material and water depth (binary, see survey.cpp)
 //   GET /api/trees?since=V     where the trees stand (binary)
@@ -29,7 +29,7 @@ public:
     ~Survey() { Stop(); }
     void Start(void* process = nullptr, void (*log)(const char*) = nullptr);   // nullptr: this process (the game)
     void Stop();
-    void SetSite(uintptr_t s) { site = s; }
+    void SetSite(uintptr_t s) { site = s; ++epoch; }   // once per load, even if the address is reused
     bool TakeNav(uint32_t* seen, NavData* out);   // what Board::SetNav needs, when it changed since *seen. Quick: called every tick
     bool Wanted() const;                          // true while a browser page has recently asked for map/terrain data
     void SetRoadLines(std::vector<std::vector<V2>> l) { std::lock_guard<std::mutex> g(mu); boardLines.swap(l); }   // the board's drawn roads too (Board::RoadLines)
@@ -37,7 +37,7 @@ public:
 private:
     bool Read(uint64_t a, void* out, size_t n) const;
     template <class T> bool Rd(uint64_t a, T& v) const { return Read(a, &v, sizeof v); }
-    void Loop(); void MakeNav(); bool Strips(uint64_t s);
+    void Loop(); void MakeNav(uint32_t load); bool Strips(uint64_t s);
     bool Ground(uint64_t s); bool Trees(uint64_t s); bool Features(uint64_t s);
     void* proc = nullptr; void (*say)(const char*) = nullptr; bool told = false;
     std::thread th; std::atomic<bool> run{false}; std::atomic<uintptr_t> site{0}; std::atomic<long long> askedAt{-1000000};
@@ -50,6 +50,8 @@ private:
     std::vector<uint8_t> rowBuf, bandBuf, treeBuf; std::vector<float> srBuf, wrBuf;
     uint32_t navGroundVer = 0, navTreeVer = 0, navGen = 0;
     // for the board's way-finding (TakeNav)
+    std::atomic<uint32_t> epoch{0};
+    std::mutex navMu; uint32_t navEpoch = 0;   // separate from potentially large HTTP tile copies
     std::atomic<long long> navAskedAt{-1000000}; std::atomic<uint32_t> navVer{0}; NavData nav; std::vector<GameRoad> staked;   // staked: the survey thread's own
     std::vector<std::vector<V2>> boardLines; std::shared_ptr<const FineGround> fine;   // fine: the survey thread's own
 };

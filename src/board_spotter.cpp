@@ -17,9 +17,9 @@ static Json SErr(const std::string& e) { Json o = Json::Obj(); o.Set("ok", false
 static Json SOk() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 
 void Board::SpotterReset() {   // site reloaded or switched: board time starts again, and nothing seen before applies
-    spotT = -1; autoStoppedAt = -1e9; misses.clear(); missAt.clear(); still.clear(); onRoads.clear();
+    spotT = -1; autoStoppedAt = -1e9; misses.clear(); missTotal = 0; missAt.clear(); still.clear(); onRoads.clear();
 }
-void Board::SpotterTick() {
+void Board::SpotterTick(std::vector<Controls>& out) {
     if (spotT >= 0 && now >= spotT && now - spotT < 0.1) return;   // (time gone backwards: look again at once)
     spotT = now;
     onRoads.clear();
@@ -46,7 +46,7 @@ void Board::SpotterTick() {
             Geometry G = GeometryOf(m->o); double hr = m->o.h - m->o.g; V2 hinge = m->o.p - Dir(m->o.h) * G.lf;
             const V2 body[4] = {m->o.p + Dir(m->o.h) * 1.6, m->o.p, hinge, hinge - Dir(hr) * (G.lr + 2.2)};
             double d = 1e9; for (const V2& q : body) d = std::min(d, Dist(q, p->o.p));
-            if (d >= spot.near) continue;
+            if (d >= spot.near && (!spot.autoStop || d >= spot.stop)) continue;
             bool driven = drivenByBoard(m->o.name);
             std::string key = p->o.name + "|" + m->o.name;
             auto it = missAt.find(key);
@@ -65,6 +65,11 @@ void Board::SpotterTick() {
             if (driven && spot.autoStop && !stale && d < spot.stop && now - autoStoppedAt > 10) {
                 autoStoppedAt = now;
                 Json c = Json::Obj(); c.Set("op", "stopall"); CommandLocked(c);
+                // The controls for this tick have already been computed.
+                for (auto& input : out) {
+                    input.drive = input.steer = input.tip = input.blade = 0;
+                    input.brake = input.park = 1;
+                }
                 Log(2, "SPOTTER: %s came within %.1f m of %s while the board drove it: everything stopped", m->o.name.c_str(), d, p->o.name.c_str());
             }
         }
