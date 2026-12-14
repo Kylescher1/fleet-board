@@ -114,6 +114,11 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
 - **Load and dump spots:** only one truck at a time turns in at a spot. The others queue 28 m short. A truck leaving keeps the spot until it is 30 m clear.
 - **Trucks near each other:** trucks keep 8 m to anything ahead. Where two routes cross, the truck that gets there later gives way. Two trucks that each wait for the other are sorted out by name.
 - **Steering:** the board steers like an articulated machine (pure pursuit through the hinge) and slows for bends and stops.
+- **Rough roads:** the board reads potholes, ruts, bumps and sharp changes of grade from the surveyed heights under both wheel tracks: how sharply the ground bends over a tyre's length and over the wheelbase.
+  - A truck slows down before a rough spot and stays slow until its back wheels are over it. A loaded truck slows down more than an empty one, so it doesn't spill or stall.
+  - If there is room beside a pothole or rut, the truck's line moves up to 1.2 m so the wheels straddle it or pass it. On a two-lane road the line stays in the truck's own lane; elsewhere it can use a verge that carries the truck.
+  - Routes count a rough stretch as the time it costs to drive it slowly. If a smooth road isn't much longer, a loaded truck takes it.
+  - The survey samples every metre, so holes smaller than about 1.5 m don't show. A road-condition survey can add what it finds through `RoadBend` in `src/nav.h`.
 
 ## Steady Loader
 
@@ -141,7 +146,11 @@ Without the board, Steady Loader runs as before.
 
 **Measured in your game earlier:** the site and machine offsets, the control inputs (drive, steer, brake, park), and the loader's and hauler's frames.
 
+- Rough roads in the simulator (`FLEET_ONLY=rough`): a full truck runs over washboard, a hump, a field of holes, a dip and a step. Before this change it spilt 7 times (5.4 t) in 54 s. Now it spills nothing, worst jolt 3.6 m/s² against 11.7, in 72 s; the same trip on smooth ground takes 56 s. On a two-lane road with holes in its lane, the line moves 1 m and it loses 2 s, with no spills (before: 4 spills). With washboard on the shorter of two roads, a full truck now takes the smooth one, 12% longer. The simulator's jolt is the ground's bend times speed squared; a full truck spills above 4 m/s² and stalls above 9.
+
 **Not checked:**
+
+- How hard a jolt the game's haulers take before they spill or stall. The limits here are guesses, so check them on a rough road.
 
 - That the game obeys inputs written to a machine nobody sits in. The lab's **Creep** test shows this.
 - Which input tips the body.

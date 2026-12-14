@@ -19,6 +19,8 @@ struct SimM {
     double bank = 0, wallZ = -1e9;                // a steady push forwards while it backs (m/s^2); no further back than this z
     bool glue = false;                            // moves as in tools/glue_test's fake game: speed follows the pedal, and it brakes at once
     bool driven = false;                          // the board wrote to it this tick
+    // over rough ground (World::jolts): what it spilt and how often it stalled hitting a hole or a bump too fast
+    int spills = 0, stalls = 0; double spiltKg = 0, worstJolt = 0, joltT = -1, stallT = -1;
     // walkers
     V2 walkTo; double pause = 0;
     Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }
@@ -42,6 +44,10 @@ public:
     // hills: with this set, slopes pull, and the engine has only so much power (a guess at the game's: about 7 kW a tonne
     // with a full body, 12 empty); soft ground takes half the grip
     std::shared_ptr<const CostGrid> hills;
+    // with hills set and this on, the ground jolts a hauler as it goes over it: the bend of the ground under each wheel
+    // (a pothole, a rut, a bump, the foot of a ramp) times its speed squared. Full, a jolt over 4 m/s^2 spills a tenth of
+    // the load; over 9 (full) or 14 (empty) it stalls for 3 s
+    bool jolts = false;
     std::mt19937 rng{7};
 
     SimM& Add(const std::string& name, V2 p, double hDeg);

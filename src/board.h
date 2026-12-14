@@ -111,6 +111,7 @@ struct Path {
     bool planned = false; double back = 0;   // found over the real ground (nav.cpp); back: first reverse this many metres, straight
     std::vector<V2> backOut;                 // when set, that first reverse goes along this line (the rear axle's), bends and all
     std::vector<V2> backIn;                  // and from its end it reverses along this line to the place (a tip on an edge, say)
+    std::vector<std::pair<double, double>> ride;   // planned paths: (s, v): no faster than v from 6 m before s to 6 m past it, for the ground under the wheels (potholes, ruts, bumps)
     double Length() const { return pts.empty() ? 0 : pts.back().s; }
     V2 At(double s) const;
     double Project(V2 p, double from, double to, double* lateral = nullptr) const;   // nearest s within [from, to]

@@ -25,6 +25,16 @@ struct CostGrid {
 };
 std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& g);
 
+// ---- the ride: what the ground under a wheel does to a truck going over it (potholes, ruts, bumps, sharp changes of grade)
+// How sharply the ground bends under a wheel at p going along u (a unit vector), in 1/m: over a tyre's length (a pothole's
+// edge, a rut, a ridge, a step) or over the wheelbase (the foot or the crest of a ramp). Taken at v m/s it jolts the body
+// up or down by about Bend x v^2 m/s^2: a full body spills, a hard one stalls it.
+double Bend(const CostGrid& g, V2 p, V2 u);
+double RideSpeed(double bend, bool loaded);            // no faster than this (m/s) over ground that bends so; loaded: slower
+double RideJolt(const CostGrid& g, V2 p, V2 u, double off = 0);   // the worse of the two wheel tracks of a truck whose middle is `off` m right of p
+// a road-condition survey may know better than the heights (potholes smaller than their samples): when set, its say is added
+extern double (*RoadBend)(V2 p, V2 u);                  // extra bend (1/m) at p along u; nullptr: none
+
 // ---- the road net
 struct RoadIn { std::vector<V2> pts; int lanes = 1; };     // lanes 0: look at the ground (wide enough to pass, or not)
 struct Net {

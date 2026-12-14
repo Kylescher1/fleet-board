@@ -512,6 +512,61 @@ static void TestTerrain() {
     }
 }
 
+// rough roads: potholes, washboard ruts, a hump, a dip, a step. A full truck that takes them fast spills (and stalls)
+static void TestRough() {
+    printf("rough roads\n");
+    auto hole = [](double x, double z, double cx, double cz) { double r = std::hypot(x - cx, z - cz); return r < 0.8 ? -0.25 * (1 - (r / 0.8) * (r / 0.8)) : 0.0; };
+    // all across the road, nothing to steer round: washboard, a hump, a field of holes, a dip, a step
+    auto across = [&](double x, double z) {
+        double y = 0;
+        if (z > -100 && z < -70) y += 0.12 * std::sin(2 * PI * z / 3);
+        if (z > -40 && z < -37) y += 0.35 * std::pow(std::sin(PI * (z + 40) / 3), 2);
+        if (z > 0 && z < 12) for (int i = -4; i <= 4; i++) for (int k = 0; k < 3; k++) y += hole(x, z, i * 2.2 + (k % 2) * 1.1, 2 + 4 * k);
+        if (z > 40 && z < 46) y -= 0.6 * std::sin(PI * (z - 40) / 6);
+        if (z > 80) y += 0.2;
+        return y;
+    };
+    // a smooth two-lane road with holes in the north-bound lane: between its wheels, under the right ones, under the left ones
+    auto lane = [&](double x, double z) { return hole(x, z, -2.2, -60) + hole(x, z, -3.3, 0) + hole(x, z, -1.1, 60); };
+    struct R { double t = 0; int spills = 0, stalls = 0; double kg = 0, jolt = 0, off = 0; Run e = Run::Idle; };
+    auto drive = [&](std::function<double(double, double)> land, bool full, std::function<void(sim::World&)> roads, V2 from, V2 to) {
+        sim::World w; w.board.PlanOnOwnThread(false); w.jolts = true; NavData d; d.grid = Land(400, land); w.hills = MakeCostGrid(*d.grid);
+        auto& a = w.Add("hauler_2", from, HeadingOf(to - from) / DEG); if (full) a.kg = 10400; w.board.SetNav(d); roads(w); w.Step(1.0 / 60);
+        char c[160]; snprintf(c, sizeof c, R"({"op":"machine.goto","name":"hauler_2","x":%.1f,"z":%.1f})", to.x, to.z); Cmd(w.board, c);
+        auto* x = w.Find("hauler_2"); R r; double t0 = -1;
+        r.e = Drive(w, "hauler_2", 400, [&] { if (t0 < 0 && std::fabs(x->v) > 0.1) t0 = w.t; for (double z : {0.0, 60.0}) if (std::fabs(x->p.z - z) < 1) r.off = std::max(r.off, std::fabs(x->p.x + 2.2)); });
+        r.t = w.t - t0; r.spills = x->spills; r.stalls = x->stalls; r.kg = x->spiltKg; r.jolt = x->worstJolt; return r;
+    };
+    auto none = [](sim::World&) {};
+    auto twoLane = [](sim::World& w) { Cmd(w.board, R"({"op":"road.set","name":"Haul road","oneLane":false,"pts":[[0,-150],[0,-50],[0,50],[0,150]]})"); };
+    for (bool full : {true, false}) {
+        R smooth = drive(Flat, full, none, {0, -140}, {0, 140}), rough = drive(across, full, none, {0, -140}, {0, 140});
+        printf("    %s over a hump, a dip, washboard, holes, a step: %s in %.0f s (smooth ground: %.0f s), %d spills (%.0f kg), %d stalls, worst jolt %.1f m/s2\n", full ? "full" : "empty", RunName(rough.e), rough.t, smooth.t, rough.spills, rough.kg, rough.stalls, rough.jolt);
+        CHECK(rough.e == Run::Parked && rough.spills == 0 && rough.stalls == 0, "slows for every one of them");
+        CHECK(rough.t < smooth.t + (full ? 45 : 25), "and loses little time doing so");
+    }
+    for (bool full : {true, false}) {
+        R smooth = drive(Flat, full, twoLane, {-2, -140}, {-2, 140}), holes = drive(lane, full, twoLane, {-2, -140}, {-2, 140});
+        printf("    %s on two lanes with holes in its lane: %s in %.0f s (no holes: %.0f s), %d spills, worst jolt %.1f m/s2, line moved %.1f m\n", full ? "full" : "empty", RunName(holes.e), holes.t, smooth.t, holes.spills, holes.jolt, holes.off);
+        CHECK(holes.e == Run::Parked && holes.spills == 0 && holes.stalls == 0, "no spills");
+        CHECK(holes.t < smooth.t + 6, "steers round them, hardly slower");
+    }
+    // two roads from A to B: a straight one with washboard, and one 12% longer that is smooth
+    auto wash = [&](double x, double z) { return std::fabs(x) < 8 && z > -60 && z < 60 ? 0.12 * std::sin(2 * PI * z / 3) : 0.0; };
+    auto two = [](sim::World& w) {
+        Cmd(w.board, R"({"op":"road.set","name":"Straight","oneLane":true,"pts":[[0,-110],[0,0],[0,110]]})");
+        Cmd(w.board, R"({"op":"road.set","name":"Round","oneLane":true,"pts":[[0,-110],[30,-80],[30,80],[0,110]]})");
+    };
+    for (bool full : {true, false}) {
+        sim::World w; w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(400, wash); w.board.SetNav(d); two(w); w.Step(1.0 / 60);
+        RouteAsk q; q.from = {0, -130}; q.h = 0; q.to = {0, 130}; q.hasH = false; q.radius = 9; q.loaded = full; RouteAnswer a = PlanRoute(q, *w.board.TheNet(), *w.board.Ground());
+        double round = 0; for (auto& p : a.path.pts) round = std::max(round, p.p.x);
+        R r = drive(wash, full, two, {0, -130}, {0, 130});
+        printf("    %s, washboard on the short road: %.0f m by the %s road; driven in %.0f s, %d spills\n", full ? "full" : "empty", a.path.Length(), round > 20 ? "smooth" : "rough", r.t, r.spills);
+        CHECK(a.ok && (round > 20 || !full), "full, it takes the smooth road"); CHECK(r.spills == 0 && r.stalls == 0, "no spills");
+    }
+}
+
 // Kyle's own site, if its data is at hand (FLEET_REAL: a dump of the survey and the sticks)
 static void TestRealGround() {
     const char* file = getenv("FLEET_REAL"); FILE* f = file ? fopen(file, "rb") : nullptr; if (!f) { printf("real ground: no data here, skipped\n"); return; }
@@ -558,9 +613,9 @@ static void TestRealGround() {
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "rough") TestRough(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestRough(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

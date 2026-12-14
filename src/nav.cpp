@@ -89,6 +89,28 @@ bool CostGrid::Line(V2 a, V2 b, bool road, double* cost, Load load) const {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// the ride
+double (*RoadBend)(V2 p, V2 u) = nullptr;
+namespace {
+constexpr double TRACK = 1.1;            // a wheel's track from the middle of a hauler
+constexpr double TOP = 5.5;              // m/s: what the ride is counted against (the board's road speed, about)
+double YB(const CostGrid& g, V2 p) {     // the ground between the samples
+    double fx = Cl((p.x - g.x0) / g.step, 0, g.w - 1.001), fz = Cl((p.z - g.z0) / g.step, 0, g.h - 1.001); int x = (int)fx, z = (int)fz; fx -= x; fz -= z;
+    const float* y = &g.y[(size_t)z * g.w + x];
+    return (y[0] * (1 - fx) + y[1] * fx) * (1 - fz) + (y[g.w] * (1 - fx) + y[g.w + 1] * fx) * fz;
+}
+}  // namespace
+double Bend(const CostGrid& g, V2 p, V2 u) {
+    if (!g.In(p, 3.5)) return 0;
+    double y0 = YB(g, p), tyre = std::fabs(YB(g, p + u) + YB(g, p - u) - 2 * y0), base = std::fabs(YB(g, p + u * 2.5) + YB(g, p - u * 2.5) - 2 * y0) / 6.25;
+    return std::max(tyre, base) + (RoadBend ? RoadBend(p, u) : 0);
+}
+double RideSpeed(double bend, bool loaded) { return std::sqrt((loaded ? 2.4 : 5.0) / std::max(1e-3, bend - 0.04)); }   // a jolt of 0.25 g full (it spills at about 0.4), 0.5 g empty
+double RideJolt(const CostGrid& g, V2 p, V2 u, double off) {   // (and as far again either way: it does not keep to its line to the inch)
+    V2 r{-u.z, u.x}; double j = 0; for (double w : {-TRACK, TRACK}) for (double e : {-0.35, 0.0, 0.35}) j = std::max(j, Bend(g, p + r * (off + w + e), u)); return j;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // the way over open ground, in squares of 2 m: the cost from one or more places to everywhere
 namespace {
 struct Soft { V2 p; double r; };          // round the start and the end a machine may stand where it would not be sent
@@ -476,6 +498,65 @@ Drive Arcs(const Field& f, V2 from, double h0, double R, const Aim& aim, int bud
 }
 }  // namespace
 
+// The line over rough ground: where a stretch has a pothole or a rut under a wheel track and there is room beside it (the
+// rest of its own lane on two lanes, a verge that carries it, open ground), the line moves over by up to 1.2 m for it,
+// so the wheels go either side of the hole or past it; in over 8 m, held until the back wheels are past, out over 8 m.
+static void RideLine(Path& P, const CostGrid& g, const Net& n, const RouteAsk& q, double runIn) {
+    double L = P.Length(), from = 12, to = L - std::max(12.0, runIn + 4); if (to - from < 4 || P.pts.size() < 2) return;
+    Load load = q.loaded ? Load::Full : Load::Empty; const double A = q.loaded ? 2.4 : 5.0, RAMP = 8;
+    auto seg = [&](double s) { size_t k = 0; while (k + 2 < P.pts.size() && P.pts[k + 1].s <= s) k++; return k; };
+    auto frame = [&](double s, V2& c, V2& u, V2& r) { c = P.At(s); u = Unit(P.At(s + 1) - P.At(s - 1)); r = {-u.z, u.x}; };
+    auto lineQ = [&](size_t k, double s) { const PathPt &a = P.pts[k], &b = P.pts[k + 1]; double t = b.s > a.s ? Cl((s - a.s) / (b.s - a.s), 0, 1) : 0; return a.q + (b.q - a.q) * t; };
+    auto room = [&](double s, double o) {   // the truck's body has ground to stand on with its middle o m right of the line
+        V2 c, u, r; frame(s, c, u, r); size_t k = seg(s); const PathPt& a = P.pts[k];
+        if (a.road && a.two && Dot(c - lineQ(k, s), r) + o < 1.3) return false;   // not over the middle of a two-lane road
+        for (double e : {o - 1.5, o, o + 1.5}) { V2 x = c + r * e; bool rd = !n.onRoad.empty() && g.In(x, 1) && n.onRoad[g.At(x)]; if (g.Mul(x, u, rd, load) < 0) return false; }
+        return true;
+    };
+    auto jolt = [&](double s, double o) { V2 c, u, r; frame(s, c, u, r); return RideJolt(g, c, u, o); };
+    auto bad = [&](double j) { return j - 0.04 > A / (TOP * TOP); };
+    // the stretches where the line as it is jolts: runs of rough metres, joined when they are close
+    std::vector<std::pair<double, double>> runs;
+    for (double s = from; s <= to; s += 1) if (bad(jolt(s, 0))) { if (!runs.empty() && s - runs.back().second < 2 * RAMP + 8) runs.back().second = s; else runs.push_back({s, s}); }
+    struct Shift { double a, b, o; }; std::vector<Shift> shifts;   // held at o from a to b
+    for (auto& rn : runs) {
+        double a = rn.first - 2, b = rn.second + 6; if (a - RAMP < from - 4 || b + RAMP > to) continue;
+        double worst0 = 0; for (double s = rn.first - 1; s <= rn.second + 1; s += 0.5) worst0 = std::max(worst0, jolt(s, 0));
+        double bestO = 0, best = worst0;
+        for (double o : {0.4, -0.4, 0.8, -0.8, 1.2, -1.2}) {
+            double w = 0; for (double s = rn.first - 1; s <= rn.second + 1 && w < best; s += 0.5) w = std::max(w, jolt(s, o)); if (w + 0.02 * std::fabs(o) >= best + 0.02 * std::fabs(bestO)) continue;
+            bool ok = true; for (double s = a - RAMP; ok && s <= b + RAMP; s += 1) ok = room(s, s < a ? o * (s - a + RAMP) / RAMP : s > b ? o * (b + RAMP - s) / RAMP : o);
+            if (ok) { best = w; bestO = o; }
+        }
+        if (bestO != 0 && RideSpeed(best, q.loaded) > RideSpeed(worst0, q.loaded) + 0.5) shifts.push_back({a, b, bestO});
+    }
+    if (shifts.empty()) return;
+    auto off = [&](double s) { for (auto& h : shifts) { if (s < h.a - RAMP || s > h.b + RAMP) continue; return s < h.a ? h.o * (s - h.a + RAMP) / RAMP : s > h.b ? h.o * (h.b + RAMP - s) / RAMP : h.o; } return 0.0; };
+    // the points as they were, moved over, and more of them where the line moves
+    std::vector<PathPt> out; const double off0 = P.sOffRoad;
+    auto put = [&](PathPt t, double s) { V2 c, u, r; frame(s, c, u, r); t.p = t.p + r * off(s); out.push_back(t); };
+    for (size_t i = 0; i < P.pts.size(); i++) {
+        const PathPt& a = P.pts[i]; put(a, a.s); if (i + 1 >= P.pts.size()) break;
+        const PathPt& b = P.pts[i + 1];
+        for (auto& h : shifts) for (double s = h.a - RAMP; s <= h.b + RAMP + 1e-6; s += 2) {
+            if (s <= a.s + 0.4 || s >= b.s - 0.4) continue;
+            PathPt m = a; m.p = P.At(s); m.q = lineQ(i, s); m.node = -1; m.v = 99; m.s = s; put(m, s);
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const PathPt& x, const PathPt& y) { return x.s < y.s; });
+    double s = 0; for (size_t i = 0; i < out.size(); i++) { if (i) s += Dist(out[i - 1].p, out[i].p); if (off0 >= 0 && out[i].s == off0) P.sOffRoad = s; out[i].s = s; }
+    P.pts.swap(out);
+}
+// how fast over the ground under the wheels, along the line it drives
+static void RideCaps(Path& P, const CostGrid& g, bool loaded) {
+    P.ride.clear(); double L = P.Length();
+    for (double s = 0; s <= L; s += 1) {
+        double v = 99;
+        for (double t = s; t < s + 1 && t <= L; t += 0.25) { V2 u = Unit(P.At(t + 1) - P.At(t - 1)); v = std::min(v, RideSpeed(RideJolt(g, P.At(t), u), loaded)); }
+        if (v < TOP + 2) P.ride.push_back({s, std::max(1.5, v)});
+    }
+}
+
 static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& g) {
     double t0 = NowMs(); RouteAnswer A; A.name = q.name; A.id = q.id;
     auto done = [&](const char* why) { A.why = why; A.ok = !why[0]; A.ms = NowMs() - t0; return A; };
@@ -507,10 +588,23 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     int E2 = (int)n.edges.size() * 2; std::vector<double> d(E2, DBL_MAX); std::vector<int> prev(E2, -1); using Q = std::pair<double, int>; std::priority_queue<Q, std::vector<Q>, std::greater<Q>> pq;
     auto tail = [&](int x) { return x & 1 ? n.edges[x / 2].b : n.edges[x / 2].a; }; auto head = [&](int x) { return x & 1 ? n.edges[x / 2].a : n.edges[x / 2].b; };
     auto way = [&](int x) { return HeadingOf(n.nodes[head(x)].p - n.nodes[tail(x)].p); };
+    // a rough stretch costs the time it takes slowed down for it: as if it were that much longer (what the line can miss of it, beside it, not counted)
+    auto rideCost = [&](V2 a, V2 b, double lane) {
+        double L = Dist(a, b); if (L < 1) return 0.0; V2 u = Unit(b - a), r{-u.z, u.x}; int k = (int)L; std::vector<double> v(k + 1, TOP);
+        for (int i = 0; i <= k; i++) {
+            V2 p = a + u * (i + 0.5 * (L - k)); double j = RideJolt(g, p, u, lane);
+            if (RideSpeed(j, q.loaded) < TOP) for (double o : {-1.2, -0.6, 0.6, 1.2}) {
+                if (lane > 0 && lane + o < 1.3) continue; bool ok = true; for (double e : {-1.5, 1.5}) ok = ok && g.Mul(p + r * (lane + o + e), u, true) >= 0;
+                if (ok) j = std::min(j, RideJolt(g, p, u, lane + o)); }
+            v[i] = std::min(TOP, RideSpeed(j, q.loaded));
+        }
+        double c = 0; for (int i = 0; i <= k; i++) { double w = TOP; for (int d = std::max(0, i - 6); d <= std::min(k, i + 6); d++) w = std::min(w, v[d]); c += TOP / w - 1; }
+        return c * L / (k + 1);
+    };
     std::vector<double> ec(E2);   // each stretch both ways: up it loaded is not what down it empty is
     for (int x = 0; x < E2; x++) {
         const Net::Edge& e = n.edges[x / 2]; V2 a = n.nodes[tail(x)].p, b = n.nodes[head(x)].p; double c;
-        if (!g.Line(a, b, true, &c, q.loaded ? Load::Full : Load::Empty)) c = e.len * OFF * 1.5;
+        if (!g.Line(a, b, true, &c, q.loaded ? Load::Full : Load::Empty)) c = e.len * OFF * 1.5; else c += rideCost(a, b, e.oneLane ? 0 : q.laneOffset);
         ec[x] = e.road < 0 ? c * 1.3 : c; for (auto& v : q.avoid) if (Dist(v.first, a + (b - a) * SegT(a, b, v.first)) < 3.5) ec[x] += 150;
     }
     for (int x = 0; x < E2; x++) {
@@ -626,6 +720,7 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
         auto slow = [&](double over, double per) { if (over > 0) P.pts[i].v = std::min(P.pts[i].v, std::max(2.0, 6.0 - ld * per * over)); };
         slow(-up - 0.10, 22); slow(cr - 0.08, 28); slow(g.rough[j] - 0.12, 20); if (g.bog[j] > 0.5) P.pts[i].v = std::min(P.pts[i].v, q.loaded ? 3.0 : 4.0);
     }
+    RideLine(P, g, n, q, q.hasH ? run : 0); RideCaps(P, g, q.loaded);
     P.planned = true; P.back = back; P.direct = !onNet; MakeSpans(P, n); return done("");
 }
 

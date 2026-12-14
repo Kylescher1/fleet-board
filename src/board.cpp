@@ -420,6 +420,7 @@ double Board::Follow(TruckRun& r, const MachineView& m, double sStop, Controls& 
     double vCurve = std::sqrt(1.3 / std::max(std::fabs(k), 1e-3));
     double vStop = std::sqrt(2 * 0.9 * std::max(0.0, left - 0.4));
     if (P.planned) for (const PathPt& q : P.pts) if (q.s > r.s - 6 && q.s < r.s + 40) vmax = std::min(vmax, std::sqrt(q.v * q.v + 2 * 0.8 * std::max(0.0, q.s - r.s - 6)));
+    for (auto& q : P.ride) if (q.first > r.s - 6 && q.first < r.s + 40) vmax = std::min(vmax, std::sqrt(q.second * q.second + 2 * 0.8 * std::max(0.0, q.first - r.s - 6)));   // rough ground: slow before it, until the back wheels are over it
     double want = std::min({vmax, vCurve, vStop});
     if (hinge && std::fabs(m.o.g - g) > 20 * DEG && std::fabs(v) < 1.0) want = std::min(want, 0.6);   // let the hinge come round
     if (left < 0.4) want = 0;
