@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string>
 
 using namespace fb;
@@ -256,7 +257,9 @@ std::string Row(const float* r) {
 // ---- one step
 struct Seen { uintptr_t m; int idx; const Spec* spec; V2 p; float row[16]; ModTruck* mod = nullptr; double h = 0, g = 0, v = 0; };
 // the other players' figures. Those nobody uses stand somewhere too: one counts as a person once it has moved.
-struct Figure { double x = 0, z = 0; bool moved = false; };
+// A player who gets into a machine leaves their figure standing where they got in (it is still in the list, at its last
+// place): while that player drives, it is not a person, unless it moves (sx, sz: where it stood when they got in).
+struct Figure { double x = 0, z = 0; bool moved = false, seated = false; double sx = 0, sz = 0; };
 std::map<uintptr_t, Figure> figuresSeen;
 uintptr_t lastSite = 0;
 bool ownTick = false;   // the step comes from the board's own hooks, not from the loader's event
@@ -286,7 +289,8 @@ void OnTick(uintptr_t site) {
     int seat = RdOr<int>(site + build->seat, -1);
     // build->figures is the list's first figure on foot (one for each player). Machines delivered later stand AFTER the
     // figures, so the whole list is read and the figures are picked out by name.
-    int64_t me = RdOr<int64_t>(site + build->figures, -1);
+    const int64_t figs = RdOr<int64_t>(site + build->figures, -1);
+    int64_t me = figs;
     if (me >= 0) me += RdOr<int>(site + build->player, 0);
     bool onFoot = seat < 0 || seat == me, placed = false;
     snap.t = RdOr<int>(site + build->tick, 0) / 60.0;
@@ -303,6 +307,15 @@ void OnTick(uintptr_t site) {
     if (session && !saidOwners) { saidOwners = true; ml->Log(MOD, myPlayer ? "multiplayer: you are a guest (player %d): the board only watches, the host's board drives" : owners ? "multiplayer: you are the host (player %d): the board drives every machine no other player is using" : "multiplayer: you are the host (player %d), but this build does not say whose machine is whose: the board drives none", myPlayer); }
     if (!session) saidOwners = false;
 
+    // the other players who drive a machine now: its game is theirs (sdk: "its driver's, the host's when nobody drives it").
+    // The host's game also runs every empty machine, so this tells only of guests, and only on the host's game, which drives
+    std::set<int> driving;
+    if (session && snap.host) for (size_t i = 0; i < n; i++) {
+        uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
+        std::string nm = Name(m); if (nm.empty() || StartsWith(nm, "walker") || IsPart(nm)) continue;
+        int who = ownerOf(i, m); if (who > 0 && who != myPlayer) driving.insert(who);
+    }
+
     std::vector<Seen> idx; idx.reserve(n);
     std::map<std::string, Seen> byName;
     for (size_t i = 0; i < n; i++) {
@@ -313,8 +326,16 @@ void OnTick(uintptr_t site) {
             Obs o; o.kind = Kind::Person; o.p = {c[0], c[2]}; o.y = c[1];
             if ((int64_t)i == me) { if (!onFoot) continue; o.name = "walker_you"; placed = true; }
             else {
+                // a figure the game says is not on the site (a player who left, say) is nobody, wherever it was last
+                if (session && ml->version >= 5 && ml->Simulator && ml->Simulator(site, m) == -2) { figuresSeen.erase(m); continue; }
                 auto r = figuresSeen.emplace(m, Figure{c[0], c[2], false}); Figure& f = r.first->second;
                 if (std::hypot(c[0] - f.x, c[2] - f.z) > 0.5) f.moved = true;
+                // its player drives a machine: the figure only marks where they got in. Should it move all the same, it is somebody
+                int64_t k = figs >= 0 ? (int64_t)i - figs : -1;
+                if (k > 0 && k < 256 && driving.count((int)k)) {
+                    if (!f.seated) { f.seated = true; f.sx = c[0]; f.sz = c[2]; }
+                    if (std::hypot(c[0] - f.sx, c[2] - f.sz) < 0.5) continue;
+                } else f.seated = false;
                 int who = session ? ownerOf(i, m) : -1;   // the spare figures never move; but one that another player's game runs is a person, standing still or not
                 if (!f.moved && !(session && who != myPlayer && who >= 0)) continue;
                 o.name = nm;

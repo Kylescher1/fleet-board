@@ -103,6 +103,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         MachineView& mv = mach[o.name];
         if (mv.seen < 0) mv.prevP = o.p, mv.prevT = now;
         mv.o = o; mv.seen = now;
+        if (o.kind == Kind::Person && (mv.stillSince < 0 || Dist(o.p, mv.stillP) > 0.05)) { mv.stillP = o.p; mv.stillSince = now; }
         if (now - mv.prevT >= 0.25) {   // speed and way of travel from where it went, for machines the game gives no speed for
             V2 d = o.p - mv.prevP; double dd = Len(d), tt = now - mv.prevT;
             double hh = o.headingKnown ? o.h : (mv.hMotionKnown ? mv.hMotion : HeadingOf(d));
@@ -116,6 +117,12 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         if (mv.recording && (mv.rec.empty() || Dist(mv.rec.back(), o.p) > 4)) mv.rec.push_back(o.p);
     }
     for (auto it = mach.begin(); it != mach.end();) { if (now - it->second.seen > 10 || it->second.seen > now + 1) it = mach.erase(it); else ++it; }
+    for (auto it = ignored.begin(); it != ignored.end();) {   // the time is up, it moved, or it is gone: counted again
+        const MachineView* p = Mach(it->first); bool moved = p && now - p->seen <= 1 && Dist(p->o.p, it->second.at) > 0.3;
+        if (moved) Log(1, "%s moved: the trucks keep away from it again", it->first.c_str());
+        else if (now >= it->second.until && p) Log(0, "%s: the trucks keep away from it again (2 minutes are up)", it->first.c_str());
+        if (moved || now >= it->second.until || it->second.until > now + IGNORE_FOR + 1 || !p) it = ignored.erase(it); else ++it;
+    }
     PumpNav();
 
     std::vector<Controls> out;
@@ -243,6 +250,16 @@ void Board::SpeedTo(TruckRun& r, double v, double want, Controls& c) {
     else { c.drive = Cl(u, 0, 1); c.brake = 0; }
 }
 
+bool Board::Ignored(const std::string& name, const MachineView& o) const {
+    auto it = ignored.find(name);
+    return it != ignored.end() && o.o.kind == Kind::Person && now < it->second.until && Dist(o.o.p, it->second.at) <= 0.3;
+}
+std::string Board::PersonWhat(const std::string& name, const MachineView& o, const char* where) const {
+    std::string s = "a person (" + name; double still = StillFor(o);
+    if (still >= STALE_AFTER) { char b[64]; snprintf(b, sizeof b, ", not moved for %.0f min", std::floor(still / 60)); s += b; }
+    return s + ")" + (where && *where ? " " : "") + (where ? where : "");
+}
+
 // what is in the way ahead on the route: the speed that still stops `keepDist` short of it. Every machine counts
 // with its whole body (nose, hinge, tail), so one swinging round in front of a truck is seen, not just its nose.
 double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what) {
@@ -257,7 +274,7 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
     const double L = r.path.Length(); const V2 end = r.path.At(L), back = end - r.path.At(std::max(0.0, L - 2)), endDir = Len(back) > 0.1 ? back * (1 / Len(back)) : Dir(m.o.h);
     for (auto& kv : mach) {
         const MachineView& o = kv.second;
-        if (kv.first == r.name || now - o.seen > 1) continue;
+        if (kv.first == r.name || now - o.seen > 1 || Ignored(kv.first, o)) continue;
         bool person = o.o.kind == Kind::Person;
         std::vector<V2> body{o.o.p};
         if (!person && o.o.kind != Kind::Other) {
@@ -271,7 +288,7 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
             const V2 own[4] = {m.o.p + Dir(m.o.h) * 1.5, m.o.p, hinge, hinge - Dir(hr) * (mine.lr + 2.2)};
             bool close = false;
             for (const V2& q : own) if (Dist(q, o.o.p) < 4) close = true;
-            if (close) { lim = 0; what = "a person"; by = ""; continue; }
+            if (close) { lim = 0; what = PersonWhat(kv.first, o, "right by it"); by = ""; continue; }
         }
         // Beyond the route's end the truck does not go: a machine standing there matters only when it is so close that the
         // truck could not stand at the end (3.5 m from its body to our nose; 4 m more when only its middle is known)
@@ -280,7 +297,10 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
         const double keepEnd = standing ? std::min(keep, body.size() > 1 ? 3.5 : 7.5) : keep, wide = person ? 3.2 : 3.0;
         auto hold = [&](double near, double gapKept) {
             double gap = near - 1.5, v = gap < gapKept ? 0 : std::sqrt(2 * 0.9 * (gap - gapKept));   // our nose is about 1.5 m ahead of our position
-            if (v < lim) { lim = v; what = person ? "a person" : kv.first; by = person ? "" : kv.first; }
+            if (v < lim) {
+                lim = v; by = person ? "" : kv.first;
+                if (person) { char d[32]; snprintf(d, sizeof d, "%.0f m ahead", std::max(0.0, Dist(o.o.p, m.o.p + Dir(m.o.h) * 1.5))); what = PersonWhat(kv.first, o, d); } else what = kv.first;
+            }
         };
         double closing = 0; if (person && o.hMotionKnown) closing = Cl(-Dot(Dir(o.hMotion), endDir) * std::fabs(o.vEst), 0, 3);   // how fast someone comes towards the end
         for (V2 bp : body) {
@@ -340,14 +360,14 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
 double Board::BehindLimit(const MachineView& m, std::string& what) const {
     Geometry G = GeometryOf(m.o); double lim = 1e9; V2 tail = m.o.p - Dir(m.o.h) * (G.lf + G.lr + 2.2);
     for (auto& kv : mach) {
-        const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || kv.first == tipInto) continue;
+        const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || kv.first == tipInto || Ignored(kv.first, o)) continue;
         bool person = o.o.kind == Kind::Person; std::vector<V2> body{o.o.p};
         if (!person && o.o.headingKnown) { Geometry og = GeometryOf(o.o); for (double k : {0.33, 0.66, 1.0}) body.push_back(o.o.p - Dir(o.o.h) * (k * (og.lf + og.lr + 2.2))); }
         for (V2 b : body) {
             V2 d = b - tail; double back = -Dot(d, Dir(m.o.h)), side = std::fabs(Dot(d, Left(m.o.h)));
             bool beside = person && back > -(G.lf + G.lr + 5) && back < 0 && side < 4.5;   // someone along its side
             if (!beside && !(back > -1 && back < (person ? 16 : 10) && side < (person ? 4.5 : 3.4))) continue;
-            double v = beside ? 0 : std::sqrt(2 * 0.5 * std::max(0.0, back - (person ? 8 : 4))); if (v < lim) { lim = v; what = person ? "a person" : kv.first; }
+            double v = beside ? 0 : std::sqrt(2 * 0.5 * std::max(0.0, back - (person ? 8 : 4))); if (v < lim) { lim = v; what = person ? PersonWhat(kv.first, o, "") : kv.first; }
         }
     }
     return lim;
@@ -606,7 +626,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 else { r.ask = true; r.legWhy = "round " + r.blockedBy + ", to"; c.brake = 1; return; }
             }
         }
-        if (vObs < vmax) { vmax = vObs; if (vObs < 0.5 && r.waitingFor.empty()) r.waitingFor = "waiting: " + what + " in the way"; }
+        if (vObs < vmax) { vmax = vObs; if (vObs < 0.5 && r.waitingFor.empty()) r.waitingFor = "waiting: " + what + (what.rfind("a person", 0) == 0 ? "" : " in the way"); }
         // held up by its own job's loader: the loader may be waiting for this very truck, so say so plainly
         {
             Job* oj = FindJob(r.job);
@@ -856,6 +876,10 @@ std::string Board::State(bool full) {
         x.Set("kg", m.o.kgKnown ? Json(m.o.kg) : Json()); x.Set("bed", m.o.bedKnown ? Json(m.o.bedDeg) : Json());
         x.Set("drivable", m.o.drivable); x.Set("whyNot", m.o.drivable ? std::string() : !m.o.whyNot.empty() ? m.o.whyNot : std::string("the board cannot drive this kind of machine")); x.Set("rec", m.recording);
         if (m.recording) x.Set("recLen", (int)m.rec.size());
+        if (m.o.kind == Kind::Person) {   // how long they have not moved at all; stale: maybe a figure left behind
+            double still = StillFor(m); x.Set("still", std::floor(still)); x.Set("stale", still >= STALE_AFTER);
+            auto ig = ignored.find(kv.first); if (ig != ignored.end() && Ignored(kv.first, m)) x.Set("ignored", std::ceil(ig->second.until - now));
+        }
         auto it = runs.find(kv.first);
         if (it != runs.end()) {
             const TruckRun& r = it->second; Json rr = Json::Obj();
@@ -1149,6 +1173,16 @@ Json Board::CommandLocked(const Json& c) {
         if (Job* j = JobOfLoader(n)) { j->active = false; loaders[n].orderVersion++; }
         auto t = tests.find(n); if (t != tests.end()) t->second.until = 0;
         Log(1, "%s: stopped", n.c_str());
+        return Ok();
+    }
+    if (op == "person.ignore") {   // the trucks pass by a person who has not moved at all for a long time, for 2 minutes ("on": false: no longer)
+        std::string n = c["name"].Str(); const MachineView* m = Mach(n);
+        if (!c["on"].Bool(true)) { if (ignored.erase(n)) Log(1, "%s: the trucks keep away from it again", n.c_str()); return Ok(); }
+        if (!host) return Err("only the host's game drives machines");
+        if (!m || now - m->seen > 1 || m->o.kind != Kind::Person) return Err("no such person on the site");
+        if (StillFor(*m) < STALE_AFTER) return Err("only someone who has not moved at all for a minute or more: this one has moved, so they are there");
+        ignored[n] = Ignore{now + IGNORE_FOR, m->o.p};
+        Log(1, "%s: the trucks pass it by for 2 minutes (it has not moved for %.0f min); if it moves at all, they keep away again", n.c_str(), std::floor(StillFor(*m) / 60));
         return Ok();
     }
     if (op == "stopall") {

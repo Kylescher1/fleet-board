@@ -27,6 +27,14 @@ inline void DisableThreadLibraryCalls(HINSTANCE) {}
 inline DWORD GetModuleFileNameA(HINSTANCE, char* p, DWORD n) { const char* s = "./mods/fleet_board/fleet_board.dll"; snprintf(p, n, "%s", s); return (DWORD)strlen(s); }
 inline DWORD GetFileAttributesA(const char*) { return INVALID_FILE_ATTRIBUTES; }
 inline void* ShellExecuteA(void*, const char*, const char* url, const char*, const char*, int) { printf("[open] %s\n", url); return nullptr; }
+typedef void* HANDLE;
+#define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
+#define FILE_ATTRIBUTE_DIRECTORY 0x10
+struct WIN32_FIND_DATAA { DWORD dwFileAttributes; char cFileName[MAX_PATH]; };
+inline HANDLE FindFirstFileA(const char*, WIN32_FIND_DATAA*) { return INVALID_HANDLE_VALUE; }   // the fake game has no mods' folders
+inline BOOL FindNextFileA(HANDLE, WIN32_FIND_DATAA*) { return FALSE; }
+inline BOOL FindClose(HANDLE) { return TRUE; }
+inline HMODULE GetModuleHandleA(const char*) { return nullptr; }
 struct IMAGE_DOS_HEADER { int32_t e_lfanew; };
 struct IMAGE_OPTIONAL_HEADER64 { uint32_t SizeOfImage; };
 struct IMAGE_NT_HEADERS64 { IMAGE_OPTIONAL_HEADER64 OptionalHeader; };

@@ -149,8 +149,12 @@ struct LoaderRun {
 };
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
+    V2 stillP; double stillSince = -1;   // a person: where they have stood, not a centimetre off, and since when
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
 };
+// a person whose place has not changed at all for this long may be a figure left behind (a player who got into a machine,
+// or left): the page says so, and the host may have the trucks pass it by for IGNORE_FOR, only while it stays put
+constexpr double STALE_AFTER = 60, IGNORE_FOR = 120;
 struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
 
 struct Net; struct CostGrid; class NavWorker; struct NavOut;   // nav.h
@@ -210,6 +214,13 @@ private:
     double BehindLimit(const MachineView& m, std::string& what) const;
     std::string FreeRoadName() const; void RoadsChanged();
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
+    // people the trucks pass by for a while, at the host's word: only one that has not moved at all for a long time (a figure
+    // the game left behind, it may be), and only while it stays exactly where it was (it moves: it counts again at once)
+    struct Ignore { double until = 0; V2 at; };
+    std::map<std::string, Ignore> ignored;
+    double StillFor(const MachineView& o) const { return o.o.kind == Kind::Person && o.stillSince >= 0 ? now - o.stillSince : 0; }
+    bool Ignored(const std::string& name, const MachineView& o) const;
+    std::string PersonWhat(const std::string& name, const MachineView& o, const char* where) const;   // "a person (walker_2) 6 m ahead"
 
     void Log(int level, const char* fmt, ...);
     Place* FindPlace(int id); const Place* FindPlace(int id) const; Job* FindJob(int id); Job* JobOfTruck(const std::string& t); Job* JobOfLoader(const std::string& l);

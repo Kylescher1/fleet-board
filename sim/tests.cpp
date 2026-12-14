@@ -555,12 +555,73 @@ static void TestRealGround() {
     printf("    longest tick %.2f ms, %d over 3 ms\n", worst, nslow); CHECK(slow < 80, "the game's tick is not held up: %.0f ms in slow ticks", slow);
 }
 
+// people the game may have left behind: a player who got into a machine leaves their figure standing where they got in
+// (the glue drops it when it can tell; tools/glue_test). The board says who a truck waits for; a figure that has not moved
+// at all for a minute may be passed by for 2 minutes at the host's word, and counts again the moment it moves
+static Json PersonOf(Board& b, const char* n) { Json s = StateOf(b); for (size_t i = 0; i < s["machines"].Size(); i++) if (s["machines"][i]["name"].Str() == n) return s["machines"][i]; return Json(); }
+static void TestGhostWalkers() {
+    printf("people on foot who may not be there\n");
+    auto site = [](sim::World& w) { w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, -80}, 0); auto& p = w.Add("walker_2", {0, 0}, 0); p.pause = 1e9; w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60,"h":0})")["ok"].Bool(), "goto"); };
+    {   // someone stands still on the way: respected, named, and not to be ignored while they may just be standing there
+        sim::World w; site(w); auto* x = w.Find("hauler_2");
+        for (int i = 0; i < 60 * 40; i++) w.Step(1.0 / 60);
+        std::string why = w.board.Runs().at("hauler_2").why; printf("    after 40 s: %s, %.1f m from them\n", why.c_str(), Dist(x->p, {0, 0}));
+        CHECK(Dist(x->p, {0, 0}) > 12 && std::fabs(x->v) < 0.05, "waits short of the person: %.1f m", Dist(x->p, {0, 0}));
+        CHECK(why.rfind("waiting: a person (walker_2) ", 0) == 0 && why.find(" m ahead") != std::string::npos, "says who and how far: %s", why.c_str());
+        CHECK(!PersonOf(w.board, "walker_2")["stale"].Bool() && PersonOf(w.board, "walker_2")["still"].Num() >= 39, "still for 40 s, not stale yet");
+        Json r = Cmd(w.board, R"({"op":"person.ignore","name":"walker_2"})"); CHECK(!r["ok"].Bool(), "not ignored before a minute of not moving at all");
+        CHECK(!Cmd(w.board, R"({"op":"person.ignore","name":"hauler_2"})")["ok"].Bool(), "only people");
+        for (int i = 0; i < 60 * 30; i++) w.Step(1.0 / 60);
+        why = w.board.Runs().at("hauler_2").why; printf("    after 70 s: %s\n", why.c_str());
+        CHECK(PersonOf(w.board, "walker_2")["stale"].Bool() && why.find("(walker_2, not moved for 1 min)") != std::string::npos, "flagged: %s", why.c_str());
+        CHECK(Dist(x->p, {0, 0}) > 12, "still waits: being flagged changes nothing by itself");
+        // a guest's board cannot do it
+        { sim::World g; site(g); for (int i = 0; i < 60 * 65; i++) g.Step(1.0 / 60); Snapshot sn = g.Snap(); sn.host = false; g.board.Tick(sn); CHECK(!Cmd(g.board, R"({"op":"person.ignore","name":"walker_2"})")["ok"].Bool(), "not on a guest's board"); }
+        r = Cmd(w.board, R"({"op":"person.ignore","name":"walker_2"})"); CHECK(r["ok"].Bool(), "ignored: %s", r.Dump().c_str());
+        w.Step(1.0 / 60); CHECK(PersonOf(w.board, "walker_2")["ignored"].Num() > 115, "the page is told for how long");
+        double t0 = w.t; Run e = Drive(w, "hauler_2", 90); printf("    ignored: %s after %.0f s\n", RunName(e), w.t - t0);
+        CHECK(e == Run::Parked && Dist(x->p, {0, 60}) < 1.5, "passes the figure and gets there");
+    }
+    {   // ignored, and then it moves: a person after all. The truck stops again at once
+        sim::World w; site(w); auto* x = w.Find("hauler_2"); auto* p = w.Find("walker_2");
+        for (int i = 0; i < 60 * 62; i++) w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"person.ignore","name":"walker_2"})")["ok"].Bool(), "ignored");
+        for (int i = 0; i < 60 * 2; i++) w.Step(1.0 / 60);
+        double v0 = x->v; p->p = {0.6, 0.8}; double near = 1e9, vEnd = 0;
+        for (int i = 0; i < 60 * 15; i++) { w.Step(1.0 / 60); near = std::min(near, Dist(x->p, p->p)); vEnd = x->v; }
+        std::string why = w.board.Runs().at("hauler_2").why; printf("    it moved while ignored (truck at %.1f m/s): stops %.1f m from it: %s\n", v0, near, why.c_str());
+        CHECK(v0 > 0.5 && near > 8 && std::fabs(vEnd) < 0.05, "stops for them again: %.1f m", near);
+        CHECK(why.find("walker_2") != std::string::npos && PersonOf(w.board, "walker_2")["ignored"].t == Json::NUL, "counted again: %s", why.c_str());
+    }
+    {   // the 2 minutes run out
+        sim::World w; w.board.PlanOnOwnThread(false); auto& p = w.Add("walker_2", {0, 0}, 0); p.pause = 1e9;
+        for (int i = 0; i < 60 * 61; i++) w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"person.ignore","name":"walker_2"})")["ok"].Bool(), "ignored");
+        for (int i = 0; i < 60 * 119; i++) w.Step(1.0 / 60); CHECK(PersonOf(w.board, "walker_2")["ignored"].t != Json::NUL, "for 2 minutes");
+        for (int i = 0; i < 60 * 2; i++) w.Step(1.0 / 60); CHECK(PersonOf(w.board, "walker_2")["ignored"].t == Json::NUL, "and no longer");
+        CHECK(Cmd(w.board, R"({"op":"person.ignore","name":"walker_2"})")["ok"].Bool() && Cmd(w.board, R"({"op":"person.ignore","name":"walker_2","on":false})")["ok"].Bool(), "and taken back by hand");
+        w.Step(1.0 / 60); CHECK(PersonOf(w.board, "walker_2")["ignored"].t == Json::NUL, "taken back");
+    }
+    {   // someone who walks about is never flagged
+        sim::World w; w.Add("walker_2", {0, 0}, 0); double most = 0;
+        for (int i = 0; i < 60 * 150; i++) { w.Step(1.0 / 60); if (i % 60 == 0) most = std::max(most, PersonOf(w.board, "walker_2")["still"].Num()); }
+        CHECK(!PersonOf(w.board, "walker_2")["stale"].Bool() && most < 40, "walking: never stale (stood at most %.0f s)", most);
+    }
+    {   // the glue stops reporting a figure (its player got into a machine): the truck goes on within a moment
+        sim::World w; site(w); for (int i = 0; i < 60 * 30; i++) w.Step(1.0 / 60);
+        w.m.erase(std::remove_if(w.m.begin(), w.m.end(), [](const sim::SimM& q) { return q.name == "walker_2"; }), w.m.end());
+        double t0 = w.t; Run e = Drive(w, "hauler_2", 60); printf("    the figure is no longer reported: %s %.0f s later\n", RunName(e), w.t - t0);
+        CHECK(e == Run::Parked, "goes on");
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "ghost") TestGhostWalkers(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround(); TestGhostWalkers();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);
