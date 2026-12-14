@@ -66,13 +66,18 @@ struct Controls {
 };
 
 // ---- the plan: what Kyle sets up in the browser
-enum class PlaceKind { Dig, Load, Dump, Park };
+enum class PlaceKind { Dig, Load, Dump, Park, FillSite };
 const char* PlaceKindName(PlaceKind k);
+struct FillSpot { V2 p; int tips = 0; int gen = -1; int fails = 0; };   // a fill site's tip spot: p where the load lands; tips: loads tipped there; gen: the ground then; fails: no way there
 struct Place {
     int id = 0; PlaceKind kind = PlaceKind::Dump; std::string name;
     V2 p; double h = 0;              // dig: where the bucket meets the pile, facing into it. Others: where a truck's front
                                      // stands, facing the way it drives in (it leaves the same way, forward)
     bool hasGrade = false; double grade = 0;   // dig: the grade height to cut to (else: the ground where it starts)
+    // fill site (board_fill.cpp): an area the loads are spread over. p: its middle; h: the way trucks face at its spots, towards
+    // where they come from (they back up to a spot, the load goes out behind). autoH: h follows the job's load spot until it is set
+    std::vector<V2> area; double spacing = 10; bool hasTarget = false; double target = 0; bool autoH = true;
+    std::vector<FillSpot> spots;
 };
 struct Road {
     int id = 0; std::string name; std::vector<V2> pts;
@@ -239,6 +244,26 @@ private:
     void ReadSettings(const Json& j);
     Json CommandLocked(const Json& cmd);
     std::string LoaderStatus(const Job& j) const;
+    // fill sites (board_fill.cpp). A truck bound for one goes to one of its spots: the goal SPOT0 + site * 1024 + spot
+    static constexpr int SPOT0 = 1 << 24;
+    static bool IsSpot(int goal) { return goal >= SPOT0; }
+    static int SiteOf(int goal) { return goal >= SPOT0 ? (goal - SPOT0) / 1024 : 0; }
+    int groundGen = 0;
+    mutable std::map<std::string, double> fillStand;   // since when a truck that has just tipped stands waiting for something else               // counts new ground: a spot tipped on older ground may be looked at again (filling to a height)
+    bool LaySpots(Place& site, const std::vector<FillSpot>& old);   // its spots over the area (false: too many); tips kept where spots stay
+    void AimSite(Place& site, const Job* j);   // h towards where the trucks come from, while it is not set by hand
+    void FillForJob(const Job& j);   // a job has just been given it: it faces that job's load spot
+    FillSpot* SpotOf(int goal); const FillSpot* SpotOf(int goal) const;
+    bool SpotPlace(int goal, Place& out) const;          // where a truck stands to tip there, and the way it faces
+    const Place* PlaceOrSpot(int id, Place& tmp) const;   // a place, or the stand of a fill spot
+    bool SpotOpen(const Place& site, const FillSpot& s) const;   // it wants a load
+    int PickSpot(const TruckRun& r, const Place& site) const;    // the next spot for this truck (a goal), 0: the site is full
+    bool FillWait(const TruckRun& r, std::string* who) const;    // another tips too close to its spot: it waits its turn
+    void SpotTipped(int goal); void SpotFailed(int goal);
+    void FillRelaid(int site, const std::vector<FillSpot>& old);   // its spots were laid again: trucks on their way pick again
+    std::string FillFull(const Place& site) const;
+    Json FillState(const Place& site) const; void FillPlaceJ(const Place& p, Json& o) const; void FillFromJ(Place& x, const Json& q);
+    Json FillCommand(const std::string& op, const Json& c);
 };
 
 // the lengths a driver needs per machine kind (from the game's machine files; hauler.toml, large_loader.toml)

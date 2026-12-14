@@ -4,7 +4,7 @@ A live map of your Dirt Town site in your web browser. You can:
 
 - **send a machine** to any point, any place you made, or the sell site,
 - tell a loader **"dig here"**,
-- set a **load spot** and a **dump spot**,
+- set a **load spot** and a **dump spot**, or a **fill site** to spread the loads over an area,
 - put **haulers** on the job.
 
 The board drives the machines you send and the haulers on jobs. They find their own way along your roads. On jobs the board keeps trucks right, makes them take turns on one-lane roads, queues them at busy spots and stops them for people. **Steady Loader** drives the loader.
@@ -47,6 +47,20 @@ Sending only drives the machine there: it doesn't load or tip.
 1. **Dig here** (D): press on the map where the bucket should meet the pile, drag towards the pile, and let go. The board makes a job for that loader. It also adds a load spot 17 m back and 4.8 m to the side, which you can drag somewhere better.
 2. **Dump spot** (U): press where a hauler's front should stop to tip, and drag the way it drives in. The load goes out behind it.
 3. **Jobs** tab: add trucks (or right-click a hauler on the map), then press **Start**.
+
+### Fill sites: spread the loads over an area
+
+A dump spot puts every load on the same heap. A **fill site** (A) spreads them over an area instead:
+
+- **Mark it:** press and drag a box, or click its corners one by one and double-click the last (Enter also finishes, Esc takes back a corner). In a job's **Dump spot** step, press **Mark a fill site**, or pick a fill site that is there.
+- The board lays **tip spots** over the area, 10 m apart (*Apart* on its card, 4 to 40 m). Each truck gets the next free spot. It backs up to the spot facing the arrow, which points towards the job's load spot, so the load goes out behind it. Drag the round handle to turn the arrow yourself, or press *Auto* to go back to the load spot.
+- **Order:** the far side first, so no truck drives over a fresh heap. Where the ground is surveyed, the lowest ground goes first.
+- **Fill to** a height: a spot takes loads until the surveyed ground there is up to that height. It takes another load only after the survey has seen the last one. Leave it empty for one load on each spot.
+- **On the map:** the next spot is green, spots with a load are brown, spots a truck is going to or tipping at are blue, and spots it could not reach (twice) are grey. When the site is selected, the truck outline shows where the next truck will stand.
+- **Several trucks at once:** two trucks only tip at the same site when their spots are at least 25 m apart (2.5 times the spacing if that is more). The next truck waits its turn otherwise.
+- **Full:** when every spot has had its load, or is up to the height, a loaded truck waits and the log says so. Mark more area, set a higher target, or press **Start over** on the card. The plan file keeps which spots have had a load.
+- **Keep it clear of the end of a one-lane road.** Trucks wait for their spot on the site itself. On ground that has not been surveyed, a truck coming off the road can get stuck behind one that waits to go onto it.
+- Moving the site moves its spots with it. Changing the area, the spacing or the way trucks face lays the spots again. Spots that already had a load keep it.
 
 ### Roads
 
@@ -132,6 +146,7 @@ Without the board, Steady Loader runs as before.
 - 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 30 loads in 40 minutes.
 - Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground, trucks coming back from the dump "straight across" can still drive onto a one-lane road without taking their turn.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
+- Fill sites in the simulator (`FLEET_ONLY=fill ./build/tests`): a job that tips over a fill site with 2 and 3 haulers, over surveyed and unsurveyed ground, 25 minutes each: 25 to 33 loads, every load on a spot of its own, no hauler stuck, and none touching another (closest 0.4 m over unsurveyed ground). A small site with 3 haulers fills every spot, and then the trucks wait. Also the commands, their checks, and saving and loading the plan.
 - The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):
   - it reads positions, headings, hinges, body angle and the loader's bucket;

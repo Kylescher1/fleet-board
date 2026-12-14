@@ -82,6 +82,7 @@ void Board::PumpNav() {
         TruckRun& r = it->second; if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
         if (!a.ok) {
+            if (IsSpot(r.goal)) SpotFailed(r.goal);   // a fill spot it cannot get to: after twice, another
             if (a.why != r.lastFail) Log(2, "%s: cannot get to %s: %s", r.name.c_str(), to.c_str(), a.why.c_str());
             r.lastFail = a.why; r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "cannot get to " + to + ": " + a.why; continue;
         }
@@ -113,7 +114,7 @@ void Board::PumpNav() {
 
 // a new net, or new ground under the same one. Trucks on their way keep going where their route is still good
 void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g) {
-    bool changed = n != net; net = n; ground = g;
+    bool changed = n != net; net = n; if (g != ground) groundGen++; ground = g;
     if (changed) { for (auto& kv : runs) kv.second.held.clear(), kv.second.exits.clear(); locks.clear(); }   // sections have other numbers now
     if (!ground) return;
     for (auto& kv : runs) {
@@ -167,7 +168,8 @@ void Board::AskRoute(TruckRun& r, const MachineView& m) {
     for (auto& kv : mach) {
         const MachineView& o = kv.second; if (kv.first == r.name || o.o.kind == Kind::Person || now - o.seen > 1) continue;
         if (std::fabs(o.o.v) > 0.3 && !(j && j->loader == kv.first)) continue;   // it will be gone; its own loader stays about
-        auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first) continue;   // it moves off by itself
+        auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first
+            && !(IsSpot(r.goal) && SiteOf(it->second.goal) == SiteOf(r.goal) && (it->second.st == Run::Tipping || it->second.st == Run::Lowering))) continue;   // it moves off by itself (not one that tips at the same fill site: round it)
         if (Plant(kv.first)) { q.avoid.push_back({o.o.p, 7.5}); continue; }   // long, and which way it lies is not known
         Geometry og = GeometryOf(o.o); q.avoid.push_back({o.o.p, 5});
         if (o.o.headingKnown) { V2 hinge = o.o.p - Dir(o.o.h) * og.lf, b = Dir(o.o.h - o.o.g); q.avoid.push_back({hinge, 5}); q.avoid.push_back({hinge - b * (og.lr + 2), 5}); }
@@ -184,6 +186,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m) {
 
 bool Board::GoalOf(const TruckRun& r, Place& out) const {
     if (r.goal == -1) { out = Place(); out.kind = PlaceKind::Park; out.id = -1; out.name = r.dest.name; out.p = r.dest.p; out.h = r.dest.h; return true; }
+    if (IsSpot(r.goal)) return SpotPlace(r.goal, out);   // a fill site's spot
     const Place* p = FindPlace(r.goal); if (!p) return false;
     out = *p; return true;
 }
