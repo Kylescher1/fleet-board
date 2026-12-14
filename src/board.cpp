@@ -218,6 +218,7 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
         else ReleaseGoal(r);
     }
     if (!p && goal != -1) { r.st = Run::Idle; r.why = "no place to drive to"; return; }
+    if (goal != r.goal || st != r.st) r.trips++;   // a new trip, a new line (the same leg again keeps its line)
     r.goal = goal; Place gp; GoalOf(r, gp); r.s = 0; r.st = st; r.t0 = now; r.stuckT = 0; r.backing = r.backingIn = false; r.planning = false; r.legWhy = why; r.backTries = 0;
     if (ground || navGrid) {   // worked out away from the game's tick; it stands braked until the answer is there
         r.path = Path(); r.ask = true; r.lastMoveT = now; r.lastMoveP = m.o.p; r.iv = 0; r.why = "finding the way to " + gp.name; return;
@@ -811,14 +812,14 @@ Json Board::SettingsJ() const {
     Json o = Json::Obj();
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
-    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("driveWhileSeated", set.driveWhileSeated);
+    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("driveWhileSeated", set.driveWhileSeated);
     return o;
 }
 void Board::ReadSettings(const Json& j) {
     auto num = [&](const char* k, double& v, double lo, double hi) { if (j.Has(k) && j[k].t == Json::NUM) v = Cl(j[k].n, lo, hi); };
     num("maxSpeed", set.maxSpeed, 3, 50); num("laneSpeed", set.laneSpeed, 3, 50); num("keepDist", set.keepDist, 3, 40);
     num("holdDist", set.holdDist, 6, 60); num("waitDist", set.waitDist, 12, 120); num("tipSeconds", set.tipSeconds, 2, 60);
-    num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5);
+    num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
 }
 std::string Board::PlanJson() {

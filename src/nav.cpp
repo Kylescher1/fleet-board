@@ -604,6 +604,55 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     }
     for (size_t i = 1; i < N; i++) amt[i] = std::min(amt[i], amt[i - 1] + 0.2 * std::max(1.0, Dist(raw[i].p, raw[i - 1].p)));
     for (size_t i = N - 1; i-- > 0;) amt[i] = std::min(amt[i], amt[i + 1] + 0.2 * std::max(1.0, Dist(raw[i].p, raw[i + 1].p)));
+    // wander: each trip's line a little to one side of the last (q.wander, from WanderOf), so that the wheels do not all run in
+    // the same two ruts. Only where there is room: the truck's body (1.4 m each side) and 0.6 m more on ground as good and about
+    // as level as under the usual line; on a one-lane road that room on both sides, whichever way this trip goes. Never closer to
+    // oncoming traffic than 0.3 m from the road's line, not within 25 m of the end (the place and its run-in are driven exactly),
+    // not right at the start or near machines that stand about, and in and out at 6 cm a metre at most.
+    if (q.wander != 0 && q.wanderMax > 0) {
+        constexpr double HALF = 1.4, MARGIN = 0.6, RATE = 0.06;
+        double sg = q.wander > 0 ? 1 : -1, u = std::min(1.0, std::fabs(q.wander)); std::vector<double> wv(N, 0);
+        auto dirAt = [&](size_t i) { return Unit(raw[std::min(i + 1, N - 1)].p - raw[i ? i - 1 : 0].p); };
+        auto rdAt = [&](size_t i) { return raw[i].road || (i && raw[i - 1].road); };
+        auto body = [&](size_t i, double lat, double* tilt) {   // room for the body with its line `lat` right of the road's
+            V2 a = raw[i].p + sh[i] * (lat - HALF - MARGIN), b = raw[i].p + sh[i] * (lat + HALF + MARGIN), d = dirAt(i);
+            for (double k = 0; k <= 1.001; k += 0.25) if (g.Mul(a + (b - a) * k, d, rdAt(i)) < 0) return false;
+            if (tilt) *tilt = std::fabs(g.Y(b) - g.Y(a));
+            return true;
+        };
+        for (size_t i = 0; i < N; i++) {
+            double e = Cl((ss[i] - 6) / 12, 0, 1) * Cl((ss.back() - ss[i] - 25) / 15, 0, 1); if (e <= 0) continue;
+            bool near = false; for (auto& a : q.avoid) if (Dist(raw[i].p, a.first) < a.second + 3) near = true; if (near) continue;
+            double most = q.wanderMax, t0 = 0, t = 0;
+            if (sg < 0 && amt[i] > 0.3) most = std::min(most, std::max(0.0, amt[i] - HALF - 0.3));   // towards those who come the other way
+            bool one = raw[i].sec >= 0 || (i && raw[i - 1].sec >= 0);
+            if (one && !(body(i, amt[i] - q.wanderMax, nullptr) && body(i, amt[i] + q.wanderMax, nullptr))) continue;   // a narrow one-lane road: its one line
+            if (!body(i, amt[i], &t0)) continue;
+            for (double f : {1.0, 0.5}) { double w = u * most * e * f; if (w > 0.02 && body(i, amt[i] + sg * w, &t) && t <= t0 + 0.15) { wv[i] = w; break; } }
+        }
+        auto smooth = [&] {
+            for (size_t i = 1; i < N; i++) wv[i] = std::min(wv[i], wv[i - 1] + RATE * Dist(raw[i].p, raw[i - 1].p));
+            for (size_t i = N - 1; i-- > 0;) wv[i] = std::min(wv[i], wv[i + 1] + RATE * Dist(raw[i].p, raw[i + 1].p));
+        };
+        smooth();
+        // and between the points: the body's sides on drivable ground all along, wherever the usual line's are
+        for (int round = 0; round < 6; round++) {
+            bool bad = false;
+            for (size_t i = 0; i + 1 < N; i++) {
+                if (wv[i] <= 0 && wv[i + 1] <= 0) continue;
+                V2 a0 = raw[i].p + sh[i] * amt[i], b0 = raw[i + 1].p + sh[i + 1] * amt[i + 1], a1 = a0 + sh[i] * (sg * wv[i]), b1 = b0 + sh[i + 1] * (sg * wv[i + 1]);
+                V2 d = Unit(b1 - a1), side{-d.z, d.x}; bool rd = rdAt(i + 1); int k = std::max(1, (int)std::ceil(Dist(a1, b1) / 2)); bool ok = true;
+                for (int j = 0; j <= k && ok; j++) {
+                    double f = (double)j / k; V2 p1 = a1 + (b1 - a1) * f, p0 = a0 + (b0 - a0) * f;
+                    for (double o : {-HALF, HALF}) if (g.Mul(p1 + side * o, d, rd) < 0 && g.Mul(p0 + side * o, d, rd) >= 0) ok = false;
+                }
+                if (!ok) { wv[i] = wv[i + 1] = 0; bad = true; }
+            }
+            if (!bad) break;
+            smooth();
+        }
+        for (size_t i = 0; i < N; i++) amt[i] += sg * wv[i];
+    }
     double s = 0;
     for (size_t i = 0; i < N; i++) {
         PathPt t; t.q = raw[i].p; t.p = raw[i].p + sh[i] * amt[i]; t.sec = raw[i].sec; t.road = raw[i].road; t.two = raw[i].two; t.node = raw[i].node;
@@ -739,6 +788,10 @@ static bool Loops(const Path& p, const Net& n, const CostGrid& g, double h) {
     double turn = 0, off = 0, was = h; for (double s = 0; s + 2 <= std::min(100.0, p.Length()); s += 2) {
         V2 a = p.At(s), d = p.At(s + 2) - a; if (Len(d) < 0.5) continue; double w = HeadingOf(d); if (!n.onRoad.empty() && g.In(a, 1) && n.onRoad[g.At(a)] == 0) off += 2; turn = std::max(turn, std::fabs(Wrap(w - h))); was = w; }
     (void)was; return turn > 75 * DEG && off > 10;
+}
+double WanderOf(const std::string& truck, int trip) {   // the golden ratio's steps: each trip's line falls in the widest gap left by those before
+    uint32_t h = 2166136261u; for (unsigned char c : truck) h = (h ^ c) * 16777619u;
+    double x = (h % 1000) / 1000.0 + trip * 0.6180339887498949; return 2 * (x - std::floor(x)) - 1;
 }
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& n, const CostGrid& g) {
     double t0 = NowMs(); RouteAnswer A = PlanOnce(q, n, g); if (!q.canBack) return A;

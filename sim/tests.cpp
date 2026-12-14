@@ -73,7 +73,7 @@ static void TestCommands() {
 // whole cycles: run the quarry for `minutes`, check every tick
 struct RunResult { int loads = 0; double minClear = 1e9; std::string closest; int laneConflicts = 0; int blocked = 0; };
 static std::shared_ptr<NavGrid> Land(int n, std::function<double(double, double)> y, std::function<double(double, double)> water = nullptr);
-static RunResult RunQuarry(int trucks, double minutes, double slip, std::function<void(sim::World&)> each = nullptr, bool ground = false) {
+static RunResult RunQuarry(int trucks, double minutes, double slip, std::function<void(sim::World&)> each = nullptr, bool ground = false, std::function<void(sim::World&)> end = nullptr) {
     sim::World w; w.slip = slip; w.Quarry(trucks);
     if (ground) { w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(700, [](double, double) { return 0.0; }); w.board.SetNav(d); }
     RunResult res;
@@ -102,6 +102,7 @@ static RunResult RunQuarry(int trucks, double minutes, double slip, std::functio
         for (auto& kv : w.board.Runs()) if (kv.second.st == Run::Blocked && !blockedSeen.count(kv.first)) { blockedSeen.insert(kv.first); res.blocked++; printf("    blocked: %s at %.0f s: %s\n", kv.first.c_str(), w.t, kv.second.why.c_str()); }
     }
     for (auto& kv : w.board.Runs()) res.loads += kv.second.loads;
+    if (end) end(w);
 if (res.loads < 3) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("    %s: %s, %s; at %.0f,%.0f h %.0f, s %.0f of %.0f\n", kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length()); if (getenv("FLEET_DBG")) { for (auto& q : kv.second.path.pts) printf("%.0f,%.0f%s ", q.p.x, q.p.z, q.road ? q.two ? "=" : "-" : ""); printf("\n"); } }
     return res;
 }
@@ -512,6 +513,57 @@ static void TestTerrain() {
     }
 }
 
+// each trip a slightly different line where there is room, so that wheels do not all run in the same two ruts
+static void TestWander() {
+    printf("wander\n");
+    auto lineX = [](const Path& p, double z) { for (size_t i = 0; i + 1 < p.pts.size(); i++) { V2 a = p.pts[i].p, b = p.pts[i + 1].p; if ((a.z - z) * (b.z - z) <= 0 && std::fabs(b.z - a.z) > 1e-6) return a.x + (b.x - a.x) * (z - a.z) / (b.z - a.z); } return 1e9; };
+    // along z from -150 to 150, heading 0 (keep right = -x). wander -1, 0, +1
+    auto plan = [](std::shared_ptr<NavGrid> land, std::vector<RoadIn> roads, double u, double most = 0.6) { auto c = MakeCostGrid(*land); auto n = BuildNet(roads, c.get()); RouteAsk q; q.from = {0, -170}; q.h = 0; q.to = {0, 170}; q.toH = 0; q.hasH = true; q.radius = 9; q.wander = u; q.wanderMax = most; RouteAnswer r = PlanRoute(q, *n, *c); CHECK(r.ok, "a way: %s", r.why.c_str()); return r.path; };
+    std::vector<V2> line; for (int z = -150; z <= 150; z += 30) line.push_back({0, (double)z});
+    auto flat = Land(500, Flat);
+    // the steepest the line moves sideways against the usual one, m per m
+    auto rate = [&](const Path& a, const Path& b) { double worst = 0, last = 0; bool any = false; for (double z = -165; z <= 165; z += 2) { double d = lineX(a, z) - lineX(b, z); if (std::fabs(d) > 50) continue; if (any) worst = std::max(worst, std::fabs(d - last) / 2); last = d; any = true; } return worst; };
+    {   // two lanes: right of the usual line up to 0.6 m, left no closer than 0.3 m from the road's line (the body is 1.4 m each side)
+        Path p0 = plan(flat, {{line, 2}}, 0), pr = plan(flat, {{line, 2}}, 1), pl = plan(flat, {{line, 2}}, -1), ph = plan(flat, {{line, 2}}, 0.5);
+        double x0 = lineX(p0, 0), xr = lineX(pr, 0), xl = lineX(pl, 0), xh = lineX(ph, 0), e0 = lineX(p0, 160), er = lineX(pr, 160), el = lineX(pl, 160);
+        printf("    two lanes, at the middle: usual line %.2f m from the road's, wander right %.2f, half right %.2f, left %.2f; 10 m before the end %.2f / %.2f / %.2f; steepest sideways %.3f m/m\n", -x0, -xr, -xh, -xl, e0, er, el, std::max(rate(pr, p0), rate(pl, p0)));
+        CHECK(std::fabs((x0 - xr) - 0.6) < 0.05 && std::fabs((xl - x0) - 0.5) < 0.05 && std::fabs((x0 - xh) - 0.3) < 0.05, "0.6 m right, left 0.5 m (to 0.3 m from the road's line)");
+        CHECK(-xl >= 1.4 + 0.3 - 0.01, "never closer to oncoming traffic than 0.3 m from the road's line");
+        CHECK(std::fabs(er - e0) < 0.02 && std::fabs(el - e0) < 0.02, "the run-in to the place is the same every trip");
+        CHECK(std::max(rate(pr, p0), rate(pl, p0)) < 0.07, "in and out gently");
+        Path pn = plan(flat, {{line, 2}}, 1, 0); CHECK(std::fabs(lineX(pn, 0) - x0) < 0.01, "wander 0: the usual line");
+    }
+    {   // one lane: on wide ground it wanders; on a causeway 5 m wide with drops each side it keeps its line
+        Path p0 = plan(flat, {{line, 1}}, 0), pr = plan(flat, {{line, 1}}, 1); double d = lineX(p0, 0) - lineX(pr, 0);
+        auto bank = Land(500, [](double x, double z) { return std::fabs(z) < 120 && std::fabs(x) > 2.5 ? -3.0 : 0.0; });
+        Path c0 = plan(bank, {{line, 1}}, 0), cr = plan(bank, {{line, 1}}, 1), cl = plan(bank, {{line, 1}}, -1); double worst = 0;
+        for (double z = -110; z <= 110; z += 2) worst = std::max({worst, std::fabs(lineX(cr, z) - lineX(c0, z)), std::fabs(lineX(cl, z) - lineX(c0, z))});
+        printf("    one lane on open ground: %.2f m to the side; on a 5 m causeway: %.2f m at most\n", d, worst);
+        CHECK(std::fabs(d - 0.6) < 0.05, "a wide one-lane road has room"); CHECK(worst < 0.01, "a narrow one has one line");
+    }
+    {   // each truck's trips spread evenly over the width: no two of the first eight lines within 0.1 m of each other
+        double near = 9; for (const char* t : {"hauler_2", "hauler_3"}) { std::vector<double> u; for (int k = 1; k <= 8; k++) u.push_back(WanderOf(t, k)); std::sort(u.begin(), u.end()); for (size_t i = 1; i < u.size(); i++) near = std::min(near, (u[i] - u[i - 1]) * 0.6); }
+        printf("    eight trips: lines at least %.2f m apart\n", near); CHECK(near > 0.1, "spread out");
+    }
+    // a whole haul over known ground, the tyres pressing down soft ground: the deepest rut (away from the load and tip spots,
+    // where every truck stands and turns the same way) with and without wander
+    double deep[2] = {0, 0}; int loads[2] = {0, 0};
+    for (int on = 0; on < 2; on++) {
+        bool set = false; V2 at;
+        auto each = [&](sim::World& w) { if (set) return; set = true; w.RutArea({-320, -200}, {120, 40}); Cmd(w.board, on ? R"({"op":"settings.set","settings":{"wander":0.6}})" : R"({"op":"settings.set","settings":{"wander":0}})"); };
+        auto end = [&](sim::World& w) {
+            std::vector<V2> got; auto skip = [&](V2 p) { if (Dist(p, {0, -4}) < 40 || Dist(p, {-285, -168}) < 40) return true; for (V2 g : got) if (Dist(p, g) < 8) return true; return false; };
+            deep[on] = w.RutMax(skip, &at);
+            if (getenv("FLEET_DBG")) for (int i = 0; i < 8; i++) { V2 q; double d = w.RutMax(skip, &q); printf("      %.2f m at %.0f,%.0f\n", d, q.x, q.z); got.push_back(q); }
+        };
+        RunResult r = RunQuarry(2, 40, 0.88, each, true, end); loads[on] = r.loads;
+        printf("    two trucks, 40 minutes, wander %s: %d loads, deepest rut %.2f m (at %.0f,%.0f), closest %.2f m, %d lane conflicts\n", on ? "0.6 m" : "off", r.loads, deep[on], at.x, at.z, r.minClear, r.laneConflicts);
+        CHECK(r.laneConflicts == 0 && r.blocked == 0 && r.minClear > 0.4, "the rules hold");
+    }
+    CHECK(loads[1] >= loads[0] - 1, "as many loads: %d against %d", loads[1], loads[0]);
+    CHECK(deep[1] < 0.6 * deep[0], "shallower ruts: %.2f against %.2f m", deep[1], deep[0]);
+}
+
 // Kyle's own site, if its data is at hand (FLEET_REAL: a dump of the survey and the sticks)
 static void TestRealGround() {
     const char* file = getenv("FLEET_REAL"); FILE* f = file ? fopen(file, "rb") : nullptr; if (!f) { printf("real ground: no data here, skipped\n"); return; }
@@ -558,9 +610,9 @@ static void TestRealGround() {
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "wander") TestWander(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestWander(); TestRealGround();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

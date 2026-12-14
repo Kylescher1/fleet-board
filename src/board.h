@@ -96,6 +96,7 @@ struct Settings {
     double tipSeconds = 9;           // when the body angle is unknown: how long to tip and to lower
     double tipDeg = 48;              // body angle that counts as tipped
     double laneOffset = 2.2;         // m: keep right of the road's line on two-lane roads
+    double wander = 0.6;             // m: each trip's line up to this much to the side of the last, where there is room, so wheels do not all run in the same ruts (0: off)
     bool driveWhileSeated = false;   // false: a machine you sit in is yours, the board leaves it alone
 };
 
@@ -125,6 +126,7 @@ struct TruckRun {
     Path path; double s = 0; int goal = 0;   // the place the path ends at
     double t0 = 0, stuckT = 0, lastMoveT = 0; V2 lastMoveP; bool loaded = false, sendNow = false;
     int bucketsIn = 0, loads = 0; double kgAtLoad = 0;
+    int trips = 0;                   // legs to a new place: each one's line wanders to another side (WanderOf)
     std::map<int, V2> exits;         // and where it comes off each: a section stays its own until all of it is off, whatever way it takes from there
     std::set<int> held;              // section locks it holds
     bool holdsGoal = false;          // it has the load/dump place's turn

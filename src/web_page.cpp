@@ -2742,7 +2742,8 @@ const SETTING_GROUPS = [
     ["waitDist", "Queue at a busy spot", "m", 1, 12, 120, 28, "How far before a load or dump spot a truck waits while another one has its turn there."],
     ["holdDist", "Wait before one lane", "m", 1, 6, 60, 12, "How far before a one-lane road a truck waits for those coming the oth)FBPAGE",
     R"FBPAGE(er way."],
-    ["laneOffset", "Keep right by", "m", 0.1, 0, 5, 2.2, "On two-lane roads: how far right of the road's line trucks drive, so that they can pass each other."]]],
+    ["laneOffset", "Keep right by", "m", 0.1, 0, 5, 2.2, "On two-lane roads: how far right of the road's line trucks drive, so that they can pass each other."],
+    ["wander", "Vary the line by", "m", 0.1, 0, 1.5, 0.6, "Each trip drives a little to one side of the last where there is room, so that the wheels don't wear the same two ruts. Never on narrow one-lane roads, towards oncoming traffic, or in the last metres into a load or dump spot. 0: the same line every trip."]]],
   ["Tipping", [
     ["tipDeg", "Counts as tipped at", "°", 1, 10, 70, 48, "The body goes up to this angle, stays up a moment so that the load runs out, and comes down again."],
     ["tipSeconds", "Tipping time", "s", 1, 2, 60, 9, "For machines whose body angle isn't known: how long to tip, and how long to lower."]]],
@@ -2858,12 +2859,12 @@ const logProblem = (l) => !/^STOP:/.test(l.text) && (l.level >= 2 || /stuck|cann
 function setLogFilter(f) { logFilter = f; localStorage.fbLog = f; renderLog(true); }
 // a line that says the same again about the same machine, with nothing else about it in between, joins the one before: ×3
 function logGroups(L) {
-  const out = [], last = new Map();
+  const out = [], last)FBPAGE",
+    R"FBPAGE( = new Map();
   for (const l of L) {
     const m = /^([^:]+): /.exec(l.text), who = m && machine(m[1]) ? m[1] : "", key = l.text.replace(/ \([^()]*\)$/, ""), g = who ? last.get(who) : out[out.length - 1];
     if (!who) last.clear();   // a job started or stopped, STOP ALL: nothing joins across it
-    if (g && g.key )FBPAGE",
-    R"FBPAGE(=== key) { out.splice(out.indexOf(g), 1); g.n++; g.l = l; out.push(g); }
+    if (g && g.key === key) { out.splice(out.indexOf(g), 1); g.n++; g.l = l; out.push(g); }
     else { const q = { key, n: 1, l, t0: l.t }; out.push(q); if (who) last.set(who, q); }
   }
   return out;
@@ -2986,11 +2987,11 @@ addEventListener("keydown", (e) => {
   if (e.target.closest && e.target.closest(".hp-nav") && /^Arrow/.test(e.key)) { const i = HELP.findIndex((q) => q[0] === helpAt), n = (i + (/Down|Right/.test(e.key) ? 1 : HELP.length - 1)) % HELP.length; e.preventDefault(); e.stopPropagation(); openHelp(HELP[n][0]); return; }
   if (/^[vgdluprft01234]$/i.test(e.key)) { closeModal(); return; }
   e.stopPropagation();
-}, true);
+}, true);)FBPAGE",
+    R"FBPAGE(
 
 // ---- getting started: a short list under the side panel that ticks itself off from what is really there
-const guide = (() => { try { const g = JSON.parse(localStorage.fbGuide || "null"); if (g) return g; } catch (e) {} return localStorage.fbSeenHelp ? { hidden: true } : { shut: narrow.matches }; })();   // hidd)FBPAGE",
-    R"FBPAGE(en, shut, sent, started
+const guide = (() => { try { const g = JSON.parse(localStorage.fbGuide || "null"); if (g) return g; } catch (e) {} return localStorage.fbSeenHelp ? { hidden: true } : { shut: narrow.matches }; })();   // hidden, shut, sent, started
 const guideSave = () => { localStorage.fbGuide = JSON.stringify(guide); };
 const guideEl = document.createElement("section"); guideEl.id = "guide"; guideEl.setAttribute("aria-label", "Getting started"); $("pane").after(guideEl);
 let guideDrawn = "", guideHeld = false;

@@ -120,6 +120,34 @@ void World::Step(double dt) {
     std::vector<Controls> cs = board.Tick(Snap());
     for (auto& c : cs) if (SimM* x = Find(c.name)) { x->in = c; x->driven = true; }
     for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) Physics(x, dt, slip, hills.get());
+    if (!ruts.d.empty()) for (auto& x : m) if ((x.kind == Kind::Hauler || x.kind == Kind::Truck) && std::fabs(x.v) > 0.05) Wear(x, dt);
+}
+
+// a hauler's tyres: 2.4 m apart, 0.6 m wide; the front axle, and the rear tandem (two tyres over the same ground)
+void World::Wear(const SimM& x, double dt) {
+    Geometry G = x.G(); V2 hinge = x.p - Dir(x.hf) * G.lf; double ds = std::fabs(x.v) * dt, full = x.kg > 5000 ? 2 : 1;
+    struct Axle { V2 c; double h; int n; } ax[2] = {{x.p, x.hf, 1}, {G.lr > 0 ? hinge - Dir(x.HR()) * G.lr : hinge, G.lr > 0 ? x.HR() : x.hf, 2}};
+    for (const Axle& a : ax) for (double side : {-1.2, 1.2}) {
+        V2 c = a.c + Left(a.h) * side, f = Dir(a.h) * (x.v >= 0 ? 1.0 : -1.0), l = Left(a.h);
+        int i0 = (int)std::floor((c.x - 0.7 - ruts.x0) / ruts.cell), i1 = (int)std::ceil((c.x + 0.7 - ruts.x0) / ruts.cell);
+        int k0 = (int)std::floor((c.z - 0.7 - ruts.z0) / ruts.cell), k1 = (int)std::ceil((c.z + 0.7 - ruts.z0) / ruts.cell);
+        for (int k = std::max(0, k0); k <= std::min(ruts.h - 1, k1); k++) for (int i = std::max(0, i0); i <= std::min(ruts.w - 1, i1); i++) {
+            V2 q{ruts.x0 + (i + 0.5) * ruts.cell, ruts.z0 + (k + 0.5) * ruts.cell}; double along = Dot(q - c, f), lat = Dot(q - c, l);
+            if (along <= 0 && along > -ds && std::fabs(lat) <= 0.3) ruts.d[(size_t)k * ruts.w + i] += (float)(ruts.perPass * full * a.n);   // its centre passed under the tyre this tick
+        }
+    }
+}
+void World::RutArea(V2 lo, V2 hi) {
+    ruts.x0 = lo.x; ruts.z0 = lo.z; ruts.w = (int)std::ceil((hi.x - lo.x) / ruts.cell); ruts.h = (int)std::ceil((hi.z - lo.z) / ruts.cell); ruts.d.assign((size_t)ruts.w * ruts.h, 0);
+}
+double World::RutMax(std::function<bool(V2)> skip, V2* at) const {
+    double best = 0;
+    for (int k = 0; k < ruts.h; k++) for (int i = 0; i < ruts.w; i++) {
+        float d = ruts.d[(size_t)k * ruts.w + i]; if (d <= best) continue;
+        V2 q{ruts.x0 + (i + 0.5) * ruts.cell, ruts.z0 + (k + 0.5) * ruts.cell}; if (skip && skip(q)) continue;
+        best = d; if (at) *at = q;
+    }
+    return best;
 }
 
 double World::MinClearance(std::string* who) const {

@@ -5,6 +5,7 @@
 #pragma once
 #include "../src/board.h"
 #include "../src/nav.h"
+#include <functional>
 #include <random>
 
 namespace sim {
@@ -43,6 +44,12 @@ public:
     // with a full body, 12 empty); soft ground takes half the grip
     std::shared_ptr<const CostGrid> hills;
     std::mt19937 rng{7};
+    // wheel wear (off unless RutArea is called): every tyre that rolls over the ground presses it down perPass m (a full
+    // body: twice that), across its width. Only for showing what lines that wander do: the board is never told of it
+    struct Ruts { double cell = 0.25, x0 = 0, z0 = 0, perPass = 0.002; int w = 0, h = 0; std::vector<float> d; } ruts;
+    void RutArea(V2 lo, V2 hi);
+    void Wear(const SimM& x, double dt);
+    double RutMax(std::function<bool(V2)> skip = nullptr, V2* at = nullptr) const;   // the deepest rut (m), outside what skip() leaves out
 
     SimM& Add(const std::string& name, V2 p, double hDeg);
     SimM* Find(const std::string& n) { for (auto& x : m) if (x.name == n) return &x; return nullptr; }
