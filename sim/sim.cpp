@@ -1,6 +1,7 @@
 #include "sim.h"
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 
 namespace sim {
 
@@ -18,7 +19,11 @@ Snapshot World::Snap() const {
         o.steer = x.steer; o.geomKnown = x.geomKnown; if (x.geomKnown) { o.lf = x.geom.lf; o.lr = x.geom.lr; o.maxSteer = x.geom.gmax; o.len = x.geom.len; }
         o.bedKnown = x.kind == Kind::Hauler; o.bedDeg = x.bed; if (o.bedKnown) o.axleBack = 5.68;
         o.kgKnown = x.kind == Kind::Hauler || x.kind == Kind::Loader; o.kg = x.kg;
-        o.nctl = 6; o.ctl[0] = (float)x.in.drive; o.ctl[1] = (float)x.in.steer; o.ctl[2] = (float)x.in.tip; o.ctl[4] = (float)x.in.brake; o.ctl[5] = (float)x.in.park;
+        o.nctl = 6; o.ctl[0] = (float)x.in.drive; o.ctl[1] = (float)x.in.steer; o.ctl[2] = (float)(x.kind == Kind::Dozer ? x.in.blade : x.in.tip); o.ctl[4] = (float)x.in.brake; o.ctl[5] = (float)x.in.park;
+        if (x.kind == Kind::Dozer) {   // its place 1.1 m over its tracks; the blade part's place 0.7 m over the cutting edge (the board finds both out)
+            o.bladeCtl = x.bladeCtl; double base = earth ? EarthY(x.p) : x.y; o.y = base + 1.1;
+            if (x.bladeSeen) { o.bladeKnown = true; o.bladeY = base + x.blade + 0.7; }
+        }
         s.m.push_back(o);
     }
     return s;
@@ -70,8 +75,34 @@ static void Physics(SimM& x, double dt, double slip, const CostGrid* hills) {
     }
 }
 
+double World::EarthY(V2 p) const {
+    const NavGrid& g = *earth; int i = (int)std::lround((p.x - g.x0) / g.step), k = (int)std::lround((p.z - g.z0) / g.step);
+    if (i < 0 || k < 0 || i >= g.w || k >= g.h) return 0; return g.y[(size_t)k * g.w + i];
+}
+void World::Resurvey() { auto c = std::make_shared<NavGrid>(*earth); NavData d; d.grid = c; board.SetNav(d); lastSurvey = t; earthDirty = false; }
+
+// the blade: a strip a metre deep and 3.6 m wide, 3 m ahead of the dozer's place. Moving forward it cuts what stands above its edge
+// (as much as it can carry) and drops what it carries where the ground is below it. Standing, it rests on the ground
+static void Blade(World& w, SimM& x, double dt) {
+    if (!w.earth) return; NavGrid& g = *w.earth;
+    double base = w.EarthY(x.p); V2 e = x.p + Dir(x.hf) * 3.0;
+    double top = -1e9; std::vector<size_t> cells;
+    for (double a = -0.5; a <= 0.5; a += 0.5) for (double c = -1.6; c <= 1.61; c += 0.4) {
+        V2 q = e + Dir(x.hf) * a + Left(x.hf) * c; int i = (int)std::lround((q.x - g.x0) / g.step), k = (int)std::lround((q.z - g.z0) / g.step);
+        if (i < 0 || k < 0 || i >= g.w || k >= g.h) continue; size_t n = (size_t)k * g.w + i; if (std::find(cells.begin(), cells.end(), n) == cells.end()) cells.push_back(n);
+        if (std::fabs(a) < 0.3) top = std::max(top, (double)g.y[n]);
+    }
+    double lo = std::fabs(x.v) < 0.05 && top > -1e8 ? std::max(w.bladeMin, top - base) : w.bladeMin;
+    x.blade = Cl(x.blade + Cl(x.in.blade, -1, 1) * w.bladeRate * dt, std::min(lo, x.blade), w.bladeMax);
+    if (x.v < 0.05) return;
+    double edge = base + x.blade, area = g.step * g.step;
+    for (size_t n : cells) if (g.y[n] > edge + 1e-4 && x.carried < w.bladeCap) { double d = std::min((double)g.y[n] - edge, (w.bladeCap - x.carried) / area); g.y[n] -= (float)d; x.carried += d * area; w.cutM3 += d * area; w.earthDirty = true; }
+    for (size_t n : cells) if (g.y[n] < edge - 1e-4 && x.carried > 1e-6) { double d = std::min(edge - (double)g.y[n], x.carried / area); g.y[n] += (float)d; x.carried -= d * area; w.fillM3 += d * area; w.earthDirty = true; }
+}
+
 void World::Step(double dt) {
     t += dt;
+    if (earth && earthDirty && t - lastSurvey > surveyEvery) Resurvey();
     // people wander about where they stand
     for (auto& x : m) if (x.kind == Kind::Person) {
         if (x.pause > 0) { x.pause -= dt; continue; }
@@ -120,6 +151,7 @@ void World::Step(double dt) {
     std::vector<Controls> cs = board.Tick(Snap());
     for (auto& c : cs) if (SimM* x = Find(c.name)) { x->in = c; x->driven = true; }
     for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) Physics(x, dt, slip, hills.get());
+    for (auto& x : m) if (x.kind == Kind::Dozer) Blade(*this, x, dt);
 }
 
 double World::MinClearance(std::string* who) const {

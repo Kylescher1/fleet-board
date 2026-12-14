@@ -63,6 +63,8 @@ const Spec SPECS[] = {
 
 // settings (mod_configs\fleet_board.ini)
 int tipOffset = 0x08; bool tipReversed = false; int haulerKgOffset = -1; bool driveMachines = true;
+// a dozer's blade: NOT known. Lift +08 and tilt +0C are the large loader's; the dozer's are found in the controls lab and set here
+int bladeOffset = -1, bladeTiltOffset = -1; bool bladeReversed = false, bladeTiltReversed = false;
 int port = 8787; bool lan = false;
 
 // ---- reading the game's memory without falling over a bad pointer
@@ -198,6 +200,11 @@ void ReadSettings() {
     if (tipOffset >= (int)CTL_STRIDE) tipOffset = -1;
     tipReversed = Yes(Setting("hauler tip reversed", "false"));
     haulerKgOffset = Offset(Setting("hauler load", "none"), -1);
+    // never one of the inputs the board drives the dozer with: its levers, brake and park
+    auto notDriving = [](int o) { return o == (int)CTL_LEFT || o == (int)CTL_RIGHT || o == (int)CTL_BRAKE || o == (int)CTL_PARK || o + 4 > (int)CTL_STRIDE ? -1 : o; };
+    bladeOffset = notDriving(Offset(Setting("dozer blade input", "none"), -1)); bladeReversed = Yes(Setting("dozer blade reversed", "false"));
+    bladeTiltOffset = notDriving(Offset(Setting("dozer blade tilt input", "none"), -1)); bladeTiltReversed = Yes(Setting("dozer blade tilt reversed", "false"));
+    if (bladeTiltOffset == bladeOffset) bladeTiltOffset = -1;
 }
 
 std::string Url() { char b[64]; snprintf(b, sizeof b, "http://127.0.0.1:%d/", port); return b; }
@@ -222,6 +229,8 @@ void Start() {
         char tip[16] = "none"; if (tipOffset >= 0) snprintf(tip, sizeof tip, "+%02X", tipOffset);
         ml->Log(MOD, "board at %s; hauler tip input %s%s, hauler load setting %s, drive machines %s", Url().c_str(), tip,
                 tipReversed ? " (reversed)" : "", haulerKgOffset < 0 ? "not read" : "read", driveMachines ? "on" : "off (watch only)");
+        char bl[16] = "none", bt[16] = "none"; if (bladeOffset >= 0) snprintf(bl, sizeof bl, "+%02X", bladeOffset); if (bladeTiltOffset >= 0) snprintf(bt, sizeof bt, "+%02X", bladeTiltOffset);
+        ml->Log(MOD, "dozer blade input %s%s, blade tilt input %s%s (none: no regrading; find them in the controls lab)", bl, bladeReversed ? " (reversed)" : "", bt, bladeTiltReversed ? " (reversed)" : "");
     }
 }
 
@@ -367,7 +376,8 @@ void OnTick(uintptr_t site) {
             if (!atOk) continue;
             o.p = {at[0], at[2]}; o.y = at[1];
         }
-        if (i < nctl) { o.nctl = 16; ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }
+        if (i < nctl) { o.nctl = (int)(CTL_STRIDE / 4); ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }   // the whole row (57 inputs)
+        if (sp && sp->steer == Obs::Steer::Tracks && o.kind == Kind::Dozer) { o.bladeCtl = bladeOffset >= 0; o.tiltCtl = bladeTiltOffset >= 0; }
         Seen sn{m, (int)i, sp, o.p, {}}; memcpy(sn.row, o.ctl, sizeof sn.row);
         if (mt && mt->ok && o.geomKnown) { sn.mod = mt; sn.h = o.h; sn.g = o.g; Drive& d = drives[nm]; if (d.lastT >= 0 && snap.t > d.lastT) sn.v = Dot(o.p - d.last, Dir(o.h)) / (snap.t - d.lastT); d.last = o.p; d.lastT = snap.t; }
         byName[nm] = sn;
@@ -410,10 +420,15 @@ void OnTick(uintptr_t site) {
         } else { put(CTL_DRIVE, drive); put(CTL_STEER, steer); }
         if (!sn.mod) { put(CTL_BRAKE, Cl(c.brake, 0, 1)); put(CTL_PARK, Cl(c.park, 0, 1)); }
         if (!sn.mod && tipOffset >= 0 && StartsWith(c.name, "hauler")) { tip = Cl(tipReversed ? -c.tip : c.tip, -1, 1); put(tipOffset, tip); }
+        double blade = 0;   // a dozer's blade, only at the inputs set for it
+        if (!sn.mod && sn.spec->steer == Obs::Steer::Tracks) {
+            if (bladeOffset >= 0) { blade = Cl(bladeReversed ? -c.blade : c.blade, -1, 1); if (lost) blade = 0; put(bladeOffset, blade); }
+            if (bladeTiltOffset >= 0) { double t = lost ? 0 : Cl(bladeTiltReversed ? -c.bladeTilt : c.bladeTilt, -1, 1); put(bladeTiltOffset, t); if (t != 0) blade = blade != 0 ? blade : t; }
+        }
 
         // its engine: on for as long as there is work, and a little longer
         Drive& d = drives[c.name];
-        if (drive != 0 || tip != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
+        if (drive != 0 || tip != 0 || blade != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
         if (snap.t - d.lastWork < IDLE_OFF) { run.push_back(sn.idx); runSite = site; }
         // did it answer? Said once for each machine, with what is needed to find out why when it did not
         bool asked = std::fabs(drive) > 0.15 && c.brake < 0.5;

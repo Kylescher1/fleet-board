@@ -48,7 +48,22 @@ Sending only drives the machine there: it doesn't load or tip.
 2. **Dump spot** (U): press where a hauler's front should stop to tip, and drag the way it drives in. The load goes out behind it.
 3. **Jobs** tab: add trucks (or right-click a hauler on the map), then press **Start**.
 
-### Roads
+### Regrade a road
+
+A dozer can smooth a road: it cuts heaps and ridges down, carries the earth on its blade to the potholes and ruts, and fills them.
+
+1. **First, once:** find the dozer's blade input (see *Check the driving* below). Until `dozer blade input` is set, the board will not start a regrade, and says why.
+2. Select the dozer. Under **Regrade a road**, pick the road and, if you want, the stretch along it (metres from its start; empty: to its end). Tick **crowned** for a road that falls 2% to each side; otherwise it is graded flat across. Set the tolerance (8 cm) and how many rounds it may take (5).
+3. Press **Regrade it**.
+
+What it does:
+
+- **The target** is the road's surveyed line, smoothed along its length. A median over 17 m takes out the potholes, ruts and heaps, and a mean over 21 m then smooths it. Hills stay. The line is lowered only as far as is needed for the cuts to give the holes enough earth, and never more than 15 cm. If even that is not enough, the log says how much earth is short.
+- **Lanes:** the road is covered in blade widths (3.6 m) with a little overlap: 2 lanes on a one-lane road (4.5 m), 3 on a two-lane road (8 m). The width can be set in the plan.
+- **A round** is one pass along each lane that is still out of tolerance. The direction turns about on every pass, so earth goes both ways. Before each pass the dozer sets its blade down on the ground where it stands, which finds the blade's height again. It then drives the lane at grading speed (3 km/h, in Settings) and holds the cutting edge at the target under it. It starts and ends 4 m outside the stretch, and lifts the blade gently at the end so that what is left on it is spread thin.
+- **After each round** it waits for the survey (a few seconds) and looks again. It is done when every point across the road is within the tolerance. Otherwise it does another round, up to the limit.
+- **Traffic:** on a pass the dozer is driven like a truck. It takes its turn on one-lane roads, stops for whatever is ahead of it, and does not move while a person is within 4 m. Trucks treat it the same way.
+- **Another way:** the game's dozer may have its own automatic blade that follows grade sticks (unconfirmed). Staking the road and letting the game cut it is an alternative the board does not use.
 
 There is one kind of road. The ones you staked in the game with grade sticks and the ones you draw on the map look the same, are in the same list, and are used in the same way. You don't have to draw anything: trucks find their own way along the roads that are there, and cross the gaps between them (the lighter stretches on the map).
 
@@ -85,6 +100,16 @@ Some things could not be checked without the game. The board has a **controls la
 | **Steer left** | The hinge angle goes **up** (left is +). | Same as above. |
 | **Tip body** | The body goes up. | Drive the hauler yourself and tip it. In the lab, note the line that turns red when the body moves, for example `+08`. Set `hauler tip input` to that, or set `hauler tip reversed = true` if the body went down. |
 
+**A dozer's blade** (needed before it can regrade). None of its inputs except the tracks are known. `+08` and `+0C` are the large loader's lift and tilt, and only a guess for the dozer.
+
+1. Select the dozer and open **Controls lab**. It shows all 57 of the machine's control inputs, live.
+2. Get in, press **Start over**, then raise and lower the blade a few times with the game's own keys. Touch nothing else. Note the line that turned red, for example `+08`. Do the same for the blade's tilt, if you want it.
+3. In `mod_configs\fleet_board.ini` set `dozer blade input = +08` (and `dozer blade tilt input = ...`). Restart the game.
+4. Get out, keep 10 m clear, and press **Blade up**, then **Blade down**. Watch the blade.
+   - The log says which input the board moved.
+   - If the game lists the blade as a part of its own, the log also gives its height before and after, and says whether it went the right way.
+   - If **Blade up** lowers it, set `dozer blade reversed = true`. Do the same with **Tilt left** and **Tilt right** and `dozer blade tilt reversed`.
+
 Each test lasts 2–3 seconds and then puts the brakes on. A test refuses to run for the machine you sit in, a truck running a job, or a machine with anything else within 10 m.
 
 ## Settings (`mod_configs\fleet_board.ini`)
@@ -99,6 +124,10 @@ Each test lasts 2–3 seconds and then puts the brakes on. A test refuses to run
 | hauler tip input | +08 | the control input that tips a hauler's body (see above) |
 | hauler tip reversed | false | |
 | hauler load | none | offset of a hauler's load in kg, if you find it; until then the board counts buckets |
+| dozer blade input | none | the control input that raises (+) and lowers (−) a dozer's blade. Not known: find it in the controls lab. No regrading without it |
+| dozer blade reversed | false | `true` if **Blade up** lowers the blade |
+| dozer blade tilt input | none | the input that tilts the blade (the regrade job does not need it) |
+| dozer blade tilt reversed | false | |
 
 The page's own settings (speeds, gaps, tipping, keep-right) are in its **Settings** tab. Places, roads, jobs and those settings are saved in `mods\fleet_board\plan.json`. Use **Save a copy** / **Load a plan** there to keep one plan per site.
 
@@ -146,6 +175,11 @@ Without the board, Steady Loader runs as before.
 - That the game obeys inputs written to a machine nobody sits in. The lab's **Creep** test shows this.
 - Which input tips the body.
 - Where a hauler keeps its load.
+- **Regrading:**
+  - which input moves a dozer's blade, and which way;
+  - whether the game lists the blade as a `<dozer>_blade` part with a height. If it does not, the board counts the blade's height from how long it holds the input, at **Blade speed** (Settings, 0.3 m/s);
+  - that the blade cuts and carries earth as the simulator's simple model does;
+  - that a survey of the ground notices a few centimetres of change. It does now for 4 samples that changed by 4 cm or more; before, it needed 25 cm.
 - The MSVC build. It was compiled here with MinGW only.
 - Nothing is left to check about the map's direction: north is up (the game's -z) and east is +x, as the game's own mission texts name the ore and the pillars. *Settings → flip it* is there if it ever looks mirrored.
 

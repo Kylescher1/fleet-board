@@ -119,6 +119,10 @@ void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostG
     for (auto& kv : runs) {
         TruckRun& r = kv.second; if (r.planning) { if (changed) { r.planning = false; r.ask = true; } continue; }
         if (r.ask || !(r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark)) continue;
+        if (const Regrade* rg = RegradeOf(r.name); rg && rg->ph == Regrade::Ph::Pass) {   // a pass keeps its lane, whatever its blade does to the ground
+            if (changed) { MakeSpans(r.path, *net); for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) { SecLock& k = locks[sp.sec]; if (k.users.empty()) k.entry = sp.entry; k.users.insert(r.name); r.held.insert(sp.sec); } }
+            continue;
+        }
         bool good = r.path.planned && (!changed || Retag(r.path, *net, r.s));
         double L = r.path.Length();   // and the ground ahead: dug away, flooded, a tree put there?
         for (size_t i = 0; good && i + 1 < r.path.pts.size(); i++) {

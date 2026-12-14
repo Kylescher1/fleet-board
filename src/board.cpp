@@ -95,14 +95,17 @@ const MachineView* Board::Mach(const std::string& n) const { auto it = mach.find
 // the tick
 std::vector<Controls> Board::Tick(const Snapshot& snap) {
     std::lock_guard<std::mutex> l(mu);
-    double dt = Cl(snap.t - now, 0, 0.5); (void)dt;
+    double dt = Cl(snap.t - now, 0, 0.5);
     now = snap.t; seated = snap.seated;
+    bladeParts.clear();   // a dozer's blade, where the game lists it as a part of its own: its height
+    for (const Obs& o : snap.m) if (o.name.size() > 6 && o.name.compare(o.name.size() - 6, 6, "_blade") == 0) bladeParts[o.name.substr(0, o.name.size() - 6)] = o.y;
     if (host != snap.host) { host = snap.host; Log(1, host ? "this game drives the site again" : "a guest's game: the board watches, the host's game drives"); }
     for (const Obs& o : snap.m) {
         if (IsPart(o.name)) continue;
         MachineView& mv = mach[o.name];
         if (mv.seen < 0) mv.prevP = o.p, mv.prevT = now;
         mv.o = o; mv.seen = now;
+        if (!o.bladeKnown) if (auto bp = bladeParts.find(o.name); bp != bladeParts.end()) { mv.o.bladeKnown = true; mv.o.bladeY = bp->second; }
         if (now - mv.prevT >= 0.25) {   // speed and way of travel from where it went, for machines the game gives no speed for
             V2 d = o.p - mv.prevP; double dd = Len(d), tt = now - mv.prevT;
             double hh = o.headingKnown ? o.h : (mv.hMotionKnown ? mv.hMotion : HeadingOf(d));
@@ -128,6 +131,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             r.controlling = false; continue;
         }
         StepTruck(r, *m, c);
+        if (Regrade* g = RegradeOf(r.name)) StepRegrade(*g, r, *m, c, dt);
         // the body comes down before it goes anywhere: after a tip that was broken off, or when somebody left it up
         if (r.controlling && m->o.kind == Kind::Hauler && m->o.bedKnown && m->o.bedDeg > 1.5 && r.st != Run::Tipping && r.st != Run::Lowering && r.why != "paused") {
             c.tip = -1; if (m->o.bedDeg > 6) { c.drive = 0; c.brake = 1; r.lastMoveT = now; r.why = "lowering the body first"; }
@@ -150,8 +154,17 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
                 snprintf(buf, sizeof buf, "moved %.2f m (%.2f m %s)", Len(d), std::fabs(along), along >= 0 ? "forward" : "backward"), r = buf;
             else if (t.what == "left" || t.what == "right")
                 snprintf(buf, sizeof buf, "hinge went from %.1f to %.1f degrees (left is +)", t.g0 / DEG, m->o.g / DEG), r = buf;
+            else if (t.what == "bladeup" || t.what == "bladedown") {
+                if (t.bladeKnown && m->o.bladeKnown) snprintf(buf, sizeof buf, "blade went from %.2f to %.2f m (%s)", t.blade0, m->o.bladeY, (m->o.bladeY - t.blade0) * (t.what == "bladeup" ? 1 : -1) > 0.02 ? "the right way" : std::fabs(m->o.bladeY - t.blade0) < 0.02 ? "it did not move: the wrong input?" : "the WRONG way: set dozer blade reversed");
+                else snprintf(buf, sizeof buf, "the blade's height is not read here: did it go %s? If it went the other way, set dozer blade reversed", t.what == "bladeup" ? "up" : "down");
+                r = buf;
+            } else if (t.what == "tiltleft" || t.what == "tiltright")
+                snprintf(buf, sizeof buf, "did the blade's %s end go down? If the other end did, set dozer blade tilt reversed", t.what == "tiltleft" ? "left" : "right"), r = buf;
             else
                 snprintf(buf, sizeof buf, m->o.bedKnown ? "body went from %.1f to %.1f degrees" : "the body angle is not known here", t.bed0, m->o.bedDeg), r = buf;
+            std::string moved;   // which raw inputs changed while it ran: the one the board wrote, or the one the game moved for it
+            for (int i = 0; i < std::min(t.nctl0, m->o.nctl); i++) if (std::fabs(m->o.ctl[i] - t.ctl0[i]) > 0.05) { snprintf(buf, sizeof buf, "%s+%02X %.2f>%.2f", moved.empty() ? "" : ", ", i * 4, t.ctl0[i], m->o.ctl[i]); moved += buf; }
+            if (!moved.empty()) r += "; inputs that moved: " + moved;
             Log(stop && now < t.until ? 1 : 0, "test %s on %s%s: %s", t.what.c_str(), it->first.c_str(), stop && now < t.until ? " (cut short)" : "", r.c_str());
             t.done = true;
         }
@@ -172,11 +185,18 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
     auto rn = runs.find(name);
     if (rn != runs.end() && rn->second.st == Run::Parked) { runs.erase(rn); rn = runs.end(); }
     if (rn != runs.end() && (rn->second.controlling || rn->second.st != Run::Idle)) return "it is running a job: stop it first";
-    double drive = 0, steer = 0, tip = 0;
+    double drive = 0, steer = 0, tip = 0, blade = 0, tilt = 0;
+    if (what == "bladeup" || what == "bladedown") {
+        if (!m->o.bladeCtl) return "its blade input is not known yet: raise and lower the blade yourself in the game, see which line below moves, then set dozer blade input in mod_configs\\fleet_board.ini and restart the game";
+        blade = what == "bladeup" ? 1 : -1;
+    } else if (what == "tiltleft" || what == "tiltright") {
+        if (!m->o.tiltCtl) return "its blade tilt input is not known yet: tilt the blade yourself, see which line moves, then set dozer blade tilt input in mod_configs\\fleet_board.ini";
+        tilt = what == "tiltright" ? 1 : -1;
+    } else
     if (what == "creep") drive = 0.35; else if (what == "back") drive = -0.35;
     else if (what == "left") steer = -0.6; else if (what == "right") steer = 0.6;
     else if (what == "tip") tip = 1; else if (what == "lower") tip = -1;
-    else return "what: creep, back, left, right, tip or lower";
+    else return "what: creep, back, left, right, tip, lower, bladeup, bladedown, tiltleft or tiltright";
     if (drive != 0)
         for (auto& kv : mach) {
             if (kv.first == name || IsPart(kv.first) || now - kv.second.seen > 1) continue;
@@ -184,10 +204,11 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
         }
     Test t; t.what = what; t.t0 = now; t.until = now + 4;   // (an engine takes up to 1.4 s to start)
    
-    t.c.name = name; t.c.drive = drive; t.c.steer = steer; t.c.tip = tip;
+    t.c.name = name; t.c.drive = drive; t.c.steer = steer; t.c.tip = tip; t.c.blade = blade; t.c.bladeTilt = tilt;
     t.p0 = m->o.p; t.h0 = m->o.h; t.hKnown = m->o.headingKnown || m->hMotionKnown; t.g0 = m->o.g; t.bed0 = m->o.bedDeg; t.bedKnown = m->o.bedKnown;
+    t.blade0 = m->o.bladeY; t.bladeKnown = m->o.bladeKnown; t.nctl0 = std::min(m->o.nctl, 57); for (int i = 0; i < t.nctl0; i++) t.ctl0[i] = m->o.ctl[i];
     tests[name] = t;
-    Log(0, "test %s on %s: %s for %.0f s", what.c_str(), name.c_str(), drive != 0 ? "throttle" : steer != 0 ? "steering" : "body", t.until - now);
+    Log(0, "test %s on %s: %s for %.0f s", what.c_str(), name.c_str(), drive != 0 ? "throttle" : steer != 0 ? "steering" : blade != 0 ? "blade" : tilt != 0 ? "blade tilt" : "body", t.until - now);
     return "";
 }
 
@@ -569,6 +590,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         // speed: slower on one-lane stretches, and what is ahead
         double vmax = vmaxRoad;
         for (auto& sp : r.path.spans) if (r.s > sp.s0 - 5 && r.s < sp.s1) vmax = vmaxLane;
+        if (r.vCap > 0) vmax = std::min(vmax, r.vCap);
         std::string what; double vObs = ObstacleLimit(r, m, what);
         // held up by a truck that waits for the turn this one has (at the place it leaves, or the place both go to):
         // that truck is in front, so it goes first
@@ -812,6 +834,7 @@ Json Board::SettingsJ() const {
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
     o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("driveWhileSeated", set.driveWhileSeated);
+    o.Set("bladeRate", set.bladeRate); o.Set("gradeSpeed", set.gradeSpeed);
     return o;
 }
 void Board::ReadSettings(const Json& j) {
@@ -819,6 +842,7 @@ void Board::ReadSettings(const Json& j) {
     num("maxSpeed", set.maxSpeed, 3, 50); num("laneSpeed", set.laneSpeed, 3, 50); num("keepDist", set.keepDist, 3, 40);
     num("holdDist", set.holdDist, 6, 60); num("waitDist", set.waitDist, 12, 120); num("tipSeconds", set.tipSeconds, 2, 60);
     num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5);
+    num("bladeRate", set.bladeRate, 0.05, 2); num("gradeSpeed", set.gradeSpeed, 1, 10);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
 }
 std::string Board::PlanJson() {
@@ -830,6 +854,7 @@ std::string Board::PlanJson() {
     Json g = Json::Arr();   // what was set for roads staked out in the game
     for (auto& kv : prefs) if (kv.second.lanes || !kv.second.name.empty()) { Json x = Json::Obj(); x.Set("key", kv.first); x.Set("id", kv.second.id); x.Set("name", kv.second.name); x.Set("lanes", kv.second.lanes); g.Push(x); }
     o.Set("stakedRoads", g);
+    Json rg = Json::Arr(); for (auto& x : regrades) rg.Push(RegradeJ(x, false)); o.Set("regrades", rg);
     o.Set("settings", SettingsJ());
     return o.Dump();
 }
@@ -887,6 +912,7 @@ std::string Board::State(bool full) {
         x.Set("loads", loads); js.Push(x);
     }
     o.Set("jobs", js);
+    { Json rg = Json::Arr(); for (auto& x : regrades) rg.Push(RegradeJ(x, true)); o.Set("regrades", rg); }
     Json sec = Json::Arr();
     for (auto& kv : locks) if (!kv.second.users.empty() || !kv.second.waiting.empty()) {
         Json x = Json::Obj(); x.Set("sec", kv.first); x.Set("entry", kv.second.entry);
@@ -1137,6 +1163,7 @@ Json Board::CommandLocked(const Json& c) {
             if (j.loader == n && j.active) { j.active = false; loaders[n].orderVersion++; Log(1, "%s stopped: its loader was sent to %s", j.name.c_str(), to.c_str()); }
         }
         auto t = tests.find(n); if (t != tests.end()) t->second.until = 0;
+        if (Regrade* g = RegradeOf(n)) StopRegrade(*g, "its dozer was sent somewhere else");
         bool full = runs.count(n) && runs[n].loaded;
         TruckRun& r = runs[n]; r.name = n; StopRun(r, ""); r.job = 0; r.releaseOnce = false; r.loaded = full; r.dest = d;
         StartLeg(r, *m, Run::ToPark, goal, "sent to");
@@ -1148,6 +1175,7 @@ Json Board::CommandLocked(const Json& c) {
         if (it != runs.end()) { for (auto& j : jobs) j.trucks.erase(std::remove(j.trucks.begin(), j.trucks.end(), n), j.trucks.end()); StopRun(it->second, "stopped from the board"); it->second.job = 0; }
         if (Job* j = JobOfLoader(n)) { j->active = false; loaders[n].orderVersion++; }
         auto t = tests.find(n); if (t != tests.end()) t->second.until = 0;
+        if (Regrade* g = RegradeOf(n)) StopRegrade(*g, "stopped from the board");
         Log(1, "%s: stopped", n.c_str());
         return Ok();
     }
@@ -1155,6 +1183,7 @@ Json Board::CommandLocked(const Json& c) {
         for (auto& j : jobs) { j.active = false; j.paused = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
         for (auto& kv : runs) if (kv.second.st != Run::Idle) StopRun(kv.second, "everything stopped");
         for (auto& kv : tests) kv.second.until = 0;
+        for (auto& g : regrades) if (g.active) StopRegrade(g, "everything stopped");
         Log(2, "STOP: every job stopped, every machine braked");
         return Ok();
     }
@@ -1181,10 +1210,13 @@ Json Board::CommandLocked(const Json& c) {
         Json o = Ok(); o.Set("id", roads.back().id); return o;
     }
     if (op == "settings.set") { ReadSettings(c["settings"]); return Ok(); }
+    if (op.rfind("regrade.", 0) == 0) { Json out; if (RegradeCommand(op, c, out)) return out; }
     if (op == "lab.watch") { labWatch = c["name"].Str(); return Ok(); }
     if (op == "machine.test") { std::string e = StartTest(c["name"].Str(), c["what"].Str()); return e.empty() ? Ok() : Err(e); }
     if (op == "plan.clear" || op == "plan.load") {
         for (auto& kv : runs) StopRun(kv.second, "plan replaced");
+        for (auto& g : regrades) if (g.active) StopRegrade(g, "plan replaced");
+
         std::vector<Place> np; std::vector<Road> nr; std::vector<Job> nj; int nid = 1;
         if (op == "plan.load") {
             const Json& p = c["plan"];
@@ -1209,6 +1241,8 @@ Json Board::CommandLocked(const Json& c) {
             ReadSettings(p["settings"]);
         }
         places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
+        regrades.clear();
+        if (op == "plan.load") for (size_t i = 0; i < c["plan"]["regrades"].Size(); i++) { Regrade g; ReadRegrade(g, c["plan"]["regrades"][i]); g.id = (int)c["plan"]["regrades"][i]["id"].Num(); if (g.id > 0) { regrades.push_back(g); nextId = std::max(nextId, g.id + 1); } }
         runs.clear();
         for (auto& kv : prefs) { kv.second.name.clear(); kv.second.lanes = 0; }
         if (op == "plan.load") for (size_t i = 0; i < c["plan"]["stakedRoads"].Size(); i++) {

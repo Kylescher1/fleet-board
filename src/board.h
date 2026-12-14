@@ -33,7 +33,9 @@ struct Obs {
     bool bedKnown = false; double bedDeg = 0;  // a dump body's tip angle
     bool kgKnown = false; double kg = 0;       // load: a loader's bucket, a truck's body
     bool drivable = false;           // the glue can write this machine's controls and knows its pose well enough
-    int nctl = 0; float ctl[16] = {};          // its raw control inputs as the game holds them (the controls lab)
+    int nctl = 0; float ctl[57] = {};          // its raw control inputs as the game holds them (the controls lab): the whole row, 0xE4 bytes
+    bool bladeCtl = false, tiltCtl = false;    // a dozer: the glue has an input to write its blade's lift (tilt) to ("dozer blade input" is set)
+    bool bladeKnown = false; double bladeY = 0;   // the height of its blade (the "<name>_blade" part's place; its offset from the cutting edge is found by resting it on the ground)
     // how it steers, from the glue: Hinge = articulated (hauler, large loader), Wheels = front wheels, Tracks = turns on the spot
     enum class Steer { Hinge, Wheels, Tracks } steer = Steer::Hinge;
     double bodySize = 1;             // how much its body holds, against the game's own hauler
@@ -63,6 +65,8 @@ struct Controls {
     double steer = 0;                // -1..1, POSITIVE = RIGHT (the game's way round)
     double brake = 0, park = 0;      // 0..1
     double tip = 0;                  // dump body: +1 up, -1 down, 0 hold
+    double blade = 0;                // a dozer's blade: +1 up, -1 down, 0 hold (written only where "dozer blade input" is set)
+    double bladeTilt = 0;            // and its tilt: +1 right end down, -1 left end down ("dozer blade tilt input")
 };
 
 // ---- the plan: what Kyle sets up in the browser
@@ -97,6 +101,27 @@ struct Settings {
     double tipDeg = 48;              // body angle that counts as tipped
     double laneOffset = 2.2;         // m: keep right of the road's line on two-lane roads
     bool driveWhileSeated = false;   // false: a machine you sit in is yours, the board leaves it alone
+    double bladeRate = 0.3;          // m/s: how fast a dozer's blade moves at full input (used when its height cannot be read)
+    double gradeSpeed = 3;           // km/h: a dozer's speed with its blade on the ground
+};
+// ---- regrading a road: a dozer smooths a stretch of it in passes (regrade.cpp)
+struct Regrade {
+    int id = 0; std::string name, machine;
+    int road = 0; double s0 = 0, s1 = -1;      // the road (its id; below 0: staked out in the game) and the stretch along it, m (s1 < 0: to its end)
+    double width = 0;                          // m across (0: 4.5 on a one-lane road, 8 on two lanes)
+    bool crown = false; double crownPct = 2;   // crowned: falls this many % from the middle to each edge; else flat across
+    double tol = 0.08; int maxRounds = 5;      // done when every point is within tol of the target; gives up after this many rounds
+    bool active = false;
+    // the run (not saved)
+    enum class Ph { Off, ToStart, Homing, Pass, Survey, Done, Failed } ph = Ph::Off;
+    std::string why; int round = 0, pass = 0, passes = 0; double t0 = 0, worstHi = 0, worstLo = 0, firstHi = 0, firstLo = 0, delta = 0, shortM3 = 0;
+    std::vector<V2> line; double L = 0;        // the road's centre line over the stretch and a little beyond; station 0 = the stretch's start
+    double lead = 0, over = 0;                 // metres of line before the stretch and after it
+    std::vector<double> prof;                  // the target on the centre line, a value a metre from -lead to L + over
+    std::vector<double> lanes;                 // the lanes' offsets, left +
+    struct PassPlan { int lane = 0; int dir = 1; }; std::vector<PassPlan> plan;
+    double W = 0;                              // the width worked to (from width, or the road)
+    double rel = 0, calY = 0, calB = 0; bool homed = false; const void* gridSeen = nullptr; bool passOn = false;
 };
 
 // ---- routes
@@ -120,6 +145,7 @@ struct Dest { V2 p; double h = 0; bool hasH = false; std::string name; };   // a
 enum class Run { Idle, ToLoad, Loading, ToDump, Tipping, Lowering, ToPark, Parked, Blocked };
 const char* RunName(Run r);
 
+void ReadRegrade(Regrade& g, const Json& j);   // the settable fields, from a regrade.set command or a saved plan
 struct TruckRun {
     std::string name; int job = 0; Run st = Run::Idle; std::string why;   // why: the line the browser shows
     Path path; double s = 0; int goal = 0;   // the place the path ends at
@@ -137,6 +163,7 @@ struct TruckRun {
     Run resume = Run::Idle;          // blocked: what it was doing
     std::string giveWay;             // the truck it lets go first where their routes cross: settled once, so that the two do not change their minds in turn
     double dodgeAt = 0;              // no new way round a standing machine before this
+    double vCap = 0;                 // no faster than this, m/s (0: the settings' speeds): a dozer grading
     bool ask = false; int planId = 0; bool planning = false; std::string legWhy, lastFail;   // a route is wanted, or being worked out: it stands braked
     bool mustBack = false; V2 stuckAt; int frees = 0; double behindT = 0, noBackUntil = 0, swapT = 0;   // stuck: backs away from there and finds another way, three times at most
     int backTries = 0;               // how often it stalled backing out and looked for another way
@@ -188,7 +215,7 @@ private:
     std::deque<LogLine> log; int logSeq = 0; void (*logFn)(const char*) = nullptr;
     int nextId = 1; bool dirty = false; std::string labWatch; double lastSetOff = -100;
     // a short hand test of one machine's controls (the controls lab): what it does, and what changed
-    struct Test { std::string what; double t0 = 0, until = 0; Controls c; V2 p0; double h0 = 0, g0 = 0, bed0 = 0; bool bedKnown = false, hKnown = false, done = false; };
+    struct Test { std::string what; double t0 = 0, until = 0; Controls c; V2 p0; double h0 = 0, g0 = 0, bed0 = 0, blade0 = 0; bool bedKnown = false, hKnown = false, bladeKnown = false, done = false; int nctl0 = 0; float ctl0[57] = {}; };
     std::map<std::string, Test> tests;
     std::string StartTest(const std::string& name, const std::string& what);
     // road graph (rebuilt when roads change)
@@ -239,6 +266,21 @@ private:
     void ReadSettings(const Json& j);
     Json CommandLocked(const Json& cmd);
     std::string LoaderStatus(const Job& j) const;
+    // regrading (regrade.cpp)
+    std::vector<Regrade> regrades;
+    Regrade* FindRegrade(int id); Regrade* RegradeOf(const std::string& machine);
+    bool RoadLine(int id, std::vector<V2>& pts, bool& oneLane) const;
+    bool RegradeSetup(Regrade& g, std::string& err);
+    void RegradeEval(Regrade& g, bool plan);
+    double RegradeTarget(const Regrade& g, double s, double lat) const;
+    double GroundAt(V2 p) const;
+    void StepRegrade(Regrade& g, TruckRun& r, const MachineView& m, Controls& c, double dt);
+    void StopRegrade(Regrade& g, const char* why);
+    bool RegradeLeg(Regrade& g, TruckRun& r, const MachineView& m);
+    Json RegradeJ(const Regrade& g, bool run) const;
+    bool RegradeCommand(const std::string& op, const Json& c, Json& out);
+    std::map<std::string, double> bladeParts;   // "<dozer>_blade" parts seen this tick: their height
+    double lastTick = 0;
 };
 
 // the lengths a driver needs per machine kind (from the game's machine files; hauler.toml, large_loader.toml)
