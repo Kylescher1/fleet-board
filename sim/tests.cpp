@@ -2143,14 +2143,95 @@ static void TestRoll() {
     }
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------
+// regrading a road with a dozer: a one-lane road with a heap, two ruts and a pothole
+static double RoadBump(double x, double z) {
+    double y = 0.004 * z;   // a gentle grade along it
+    if (std::fabs(x) <= 1.6) {
+        double r2 = (x + 0.5) * (x + 0.5) + (z + 45) * (z + 45); if (r2 < 9) y += 0.7 * (1 - r2 / 9);   // a heap, 3 m round
+        if (z > -25 && z < -5 && std::fabs(std::fabs(x) - 1) < 0.5) y -= 0.12;                    // two ruts, 20 m long
+        double p2 = (x - 0.5) * (x - 0.5) + (z - 20) * (z - 20); if (p2 < 2.25) y -= 0.3 * (1 - p2 / 2.25);   // a pothole
+    }
+    return y;
+}
+struct RegradeResult { bool done = false; int rounds = 0; double hi = 0, lo = 0, minClear = 1e9, near = 1e9, deepest = 0, t = 0; int conflicts = 0, loads = 0; std::string closest, why; };
+static RegradeResult RunRegrade(bool seen, bool traffic, bool crown, double minutes) {
+    sim::World w; w.board.PlanOnOwnThread(false); w.earth = Land(260, RoadBump);
+    auto& d = w.Add("dozer_2", {6, -72}, 0); d.steer = Obs::Steer::Tracks; d.geom = {1.5, 1.5, 0.5, 6}; d.geomKnown = d.canDrive = true; d.bladeSeen = seen;
+    if (traffic) { w.Add("hauler_2", {0, -95}, 0); w.Add("walker", {4, 10}, 0); }
+    w.Resurvey(); w.Step(1.0 / 60);
+    int road = (int)Cmd(w.board, R"({"op":"road.set","name":"Haul road","oneLane":true,"pts":[[0,-70],[0,0],[0,70]]})")["id"].Num();
+    char b[300]; snprintf(b, sizeof b, R"({"op":"regrade.set","machine":"dozer_2","road":%d,"s0":10,"s1":130,"crown":%s,"tol":0.08,"maxRounds":5})", road, crown ? "true" : "false");
+    int id = (int)Cmd(w.board, b)["id"].Num(); w.Step(1.0 / 60);
+    std::vector<float> before = w.earth->y;
+    Cmd(w.board, R"({"op":"lab.bladeok","name":"dozer_2"})");   // checked in the controls lab
+    snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id); Json r = Cmd(w.board, b); CHECK(r["ok"].Bool(), "start: %s", r.Dump().c_str());
+    RegradeResult res; auto* h = w.Find("hauler_2"); auto* dz = w.Find("dozer_2"); int leg = 0;
+    if (h) Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":95})");
+    for (int k = 0; k < minutes * 3600; k++) {
+        w.Step(1.0 / 60);
+        if (h && w.board.Runs().count("hauler_2") && w.board.Runs().at("hauler_2").st == Run::Parked && (k % 600) == 0) { leg++; res.loads++; Cmd(w.board, leg % 2 ? R"({"op":"machine.goto","name":"hauler_2","x":0,"z":-95})" : R"({"op":"machine.goto","name":"hauler_2","x":0,"z":95})"); }
+        if (getenv("FLEET_DBG") && k % 600 == 0) { auto& rr = w.board.Runs().at("dozer_2"); printf("      %4.0f s: dozer %.1f,%.1f h %.0f v %.2f blade %.2f carried %.2f; %s: %s; s %.1f of %.1f\n", w.t, dz->p.x, dz->p.z, dz->hf / DEG, dz->v, dz->blade, dz->carried, RunName(rr.st), rr.why.c_str(), rr.s, rr.path.Length()); }
+        if (k % 6) continue;
+        std::string who; double c = w.MinClearance(&who); if (c < res.minClear) { res.minClear = c; res.closest = who; }
+        if (traffic && std::fabs(dz->v) > 0.2) { auto* p = w.Find("walker"); res.near = std::min(res.near, Dist(p->p, dz->p + Dir(dz->hf) * 1.5) - 2.0); }
+        // both ways at once on the one-lane road (z -62 .. 62, within 3.5 m of x = 0), both moving
+        if (h && std::fabs(h->v) > 0.2 && std::fabs(dz->v) > 0.2 && std::fabs(h->p.x) < 3.5 && std::fabs(dz->p.x) < 3.5 && std::fabs(h->p.z) < 62 && std::fabs(dz->p.z) < 62 && Dot(Dir(h->hf), Dir(dz->hf)) < -0.5) res.conflicts++;
+        Json st = StateOf(w.board)["regrades"][(size_t)0]; if (!st["active"].Bool() && st["phase"].Str() != "off") { res.done = st["phase"].Str() == "done"; res.why = st["why"].Str(); break; }
+    }
+    Json st = StateOf(w.board)["regrades"][(size_t)0]; res.rounds = (int)st["round"].Num(); res.hi = st["hi"].Num(); res.lo = st["lo"].Num(); res.t = w.t; if (res.why.empty()) res.why = st["why"].Str();
+    // never deeper than needed: nowhere on the road cut more than tolerance below the target (the smoothed line, here the grade itself)
+    for (int z = -58; z <= 58; z++) for (int x = -2; x <= 2; x++) { size_t i = (size_t)(z + 130) * 260 + (x + 130); double target = 0.004 * z - (crown ? 0.02 * std::fabs(x) : 0); res.deepest = std::max(res.deepest, std::min((double)before[i], target) - w.earth->y[i]); }
+    printf("    %s%s%s: %s in %.0f s, %d rounds; %.0f cm high, %.0f cm low; deepest under the line %.0f cm; cut %.1f m3, dropped %.1f m3; closest %.2f m (%s)%s\n", seen ? "blade height read" : "blade height counted", traffic ? ", a hauler and a person on the road" : "", crown ? ", crowned" : "",
+           res.why.c_str(), res.t, res.rounds, res.hi * 100, res.lo * 100, res.deepest * 100, w.cutM3, w.fillM3, res.minClear, res.closest.c_str(), traffic ? (", person " + std::to_string(res.near).substr(0, 4) + " m from it, " + std::to_string(res.loads) + " hauler trips, " + std::to_string(res.conflicts) + " both-way ticks").c_str() : "");
+    return res;
+}
+static void TestRegrade() {
+    printf("regrade a road: a heap, two ruts and a pothole\n");
+    {   // the blade's input not set: refused, and said how to find it
+        sim::World w; w.board.PlanOnOwnThread(false); w.earth = Land(200, RoadBump); auto& d = w.Add("dozer_2", {6, -72}, 0); d.steer = Obs::Steer::Tracks; d.geomKnown = d.canDrive = true; d.geom = {1.5, 1.5, 0.5, 6}; d.bladeCtl = false;
+        w.Add("hauler_2", {10, -60}, 0); w.Resurvey(); w.Step(1.0 / 60);
+        int road = (int)Cmd(w.board, R"({"op":"road.set","oneLane":true,"pts":[[0,-70],[0,70]]})")["id"].Num(); char b[200];
+        snprintf(b, sizeof b, R"({"op":"regrade.set","machine":"dozer_2","road":%d})", road); int id = (int)Cmd(w.board, b)["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id); Json r = Cmd(w.board, b);
+        CHECK(!r["ok"].Bool() && r["error"].Str().find("dozer blade input") != std::string::npos, "refused without the blade input: %s", r.Dump().c_str());
+        CHECK(!Cmd(w.board, R"({"op":"machine.test","name":"dozer_2","what":"bladeup"})")["ok"].Bool(), "the lab's blade test says so too");
+        snprintf(b, sizeof b, R"({"op":"regrade.set","id":%d,"machine":"hauler_2"})", id); Cmd(w.board, b); snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id);
+        CHECK(!Cmd(w.board, b)["ok"].Bool(), "a hauler cannot regrade");
+        // and the lab's blade test, once it is set: the blade goes up, the log says which input moved
+        w.Find("dozer_2")->bladeCtl = true; w.Step(1.0 / 60); double y0 = w.Find("dozer_2")->blade;
+        Json t = Cmd(w.board, R"({"op":"machine.test","name":"dozer_2","what":"bladeup"})"); CHECK(t["ok"].Bool(), "%s", t.Dump().c_str());
+        for (int i = 0; i < 60 * 5; i++) w.Step(1.0 / 60);
+        std::string lg = StateOf(w.board)["log"].Dump(); CHECK(w.Find("dozer_2")->blade > y0 + 0.3 && lg.find("the right way") != std::string::npos && lg.find("+0C 0.00>1.00") != std::string::npos, "blade test: %.2f -> %.2f", y0, w.Find("dozer_2")->blade);
+        snprintf(b, sizeof b, R"({"op":"regrade.set","id":%d,"machine":"dozer_2"})", id); Cmd(w.board, b); snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id);
+        r = Cmd(w.board, b); CHECK(!r["ok"].Bool() && r["error"].Str().find("The blade works") != std::string::npos, "and refused until it is checked in the lab: %s", r.Dump().c_str());
+        CHECK(Cmd(w.board, R"({"op":"lab.bladeok","name":"dozer_2"})")["ok"].Bool(), "checked");
+        r = Cmd(w.board, b); CHECK(r["ok"].Bool(), "then it starts: %s", r.Dump().c_str()); snprintf(b, sizeof b, R"({"op":"regrade.stop","id":%d})", id); Cmd(w.board, b);
+        std::string plan = w.board.PlanJson(), e; Board b2; CHECK(b2.LoadPlan(plan, &e) && b2.PlanJson() == plan, "a regrade job is kept in the plan");
+    }
+    RegradeResult a = RunRegrade(true, false, false, 40);
+    CHECK(a.done && a.rounds <= 4 && a.hi <= 0.08 && a.lo <= 0.08, "within tolerance in a few rounds: %s", a.why.c_str());
+    CHECK(a.deepest < 0.08, "never cut deeper than needed: %.2f m", a.deepest);
+    RegradeResult b = RunRegrade(false, false, false, 40);
+    CHECK(b.done && b.rounds <= 5, "with its blade height counted from time: %s", b.why.c_str());
+    CHECK(b.deepest < 0.1, "never cut deeper than needed: %.2f m", b.deepest);
+    RegradeResult c = RunRegrade(true, true, false, 50);
+    CHECK(c.done && c.rounds <= 5, "among traffic: %s", c.why.c_str());
+    CHECK(c.deepest < 0.1, "never cut deeper than needed: %.2f m", c.deepest);
+    CHECK(c.minClear > 0.3 && c.conflicts == 0, "no contact with the hauler (%.2f m, %s), never both ways on the one-lane road (%d)", c.minClear, c.closest.c_str(), c.conflicts);
+    CHECK(c.loads >= 2, "the hauler got through: %d trips", c.loads);
+    CHECK(c.near > 1.0, "keeps clear of the person: %.1f m", c.near);
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestSpotter(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestSpotter(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestSpotter(); TestTeam();
     TestStakedRoads(); TestGoto(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
-    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); }
+    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); }
     if (!quick && !smoke) TestLongLane();
     if (!quick && !smoke) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

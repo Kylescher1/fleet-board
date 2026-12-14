@@ -143,6 +143,27 @@ Trucks still use the road. While the roller works on a piece, trucks wait short 
 - "Done" means every strip has had its passes. The game's compaction is not read.
 - It is a road works job, as grading is (src/board_roll.cpp on the hooks of src/board_works.cpp): its strips are laid out as the dozer's passes are, STOP ALL, **Stop**, sending the roller elsewhere or loading a plan end it, and the plan keeps it. Unlike the dozer, it never turns round: it backs up along every other pass.
 
+### Regrade a road
+
+A dozer can smooth a road: it cuts heaps and ridges down, carries the earth on its blade to the potholes and ruts, and fills them.
+
+This is not the same as **Grade a road** above. Grading drives the blade down for a set time and holds it there. Regrading measures the road and cuts and fills it to a target line.
+
+1. **First, once:** check the dozer's blade in the controls lab (see *Check the driving* below) and press **The blade works** there. Until then the board will not start a regrade, and says why. Changing `dozer blade input` asks for the check again.
+2. Select the dozer. Under **Regrade a road**, pick the road and, if you want, the stretch along it (metres from its start; empty: to its end). Tick **crowned** for a road that falls 2% to each side; otherwise it is graded flat across. Set the tolerance (8 cm) and how many rounds it may take (5).
+3. Press **Regrade it**.
+
+What it does:
+
+- **The target** is the road's surveyed line, smoothed along its length. A median over 17 m takes out the potholes, ruts and heaps, and a mean over 21 m then smooths it. Hills stay. The line is lowered only as far as is needed for the cuts to give the holes enough earth, and never more than 15 cm. If even that is not enough, the log says how much earth is short.
+- **Lanes:** passes side by side as for grading: blade widths (**bladeWidth**, 3.6 m) overlapping by 15% at least. That makes 2 lanes on a one-lane road (4.5 m) and 3 on a two-lane road (8 m). The width can be set in the plan.
+- **A round** is one pass along each lane that is still out of tolerance. The direction turns about on every pass, so earth goes both ways. Before each pass the dozer sets its blade down on the ground where it stands. Where the blade's height can be read, this sets the reading once, on flat ground; where it can only be counted from time, this finds it again before every pass. It then drives the lane at grading speed (**Grading speed** in Settings, 5 km/h) and holds the cutting edge at the target under it. It starts and ends 4 m outside the stretch, and lifts the blade gently at the end so that what is left on it is spread thin. Where its blade's height is read and the ground under its tracks steps up or down, it slows down and moves the blade against the step as it comes.
+- **After each round** it waits for the survey (a few seconds) and looks again. It is done when every point across the road is within the tolerance. Otherwise it does another round, up to the limit.
+- **Traffic:** on a pass the dozer is driven like a truck. It takes its turn on one-lane roads, stops for whatever is ahead of it, and does not move while a person is within 4 m. Trucks treat it the same way. If it stands in the way of a truck that it is itself waiting for, it drives 6 m off the side of the road, waits 20 s, and goes back to its pass.
+- **Another way:** the game's dozer may have its own automatic blade that follows grade sticks (unconfirmed). Staking the road and letting the game cut it is an alternative the board does not use.
+
+- **The road's wear:** when it is done, the road's wear as the grading jobs count it starts again from nothing, as after a grading job, and its card shows the road's condition.
+
 ### Safety
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
@@ -199,6 +220,17 @@ Some things could not be checked without the game. The board has a **controls la
 | **Creep forward** | The log says it moved about a metre **forward**. | If it did not move at all: the game does not take inputs written to an empty machine this way. Set `drive machines = false` and tell me. |
 | **Steer left** | The hinge angle goes **up** (left is +). | Same as above. |
 | **Tip body** | The body goes up. | Drive the hauler yourself and tip it. In the lab, note the line that turns red when the body moves, for example `+08`. Set `hauler tip input` to that, or set `hauler tip reversed = true` if the body went down. |
+
+**A dozer's blade** (needed before it can regrade). None of its inputs except the tracks are known. `dozer blade input` defaults to `+08`, the large loader's lift, which is only a guess for the dozer.
+
+1. Select the dozer and open **Controls lab**. It shows all 57 of the machine's control inputs, live.
+2. Get in, press **Start over**, then raise and lower the blade a few times with the game's own keys. Touch nothing else. Note the line that turned red, for example `+08`.
+3. If that line is not `+08`, set `dozer blade input` to it in `mod_configs\fleet_board.ini` and restart the game.
+4. Get out, keep 10 m clear, and press **Blade up**, then **Blade down**. Watch the blade.
+   - The log says which input the board moved.
+   - If the game lists the blade as a part of its own, the log also gives its height before and after, and says whether it went the right way.
+   - If **Blade up** lowers it, set `dozer blade reversed = true`.
+5. When the blade goes up on **Blade up** and down on **Blade down**, press **The blade works**. The board remembers that input with the plan; regrading may now start.
 
 Each test lasts 2–3 seconds and then puts the brakes on. A test refuses to run for the machine you sit in, a truck running a job, or a machine with anything else within 10 m.
 
@@ -301,6 +333,11 @@ Without the board, Steady Loader runs as before.
 - Which input tips the body.
 - Ore sites in the game: whether the survey's ground over a point comes down as Steady Loader digs there (by about the depth the site asks), and whether 6 m between points and 1.5 m down suit a large loader. Until that is seen, the truckloads decide.
 - Where a hauler keeps its load.
+- **Regrading:**
+  - which input moves a dozer's blade, and which way;
+  - whether the game lists the blade as a `<dozer>_blade` part with a height. If it does not, the board counts the blade's height from how long it holds the input, at **Blade speed** (Settings, 0.3 m/s);
+  - that the blade cuts and carries earth as the simulator's simple model does;
+  - that a survey of the ground notices a few centimetres of change. It does now for 4 samples that changed by 4 cm or more; before, it needed 25 cm.
 - Rolling with the game's compactor: that it takes the board's inputs, backs up straight along its strip, and how wide its drum is. Its vibration input is not known.
 - The MSVC build. It was compiled here with MinGW only. (The several-people code in `src/web.cpp` was not compiled for Windows at all here.)
 - A guest of a real multiplayer game opening the host's board over the network, and the Windows firewall's question.
