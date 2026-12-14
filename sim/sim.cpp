@@ -18,7 +18,7 @@ Snapshot World::Snap() const {
         o.steer = x.steer; o.geomKnown = x.geomKnown; if (x.geomKnown) { o.lf = x.geom.lf; o.lr = x.geom.lr; o.maxSteer = x.geom.gmax; o.len = x.geom.len; }
         o.bedKnown = x.kind == Kind::Hauler; o.bedDeg = x.bed; if (o.bedKnown) o.axleBack = 5.68;
         o.kgKnown = x.kind == Kind::Hauler || x.kind == Kind::Loader; o.kg = x.kg;
-        o.nctl = 6; o.ctl[0] = (float)x.in.drive; o.ctl[1] = (float)x.in.steer; o.ctl[2] = (float)x.in.tip; o.ctl[4] = (float)x.in.brake; o.ctl[5] = (float)x.in.park;
+        o.nctl = 6; o.ctl[0] = (float)x.in.drive; o.ctl[1] = (float)x.in.steer; o.ctl[2] = (float)x.in.tip; o.ctl[3] = (float)x.in.blade; o.ctl[4] = (float)x.in.brake; o.ctl[5] = (float)x.in.park;
         s.m.push_back(o);
     }
     return s;
@@ -53,6 +53,7 @@ static void Physics(SimM& x, double dt, double slip, const CostGrid* hills) {
     if (std::fabs(nv) < 0.02 && std::fabs(x.in.drive) < 0.05) nv = 0;
     x.v = Cl(nv, -4, 9);
     double ds = x.v * dt;
+    if (x.kind == Kind::Dozer) { x.blade = Cl(x.blade + Cl(x.in.blade, -1, 1) * 0.4 * dt, -0.25, 1.2); if (x.blade < 0) x.cut += std::fabs(ds); }   // the blade: 0.4 m/s up or down
     double h0 = x.hf;
     if (x.steer == Obs::Steer::Tracks) { x.hf = Wrap(x.hf - Cl(x.in.steer, -1, 1) * 0.7 * dt); x.g = 0; x.p = x.p + Dir(0.5 * (h0 + x.hf)) * ds; return; }
     if (x.steer == Obs::Steer::Wheels) {   // a rigid machine: the rear axle follows, the front wheels turn (g: their angle)
@@ -155,7 +156,7 @@ void World::Quarry(int trucks, bool startJob) {
     for (int i = 0; i < trucks; i++) Add("hauler_" + std::to_string(i + 2), {75.0 + 16 * i, -30.0}, -90);
     Add("walker", {-140, -70}, 0);
     Add("walker_2", {-30, 10}, 0);
-    Add("dozer_2", {-60, 25}, 30);
+    { SimM& d = Add("dozer_2", {-60, 25}, 30); d.steer = Obs::Steer::Tracks; d.geom = {1.5, 1.5, 0.5, 6}; d.geomKnown = d.canDrive = true; }   // drivable: it can grade the roads
     Add("truck", {60, 40}, -90);
     auto cmd = [&](const char* j) { Json c; std::string e; Json::Parse(j, c, &e); Json r = board.Command(c); if (!r["ok"].Bool()) fprintf(stderr, "sim: %s -> %s\n", j, r.Dump().c_str()); return r; };
     cmd(R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})");

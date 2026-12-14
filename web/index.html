@@ -2430,7 +2430,7 @@ function labHtml(m) {
   const names = ["drive", "steer", "lift", "tilt", "brake", "park"];
   const j = isTruck(m) ? jobOfTruck(m.name) : jobOfLoader(m.name), no = S.seated === m.name ? "Get out of it first." : j && j.active ? `It is running ${j.name}: stop that first.` : "";   // the mod refuses these, so say it before the press
   let h = `<div class="muted" style="margin-top:8px"><b>Test the board's driving</b> (2 s, then the brakes; the log says what changed). Get out of it first, and keep 10 m clear.</div>
-    <div class="btns">${[["creep", "Creep forward"], ["back", "Back up"], ["left", "Steer left"], ["right", "Steer right"]].concat(m.kind === "hauler" || m.kind === "truck" ? [["tip", "Tip body"], ["lower", "Lower body"]] : []).map(([w, t]) => `<button class="btn sm" data-test="${w}" ${no ? "disabled" : ""}>${t}</button>`).join("")}</div>${no ? `<div class="note">${esc(no)}</div>` : ""}
+    <div class="btns">${[["creep", "Creep forward"], ["back", "Back up"], ["left", "Steer left"], ["right", "Steer right"]].concat(m.kind === "hauler" || m.kind === "truck" ? [["tip", "Tip body"], ["lower", "Lower body"]] : m.kind === "dozer" ? [["bladedown", "Blade down"], ["bladeup", "Blade up"]] : []).map(([w, t]) => `<button class="btn sm" data-test="${w}" ${no ? "disabled" : ""}>${t}</button>`).join("")}</div>${no ? `<div class="note">${esc(no)}</div>` : ""}
     <div class="muted" style="margin-top:8px">Its control inputs as the game holds them, live. Drive it yourself and see which line moves: tip the body and note the line that changes, then set <b>hauler tip input</b> in mod_configs\\fleet_board.ini. Lines that moved turn red. <button class="btn sm" data-fforget="${esc(m.name)}" title="Forget which lines moved so far">Start over</button></div><div class="lab">`;
   const seen = labSeen[m.name] || (labSeen[m.name] = m.ctl.map(() => ({ lo: Infinity, hi: -Infinity })));
   m.ctl.forEach((v, i) => {
@@ -2636,7 +2636,49 @@ function jobsHtml() {
     if (setup) h += jobSetupHtml(j, loaders, missing);
     h += `</div>`;
   }
+  return h + worksHtml();
+}
+// ---- road works: dozers grading roads, and how worn each road is (board_works.cpp)
+const condColor = (c) => (c >= 75 ? "var(--ok)" : c >= 50 ? "var(--warn)" : "var(--bad)");
+function worksHtml() {
+  const W = S.works; if (!W) return "";
+  const dozers = S.machines.filter((m) => m.kind === "dozer"), roadsW = W.roads || [];
+  if (!dozers.length && !W.jobs.length && !roadsW.length) return "";
+  let h = `<div class="card" data-works="1"><h4>Road works<span class="chip"></span></h4>`;
+  if (roadsW.length) {
+    h += `<div class="muted" style="margin-bottom:4px">Road condition, from haul traffic, trucks' speed and the ground's bumps</div>`;
+    for (const r of [...roadsW].sort((a, b) => a.cond - b.cond)) {
+      const c = Math.round(r.cond), ago = r.graded == null ? "never graded" : `graded ${fmtT(r.graded)} ago`;
+      const why = [`${r.trips.toFixed(1)} trips`, r.slow != null ? `trucks at ${Math.round(r.slow * 100)}% of planned speed` : "", r.rough != null ? `bumps ${(r.rough * 100).toFixed(0)} cm` : ""].filter(Boolean).join(" · ");
+      h += `<div class="loaderline" title="${esc(why)}"><b>${esc(r.name)}</b> <span style="display:inline-block;width:70px;height:7px;border-radius:4px;background:var(--rule);vertical-align:1px"><span style="display:block;width:${c}%;height:100%;border-radius:4px;background:${condColor(c)}"></span></span> ${c}% <span class="muted">${esc(ago)}</span></div>`;
+    }
+  }
+  for (const j of W.jobs) {
+    const run = j.active, road = roadsW.find((r) => r.road === j.road), opts = (list, cur, none) => `<option value="">${none}</option>` + list.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(t)}</option>`).join("");
+    h += `<div class="card ${run ? "active" : ""}" data-gjob="${j.id}" style="margin-top:8px"><h4>${esc(j.name)}<span class="chip ${run ? "go" : ""}">${esc(run ? j.st || "starting" : j.st === "waiting for wear" ? "upkeep" : j.st === "done" ? "done" : "stopped")}</span></h4>`;
+    if (j.why) h += `<div class="loaderline">${esc(j.why)}${run && j.passes ? ` · ${Math.round(j.metres)} m graded` : ""}</div>`;
+    h += `<div class="btns" style="flex-wrap:wrap;gap:6px">
+      <label>Dozer <select data-gset="dozer" ${run ? "disabled" : ""}>${opts(dozers.map((m) => [m.name, nice(m.name)]), j.dozer, "pick one")}</select></label>
+      <label>Road <select data-gset="road" ${run ? "disabled" : ""}>${opts(allRoads().map((r) => [r.id, r.name || "Road " + r.id]), j.road || "", "pick one")}</select></label>
+      <label>Width <input data-gset="width" type="number" min="1" max="40" step="0.5" value="${j.width}" style="width:4.5em" ${run ? "disabled" : ""}> m</label>
+      <label title="When the road's condition falls below this, the dozer comes back by itself"><input type="checkbox" data-gset="upkeep" ${j.upkeep ? "checked" : ""}> Keep it up below <input data-gset="below" type="number" min="5" max="95" step="5" value="${j.below}" style="width:3.8em">%</label></div>`;
+    h += `<div class="btns">${run ? `<button class="btn" data-gact="grade.stop">&#x25A0; Stop</button>` : `<button class="btn go" data-gact="grade.start" ${j.dozer && j.road ? "" : "disabled"}>&#x25B6; Grade${road ? " " + esc(road.name) : ""}</button><button class="btn" data-gact="grade.delete">Delete</button>`}</div></div>`;
+  }
+  h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button></div>`;
+  h += `<div class="muted" style="margin-top:4px">A dozer grades the road in passes side by side, blade down going along and up between passes. Check its blade first in the controls lab (select it, Controls lab, Blade down).</div></div>`;
   return h;
+}
+function bindWorks(P) {
+  P.querySelectorAll("[data-gnew]").forEach((el) => (el.onclick = () => { const d = S.machines.find((m) => m.kind === "dozer"); api("grade.set", d ? { dozer: d.name } : {}); }));
+  P.querySelectorAll("[data-gjob]").forEach((card) => {
+    const id = +card.dataset.gjob;
+    card.querySelectorAll("[data-gact]").forEach((el) => (el.onclick = () => api(el.dataset.gact, { id }).then((r) => r.ok && el.dataset.gact === "grade.start" && toast("Grading started"))));
+    card.querySelectorAll("[data-gset]").forEach((el) => (el.onchange = () => {
+      const k = el.dataset.gset, v = el.type === "checkbox" ? el.checked : k === "dozer" ? el.value : +el.value;
+      if ((k === "road" || k === "dozer") && !el.value) return;
+      api("grade.set", { id, [k]: v });
+    }));
+  });
 }
 function bindJobCard(card, id) {
   const on = (sel, fn) => card.querySelectorAll(sel).forEach((el) => (el.onclick = () => fn(el, jobById(id) || { trucks: [] })));
@@ -2810,6 +2852,7 @@ function bindSettings(P) {
 const planCount = () => { const n = (k, w) => (k ? `${k} ${w}${k === 1 ? "" : "s"}` : ""), a = [n(S.places.length, "place"), n(allRoads().filter((r) => !isStaked(r)).length, "road"), n(S.jobs.length, "job")].filter(Boolean); return a.length > 1 ? a.slice(0, -1).join(", ") + " and " + a[a.length - 1] : a[0] || ""; };
 function bindSide() {
   const P = $("pane");
+  bindWorks(P);
   bindSpotter(P);
   P.querySelectorAll("[data-fold]").forEach((el) => (el.onclick = () => { const k = el.dataset.fold; folds[k] = el.getAttribute("aria-expanded") !== "true"; renderSide(true); const b = P.querySelector(`[data-fold="${k}"]`); if (b) b.focus(); }));
   P.querySelectorAll("[data-quick]").forEach((el) => (el.onclick = (e) => { e.stopPropagation(); startSend(el.dataset.quick); }));

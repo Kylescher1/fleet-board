@@ -136,10 +136,12 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         if (r.controlling) out.push_back(c);
         else if (r.releaseOnce) { Controls z; z.name = r.name; z.brake = 1; z.park = 1; out.push_back(z); r.releaseOnce = false; }
     }
+    WorksTick(out);                   // dozers on grading jobs, and road wear (board_works.cpp)
     for (auto it = tests.begin(); it != tests.end();) {   // hand tests from the controls lab
         Test& t = it->second; const MachineView* m = Mach(it->first);
         auto rn = runs.find(it->first);
-        bool stop = !m || !host || (it->first == seated) || (rn != runs.end() && rn->second.controlling);
+        auto gr = grades.find(it->first);
+        bool stop = !m || !host || (it->first == seated) || (rn != runs.end() && rn->second.controlling) || (gr != grades.end() && gr->second.controlling);
         if (!stop && now < t.until) { out.push_back(t.c); ++it; continue; }
         Controls z; z.name = it->first; z.brake = 1; z.park = 1; if (m && host) out.push_back(z);
         if (m && !t.done) {
@@ -177,7 +179,9 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
     if (what == "creep") drive = 0.35; else if (what == "back") drive = -0.35;
     else if (what == "left") steer = -0.6; else if (what == "right") steer = 0.6;
     else if (what == "tip") tip = 1; else if (what == "lower") tip = -1;
-    else return "what: creep, back, left, right, tip or lower";
+    double blade = what == "bladeup" ? 1 : what == "bladedown" ? -1 : 0;
+    if (!drive && !steer && !tip && !blade) return "what: creep, back, left, right, tip, lower, bladeup or bladedown";
+    auto gr = grades.find(name); if (gr != grades.end() && gr->second.controlling) return "it is grading a road: stop that first";
     if (drive != 0)
         for (auto& kv : mach) {
             if (kv.first == name || IsPart(kv.first) || now - kv.second.seen > 1) continue;
@@ -185,10 +189,10 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
         }
     Test t; t.what = what; t.t0 = now; t.until = now + 4;   // (an engine takes up to 1.4 s to start)
    
-    t.c.name = name; t.c.drive = drive; t.c.steer = steer; t.c.tip = tip;
+    t.c.name = name; t.c.drive = drive; t.c.steer = steer; t.c.tip = tip; t.c.blade = blade;
     t.p0 = m->o.p; t.h0 = m->o.h; t.hKnown = m->o.headingKnown || m->hMotionKnown; t.g0 = m->o.g; t.bed0 = m->o.bedDeg; t.bedKnown = m->o.bedKnown;
     tests[name] = t;
-    Log(0, "test %s on %s: %s for %.0f s", what.c_str(), name.c_str(), drive != 0 ? "throttle" : steer != 0 ? "steering" : "body", t.until - now);
+    Log(0, "test %s on %s: %s for %.0f s", what.c_str(), name.c_str(), drive != 0 ? "throttle" : steer != 0 ? "steering" : blade != 0 ? "blade" : "body", t.until - now);
     return "";
 }
 
@@ -813,6 +817,7 @@ Json Board::SettingsJ() const {
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
     o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("driveWhileSeated", set.driveWhileSeated);
+    o.Set("gradeSpeed", set.gradeSpeed); o.Set("bladeSeconds", set.bladeSeconds); o.Set("bladeWidth", set.bladeWidth); o.Set("gradeEveryTrips", set.gradeEveryTrips);
     return o;
 }
 void Board::ReadSettings(const Json& j) {
@@ -820,6 +825,7 @@ void Board::ReadSettings(const Json& j) {
     num("maxSpeed", set.maxSpeed, 3, 50); num("laneSpeed", set.laneSpeed, 3, 50); num("keepDist", set.keepDist, 3, 40);
     num("holdDist", set.holdDist, 6, 60); num("waitDist", set.waitDist, 12, 120); num("tipSeconds", set.tipSeconds, 2, 60);
     num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5);
+    num("gradeSpeed", set.gradeSpeed, 1, 12); num("bladeSeconds", set.bladeSeconds, 0.5, 10); num("bladeWidth", set.bladeWidth, 1.5, 8); num("gradeEveryTrips", set.gradeEveryTrips, 5, 500);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
 }
 std::string Board::PlanJson() {
@@ -831,6 +837,7 @@ std::string Board::PlanJson() {
     Json g = Json::Arr();   // what was set for roads staked out in the game
     for (auto& kv : prefs) if (kv.second.lanes || !kv.second.name.empty()) { Json x = Json::Obj(); x.Set("key", kv.first); x.Set("id", kv.second.id); x.Set("name", kv.second.name); x.Set("lanes", kv.second.lanes); g.Push(x); }
     o.Set("stakedRoads", g);
+    o.Set("gradeJobs", GradeJobsJ());
     o.Set("settings", SettingsJ());
     { Json sp = Json::Obj(); sp.Set("near", spot.near); sp.Set("stop", spot.stop); sp.Set("autoStop", spot.autoStop); o.Set("spotter", sp); }
     return o.Dump();
@@ -922,6 +929,7 @@ std::string Board::State(bool full) {
     Json lg = Json::Arr();
     for (auto& ln : log) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); lg.Push(x); }
     o.Set("log", lg);
+    o.Set("works", WorksJ());
     o.Set("spotter", SpotterJ());
     return o.Dump();
 }
@@ -965,6 +973,7 @@ static Json Ok() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 
 Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
+    if (op.rfind("grade.", 0) == 0) return WorksCommand(c);   // road works (board_works.cpp)
     if (op.rfind("spotter.", 0) == 0) return SpotterCommand(c);   // the safety spotter (board_spotter.cpp)
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
     auto nameFree = [&](PlaceKind k) {
@@ -1118,6 +1127,7 @@ Json Board::CommandLocked(const Json& c) {
         if (!m->o.drivable) return Err(m->o.whyNot.empty() ? "the board cannot drive this machine" : m->o.whyNot);
         if (Job* lj = JobOfLoader(n)) if (lj->active) { lj->active = false; loaders[n].orderVersion++; Log(1, "%s stopped: its loader was sent to %s", lj->name.c_str(), p->name.c_str()); }
         for (auto& j : jobs) j.trucks.erase(std::remove(j.trucks.begin(), j.trucks.end(), n), j.trucks.end());
+        WorksRelease(n, "sent to park"); auto gr = grades.find(n); if (gr != grades.end()) gr->second.releaseOnce = false;
         TruckRun& r = runs[n]; r.name = n; StopRun(r, ""); r.job = 0; r.releaseOnce = false;
         StartLeg(r, *m, Run::ToPark, p->id, "to park at");
         return Ok();
@@ -1142,6 +1152,7 @@ Json Board::CommandLocked(const Json& c) {
         }
         auto t = tests.find(n); if (t != tests.end()) t->second.until = 0;
         bool full = runs.count(n) && runs[n].loaded;
+        WorksRelease(n, "sent elsewhere"); auto gr = grades.find(n); if (gr != grades.end()) gr->second.releaseOnce = false;
         TruckRun& r = runs[n]; r.name = n; StopRun(r, ""); r.job = 0; r.releaseOnce = false; r.loaded = full; r.dest = d;
         StartLeg(r, *m, Run::ToPark, goal, "sent to");
         return Ok();
@@ -1152,6 +1163,7 @@ Json Board::CommandLocked(const Json& c) {
         if (it != runs.end()) { for (auto& j : jobs) j.trucks.erase(std::remove(j.trucks.begin(), j.trucks.end(), n), j.trucks.end()); StopRun(it->second, "stopped from the board"); it->second.job = 0; }
         if (Job* j = JobOfLoader(n)) { j->active = false; loaders[n].orderVersion++; }
         auto t = tests.find(n); if (t != tests.end()) t->second.until = 0;
+        WorksRelease(n, "stopped from the board");
         Log(1, "%s: stopped", n.c_str());
         return Ok();
     }
@@ -1159,6 +1171,7 @@ Json Board::CommandLocked(const Json& c) {
         for (auto& j : jobs) { j.active = false; j.paused = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
         for (auto& kv : runs) if (kv.second.st != Run::Idle) StopRun(kv.second, "everything stopped");
         for (auto& kv : tests) kv.second.until = 0;
+        WorksStopAll();
         Log(2, "STOP: every job stopped, every machine braked");
         return Ok();
     }
@@ -1223,6 +1236,7 @@ Json Board::CommandLocked(const Json& c) {
             p.id = id < 0 && id > -100000 ? id : -(lastStaked + 1); lastStaked = std::max(lastStaked, -p.id);
         }
         for (auto& j : jobs) JobChanged(j);
+        WorksLoad(op == "plan.load" ? c["plan"] : Json::Obj());
         Log(1, op == "plan.load" ? "plan loaded: %d places, %d roads, %d jobs" : "plan cleared", (int)places.size(), (int)roads.size(), (int)jobs.size());
         return Ok();
     }

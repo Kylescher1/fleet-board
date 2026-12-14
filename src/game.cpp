@@ -62,7 +62,7 @@ const Spec SPECS[] = {
 };
 
 // settings (mod_configs\fleet_board.ini)
-int tipOffset = 0x08; bool tipReversed = false; int haulerKgOffset = -1; bool driveMachines = true;
+int tipOffset = 0x08; bool tipReversed = false; int bladeOffset = 0x08; bool bladeReversed = false; int haulerKgOffset = -1; bool driveMachines = true;
 int port = 8787; bool lan = false;
 
 // ---- reading the game's memory without falling over a bad pointer
@@ -197,6 +197,9 @@ void ReadSettings() {
     tipOffset = Offset(Setting("hauler tip input", "+08"), 0x08);
     if (tipOffset >= (int)CTL_STRIDE) tipOffset = -1;
     tipReversed = Yes(Setting("hauler tip reversed", "false"));
+    bladeOffset = Offset(Setting("dozer blade input", "+08"), 0x08);   // not seen in the game yet: the lift lever every machine has
+    if (bladeOffset >= (int)CTL_STRIDE || bladeOffset == (int)CTL_LEFT || bladeOffset == (int)CTL_RIGHT) bladeOffset = -1;
+    bladeReversed = Yes(Setting("dozer blade reversed", "false"));
     haulerKgOffset = Offset(Setting("hauler load", "none"), -1);
 }
 
@@ -410,10 +413,13 @@ void OnTick(uintptr_t site) {
         } else { put(CTL_DRIVE, drive); put(CTL_STEER, steer); }
         if (!sn.mod) { put(CTL_BRAKE, Cl(c.brake, 0, 1)); put(CTL_PARK, Cl(c.park, 0, 1)); }
         if (!sn.mod && tipOffset >= 0 && StartsWith(c.name, "hauler")) { tip = Cl(tipReversed ? -c.tip : c.tip, -1, 1); put(tipOffset, tip); }
+        double blade = 0;   // a dozer's blade (board_works.cpp): +1 up, -1 down, 0 hold
+        // the game's own dozer only: other tracked machines' inputs are their own
+        if (!sn.mod && bladeOffset >= 0 && !strcmp(sn.spec->name, "dozer")) { blade = Cl(bladeReversed ? -c.blade : c.blade, -1, 1); put(bladeOffset, blade); }
 
         // its engine: on for as long as there is work, and a little longer
         Drive& d = drives[c.name];
-        if (drive != 0 || tip != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
+        if (drive != 0 || tip != 0 || blade != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
         if (snap.t - d.lastWork < IDLE_OFF) { run.push_back(sn.idx); runSite = site; }
         // did it answer? Said once for each machine, with what is needed to find out why when it did not
         bool asked = std::fabs(drive) > 0.15 && c.brake < 0.5;
