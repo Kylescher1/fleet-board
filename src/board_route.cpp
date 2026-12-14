@@ -83,6 +83,7 @@ void Board::PumpNav() {
         if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
         if (!a.ok) {
+            if (IsSpot(r.goal)) SpotFailed(r.goal);   // a fill spot it cannot get to: after twice, another
             if (a.why != r.lastFail) Log(2, "%s: cannot get to %s: %s", r.name.c_str(), to.c_str(), a.why.c_str());
             r.lastFail = a.why; r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "cannot get to " + to + ": " + a.why; continue;
         }
@@ -115,6 +116,7 @@ void Board::PumpNav() {
 // a new net, or new ground under the same one. Trucks on their way keep going where their route is still good
 void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g) {
     if (g && ground && g != ground) ForgetChanged(*ground, *g);
+    if (g != ground) groundGen++;
     bool changed = n != net; net = n; ground = g;
     if (changed) { for (auto& kv : runs) kv.second.held.clear(), kv.second.exits.clear(); locks.clear(); }   // sections have other numbers now
     if (!ground) return;
@@ -166,7 +168,8 @@ std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
     std::vector<Stand> out; const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
     for (auto& kv : mach) {
         const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1) continue;
-        auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first) continue;   // it moves off by itself
+        auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first
+            && !(!ahead && IsSpot(r.goal) && SiteOf(it->second.goal) == SiteOf(r.goal) && (it->second.st == Run::Tipping || it->second.st == Run::Lowering))) continue;   // it moves off by itself (not one that tips at the same fill site: round it)
         bool own = j && j->loader == kv.first, person = o.o.kind == Kind::Person; if (ahead && own) continue;   // (its own loader: the job's rules)
         double still = o.stillSince < 0 ? 0 : now - o.stillSince; bool stands = still >= 3 && (person || std::fabs(o.o.v) < 0.3);
         if (!ahead && !person && std::fabs(o.o.v) <= 0.3) stands = true;   // (planning: as it is now)
@@ -262,6 +265,7 @@ bool Board::TakePeek(TruckRun& r, RouteAnswer& a) {
 
 bool Board::GoalOf(const TruckRun& r, Place& out) const {
     if (r.goal == -1) { out = Place(); out.kind = PlaceKind::Park; out.id = -1; out.name = r.dest.name; out.p = r.dest.p; out.h = r.dest.h; return true; }
+    if (IsSpot(r.goal)) return SpotPlace(r.goal, out);   // a fill site's spot
     const Place* p = FindPlace(r.goal); if (!p) return false;
     out = *p; return true;
 }

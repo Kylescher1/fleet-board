@@ -1869,14 +1869,88 @@ static void TestSiteHaul() {
     CHECK(minClear > 0.2, "no contacts: %.2f m (%s)", minClear, who.c_str());
 }
 
+
+// fill sites: an area the loads are spread over, a spot at a time
+static void TestFillCommands() {
+    printf("fill sites: commands and the plan file\n");
+    Board b; char c[400];
+    CHECK(!Cmd(b, R"({"op":"place.set","kind":"fill","x":0,"z":0})")["ok"].Bool(), "no area");
+    CHECK(!Cmd(b, R"({"op":"place.set","kind":"fill","pts":[[0,0],[10,0]]})")["ok"].Bool(), "two corners");
+    CHECK(!Cmd(b, R"({"op":"place.set","kind":"fill","pts":[[0,0],[3,0],[3,3]]})")["ok"].Bool(), "too small");
+    CHECK(!Cmd(b, R"({"op":"place.set","kind":"fill","pts":[[0,0],[2000,0],[0,50]]})")["ok"].Bool(), "too big");
+    CHECK(!Cmd(b, R"({"op":"place.set","kind":"fill","pts":[[0,0],["a",0],[0,50]]})")["ok"].Bool(), "bad corner");
+    CHECK(!Cmd(b, R"({"op":"place.set","kind":"fill","pts":[[0,0],[40,0],[40,30],[0,30]],"step":2})")["ok"].Bool(), "spacing too small");
+    CHECK(!Cmd(b, R"({"op":"place.set","kind":"fill","pts":[[0,0],[40,0],[40,30],[0,30]],"target":"high"})")["ok"].Bool(), "bad target");
+    CHECK(!Cmd(b, R"({"op":"place.set","kind":"fill","pts":[[0,0],[790,0],[790,790],[0,790]],"step":4})")["ok"].Bool(), "too many spots");
+    int load = (int)Cmd(b, R"({"op":"place.set","kind":"load","x":20,"z":100,"h":0})")["id"].Num();
+    Json r = Cmd(b, R"({"op":"place.set","kind":"fill","pts":[[0,0],[40,0],[40,30],[0,30]]})"); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str());
+    int fill = (int)r["id"].Num(), n = (int)r["spots"].Num(); CHECK(n >= 9 && n <= 16, "a 40 x 30 m area at 10 m: %d spots", n);
+    Json p; { Json s = StateOf(b); for (size_t i = 0; i < s["places"].Size(); i++) if ((int)s["places"][i]["id"].Num() == fill) p = s["places"][i]; }
+    CHECK(p["kind"].Str() == "fill" && p["name"].Str() == "Fill 1" && p["pts"].Size() == 4 && (int)p["spots"].Size() == n, "%s", p.Dump().c_str());
+    CHECK(std::fabs(p["h"].Num()) < 5, "faces the load spot to the north: %.0f", p["h"].Num());   // (heading 0 is +z)
+    CHECK(p["spots"][(size_t)0][(size_t)1].Num() < p["spots"][(size_t)(n - 1)][(size_t)1].Num(), "the far side first");
+    CHECK((int)p["fill"]["next"].Num() == 0 && (int)p["fill"]["open"].Num() == n, "%s", p["fill"].Dump().c_str());
+    int job = (int)Cmd(b, R"({"op":"job.set","name":"Fill job","addTruck":"hauler_2"})")["id"].Num();
+    snprintf(c, sizeof c, R"({"op":"job.set","id":%d,"load":%d,"dump":%d})", job, fill, fill); CHECK(!Cmd(b, c)["ok"].Bool(), "a fill site is no load spot");
+    snprintf(c, sizeof c, R"({"op":"job.set","id":%d,"load":%d,"dump":%d})", job, load, fill); CHECK(Cmd(b, c)["ok"].Bool(), "a fill site is a dump");
+    snprintf(c, sizeof c, R"({"op":"fill.spot","id":%d,"i":%d,"used":true})", fill, n); CHECK(!Cmd(b, c)["ok"].Bool(), "no such spot");
+    snprintf(c, sizeof c, R"({"op":"fill.spot","id":%d,"i":0,"used":true})", load); CHECK(!Cmd(b, c)["ok"].Bool(), "not a fill site");
+    snprintf(c, sizeof c, R"({"op":"fill.spot","id":%d,"i":0,"used":true})", fill); CHECK(Cmd(b, c)["ok"].Bool(), "spot 1 used");
+    snprintf(c, sizeof c, R"({"op":"place.set","id":%d,"target":12.5,"step":12})", fill); CHECK(Cmd(b, c)["ok"].Bool(), "target and spacing");
+    // the plan keeps it, and what was tipped
+    std::string plan = b.PlanJson(); Board b2; std::string err;
+    CHECK(b2.LoadPlan(plan, &err), "%s", err.c_str()); CHECK(b2.PlanJson() == plan, "plan round trip with a fill site");
+    Json q; Json::Parse(plan, q); bool tipped = false; for (size_t i = 0; i < q["places"].Size(); i++) if (q["places"][i]["kind"].Str() == "fill") tipped = q["places"][i]["spots"][(size_t)0][(size_t)2].Num() == 1 && q["places"][i]["target"].Num() == 12.5 && q["places"][i]["step"].Num() == 12;
+    CHECK(tipped, "tips, target and spacing saved");
+    // an older plan without fill sites, and one whose fill site has no spots yet: they are laid on loading
+    CHECK(b2.LoadPlan(R"({"fleetBoardPlan":1,"nextId":5,"places":[{"id":2,"kind":"dump","name":"D","x":1,"z":2,"h":90,"grade":null},{"id":3,"kind":"fill","name":"F","x":0,"z":0,"h":0,"pts":[[0,0],[30,0],[30,30],[0,30]]}],"roads":[],"jobs":[{"id":4,"name":"J","dump":3}]})", &err), "%s", err.c_str());
+    { Json s = StateOf(b2); CHECK(s["places"].Size() == 2 && s["places"][(size_t)1]["spots"].Size() >= 4 && s["jobs"][(size_t)0]["dump"].Num() == 3, "%s", s["places"].Dump().c_str()); }
+    // moved: the spots and their tips go with it
+    snprintf(c, sizeof c, R"({"op":"place.set","id":%d,"x":120,"z":-15})", fill); CHECK(Cmd(b, c)["ok"].Bool(), "move");
+    { Json s = StateOf(b); for (size_t i = 0; i < s["places"].Size(); i++) if ((int)s["places"][i]["id"].Num() == fill) { const Json& f = s["places"][i]; CHECK(std::fabs(f["x"].Num() - 120) < 0.01 && f["spots"][(size_t)0][(size_t)0].Num() > 90 && f["spots"][(size_t)0][(size_t)2].Num() == 1, "%s", f.Dump().c_str()); } }
+    snprintf(c, sizeof c, R"({"op":"fill.reset","id":%d})", fill); CHECK(Cmd(b, c)["ok"].Bool(), "start over");
+    snprintf(c, sizeof c, R"({"op":"fill.del","id":%d})", load); CHECK(!Cmd(b, c)["ok"].Bool(), "fill.del: not a fill site");
+    CHECK(Cmd(b, R"({"op":"fill.set","pts":[[300,0],[340,0],[340,30],[300,30]],"step":8})")["ok"].Bool(), "fill.set makes one too");
+    snprintf(c, sizeof c, R"({"op":"fill.del","id":%d})", fill); CHECK(Cmd(b, c)["ok"].Bool(), "delete");
+    { Json s = StateOf(b); CHECK(s["jobs"][(size_t)0]["dump"].Num() == 0, "the job lost its dump"); }
+}
+// a job tips over a fill site: several spots, no contact, the trucks keep going round
+static void TestFillHaul() {
+    for (int k = 0; k < 5; k++) {   // over known ground and not, 2 and 3 trucks; and last a small site that fills up
+        const int ground = k < 2 || k == 4, trucks = k % 2 ? 3 : 2 + (k == 4), small = k == 4; if (getenv("FLEET_FILLK") && atoi(getenv("FLEET_FILLK")) != k) continue;
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"});
+        std::string list; for (int i = 0; i < trucks; i++) { std::string n = "hauler_" + std::to_string(i + 2); w.Add(n, {40.0 + 16 * i, -30}, -90); list += (i ? ",\"" : "\"") + n + "\""; }
+        if (ground) { NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); }
+        w.Step(1.0 / 60); int job = (int)Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})")["job"].Num();
+        Json r = Cmd(w.board, small ? R"({"op":"place.set","kind":"fill","pts":[[-110,-60],[-50,-60],[-50,-105],[-110,-105]]})" : R"({"op":"place.set","kind":"fill","pts":[[-130,-55],[-40,-55],[-40,-125],[-130,-125]]})"); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str()); int fill = (int)r["id"].Num();
+        char c[300]; snprintf(c, sizeof c, R"({"op":"job.set","id":%d,"dump":%d,"trucks":[%s]})", job, fill, list.c_str()); CHECK(Cmd(w.board, c)["ok"].Bool(), "set");
+        snprintf(c, sizeof c, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(w.board, c)["ok"].Bool(), "start");
+        double clear = 1e9; std::string near; std::set<std::string> blocked; int both = 0; std::map<int, int> at;   // spot -> tips seen
+        for (int i = 0; i < 60 * 60 * 25; i++) {
+            w.Step(1.0 / 60); if (i % 6) continue;
+            std::string who; double cl = w.MinClearance(&who); if (cl < clear) { clear = cl; near = who + " at " + std::to_string((int)w.t) + " s"; }
+            int tipping = 0; for (auto& kv : w.board.Runs()) { if (kv.second.st == Run::Tipping) tipping++; if (kv.second.st == Run::Blocked && kv.second.why.rfind("Fill 1", 0) != 0 && !blocked.count(kv.first)) { blocked.insert(kv.first); printf("    blocked: %s at %.0f s: %s\n", kv.first.c_str(), w.t, kv.second.why.c_str()); } }
+            if (tipping > 1) both++;
+        }
+        int loads = 0; for (auto& kv : w.board.Runs()) loads += kv.second.loads;
+        if (loads < 10) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("    %s: %s, %s; at %.0f,%.0f h %.0f, goal %d, s %.0f of %.0f, by %s\n", kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.goal, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str()); }
+        Json s = StateOf(w.board), f; for (size_t i = 0; i < s["places"].Size(); i++) if ((int)s["places"][i]["id"].Num() == fill) f = s["places"][i];
+        int spots = 0, tips = 0, most = 0; for (size_t i = 0; i < f["spots"].Size(); i++) { int t = (int)f["spots"][i][(size_t)2].Num(); if (t) spots++; tips += t; most = std::max(most, t); }
+        printf("fill site%s, %d trucks, ground %s: %d loads in 25 minutes on %d of %d spots, %.1f s with two tipping at once, closest %.2f m (%s)\n", small ? " that fills up" : "", trucks, ground ? "known" : "unknown", loads, spots, (int)f["spots"].Size(), both / 10.0, clear, near.c_str());
+        if (small) CHECK(spots == (int)f["spots"].Size() && f["fill"]["full"].Str() == "Fill 1 is full", "it fills up, then the trucks wait: %d of %d spots", spots, (int)f["spots"].Size());
+        else CHECK(loads >= (trucks == 2 ? 12 : 15), "trucks keep going round: %d loads", loads); CHECK(tips == loads && most == 1 && spots == loads, "each load on a spot of its own: %d loads, %d tips, %d spots", loads, tips, spots);
+        CHECK(clear > (ground ? 0.4 : 0.3), "never touch: %.2f %s", clear, near.c_str()); CHECK(blocked.empty(), "never stuck");   // (straight across unknown ground they pass closer, as in RunQuarry)
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestSpotter(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestSpotter(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestSpotter(); TestTeam();
     TestStakedRoads(); TestGoto(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
-    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); }
+    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); }
     if (!quick && !smoke) TestLongLane();
     if (!quick && !smoke) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);
