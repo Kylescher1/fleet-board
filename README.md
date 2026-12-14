@@ -78,7 +78,12 @@ The dozer follows the same safety rules as the trucks. It keeps its distance fro
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
 - **Getting into a machine** takes it back from the board until you get out. You can change this in Settings.
+- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them. Someone who has stood still on a truck's way for a few seconds is driven round, 5 m clear.
 - **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them.
+  - "Ahead" is anyone within 4.3 m of the route, so a truck stops 12 m short rather than driving up beside someone and freezing there.
+  - Someone walking towards or across the route counts where they will be over the next 4 s as well as where they are: the truck slows early and stops well short.
+  - Once stopped for a person it does not creep up to them. It waits until they are clear of the route, or walking away and more than 4 m off, and then a moment longer.
+  - It also waits while someone walks about within 6.5 m of the truck, unless they are walking away from it.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.
 
 ### Safety spotter
@@ -142,7 +147,27 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
   - A truck that waits its turn at a load or dump spot past a one-lane road waits before the road, out of the way of trucks coming off it. If it is in the way all the same, the truck coming off goes round it after 3 s, and the waiting truck stays where it is.
   - Only trucks going in at an end of a one-lane road line up there. A route that joins it in the middle, going round a truck say, does not.
 - **Load and dump spots:** only one truck at a time turns in at a spot. The others queue 28 m short. A truck leaving keeps the spot until it is 30 m clear.
+- **Things that stand in the way:** routes keep clear of machines that stand still (parked, broken down, or yours), of plant such as feeders and crushers, of people who have stood still for a few seconds, and of the patch of ground a machine keeps working on (a loader digging beside the road). A machine counts with its whole body, nose to tail, and routes keep about 4 m from its middle line. People and plant get 5 m. Trees are kept clear of from the ground survey, as before.
+  - While it drives, a truck looks up to 80 m along its route twice a second. When something has stood on it for 3 s or more, the truck works out a way round from a little further on and keeps driving meanwhile. It takes the new way only if that is clear and not much longer: up to 50 m more, or 40% of what is left, and never more than 150 m.
+  - On a road it goes round on the ground beside the road. Where there is no room beside it (a cutting, a narrow ramp), it keeps its route, stops behind it, and its line says "no room to go round it".
+  - Trucks the board drives are never planned round. They move off by themselves: queued at a spot, waiting for a one-lane road, or stopped for something else. A truck that has stopped behind a machine nobody drives, and that stood there before the truck came, goes round it after 3 s instead of 8.
 - **Trucks near each other:** trucks keep 8 m to anything ahead. Where two routes cross, the truck that gets there later gives way. Two trucks that each wait for the other are sorted out by name.
+- **Stuck:** the survey does not show everything: a stump, a bank, a rut, mud, a wet climb the wheels spin on. A truck counts as stuck when it pushes hard and does not move for 4 s, or makes no headway along its way for 10 s of trying (rocking to and fro, or rolling back, is no headway). Then, in order:
+  1. it stops pushing;
+  2. it backs up the track it has just driven, 8 m (12 m the second time). It never backs towards a person or machine: it waits up to 8 s for them, then looks for a way from where it stands;
+  3. the spot goes on the board's list of **bad ground**, shown on the map as a red dashed ring. Every truck's routes keep clear of it, and it asks for another way;
+  4. stuck again on the same leg: the careful way, planned as if loaded (gentle climbs, firm ground), with a wider berth round every bad spot;
+  5. the fourth time it stands braked, its card says where it got stuck (a red mark on the map), and it tries again after 30 s, then 1, 2, 4 and 8 minutes.
+
+  Bad ground is forgotten after 30 minutes (an hour if trucks got stuck there twice), or as soon as a new survey shows the ground there changed. `{"op":"stuck.clear"}` clears it all, `{"op":"stuck.clear","id":N}` one spot.
+- **No headway behind a machine:** a truck held up by another machine for 45 s (60 s for the first in name order) without getting 5 m on goes round it. Waiting for a turn at a spot, for a one-lane road or for its own loader does not count.
+- **Things that move:** a truck looks at where moving machines will be over the next few seconds, not only where they are now.
+  - A truck the board drives is predicted along its own route at the speed it is going.
+  - Any other machine is predicted straight on, turning as it turns now. That covers a loader backing up or swinging round.
+  - The truck slows in good time to arrive after the other machine has gone. If it will be well past the crossing before the machine gets there (1.5 s to spare, 2.5 s for machines the board does not drive), it keeps going.
+  - Machines the board does not drive (players, or a machine you sit in) get more room while they move and for 10 s after they stop: 12 m ahead instead of 8 m, and 3.8 m to the side instead of 3 m.
+  - Trucks meeting head-on keep right and pass: two-lane roads have a lane each way, and routes over open ground keep right away from their ends. A truck coming down the same line is stopped for well short. If two board trucks both end up waiting, the rule above sorts them out by name.
+- **Tight places:** where there is no room to loop round (a dead-end cutting, a narrow bench, a load bay with its wall ahead, the end of a road), a truck turns in several goes: forward on full lock, back on the other lock, and again, as few times as the room allows, keeping its whole body off walls, drops and trees. It stops at each change of direction, and if it ends a go well off the plan, or its body gets close to a wall or a drop, it stops and works out the rest again from where it stands. After 6 of those, or 4 minutes of turning, it gives up and its card says "can't turn round here"; like any blocked truck it tries again 30 s later. Machines that turn on their tracks don't need this. Where backing out along the road is shorter, it does that instead.
 - **Steering:** the board steers like an articulated machine (pure pursuit through the hinge) and slows for bends and stops.
 
 ## Steady Loader
@@ -161,6 +186,9 @@ Without the board, Steady Loader runs as before.
 
 - 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 30 loads in 40 minutes.
 - Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground (600 m drawn, 4 trucks), trucks now come back from the dump by the road, taking their turn: 23 loads an hour, no hauler nose to nose with another.
+- Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground, trucks coming back from the dump "straight across" can still drive onto a one-lane road without taking their turn.
+- Getting stuck on what the survey does not show (`FLEET_ONLY=stuck`): a stump, a 6 m bank, a wet 30% ramp, mud, a truck wedged between two rocks, and a person behind a truck that wants to back out. Every truck gets there, pushes at a standstill for 4 s at most at a time, and does not get stuck a second time at a stump it has learned; the wedged one stands blocked and pushed for 64 s in half an hour (746 s before). Two trucks that only twitched in each other's way for 448 s (`FLEET_ONLY=twitch`) now get past within 67 s.
+- Things standing in the way (`FLEET_ONLY=standing`), each one there from the start and put there while the truck drives: a broken-down hauler on a two-lane haul road, a dozer parked across a yard, a person standing on the road and a feeder at the roadside. The truck drives round each without stopping, losing 1 to 5 s on 55 s drives and keeping 2.3 m or more from a machine's body and 5 m from the person. Before, it lost 14 to 20 s behind the dozer and the feeder, waited without end behind the person and behind a hauler that broke down after it set off, and came within 0.6 m of the hauler. A hauler in a cutting with no room beside it: the truck waits behind it and says so. A loader working beside the way loses it 0 to 2 s.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
 - The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):

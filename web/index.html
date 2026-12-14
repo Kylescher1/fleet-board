@@ -1119,7 +1119,7 @@ function draw() {
   stepView();
   if (ui.follow && ui.sel && ui.sel.type === "machine") { const m = machine(ui.sel.id); if (m) { const p = drawnPose(m); view.cx += (p.x - view.cx) * 0.15; view.cz += (p.z - view.cz) * 0.15; } }
   labelBoxes = []; mapLabels = []; machineBoxes = [];
-  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); if (ui.trails) drawTrails(); drawPlaces(); drawPaths(); drawSell(); drawNearMisses(); drawMachines(); drawDraft(); oreLabels();
+  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); if (ui.trails) drawTrails(); drawPlaces(); drawBadSpots(); drawPaths(); drawSell(); drawNearMisses(); drawMachines(); drawDraft(); oreLabels();
   placeNames();   // names last, so none is hidden under a machine
   updateScale();
 }
@@ -1232,6 +1232,17 @@ function drawPlaces() {
     }
     if (ui.labels || sel || hov) mapLabels.push({ k: "p" + p.id, t: p.name + (p.kind === "dig" && p.grade != null ? ` · to ${p.grade} m` : ""), s: p.name, brief: view.s < .9 && !sel && !hov, box, pr: sel ? 1 : hov ? 3 : 5, force: sel || hov, chip: sel ? SEL_CHIP : { bg: "rgba(255,253,247,.94)", fg: shade(col, -38), line: col } });
   }
+}
+// ground a truck got stuck on that the map does not show (a stump, a bank, mud): every route keeps clear of it for a while.
+// And where a blocked truck got stuck
+function drawBadSpots() {
+  for (const b of S.badSpots || []) {
+    const [sx, sy] = toS(b.x, b.z), r = Math.max(7, b.r * view.s); if (sx < -200 || sy < -200 || sx > W + 200 || sy > H + 200) continue;
+    cx.setLineDash([5, 4]); cx.strokeStyle = "rgba(255,252,243,.8)"; cx.lineWidth = 3.5; cx.beginPath(); cx.arc(sx, sy, r, 0, 7); cx.stroke();
+    cx.strokeStyle = "#c0392b"; cx.lineWidth = 1.8; cx.stroke(); cx.setLineDash([]); mapMark(sx, sy, "#c0392b", "bad", 6);
+    if (ui.labels || view.s > 2.5) mapLabels.push({ k: "bad" + b.id, t: `Bad ground: ${nice(b.by)} got stuck here`, s: "Bad ground", brief: view.s < .9, box: [sx, sy, r, r], pr: 6, chip: { bg: "rgba(255,253,247,.94)", fg: "#8e2a20", line: "#c0392b" } });
+  }
+  for (const m of S.machines) { const q = m.run && m.run.st === "blocked" && m.run.stuckAt; if (q) { const [sx, sy] = toS(q[0], q[1]); mapMark(sx, sy, "#c0392b", "bad", 9); } }
 }
 // a trip: a machine on its way to a point it was sent to (not a leg of a job)
 const onTrip = (m) => !!(m && m.run && !m.run.job && m.run.st !== "idle" && m.run.st !== "parked" && (m.run.dest || m.run.path));
@@ -2229,6 +2240,8 @@ function fleetSay(m) {
 function fleetStuck(m) {   // a blocked machine: what is wrong, and what to do about it
   const w = fleetNames(m.run.why || ""), q = w.match(/^cannot get to (.+?): (.+)$/), dots = (t) => fleetCap(t).replace(/: (drive|turn|move) /, (_, v) => `. ${fleetCap(v)} `).replace(/\.?$/, ".");
   if (q) return { title: `${nice(m.name)} can't get to ${q[1]}`, why: dots(q[2]) };
+  const st = w.match(/^stuck at (-?\d+), (-?\d+): .*\(tries again in (\d+) s\)/);
+  if (st) return { title: `${nice(m.name)} is stuck`, why: `It got stuck at x ${st[1]} · z ${st[2]} (the red mark on the map) and found no way on after three tries: backing up and going round did not help. Free it or move the job. The board tries again after ${st[3]} s.` };
   return { title: `${nice(m.name)} is stuck`, why: /^stuck: it does not move/.test(w) ? "It does not move. The board tries again after 30 s." : w === "could not back in" ? "It could not back in. The board tries again after 30 s." : w ? dots(w) : "" };
 }
 // an empty truck on its way to be loaded can be started afresh without harm: it only looks for the way again
