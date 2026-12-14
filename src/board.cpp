@@ -101,16 +101,18 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     for (const Obs& o : snap.m) {
         if (IsPart(o.name)) continue;
         MachineView& mv = mach[o.name];
-        if (mv.seen < 0) mv.prevP = o.p, mv.prevT = now;
+        if (mv.seen < 0) mv.prevP = o.p, mv.prevT = now, mv.prevH = o.h;
         mv.o = o; mv.seen = now;
         if (now - mv.prevT >= 0.25) {   // speed and way of travel from where it went, for machines the game gives no speed for
             V2 d = o.p - mv.prevP; double dd = Len(d), tt = now - mv.prevT;
             double hh = o.headingKnown ? o.h : (mv.hMotionKnown ? mv.hMotion : HeadingOf(d));
             mv.vEst = dd / tt * (Dot(d, Dir(hh)) >= 0 ? 1 : -1);
             if (dd > 0.4) { mv.hMotion = HeadingOf(d); mv.hMotionKnown = true; }
+            mv.vel = d * (1 / tt); mv.hRate = o.headingKnown && mv.prevT >= 0 ? Wrap(o.h - mv.prevH) / tt : 0; mv.prevH = o.h;
             mv.prevP = o.p; mv.prevT = now;
         }
         if (!o.vKnown) mv.o.v = mv.vEst;
+        if (std::fabs(mv.o.v) > 0.3 || std::fabs(mv.hRate) > 10 * DEG) mv.movedT = now;
         if (!o.headingKnown && mv.hMotionKnown) mv.o.h = mv.hMotion;   // shown on the map; never driven by this
         if (mv.trail.empty() || Dist(mv.trail.back(), o.p) > 3) { mv.trail.push_back(o.p); if (mv.trail.size() > 700) mv.trail.erase(mv.trail.begin(), mv.trail.begin() + 100); }
         if (mv.recording && (mv.rec.empty() || Dist(mv.rec.back(), o.p) > 4)) mv.rec.push_back(o.p);
@@ -243,8 +245,38 @@ void Board::SpeedTo(TruckRun& r, double v, double want, Controls& c) {
     else { c.drive = Cl(u, 0, 1); c.brake = 0; }
 }
 
+// a machine's body as a few points: its middle, and for a machine with a known shape its nose, hinge and tail too
+static std::vector<V2> BodyAt(const Obs& o, V2 p, double h, double g) {
+    std::vector<V2> body{p};
+    if (o.kind == Kind::Person || o.kind == Kind::Other) return body;
+    Geometry G = GeometryOf(o); double hr = h - g; V2 hinge = p - Dir(h) * G.lf;
+    body.push_back(p + Dir(h) * 1.6);   // its nose
+    body.push_back(hinge); body.push_back(hinge - Dir(hr) * (G.lr * 0.5 + 1)); body.push_back(hinge - Dir(hr) * (G.lr + 2.2));
+    return body;
+}
+
+// where a machine will be in t seconds, as far as can be told: a truck the board drives, along its own route at the speed
+// it goes (no further than where that route ends); anything else straight on the way it goes now, turning as it turns now.
+// false: it stands, and nothing is known about where it would go
+bool Board::Predict(const std::string& n, const MachineView& o, double t, V2& p, double& h, double& g) const {
+    auto it = runs.find(n);
+    if (it != runs.end() && it->second.controlling) {
+        const TruckRun& tr = it->second;
+        if (!(tr.st == Run::ToLoad || tr.st == Run::ToDump || tr.st == Run::ToPark) || tr.backing || tr.backingIn || tr.ask || tr.planning || tr.path.pts.size() < 2 || o.o.v < 0.3) return false;
+        double s = std::min(tr.s + o.o.v * t, tr.path.Length()); V2 a = tr.path.At(s), b = tr.path.At(s + 1);
+        p = a; h = Len(b - a) > 0.1 ? HeadingOf(b - a) : o.o.h; g = 0; return true;
+    }
+    if (o.o.kind == Kind::Person) { if (Len(o.vel) < 0.3) return false; p = o.o.p + o.vel * t; h = HeadingOf(o.vel); g = 0; return true; }
+    double turn = Cl(o.hRate * t, -PI / 2, PI / 2);
+    if (std::fabs(o.o.v) < 0.3 && std::fabs(turn) < 5 * DEG) return false;
+    p = o.o.p + Dir(o.o.h + turn / 2) * (o.o.v * t); h = o.o.h + turn; g = o.o.g; return true;
+}
+
 // what is in the way ahead on the route: the speed that still stops `keepDist` short of it. Every machine counts
 // with its whole body (nose, hinge, tail), so one swinging round in front of a truck is seen, not just its nose.
+// What moves counts also where it will be in the next seconds: the truck slows in good time to get there after it
+// (or, a machine it can be well past before it comes, goes on). People get more room, and so do machines the board
+// does not drive: nobody knows what their drivers do next.
 double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what) {
     double lim = 1e9; const double LOOK = 45; std::string by;
     Geometry mine = GeometryOf(m.o);
@@ -255,38 +287,45 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
         if (it != runs.end() && it->second.blockedBy == r.name && now - it->second.blockedSince > 2.5 && r.name < r.blockedBy) mutual = true;
     }
     const double L = r.path.Length(); const V2 end = r.path.At(L), back = end - r.path.At(std::max(0.0, L - 2)), endDir = Len(back) > 0.1 ? back * (1 / Len(back)) : Dir(m.o.h);
+    V2 hingeM = m.o.p - Dir(m.o.h) * mine.lf; double hrM = m.o.h - m.o.g;
+    const V2 own[4] = {m.o.p + Dir(m.o.h) * 1.5, m.o.p, hingeM, hingeM - Dir(hrM) * (mine.lr + 2.2)};
+    bool personHeld = false;
     for (auto& kv : mach) {
         const MachineView& o = kv.second;
         if (kv.first == r.name || now - o.seen > 1) continue;
         bool person = o.o.kind == Kind::Person;
-        std::vector<V2> body{o.o.p};
-        if (!person && o.o.kind != Kind::Other) {
-            Geometry G = GeometryOf(o.o);
-            double hr = o.o.h - o.o.g; V2 hinge = o.o.p - Dir(o.o.h) * G.lf;
-            body.push_back(o.o.p + Dir(o.o.h) * 1.6);   // its nose
-            body.push_back(hinge); body.push_back(hinge - Dir(hr) * (G.lr * 0.5 + 1)); body.push_back(hinge - Dir(hr) * (G.lr + 2.2));
-        }
+        auto run = runs.find(kv.first); const bool board = run != runs.end() && run->second.controlling;
+        const Job* lj = person || board ? nullptr : JobOfLoader(kv.first); const bool jobLoader = lj && lj->active;
+        const double vo = person ? Len(o.vel) : std::fabs(o.o.v); const bool moving = vo > 0.3;
+        // a machine nobody here drives (a player, say) that is under way or has just moved, or that the player sits in: more room
+        const bool unruly = !person && !board && !jobLoader && o.o.kind != Kind::Other && (moving || kv.first == seated || now - o.movedT < 10);
+        std::vector<V2> body = BodyAt(o.o, o.o.p, o.o.h, o.o.g);
         if (person) {   // someone right beside or under any part of the truck: do not move at all
-            V2 hinge = m.o.p - Dir(m.o.h) * mine.lf; double hr = m.o.h - m.o.g;
-            const V2 own[4] = {m.o.p + Dir(m.o.h) * 1.5, m.o.p, hinge, hinge - Dir(hr) * (mine.lr + 2.2)};
-            bool close = false;
-            for (const V2& q : own) if (Dist(q, o.o.p) < 4) close = true;
-            if (close) { lim = 0; what = "a person"; by = ""; continue; }
+            bool close = false, near = false;   // (and someone walking about close by, not away from it: it waits until they are clear)
+            for (const V2& q : own) { double d = Dist(q, o.o.p); if (d < 4) close = true; if (d < 6.5) near = true; }
+            if (near && !close && moving) {
+                V2 nearest = own[0]; for (const V2& q : own) if (Dist(q, o.o.p) < Dist(nearest, o.o.p)) nearest = q;
+                if (Dot(o.vel, o.o.p - nearest) <= 0.3 * vo * Dist(nearest, o.o.p)) close = true;
+            }
+            if (close) { lim = 0; what = "a person"; by = ""; personHeld = true; continue; }
         }
         // Beyond the route's end the truck does not go: a machine standing there matters only when it is so close that the
         // truck could not stand at the end (3.5 m from its body to our nose; 4 m more when only its middle is known)
         const bool standing = !person && std::fabs(o.o.v) < 0.3;
-        const double keep = mutual && kv.first == r.blockedBy ? 3 : person ? set.keepDist + 4 : set.keepDist;
-        const double keepEnd = standing ? std::min(keep, body.size() > 1 ? 3.5 : 7.5) : keep, wide = person ? 3.2 : 3.0;
+        const double keep = mutual && kv.first == r.blockedBy ? 3 : person ? set.keepDist + 4 : unruly ? set.keepDist + (moving ? 4 : 2) : set.keepDist;
+        // (people: wide enough that it never drives up beside someone and then has to stand there, 4 m from them)
+        const double keepEnd = standing ? std::min(keep, body.size() > 1 ? 3.5 : 7.5) : keep, wide = person ? 4.3 : unruly ? 3.8 : 3.0;
         auto hold = [&](double near, double gapKept) {
             double gap = near - 1.5, v = gap < gapKept ? 0 : std::sqrt(2 * 0.9 * (gap - gapKept));   // our nose is about 1.5 m ahead of our position
-            if (v < lim) { lim = v; what = person ? "a person" : kv.first; by = person ? "" : kv.first; }
+            if (person && gap < gapKept + 8 && std::fabs(m.o.v) < 0.3) v = 0;   // stopped for someone: it does not creep up to them
+            if (v < lim) { lim = v; what = person ? "a person" : kv.first; by = person ? "" : kv.first; if (person && v < 0.5) personHeld = true; }
         };
         double closing = 0; if (person && o.hMotionKnown) closing = Cl(-Dot(Dir(o.hMotion), endDir) * std::fabs(o.vEst), 0, 3);   // how fast someone comes towards the end
+        bool inWay = false;
         for (V2 bp : body) {
             double s = r.path.Project(bp, r.s, r.s + LOOK), D = Dot(bp - end, endDir); bool beyond = s > L - 0.1 && D > 0;
             if (s > r.s + 0.2 && s < r.s + LOOK - 0.1) {
-                if (!beyond) { if (Dist(bp, r.path.At(s)) <= wide) hold(s - r.s, keep); }
+                if (!beyond) { if (Dist(bp, r.path.At(s)) <= wide) { hold(s - r.s, keep); inWay = true; } }
                 else if (std::fabs(Dot(bp - end, Left(HeadingOf(endDir)))) <= wide) {
                     if (person && D < 8 + 4 * closing) hold(L - r.s, keep);   // near the end, or on the way to it: as if they stood on it
                     else hold(L - r.s + D, keepEnd);
@@ -296,7 +335,41 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
             V2 d = bp - m.o.p; double fx = Dot(d, Dir(m.o.h)), fy = Dot(d, Left(m.o.h));
             if (fx > 0.2 && fx < 6 + 1.5 * std::fabs(m.o.v) + (person ? 4 : 0) && std::fabs(fy) < (person ? 3.0 : 2.8)) hold(fx, beyond ? keepEnd : keep);
         }
+        // where it will be. A truck the board drives only when it comes the other way: crossings are settled below, and one
+        // that goes the same way is followed where it is. Not the one it settles a mutual wait with (that goes by the 3 m stop)
+        if (mutual && kv.first == r.blockedBy) continue;
+        if (board) {
+            double s0 = r.path.Project(o.o.p, r.s, r.s + LOOK + 30); V2 a = r.path.At(s0), b = r.path.At(s0 + 1);
+            if (Len(b - a) < 0.1 || Dot(Dir(o.o.h), (b - a) * (1 / Len(b - a))) > -0.85) continue;
+        }
+        const double T = jobLoader ? 1.5 : person ? 6 : board ? 5 : 7, grow = person ? 0.3 : board ? 0 : 0.4;   // (how much wider each second, for what is not known)
+        if (Dist(o.o.p, m.o.p) > LOOK + 20 + T * (vo + 2 * std::fabs(o.hRate))) continue;   // (it cannot get near the route ahead in that time)
+        double t1 = -1, t2 = -1, dmin = 1e9, dmax = -1e9; bool stays = false;
+        for (double t = 0.5; t <= T + 1e-9; t += 0.5) {
+            V2 p; double h, g; if (!Predict(kv.first, o, t, p, h, g)) break;
+            bool on = false;
+            for (V2 bp : BodyAt(o.o, p, h, g)) {
+                double s = r.path.Project(bp, r.s, r.s + LOOK);
+                if (s <= r.s + 0.2 || s >= r.s + LOOK - 0.1 || s > L - 0.1 || Dist(bp, r.path.At(s)) > wide + grow * t) continue;
+                on = true; dmin = std::min(dmin, s - r.s); dmax = std::max(dmax, s - r.s);
+            }
+            if (on) { if (t1 < 0) t1 = t; t2 = t; if (t > T - 0.25) stays = true; }
+        }
+        if (t1 < 0) continue;
+        // a machine that crosses further on, that it is well past before the machine gets there: it goes on
+        const double vUs = std::max(std::fabs(m.o.v), 0.5), past = (dmax + mine.len + 4) / vUs;
+        if (!person && !board && !inWay && t1 - past > (unruly ? 2.5 : 1.5)) continue;
+        // else it gets there after it: it stops short of where it will be, or (one that crosses and is gone in time) slows
+        // so that it is there no sooner than the other has gone
+        const double gap = dmin - 1.5 - keep, stop = std::sqrt(2 * 0.9 * std::max(0.0, person ? gap : dmin - 1.5 - std::min(keep, 4.0)));
+        double v = gap <= 0 ? 0 : stays ? std::sqrt(2 * 0.9 * gap) : std::min(stop, gap / t2);
+        v = std::max(v, std::min(stop, std::fabs(m.o.v) - 1.5));   // (a guess at what comes: no harder than a steady slowing, while it could still stop short of it)
+        if (person && std::fabs(m.o.v) < 0.3 && gap < 8) v = 0;
+        if (v < lim) { lim = v; what = person ? "a person" : kv.first + (board ? " (coming the other way)" : moving ? " (moving)" : " (turning)"); by = person ? "" : kv.first; if (person && v < 0.5) personHeld = true; }
     }
+    // stopped for someone: it stays stopped a moment after they are clear, so it does not start and stop again as they walk
+    if (personHeld) r.personT = now;
+    else if (now - r.personT < 1.5 && std::fabs(m.o.v) < 0.3) { lim = 0; what = "a person"; by = ""; }
     // crossings and merges: where another truck's route comes within 3.8 m of ours in the next 40 m, whichever gets
     // there later gives way (equal: the name later in order), stopping short of the crossing
     for (auto& kv : runs) {
@@ -324,6 +397,8 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
                 if (yield) {
                     yields = true; r.giveWay = kv.first; double gap = a - 1.5 - 3.8, keep = 2;
                     double v = gap < keep ? 0 : std::sqrt(2 * 0.9 * (gap - keep));
+                    // and early: no sooner there than the other is through (so it slows in good time, and need not stop at all)
+                    if (std::fabs(om->o.v) > 1) v = std::min(v, std::max(0.0, gap - keep) * std::fabs(om->o.v) / (b + GeometryOf(om->o).len + 3.8 + keep));
                     if (v < lim) { lim = v; what = kv.first + " (crossing)"; by = kv.first; }
                 }
                 found = true; crosses = true; break;

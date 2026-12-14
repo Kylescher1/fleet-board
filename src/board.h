@@ -135,6 +135,7 @@ struct TruckRun {
     double kgTop = 0, kgLow = 0, kgFellAt = 0, jerkAt = -1; int jerks = 0; V2 jerkP; bool onEdge = false; int inTries = 0;   // emptying the body
     Dest dest;                       // where it goes when goal is -1 (machine.goto)
     Run resume = Run::Idle;          // blocked: what it was doing
+    double personT = -100;           // when it last stood for a person: it waits until they are clear, it does not creep at them
     std::string giveWay;             // the truck it lets go first where their routes cross: settled once, so that the two do not change their minds in turn
     double dodgeAt = 0;              // no new way round a standing machine before this
     bool ask = false; int planId = 0; bool planning = false; std::string legWhy, lastFail;   // a route is wanted, or being worked out: it stands braked
@@ -149,6 +150,9 @@ struct LoaderRun {
 };
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
+    double prevH = 0, hRate = 0;     // how fast it turns (rad/s, left +): a loader or digger that swings round
+    V2 vel;                          // which way and how fast it goes (m/s), from where it went: people walking, say
+    double movedT = -100;            // when it last moved or turned
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
 };
 struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
@@ -229,6 +233,7 @@ private:
     void StepTruck(TruckRun& r, const MachineView& m, Controls& c);
     double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax);
     double ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what);
+    bool Predict(const std::string& name, const MachineView& o, double t, V2& p, double& h, double& g) const;   // where it will be in t s
     void BackTo(TruckRun& r, double v, double want, double most, Controls& c);
     void SpeedTo(TruckRun& r, double vNow, double want, Controls& c);
     void StopRun(TruckRun& r, const char* why);
