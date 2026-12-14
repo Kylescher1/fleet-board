@@ -217,8 +217,8 @@ void Survey::MakeNav() {
         g->trees.reserve(trees.size() / 2);
         for (size_t i = 0; i + 1 < trees.size(); i += 2) g->trees.push_back({trees[i], trees[i + 1]});
         bool same = now.grid && now.grid->w == g->w && now.grid->h == g->h && now.grid->x0 == g->x0 && now.grid->z0 == g->z0 && now.grid->trees.size() == g->trees.size();
-        int small = 0;   // a few centimetres over a few square metres counts too: a dozer regrading a road waits for it (regrade.cpp)
-        for (size_t i = 0; same && i < n; i++) { same = std::fabs(now.grid->y[i] - g->y[i]) < 0.25f && std::fabs(now.grid->water[i] - g->water[i]) < 0.25f; if (std::fabs(now.grid->y[i] - g->y[i]) > 0.04f && ++small >= 4) same = false; }
+        int moved = 0;   // a few centimetres over a few square metres counts too: a dozer regrading a road waits for it (regrade.cpp)
+        for (size_t i = 0; same && i < n; i++) { same = std::fabs(now.grid->y[i] - g->y[i]) < 0.25f && std::fabs(now.grid->water[i] - g->water[i]) < 0.25f; if (std::fabs(now.grid->y[i] - g->y[i]) > 0.04f && ++moved >= 4) same = false; }
         for (size_t i = 0; same && i < g->trees.size(); i++) same = Dist(now.grid->trees[i], g->trees[i]) < 0.5;
         navGen = gen; navGroundVer = ver; navTreeVer = treeVer;
         if (same && roads && now.fine == fine) return;
