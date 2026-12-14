@@ -555,12 +555,123 @@ static void TestRealGround() {
     printf("    longest tick %.2f ms, %d over 3 ms\n", worst, nslow); CHECK(slow < 80, "the game's tick is not held up: %.0f ms in slow ticks", slow);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// ore sites: an area a loader works through, point by point
+static Json SiteOf(Board& b, int id) { Json s = StateOf(b); for (size_t i = 0; i < s["sites"].Size(); i++) if ((int)s["sites"][i]["id"].Num() == id) return s["sites"][i]; return Json(); }
+static void TestSiteCommands() {
+    printf("ore sites: commands, order of the points, plan\n");
+    Board b; b.PlanOnOwnThread(false);
+    Snapshot sn; sn.t = 1; Obs lo; lo.name = "large_loader_2"; lo.kind = Kind::Loader; lo.p = {0, -20}; lo.headingKnown = true; sn.m.push_back(lo); b.Tick(sn);
+    CHECK(!Cmd(b, R"({"op":"site.set","pts":[[0,0],[10,0]]})")["ok"].Bool(), "two corners refused");
+    CHECK(!Cmd(b, R"({"op":"site.set","pts":[[0,0],[2,0],[2,2],[0,2]]})")["ok"].Bool(), "a tiny area refused");
+    CHECK(!Cmd(b, R"({"op":"site.set","pts":[[0,0],[20,0],["a",20]]})")["ok"].Bool(), "a bad point refused");
+    CHECK(!Cmd(b, R"({"op":"site.set","pts":[[0,0],[20,0],[20,20]],"step":-3})")["ok"].Bool(), "a bad step refused");
+    CHECK(!Cmd(b, R"({"op":"site.set","pts":[[0,0],[20,0],[20,20]],"loader":""})")["ok"].Bool(), "an empty loader refused");
+    CHECK(!Cmd(b, R"({"op":"site.set","pts":[[0,0],[20,0],[20,20]],"job":99})")["ok"].Bool(), "no such job");
+    CHECK(!Cmd(b, R"({"op":"site.set","id":99,"depth":2})")["ok"].Bool(), "no such site");
+    CHECK(!Cmd(b, R"({"op":"site.set","name":"x"})")["ok"].Bool(), "a new site needs its outline");
+    CHECK(!Cmd(b, R"({"op":"site.skip","id":99})")["ok"].Bool() && !Cmd(b, R"({"op":"site.del"})")["ok"].Bool(), "skip, del: no such site");
+    CHECK(StateOf(b)["sites"].Size() == 0, "nothing was made by the refused ones");
+    // 30 m across, 12 m deep, north of the loader (z up): it digs facing +z, the row at z 0 first, from the west end (x -)
+    Json r = Cmd(b, R"({"op":"site.set","pts":[[-15,0],[15,0],[15,12],[-15,12]],"loader":"large_loader_2","step":6,"loads":2})");
+    CHECK(r["ok"].Bool() && r["job"].Num() > 0, "%s", r.Dump().c_str());
+    int site = (int)r["id"].Num(), job = (int)r["job"].Num();
+    Json st = SiteOf(b, site);
+    CHECK(st["cells"].Size() == 10 && std::fabs(st["h"].Num()) < 1e-6, "10 points facing north: %d, h %.1f", (int)st["cells"].Size(), st["h"].Num());
+    CHECK(st["cells"][(size_t)0][(size_t)1].Num() == 0 && st["cells"][(size_t)4][(size_t)1].Num() == 0 && st["cells"][(size_t)5][(size_t)1].Num() == 6, "the near row first");
+    CHECK(std::fabs(st["cells"][(size_t)4][(size_t)0].Num() - st["cells"][(size_t)5][(size_t)0].Num()) < 1e-6, "the next row starts where the last ended");
+    CHECK(st["cur"].Num() == 0 && st["job"].Num() == job, "the job digs its first point");
+    FleetLoaderOrder o;
+    CHECK(b.LoaderOrder("large_loader_2", &o) == 1 && std::fabs(o.dig_x - st["cells"][(size_t)0][(size_t)0].Num()) < 1e-6 && std::fabs(o.dig_z) < 1e-6 && std::fabs(o.dig_heading) < 1e-6, "the loader's order is the first point (%.1f,%.1f)", o.dig_x, o.dig_z);
+    CHECK(o.load_z < -10, "a load spot behind the face (%.1f,%.1f)", o.load_x, o.load_z);
+    unsigned v0 = o.order_version;
+    CHECK(Cmd(b, (R"({"op":"site.skip","id":)" + std::to_string(site) + "}").c_str())["ok"].Bool(), "skip");
+    sn.t = 2; b.Tick(sn);
+    CHECK(SiteOf(b, site)["cur"].Num() == 1 && SiteOf(b, site)["done"].Str().substr(0, 2) == "10", "skipped on to the second: %s", SiteOf(b, site)["done"].Str().c_str());
+    CHECK(b.LoaderOrder("large_loader_2", &o) && o.order_version != v0 && std::fabs(o.dig_x + 6) < 1e-6, "the loader is told the new point (%.1f)", o.dig_x);
+    // the plan keeps it all, progress too; an older plan without sites still loads
+    std::string plan = b.PlanJson();
+    Board b2; std::string err;
+    CHECK(b2.LoadPlan(plan, &err), "%s", err.c_str());
+    CHECK(b2.PlanJson() == plan, "plan round trip with a site");
+    CHECK(SiteOf(b2, site)["cur"].Num() == 1 && SiteOf(b2, site)["job"].Num() == job && SiteOf(b2, site)["cells"].Size() == 10, "progress kept");
+    Json old; Json::Parse(plan, old); Json stripped = Json::Obj(); for (auto& kv : old.o) if (kv.first != "sites") stripped.Set(kv.first, kv.second);
+    Board b3; CHECK(b3.LoadPlan(stripped.Dump(), &err), "a plan from before ore sites: %s", err.c_str());
+    CHECK(StateOf(b3)["sites"].Size() == 0 && StateOf(b3)["jobs"][(size_t)0]["site"].t == Json::NUL, "no site, the job's link to it dropped");
+    // a job can be put on a site, and off it; a site goes with one job only
+    Json j2 = Cmd(b, (R"({"op":"job.set","name":"Other","site":)" + std::to_string(site) + "}").c_str());
+    CHECK(j2["ok"].Bool() && SiteOf(b, site)["job"].Num() == j2["id"].Num(), "moved to the other job");
+    CHECK(!Cmd(b, R"({"op":"job.set","id":1,"site":12345})")["ok"].Bool(), "job.set: no such site");
+    // the outline changed: what was dug stays dug
+    CHECK(Cmd(b, (R"({"op":"site.set","id":)" + std::to_string(site) + R"(,"pts":[[-15,0],[15,0],[15,18],[-15,18]]})").c_str())["ok"].Bool(), "bigger");
+    st = SiteOf(b, site); CHECK(st["cells"].Size() == 15 && st["done"].Str()[0] == '1' && st["cur"].Num() == 1, "15 points, the first still done (%s, cur %d)", st["done"].Str().c_str(), (int)st["cur"].Num());
+    CHECK(Cmd(b, (R"({"op":"site.set","id":)" + std::to_string(site) + R"(,"h":90})").c_str())["ok"].Bool(), "dug the other way across");
+    st = SiteOf(b, site); { int d = 0; for (char ch : st["done"].Str()) d += ch == '1'; CHECK(d == 1 && st["cells"].Size() == 15 && std::fabs(st["h"].Num() - 90) < 1e-6, "turned: the dug cell still dug (%s)", st["done"].Str().c_str()); }
+    CHECK(Cmd(b, (R"({"op":"site.del","id":)" + std::to_string(site) + "}").c_str())["ok"].Bool() && StateOf(b)["sites"].Size() == 0, "deleted");
+    CHECK(StateOf(b)["jobs"][(size_t)1]["site"].t == Json::NUL, "its job has no site now");
+}
+// the ground over the point comes down (the survey sees the digging): on to the next. With a grade, points down to it are passed over
+static void TestSiteGround() {
+    printf("ore sites: dug down by the ground\n");
+    Board b; b.PlanOnOwnThread(false);
+    double dug[3] = {99, 99, 99};   // x of the cells dug down so far
+    auto land = [&](double depthAt0) { NavData d; d.grid = Land(120, [&](double x, double z) { for (double c : dug) if (std::fabs(x - c) <= 3 && z >= 0 && z <= 6) return 5.0 - depthAt0; return 5.0; }); b.SetNav(d); };
+    land(0);
+    Snapshot sn; double t = 1; auto tick = [&] { sn.t = t += 0.1; b.Tick(sn); };
+    tick();
+    Json r = Cmd(b, R"({"op":"site.set","pts":[[-9,0],[9,0],[9,6],[-9,6]],"h":0,"step":6,"depth":1.5,"loads":50,"job":0})");
+    int site = (int)r["id"].Num(); Json j = Cmd(b, (R"({"op":"job.set","loader":"large_loader_2","site":)" + std::to_string(site) + "}").c_str());
+    CHECK(j["ok"].Bool(), "%s", j.Dump().c_str());
+    tick(); Json st = SiteOf(b, site);
+    CHECK(st["cells"].Size() == 3 && st["cur"].Num() == 0 && std::fabs(st["y0"].Num() - 5) < 1e-3, "3 points, the first started at 5 m (%s)", st["y0"].Dump().c_str());
+    double x0 = st["cells"][(size_t)0][(size_t)0].Num(); dug[0] = x0;
+    land(1.0); tick(); CHECK(SiteOf(b, site)["cur"].Num() == 0, "1 m down is not enough (1.5 asked)");
+    CHECK(std::fabs(SiteOf(b, site)["down"].Num() - 1) < 1e-3, "the page is told how far down: %s", SiteOf(b, site)["down"].Dump().c_str());
+    land(1.6); tick(); st = SiteOf(b, site);
+    CHECK(st["cur"].Num() == 1 && st["done"].Str() == "100", "1.6 m down: on to the next (%s)", st["done"].Str().c_str());
+    // a grade at 3.5 m: the third point is already down to it, so it is passed over; the second is done once it is too
+    dug[2] = st["cells"][(size_t)2][(size_t)0].Num(); land(1.6);
+    CHECK(Cmd(b, (R"({"op":"site.set","id":)" + std::to_string(site) + R"(,"grade":3.5})").c_str())["ok"].Bool(), "grade");
+    FleetLoaderOrder o; CHECK(b.LoaderOrder("large_loader_2", &o) && o.has_grade && o.grade_y == 3.5, "the dig place cuts to the grade");
+    tick(); CHECK(SiteOf(b, site)["cur"].Num() == 1, "the second is not down yet");
+    dug[1] = st["cells"][(size_t)1][(size_t)0].Num(); land(1.6); tick(); st = SiteOf(b, site);
+    CHECK(st["cur"].Num() == 3 && st["done"].Str() == "111", "all dug: %s, cur %d", st["done"].Str().c_str(), (int)st["cur"].Num());
+    CHECK(!Cmd(b, (R"({"op":"job.start","id":)" + std::to_string((int)j["id"].Num()) + "}").c_str())["ok"].Bool(), "a dug-out site does not start");
+    CHECK(Cmd(b, (R"({"op":"site.reset","id":)" + std::to_string(site) + "}").c_str())["ok"].Bool() && SiteOf(b, site)["cur"].Num() == 0, "start over");
+}
+// the quarry with the loader on a site: it goes from point to point (a truckload each here), the load spot follows, trucks keep hauling
+static void TestSiteHaul() {
+    printf("ore sites: a job works through the site\n");
+    sim::World w; w.Quarry(3);
+    Json r = Cmd(w.board, R"({"op":"site.set","pts":[[-15,0],[15,0],[15,12],[-15,12]],"loader":"large_loader_2","step":6,"loads":1})");
+    CHECK(r["ok"].Bool() && r["job"].Num() == 1, "%s", r.Dump().c_str());
+    int site = (int)r["id"].Num(); Json st0 = SiteOf(w.board, site);
+    V2 load0; { Json s = StateOf(w.board); for (size_t i = 0; i < s["places"].Size(); i++) if (s["places"][i]["kind"].Str() == "load") load0 = {s["places"][i]["x"].Num(), s["places"][i]["z"].Num()}; }
+    int curAtMove = -1, loadsAtMove = 0; double minClear = 1e9; std::string who; int lastCur = 0, steps = 0;
+    for (int k = 0; k < 60 * 60 * 16; k++) {
+        w.Step(1.0 / 60);
+        if (k % 30) continue;
+        Json st = SiteOf(w.board, site); int cur = (int)st["cur"].Num(); if (cur != lastCur) { steps++; lastCur = cur; }
+        int loads = 0; for (auto& kv : w.board.Runs()) loads += kv.second.loads;
+        if (curAtMove < 0) { Json s = StateOf(w.board); for (size_t i = 0; i < s["places"].Size(); i++) if (s["places"][i]["kind"].Str() == "load" && Dist(load0, {s["places"][i]["x"].Num(), s["places"][i]["z"].Num()}) > 5) { curAtMove = cur; loadsAtMove = loads; } }
+        // the loader is told the current point
+        FleetLoaderOrder o; if (cur < (int)st["cells"].Size() && w.board.LoaderOrder("large_loader_2", &o)) CHECK(std::fabs(o.dig_x - st["cells"][(size_t)cur][(size_t)0].Num()) < 1e-6, "order at the point");
+        std::string c; double d = w.MinClearance(&c); if (d < minClear) { minClear = d; who = c; }
+    }
+    Json st = SiteOf(w.board, site); int loads = 0; for (auto& kv : w.board.Runs()) loads += kv.second.loads;
+    printf("    %d loads, site at point %d of %d (%s), load spot moved at point %d, %d loads after that; closest %.2f m (%s)\n", loads, (int)st["cur"].Num() + 1, (int)st["cells"].Size(), st["done"].Str().c_str(), curAtMove + 1, loads - loadsAtMove, minClear, who.c_str());
+    CHECK(steps >= 5 && st["cur"].Num() >= 5, "went through several points: %d steps", steps);
+    CHECK(curAtMove >= 5, "the load spot followed once the loader had gone far (at point %d)", curAtMove + 1);
+    CHECK(loads - loadsAtMove >= 2, "trucks kept hauling to the moved load spot: %d loads after", loads - loadsAtMove);
+    CHECK(minClear > 0.2, "no contacts: %.2f m (%s)", minClear, who.c_str());
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "sites") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround(); TestSiteCommands(); TestSiteGround(); TestSiteHaul();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

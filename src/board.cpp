@@ -117,6 +117,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     }
     for (auto it = mach.begin(); it != mach.end();) { if (now - it->second.seen > 10 || it->second.seen > now + 1) it = mach.erase(it); else ++it; }
     PumpNav();
+    SiteTick();   // an ore site: on to its next dig point when this one is dug
 
     std::vector<Controls> out;
     for (auto& kv : runs) {
@@ -805,6 +806,7 @@ Json Board::JobJ(const Job& j) const {
     o.Set("dig", j.dig); o.Set("load", j.load); o.Set("dump", j.dump); o.Set("buckets", j.buckets); o.Set("truckKg", j.truckKg);
     Json t = Json::Arr(); for (auto& n : j.trucks) t.Push(n); o.Set("trucks", t);
     o.Set("active", j.active); o.Set("paused", j.paused);
+    if (j.site) o.Set("site", j.site);
     return o;
 }
 Json Board::SettingsJ() const {
@@ -831,6 +833,7 @@ std::string Board::PlanJson() {
     for (auto& kv : prefs) if (kv.second.lanes || !kv.second.name.empty()) { Json x = Json::Obj(); x.Set("key", kv.first); x.Set("id", kv.second.id); x.Set("name", kv.second.name); x.Set("lanes", kv.second.lanes); g.Push(x); }
     o.Set("stakedRoads", g);
     o.Set("settings", SettingsJ());
+    SitesToPlan(o);
     return o.Dump();
 }
 bool Board::LoadPlan(const std::string& text, std::string* err) {
@@ -916,6 +919,7 @@ std::string Board::State(bool full) {
         o.Set("links", lk); o.Set("groundKnown", ground != nullptr);
         o.Set("roads", b);
         o.Set("settings", SettingsJ());
+        Json st = Json::Arr(); for (auto& s : sites) st.Push(SiteJ(s, true)); o.Set("sites", st);
     }
     Json lg = Json::Arr();
     for (auto& ln : log) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); lg.Push(x); }
@@ -962,6 +966,7 @@ static Json Ok() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 
 Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
+    if (op.rfind("site.", 0) == 0) return SiteCommand(op, c);   // ore sites: board_site.cpp
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
     auto nameFree = [&](PlaceKind k) {
         const char* base = k == PlaceKind::Dig ? "Dig" : k == PlaceKind::Load ? "Load" : k == PlaceKind::Dump ? "Dump" : "Park";
@@ -1055,6 +1060,7 @@ Json Board::CommandLocked(const Json& c) {
         if (c.Has("truckKg")) j->truckKg = Cl(c["truckKg"].Num(), 0, 200000);
         if (c.Has("trucks")) { j->trucks.clear(); for (size_t i = 0; i < c["trucks"].Size() && j->trucks.size() < FLEET_MAX_TRUCKS; i++) { std::string t = c["trucks"][i].Str(); if (!t.empty() && std::find(j->trucks.begin(), j->trucks.end(), t) == j->trucks.end()) j->trucks.push_back(t); } }
         if (c.Has("addTruck")) { std::string t = c["addTruck"].Str(); if (!t.empty() && std::find(j->trucks.begin(), j->trucks.end(), t) == j->trucks.end()) { if (j->trucks.size() >= FLEET_MAX_TRUCKS) return Err("8 trucks per job at most"); j->trucks.push_back(t); } }
+        if (c.Has("site")) { std::string e = SetJobSite(*j, (int)c["site"].Num()); if (!e.empty()) return Err(e); }
         if (c.Has("removeTruck")) { std::string t = c["removeTruck"].Str(); j->trucks.erase(std::remove(j->trucks.begin(), j->trucks.end(), t), j->trucks.end()); }
         JobChanged(*j);
         Json o = Ok(); o.Set("id", j->id); return o;
@@ -1071,6 +1077,7 @@ Json Board::CommandLocked(const Json& c) {
             if (!j->load || !j->dump) return Err("set a load place and a dump place first");
             if (j->trucks.empty() && j->loader.empty()) return Err("add a truck or a loader first");
             if (!j->loader.empty() && !j->dig) return Err("set the loader's dig place first");
+            if (const DigSite* s = j->site ? FindSite(j->site) : nullptr) if (s->cur >= (int)s->cells.size()) return Err(s->name + " is dug out: press Start over on it, or take it off the job");
             j->active = true; j->paused = false; Log(1, "%s started", j->name.c_str());
         } else if (op == "job.stop") { j->active = false; j->paused = false; Log(1, "%s stopped", j->name.c_str()); }
         else if (op == "job.pause") { if (j->active) { j->paused = true; Log(1, "%s paused", j->name.c_str()); } }
@@ -1084,6 +1091,7 @@ Json Board::CommandLocked(const Json& c) {
         double h = c["h"].Num() * DEG;
         Job* j = JobOfLoader(l);
         if (!j) { jobs.push_back(Job{nextId++}); j = &jobs.back(); j->loader = l; j->name = "Job " + std::to_string(j->id); Log(0, "%s: new job %s", l.c_str(), j->name.c_str()); }
+        if (j->site) { Log(1, "%s: digs at one place now, no longer through its ore site", j->name.c_str()); j->site = 0; }   // (board_site.cpp)
         Place* dig = FindPlace(j->dig);
         if (!dig) { places.push_back(Place{nextId++, PlaceKind::Dig, nameFree(PlaceKind::Dig), p, h}); dig = &places.back(); j->dig = dig->id; }
         else { dig->p = p; dig->h = h; }
@@ -1203,12 +1211,14 @@ Json Board::CommandLocked(const Json& c) {
                 x.dig = (int)q["dig"].Num(); x.load = (int)q["load"].Num(); x.dump = (int)q["dump"].Num();
                 x.buckets = (int)Cl(q["buckets"].Num(2), 1, 20); x.truckKg = q["truckKg"].Num();
                 for (size_t k = 0; k < q["trucks"].Size(); k++) x.trucks.push_back(q["trucks"][k].Str());
+                x.site = (int)q["site"].Num();
                 nj.push_back(x); nid = std::max(nid, x.id + 1);
             }
             nid = std::max(nid, (int)p["nextId"].Num(1));
             ReadSettings(p["settings"]);
         }
         places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
+        SitesFromPlan(op == "plan.load" ? c["plan"] : Json()); for (auto& j : jobs) if (j.site && !FindSite(j.site)) j.site = 0;
         runs.clear();
         for (auto& kv : prefs) { kv.second.name.clear(); kv.second.lanes = 0; }
         if (op == "plan.load") for (size_t i = 0; i < c["plan"]["stakedRoads"].Size(); i++) {
