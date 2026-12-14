@@ -63,7 +63,7 @@ Each place can be dragged to move it, and turned by its round handle (Shift snap
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
 - **Getting into a machine** takes it back from the board until you get out. You can change this in Settings.
-- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them.
+- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them. Someone who has stood still on a truck's way for a few seconds is driven round, 5 m clear.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.
 
 ## The map
@@ -112,6 +112,10 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
   - A truck that leaves a load or dump spot and stops to wait a little way off, for a one-lane road or anything else, gives the spot up straight away.
   - Between two one-lane stretches, no more trucks go on than fit in the passing place where they really wait.
 - **Load and dump spots:** only one truck at a time turns in at a spot. The others queue 28 m short. A truck leaving keeps the spot until it is 30 m clear.
+- **Things that stand in the way:** routes keep clear of machines that stand still (parked, broken down, or yours), of plant such as feeders and crushers, of people who have stood still for a few seconds, and of the patch of ground a machine keeps working on (a loader digging beside the road). A machine counts with its whole body, nose to tail, and routes keep about 4 m from its middle line. People and plant get 5 m. Trees are kept clear of from the ground survey, as before.
+  - While it drives, a truck looks up to 80 m along its route twice a second. When something has stood on it for 3 s or more, the truck works out a way round from a little further on and keeps driving meanwhile. It takes the new way only if that is clear and not much longer: up to 50 m more, or 40% of what is left, and never more than 150 m.
+  - On a road it goes round on the ground beside the road. Where there is no room beside it (a cutting, a narrow ramp), it keeps its route, stops behind it, and its line says "no room to go round it".
+  - Trucks the board drives are never planned round. They move off by themselves: queued at a spot, waiting for a one-lane road, or stopped for something else. A truck that has stopped behind a machine nobody drives, and that stood there before the truck came, goes round it after 3 s instead of 8.
 - **Trucks near each other:** trucks keep 8 m to anything ahead. Where two routes cross, the truck that gets there later gives way. Two trucks that each wait for the other are sorted out by name.
 - **Steering:** the board steers like an articulated machine (pure pursuit through the hinge) and slows for bends and stops.
 
@@ -131,6 +135,7 @@ Without the board, Steady Loader runs as before.
 
 - 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 30 loads in 40 minutes.
 - Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground, trucks coming back from the dump "straight across" can still drive onto a one-lane road without taking their turn.
+- Things standing in the way (`FLEET_ONLY=standing`), each one there from the start and put there while the truck drives: a broken-down hauler on a two-lane haul road, a dozer parked across a yard, a person standing on the road and a feeder at the roadside. The truck drives round each without stopping, losing 1 to 5 s on 55 s drives and keeping 2.3 m or more from a machine's body and 5 m from the person. Before, it lost 14 to 20 s behind the dozer and the feeder, waited without end behind the person and behind a hauler that broke down after it set off, and came within 0.6 m of the hauler. A hauler in a cutting with no room beside it: the truck waits behind it and says so. A loader working beside the way loses it 0 to 2 s.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
 - The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):

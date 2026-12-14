@@ -103,6 +103,8 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         MachineView& mv = mach[o.name];
         if (mv.seen < 0) mv.prevP = o.p, mv.prevT = now;
         mv.o = o; mv.seen = now;
+        if (mv.stillSince < 0 || Dist(o.p, mv.stillP) > 1.0) { mv.stillP = o.p; mv.stillSince = now; }
+        if (mv.workSince < 0 || Dist(o.p, mv.workP) > 7) { mv.workP = o.p; mv.workSince = now; mv.workR = 0; } else mv.workR = std::max(mv.workR, Dist(o.p, mv.workP));
         if (now - mv.prevT >= 0.25) {   // speed and way of travel from where it went, for machines the game gives no speed for
             V2 d = o.p - mv.prevP; double dd = Len(d), tt = now - mv.prevT;
             double hh = o.headingKnown ? o.h : (mv.hMotionKnown ? mv.hMotion : HeadingOf(d));
@@ -570,6 +572,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         double vmax = vmaxRoad;
         for (auto& sp : r.path.spans) if (r.s > sp.s0 - 5 && r.s < sp.s1) vmax = vmaxLane;
         std::string what; double vObs = ObstacleLimit(r, m, what);
+        LookAhead(r, m);   // something that stands on the route further on: a way round it while it drives
         // held up by a truck that waits for the turn this one has (at the place it leaves, or the place both go to):
         // that truck is in front, so it goes first
         if (!r.blockedBy.empty() && now - r.blockedSince > 5) {
@@ -591,7 +594,10 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             const MachineView* bm = Mach(r.blockedBy);
             for (int sec : r.held) { auto k = locks.find(sec); if (k != locks.end() && k->second.waiting.count(r.blockedBy) && bm && std::fabs(Wrap(bm->o.h - m.o.h)) > 90 * DEG) waitsForMine = true; }
         }
-        if ((ground ? r.path.planned : r.path.spans.empty()) && !r.blockedBy.empty() && now - r.blockedSince > (waitsForMine ? 3 : 8) && now > r.dodgeAt && std::fabs(m.o.v) < 0.1 && (!(j && j->loader == r.blockedBy) || (now - r.blockedSince > 15 && r.s < L - 10))) {
+        // One that nobody drives and that stood there before this one came up to it will not move off by itself either: round it at once
+        bool idle = false;
+        if (!r.blockedBy.empty()) if (const MachineView* bm = Mach(r.blockedBy)) { auto o = runs.find(r.blockedBy); idle = (o == runs.end() || !o->second.controlling) && bm->stillSince >= 0 && bm->stillSince < r.blockedSince - 2; }
+        if ((ground ? r.path.planned : r.path.spans.empty()) && !r.blockedBy.empty() && now - r.blockedSince > (waitsForMine || idle ? 3 : 8) && now > r.dodgeAt && std::fabs(m.o.v) < 0.1 && (!(j && j->loader == r.blockedBy) || (now - r.blockedSince > 15 && r.s < L - 10))) {
             const MachineView* bm = Mach(r.blockedBy); auto o = runs.find(r.blockedBy);
             bool driven = o != runs.end() && o->second.controlling && o->second.st != Run::Parked && o->second.st != Run::Blocked, both = driven && o->second.blockedBy == r.name;
             bool sameWay = bm && std::fabs(Wrap(bm->o.h - m.o.h)) < 60 * DEG;
@@ -606,7 +612,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 else { r.ask = true; r.legWhy = "round " + r.blockedBy + ", to"; c.brake = 1; return; }
             }
         }
-        if (vObs < vmax) { vmax = vObs; if (vObs < 0.5 && r.waitingFor.empty()) r.waitingFor = "waiting: " + what + " in the way"; }
+        if (vObs < vmax) { vmax = vObs; if (vObs < 0.5 && r.waitingFor.empty()) r.waitingFor = "waiting: " + what + " in the way" + (what == r.noRound ? " (no room to go round it)" : ""); }
         // held up by its own job's loader: the loader may be waiting for this very truck, so say so plainly
         {
             Job* oj = FindJob(r.job);

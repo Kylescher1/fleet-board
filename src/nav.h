@@ -47,7 +47,10 @@ struct RouteAsk {
     V2 from; double h = 0; V2 to; double toH = 0; bool hasH = true;
     double radius = 8; double laneOffset = 2.2; bool canBack = true; double wb = 4.9;   // wb: front axle to rear axle
     bool loaded = false;                                   // with a full body: gentle climbs, little side slope, firm ground
-    std::vector<std::pair<V2, double>> avoid;              // machines standing about (points of their bodies): keep this far from them where it can
+    // machines standing about (points along their bodies): keep `second` metres from them where it can, and never nearer than `hard`
+    // (-1: 3.4 m, 5 m from one kept 7-8 m from; none past 8 m). A road that runs that close goes round them over the ground beside it
+    struct Avoid { V2 first; double second; double hard = -1; double Hard() const { return hard >= 0 ? hard : second < 8 ? (second > 7 ? 5.0 : 3.4) : 0; } };
+    std::vector<Avoid> avoid;
     bool backFirst = false;                                // a tip: back in whenever that can be done (what is tipped comes out behind)
     bool noBackOut = false;                                // somebody is behind it: forwards if that can be done at all
     bool mustBack = false;                                 // stuck: first back away from here, whatever lies ahead
