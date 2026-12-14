@@ -47,6 +47,16 @@ default = "false"
 help = "true if the body goes down when the board means up."
 
 [[setting]]
+name = "dozer blade input"
+default = "+08"
+help = "Which of a dozer's control inputs moves its blade (the controls lab's Blade down / Blade up tests show it). none: the board grades with the blade where it is."
+
+[[setting]]
+name = "dozer blade reversed"
+default = "false"
+help = "true if the blade goes up when the board means down."
+
+[[setting]]
 name = "hauler load"
 default = "none"
 help = "Where a hauler keeps its load in kg (a float offset in the machine, e.g. +1A40), if you have found it. none: the board counts buckets instead."

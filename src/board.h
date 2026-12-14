@@ -63,6 +63,7 @@ struct Controls {
     double steer = 0;                // -1..1, POSITIVE = RIGHT (the game's way round)
     double brake = 0, park = 0;      // 0..1
     double tip = 0;                  // dump body: +1 up, -1 down, 0 hold
+    double blade = 0;                // a dozer's blade: +1 up, -1 down, 0 hold (board_works.cpp)
 };
 
 // ---- the plan: what Kyle sets up in the browser
@@ -97,7 +98,13 @@ struct Settings {
     double tipDeg = 48;              // body angle that counts as tipped
     double laneOffset = 2.2;         // m: keep right of the road's line on two-lane roads
     bool driveWhileSeated = false;   // false: a machine you sit in is yours, the board leaves it alone
+    // road works (board_works.cpp)
+    double gradeSpeed = 5;           // km/h: a dozer on a grading pass
+    double bladeSeconds = 2.5;       // how long the blade is driven up after a pass (and 1.6 times that down before one)
+    double bladeWidth = 3.6;         // m: one pass's width (passes overlap by 15%)
+    double gradeEveryTrips = 40;     // a road counts as worn out after this many haul trips over its whole length
 };
+
 
 // ---- routes
 struct PathPt {                      // sec: the one-lane section of the stretch from here to the next point
@@ -150,6 +157,35 @@ struct LoaderRun {
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
     std::vector<V2> trail; bool recording = false; bool recOneLane = true; std::vector<V2> rec;
+};
+// ---- road works: dozers grade roads in passes; the board keeps an eye on how worn each road is (board_works.cpp)
+struct GradeJob {
+    int id = 0; std::string name;
+    std::string dozer;               // the machine that grades
+    int road = 0;                    // a drawn road (id > 0) or a road staked out in the game (id < 0)
+    double width = 7;                // m: how wide a strip to grade; passes side by side cover it
+    bool upkeep = false;             // start again by itself when the road's condition falls below `below`
+    double below = 60;
+    bool active = false;
+};
+enum class Grade { Idle, Raise, ToStart, Lower, Pass, Lift, Done, Waiting };
+const char* GradeName(Grade g);
+struct GradeRun {
+    int job = 0; Grade st = Grade::Idle; std::string why;
+    int pass = 0, passes = 0;        // the pass under way, and how many make the job
+    double t0 = 0;                   // when this step began
+    TruckRun tr;                     // the pass being driven (its path), followed as a truck follows its route
+    bool transit = false;            // on its way to a pass's start through the board's own routes (runs[])
+    bool controlling = false, releaseOnce = false;
+    double metres = 0;               // driven with the blade down
+};
+struct RoadWear {
+    double metres = 0;               // driven by haul trucks over it since it was last graded (a loaded truck counts twice)
+    double slow = 1; int slowN = 0;  // trucks' speed against what their route planned for it (1: as planned), a running mean
+    double rough = -1;               // mean bumps of the ground along it from the survey, m (-1: no ground known)
+    const void* roughOf = nullptr;   // the ground `rough` was read from
+    double graded = -1;              // when a dozer last finished it (board time; -1 never)
+    int jobs = 0;                    // grading jobs finished on it
 };
 struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
 
@@ -239,6 +275,23 @@ private:
     void ReadSettings(const Json& j);
     Json CommandLocked(const Json& cmd);
     std::string LoaderStatus(const Job& j) const;
+
+    // ---- road works (board_works.cpp)
+    std::vector<GradeJob> gradeJobs; std::map<std::string, GradeRun> grades; std::map<int, RoadWear> wear;
+    double worksT = -1, wearT = -1; std::map<std::string, V2> wearPrev;
+    bool RoadLine(int id, std::vector<V2>& pts, std::string* name = nullptr, bool* oneLane = nullptr) const;
+    GradeJob* FindGradeJob(int id);
+    double Condition(int road, const RoadWear& w, double len, Json* parts = nullptr) const;   // 0 worn out .. 100 just graded
+    Path PassPath(const GradeJob& j, int pass, int passes) const;
+    void WorksTick(std::vector<Controls>& out);
+    void WearTick();
+    void StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& c);
+    void StopGrade(GradeRun& g, const char* why);
+    void WorksStopAll();
+    void WorksRelease(const std::string& machine, const char* why);   // stopped or sent elsewhere from the board
+    Json WorksCommand(const Json& c);
+    Json WorksJ() const; Json GradeJobsJ() const;
+    void WorksLoad(const Json& plan);
 };
 
 // the lengths a driver needs per machine kind (from the game's machine files; hauler.toml, large_loader.toml)
