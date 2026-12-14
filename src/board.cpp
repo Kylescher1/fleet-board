@@ -109,6 +109,11 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         for (auto& kv : tests) kv.second.until = 0;
         for (auto& kv : loaders) { kv.second.repT = -1; kv.second.orderVersion++; }
         locks.clear(); goalLock.clear(); mach.clear();
+        // Old worker tasks may finish after a reload. Detach their output queue
+        // without waiting on the game thread and rebuild using this site's survey.
+        navOut.reset(); navGrid.reset(); net.reset(); ground.reset(); staked.clear();
+        netBusy = gridDirty = false; graphDirty = true; navMs = 0;
+        checks.clear(); badSpots.clear(); wear.clear(); wearPrev.clear(); wearT = -1;
         SpotterReset();
         lastSetOff = snap.t - 100;
         if (now > 0) Log(1, "site reloaded: active jobs stopped and timers reset");
@@ -180,9 +185,10 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         Test& t = it->second; const MachineView* m = Mach(it->first);
         auto rn = runs.find(it->first);
         auto gr = grades.find(it->first);
-        bool stop = !m || !host || (it->first == seated) || (rn != runs.end() && rn->second.controlling) || (gr != grades.end() && gr->second.controlling);
+        bool canTest = m && host && m->o.drivable && it->first != seated && m->seen == now;
+        bool stop = !canTest || (rn != runs.end() && rn->second.controlling) || (gr != grades.end() && gr->second.controlling);
         if (!stop && now < t.until) { out.push_back(t.c); ++it; continue; }
-        Controls z; z.name = it->first; z.brake = 1; z.park = 1; if (m && host) out.push_back(z);
+        Controls z; z.name = it->first; z.brake = 1; z.park = 1; if (!stop) out.push_back(z);
         if (m && !t.done) {
             V2 d = m->o.p - t.p0; double along = t.hKnown ? Dot(d, Dir(t.h0)) : 0;
             std::string r;
@@ -223,7 +229,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             ReleaseLocks(it->second, true); ReleaseGoal(it->second); ReleaseLeaving(it->second);
             it = runs.erase(it);
         } else ++it;
-    SpotterTick();                    // people against moving machines (board_spotter.cpp)
+    SpotterTick(out);                    // people against moving machines (board_spotter.cpp)
     return out;
 }
 
@@ -711,7 +717,11 @@ double Board::Follow(TruckRun& r, const MachineView& m, double sStop, Controls& 
     double left = sStop - r.s;
     double vCurve = std::sqrt(1.3 / std::max(std::fabs(k), 1e-3));
     double vStop = std::sqrt(2 * 0.9 * std::max(0.0, left - 0.4));
-    if (P.planned) for (const PathPt& q : P.pts) if (q.s > r.s - 6 && q.s < r.s + 40) vmax = std::min(vmax, std::sqrt(q.v * q.v + 2 * 0.8 * std::max(0.0, q.s - r.s - 6)));
+    if (P.planned) {
+        auto it = std::upper_bound(P.pts.begin(), P.pts.end(), r.s - 6, [](double at, const PathPt& pt) { return at < pt.s; });
+        for (; it != P.pts.end() && it->s < r.s + 40; ++it)
+            vmax = std::min(vmax, std::sqrt(it->v * it->v + 2 * 0.8 * std::max(0.0, it->s - r.s - 6)));
+    }
     double want = std::min({vmax, vCurve, vStop});
     if (hinge && std::fabs(m.o.g - g) > 20 * DEG && std::fabs(v) < 1.0) want = std::min(want, 0.6);   // let the hinge come round
     if (left < 0.4) want = 0;
@@ -761,6 +771,23 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (r.backing) {   // out backwards first, straight, until there is room to turn
             if (r.s == 0) { r.s = 1e-6; r.backP = m.o.p; r.backH = m.o.h; }
             double gone = -Dot(m.o.p - r.backP, Dir(r.backH)), left = r.path.back - gone, v = m.o.v; std::string what; double lim = BehindLimit(m, what);
+            if (m.o.steer == Obs::Steer::Tracks && ground) {
+                // Stop and survey the way out again if the tracks drift, a road
+                // appears or the ground changes during a long straight reverse.
+                V2 reverse = Dir(m.o.h) * -1;
+                bool clear = std::fabs(Dot(m.o.p - r.backP, Left(r.backH))) < 0.6 &&
+                             std::fabs(Wrap(m.o.h - r.backH)) < 5 * DEG;
+                Geometry body = GeometryOf(m.o);
+                double end = body.lf + body.lr + 2.6 + Cl(left, 0, 4);
+                for (double s = 0; clear && s <= end; s += 0.5) {
+                    V2 p = m.o.p + reverse * s;
+                    clear = ground->Mul(p, reverse, false) >= 0 && (!net || net->onRoad.empty() || !net->onRoad[ground->At(p)]);
+                }
+                if (!clear) {
+                    c.brake = 1; r.iv = 0; r.ask = true; r.backing = false;
+                    r.legWhy = "backing line changed, again to"; ReleaseLocks(r, true); return;
+                }
+            }
             double lat = 0, hr = 0, along = 9; if (!r.path.backOut.empty()) { std::string w2; left = BackAlong(r, m, r.path.backOut, c, lat, hr, along, w2); gone = r.backS; }
             if (Dist(m.o.p, r.lastMoveP) > 1.0) { r.lastMoveP = m.o.p; r.lastMoveT = now; }
             if (left < 0.3) { c.brake = 1; if (std::fabs(v) < 0.1) { r.backing = false; r.iv = 0; r.s = 0; r.lastMoveT = now; r.lastMoveP = m.o.p; } return; }

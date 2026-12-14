@@ -457,6 +457,8 @@ async function poll() {
   polling = true; lastPollAt = tNow;
   try {
     const full = needFull || performance.now() - fullAt > 2500;
+    // Consume the request before awaiting. An edit during this fetch needs another full reply.
+    needFull = false;
     const r = await fetch("/api/state" + (full ? "?full=1" : ""), { cache: "no-store" });
     const j = await r.json();
     const now = performance.now();
@@ -473,15 +475,17 @@ async function poll() {
       } else anyMoved = true;
     }
     for (const k of prev.keys()) if (!liveNames.has(k)) prev.delete(k);
+    for (const k of mGlide.keys()) if (!liveNames.has(k)) mGlide.delete(k);
     if (drag && /^(move|turn|roadpt)$/.test(drag.kind)) { delete j.places; delete j.roads; }   // being dragged right now: ours is newer
     Object.assign(S, j);
-    if (full) { fullAt = now; needFull = false; }
+    if (full) fullAt = now;
     if (!connected) { connected = true; everConnected = true; setConn(); }
     lastOk = now;
     if (!view.fitted && (S.machines.length || S.places.length)) { if (!viewBack()) fitNow(); view.fitted = true; }
     if (!document.hidden) markDirty(anyMoved || anyRec ? 320 : 0);
-    renderSide(); renderLog(); setConn();
+    if (!document.hidden) { renderSide(); renderLog(); setConn(); }
   } catch (e) {
+    needFull = true;
     if (connected || !everConnected) { connected = false; setConn(); if (!document.hidden) markDirty(); }
   } finally { polling = false; }
 }
@@ -653,7 +657,6 @@ const cv = $("map"), cx = cv.getContext("2d");
 let W = 0, H = 0, DPR = 1;
 function resize() { const r = cv.getBoundingClientRect(); DPR = window.devicePixelRatio || 1; W = r.width; H = r.height; cv.width = W * DPR; cv.height = H * DPR; if (fitAt && view.cx === fitAt[0] && view.cz === fitAt[1] && view.s === fitAt[2]) fitNow(); markDirty(); }
 let fitAt = null;   // the view fit() chose: kept fitted while the window changes, until it is moved
-new ResizeObserver(resize).observe(cv); resize();
 // north is up: the game's -z (its own mission texts put the azurite, at z -517, in the northwest), and east is +x
 const MX = () => (ui.flip ? -1 : 1);
 function toS(x, z) { return [W / 2 + MX() * (x - view.cx) * view.s, H / 2 + (z - view.cz) * view.s]; }
@@ -864,8 +867,7 @@ function glReset() {   // new textures for a site of this size
   for (let l = 1; l < LV; l++) { const w = Math.max(1, ground.w >> l), h = Math.max(1, ground.h >> l); G.lev[l] = { w, h, a: new Float32Array(w * h) }; }
   G.lev[0] = { w: ground.w, h: ground.h, a: ground.H };
 }
-function glUpload(x0, y0, x1, y1) {   // the samples in this rectangle changed
-  if (!gl || !G) return;
+function uploadColors(x0, y0, x1, y1) {
   const lut = ground.mats.map((m) => { const t = MAT_TINT[m.name]; return t ? [...hex3(t[0]), t[1]] : null; }), olut = ground.mats.map((m) => ORE[m.name] && hex3(ORE[m.name][1]));
   const w = x1 - x0, h = y1 - y0, tint = new Uint8Array(w * h * 4), ore = new Uint8Array(w * h * 4), wat = new Uint8Array(w * h * 4);
   for (let y = 0, o = 0; y < h; y++) for (let x = 0, k = (y0 + y) * ground.w + x0; x < w; x++, k++, o += 4) {
@@ -876,6 +878,11 @@ function glUpload(x0, y0, x1, y1) {   // the samples in this rectangle changed
   }
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   for (const [k, a] of [["tint", tint], ["ore", ore], ["wat", wat]]) { gl.bindTexture(gl.TEXTURE_2D, G.tex[k]); gl.texSubImage2D(gl.TEXTURE_2D, 0, x0, y0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a); }
+}
+function glUpload(x0, y0, x1, y1, colors) {
+  if (!gl || !G) return;
+  // Bound temporary RGBA buffers even on a full-site download.
+  if (colors) for (let y = y0; y < y1; y += 64) uploadColors(x0, y, x1, Math.min(y + 64, y1));
   gl.bindTexture(gl.TEXTURE_2D, G.tex.h);
   for (let l = 0; l < LV; l++) {
     const L = G.lev[l], P = G.lev[l - 1], ax = x0 >> l, ay = y0 >> l, bx = Math.min(L.w, ((x1 - 1) >> l) + 1), by = Math.min(L.h, ((y1 - 1) >> l) + 1);
@@ -909,45 +916,81 @@ function drawGround() {
   }
 }
 let groundBusy = false;
+gcv.addEventListener("webglcontextlost", (e) => {
+  e.preventDefault();
+  G = null; ground.ok = false; groundKey = ""; markDirty();
+});
+gcv.addEventListener("webglcontextrestored", () => {
+  // GPU resources were discarded. Request a new snapshot, including unchanged tiles and trees.
+  ground.gen = ground.ver = ground.treeVer = 0;
+  ground.H = ground.M = ground.D = ground.trees = null;
+  pollGround();
+});
 async function pollGround() {
-  if (groundBusy || !connected || document.hidden || !gl) return; groundBusy = true;
+  if (groundBusy || !connected || document.hidden || !gl || gl.isContextLost()) return; groundBusy = true;
   try {
     const fr = await fetch("/api/features", { cache: "no-store" }); if (fr.status !== 200) return;   // an older DLL: no ground
     const f = await fr.json(); if (!f.ready) return;
     ground.built = f.roads || [];
-    const matKey = JSON.stringify(f.materials), matsNew = matKey !== ground.matKey; ground.matKey = matKey; ground.mats = f.materials;
+    const matKey = JSON.stringify(f.materials), matsNew = matKey !== ground.matKey;
     const r = await fetch(`/api/terrain?since=${matsNew ? 0 : ground.ver}&gen=${ground.gen}`, { cache: "no-store" });
-    if (r.status === 200) takeTerrain(await r.arrayBuffer());
+    if (r.status === 200) {
+      const buf = await r.arrayBuffer();
+      if (gl.isContextLost()) return;
+      ground.mats = f.materials;
+      takeTerrain(buf, matsNew);
+      ground.matKey = matKey;
+    }
     if (!G) return;
     const t = await fetch(`/api/trees?since=${ground.treeVer}`, { cache: "no-store" });
     if (t.status === 200) {
-      const b = await t.arrayBuffer(); ground.treeVer = new Uint32Array(b, 0, 1)[0]; ground.trees = new Float32Array(b, 8); G.n = ground.trees.length / 2;
+      const b = await t.arrayBuffer(); if (!G) return; ground.treeVer = new Uint32Array(b, 0, 1)[0]; ground.trees = new Float32Array(b, 8); G.n = ground.trees.length / 2;
       gl.bindVertexArray(G.tvao); gl.bindBuffer(gl.ARRAY_BUFFER, G.tbuf); gl.bufferData(gl.ARRAY_BUFFER, ground.trees, gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); ground.rev++; markDirty();
     }
     renderLegend();
   } catch (e) { if (!(e instanceof TypeError && /fetch/i.test(e.message))) console.error(e); } finally { groundBusy = false; }
 }
 setInterval(pollGround, 2500); setInterval(() => { if (!document.hidden) renderLegend(); }, 1000); setTimeout(pollGround, 300);
-function takeTerrain(buf) {
+function takeTerrain(buf, matsNew = false) {
   const I = new Uint32Array(buf, 0, 12), F = new Float32Array(buf, 0, 12); if (I[0] !== 0x31544246) return;
   const [, gen, ver, w, h, T, n] = I, first = gen !== ground.gen || !ground.H;
   if (first) { Object.assign(ground, { gen, w, h, step: F[8], x0: F[9], z0: F[10], H: new Float32Array(w * h), M: new Uint8Array(w * h), D: new Uint8Array(w * h), ores: [] }); glReset(); }
   const off = F[11], rects = [];
+  let materials = first || matsNew, colors = materials;
   for (let i = 0, o = 48; i < n; i++, o += 8 + T * T * 4) {
     const [tx, ty] = new Uint32Array(buf, o, 2), hq = new Uint16Array(buf, o + 8, T * T), m = new Uint8Array(buf, o + 8 + T * T * 2, T * T), d = new Uint8Array(buf, o + 8 + T * T * 3, T * T);
     const X = tx * T, Y = ty * T, cw = Math.min(T, w - X), ch = Math.min(T, h - Y);
-    for (let y = 0; y < ch; y++) for (let x = 0, k = (Y + y) * w + X, q = y * T; x < cw; x++, k++, q++) { ground.H[k] = hq[q] * .01 + off; ground.M[k] = m[q]; ground.D[k] = d[q]; }
-    rects.push([X, Y, X + cw, Y + ch]);
+    let repaint = first || matsNew;
+    for (let y = 0; y < ch; y++) for (let x = 0, k = (Y + y) * w + X, q = y * T; x < cw; x++, k++, q++) {
+      if (ground.M[k] !== m[q]) materials = repaint = true;
+      if (ground.D[k] !== d[q]) repaint = true;
+      ground.H[k] = hq[q] * .01 + off; ground.M[k] = m[q]; ground.D[k] = d[q];
+    }
+    colors ||= repaint;
+    // Tiles arrive in row order. Batch adjacent uploads without expanding sparse edits to the whole site.
+    const last = rects[rects.length - 1];
+    if (last && last[1] === Y && last[2] === X && last[4] === repaint) last[2] += cw;
+    else rects.push([X, Y, X + cw, Y + ch, repaint]);
   }
-  if (rects.length > 150) glUpload(0, 0, w, h); else for (const r of rects) glUpload(...r);
-  if (G) for (const k of ["tint", "ore", "wat"]) { gl.bindTexture(gl.TEXTURE_2D, G.tex[k]); gl.generateMipmap(gl.TEXTURE_2D); }
-  const s = []; for (let k = 0; k < w * h; k += 97) s.push(ground.H[k]); s.sort((a, b) => a - b);
-  if (first || n > 150) { ground.lo = s[Math.floor(s.length * .01)]; ground.hi = Math.max(ground.lo + 5, s[Math.floor(s.length * .995)]); }
+  if (n === Math.ceil(w / T) * Math.ceil(h / T)) glUpload(0, 0, w, h, colors);
+  else for (const r of rects) glUpload(...r);
+  if (G && colors) for (const k of ["tint", "ore", "wat"]) { gl.bindTexture(gl.TEXTURE_2D, G.tex[k]); gl.generateMipmap(gl.TEXTURE_2D); }
+  if (first || n > 150) {
+    const s = []; for (let k = 0; k < w * h; k += 97) s.push(ground.H[k]); s.sort((a, b) => a - b);
+    ground.lo = s[Math.floor(s.length * .01)]; ground.hi = Math.max(ground.lo + 5, s[Math.floor(s.length * .995)]);
+  }
   ground.ver = ver; ground.ok = true; ground.rev++; markDirty();
   if (first) { if (!viewBack()) fitNow(); view.fitted = true; }
-  if (first || n > 150 || performance.now() - ground.oreAt > 10000) findOre();
+  if (materials) {
+    // A final small edit still needs a refresh even if no more tiles arrive.
+    clearTimeout(oreTimer);
+    const delay = first || n > 150 ? 0 : ground.oreAt + 10000 - performance.now();
+    if (delay <= 0) findOre();
+    else oreTimer = setTimeout(() => { if (ground.ok) { findOre(); markDirty(); } }, delay);
+  }
 }
 // ore lying open on the surface, gathered into patches: cells of 4 m that touch or nearly touch
+let oreTimer;
 function findOre() {
   ground.oreAt = performance.now(); const c = 8, cw = Math.ceil(ground.w / c), ch = Math.ceil(ground.h / c), by = {}; ground.ores = [];
   const names = ground.mats.map((m) => (ORE[m.name] ? ORE[m.name][0] : null));
@@ -3193,6 +3236,7 @@ const firstVisit = setInterval(() => {
   if (!connected || (seen === "guest" && !S.host)) return;
   clearInterval(firstVisit); localStorage.fbSeenHelp = S.host ? "1" : "guest"; guideSave(); if (!helpAt) openWelcome();
 }, 300);
+new ResizeObserver(resize).observe(cv); resize();
 setTool("select"); renderSide(true);
 </script>
 </body>

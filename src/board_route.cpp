@@ -19,17 +19,19 @@ V2 Path::At(double s) const {
     if (pts.empty()) return {};
     if (s <= 0) return pts.front().p;
     if (s >= pts.back().s) return pts.back().p;
-    size_t i = 1;
-    while (i < pts.size() && pts[i].s < s) i++;
+    auto it = std::lower_bound(pts.begin() + 1, pts.end(), s, [](const PathPt& p, double at) { return p.s < at; });
+    size_t i = it - pts.begin();
     const PathPt &a = pts[i - 1], &b = pts[i];
     double k = b.s - a.s > 1e-9 ? (s - a.s) / (b.s - a.s) : 0;
     return a.p + (b.p - a.p) * k;
 }
 double Path::Project(V2 p, double from, double to, double* lateral) const {
     double best = DBL_MAX, bs = from, blat = 0;
-    for (size_t i = 0; i + 1 < pts.size(); i++) {
+    // Include the segment ending exactly at 'from' to preserve tie breaking at bends.
+    auto start = std::lower_bound(pts.begin(), pts.end(), from, [](const PathPt& pt, double at) { return pt.s < at; });
+    if (start != pts.begin()) --start;
+    for (size_t i = start - pts.begin(); i + 1 < pts.size() && pts[i].s <= to; i++) {
         const PathPt &a = pts[i], &b = pts[i + 1];
-        if (b.s < from || a.s > to) continue;
         double t = SegT(a.p, b.p, p); V2 q = a.p + (b.p - a.p) * t; double d = Dist(p, q);
         double s = a.s + (b.s - a.s) * t;
         if (s < from || s > to) { s = Cl(s, from, to); q = At(s); d = Dist(p, q); }

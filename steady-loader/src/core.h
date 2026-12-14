@@ -413,7 +413,22 @@ public:
             break; }
         case LEAVE: {
             double a = Along(line, s.p);
-            double bg = BackAlong(s, line, slip.rev, 0.35); o.steer = Steer(bg); Speed(in, -1.6, o); bool blocked = !BackClear(in, s, bg); if (blocked) Brake(in, o);
+            double bg = BackAlong(s, line, slip.rev, 0.35);
+            // The hinge responds before reverse drive picks up. If the initial
+            // swing would clip the truck, hold the hinge until the nose clears.
+            if (a > -0.6 && !holdHinge) {
+                Pose swing = s;
+                Swing(swing, Cl(bg - s.g, -4 * DEG, 4 * DEG));
+                for (const auto& truck : in.trucks) {
+                    if (!ClearBox(swing, truck.front, true, 0.01) || !ClearBox(swing, truck.rear, true, 0.01)) {
+                        holdHinge = true;
+                        break;
+                    }
+                }
+            }
+            if (holdHinge && a > -0.6) bg = s.g;
+            o.steer = Steer(bg); Speed(in, -1.6, o);
+            bool blocked = !BackClear(in, s, bg); if (blocked) Brake(in, o);
             if (a < -3.4) Carry(in, o); else ArmTo(in, dumpLift, 30 * DEG, o);
             if (honkT > 0 && a < -2.6) { o.honk = true; honkT = 0; }
             if (a < -5.8 || T() > 18 || (blocked && fabs(in.v) < 0.05 && a < -3.6 && T() > 2)) { if (honkT > 0) { o.honk = true; honkT = 0; } bool full = in.kg > 0.5 * cfg.bucketKg; if (full) Go(WAIT, "still loaded"); else { PickLane(); Go(TO_DIG, "back to the pile"); NewDrive(); } } break; }
@@ -429,7 +444,7 @@ private:
     struct Lane { bool known = false, lean = false; double at = 0, kg = 0; int n = 0; } lanes[3];
     SlipMeter meter; Planner pl; Leg leg = THINK; size_t at = 0; double hold = 0, t = 0, t0 = 0, iv = 0, holdT = 0, stuck = 0, dumpLift = 0.7, dumpTilt = TILT_MIN, low = 0;
     double steepT = 0, shift = 0, armL = 0, armT = 0, cutAt = 0; int steepN = 0, lastDir = 1, rests = 0, lowN = 0; unsigned tick2 = 0;
-    double edgeTilt = 0, edgeLift = 0, rise = 0, best = 0, grow = 0, noseMax = 0, touch = 0, contact = 0, stall = 0, kg0 = 0, bed0 = 0, shakeT = 0, honkT = 0; bool touched = false, contactKnown = false;
+    double edgeTilt = 0, edgeLift = 0, rise = 0, best = 0, grow = 0, noseMax = 0, touch = 0, contact = 0, stall = 0, kg0 = 0, bed0 = 0, shakeT = 0, honkT = 0; bool touched = false, contactKnown = false, holdHinge = false;
     double more = 0; int noWay = 0;
     int tryN = 0, gone = 0, bite = 0, digN = 0, shake = 0, tick = 0, bad = 0;
     double T() const { return t - t0; }
@@ -437,7 +452,7 @@ private:
     double LaneOff(int i) const { return i == 0 ? 0 : i == 1 ? cfg.side : -cfg.side; }
     void Log(const char* f, ...) { if (!log) return; char b[400]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); log(b); }
     void Say(const char* m) { if (toast) toast(m); Log("%s", m); }
-    void Go(St s, const char* w) { Log("%s -> %s (%s)", Name(state), Name(s), w); state = s; t0 = t; shakeT = 0; stuck = 0; }
+    void Go(St s, const char* w) { Log("%s -> %s (%s)", Name(state), Name(s), w); state = s; t0 = t; holdHinge = false; shakeT = 0; stuck = 0; }
     void Fail(const char* w) { Stop(w); char b[120]; snprintf(b, sizeof b, "Steady Loader stopped: %s", w); Say(b); }
     void Nose(double n) { noseMax = std::max(noseMax, n); }
     static double Steer(double g) { return -Cl(g, -STEER_MAX, STEER_MAX) / STEER_MAX; }

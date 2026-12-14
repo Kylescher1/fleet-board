@@ -26,7 +26,15 @@ It is a code mod for the Dirt Town Mod Loader, in its own folder (`mods\fleet_bo
    If your game is installed somewhere else, run `build.bat "D:\path\to\Dirt Town\mods"`.
 3. Start the game and load a site. A note at the top shows the board's address. Press **F5**, or open <http://127.0.0.1:8787/>.
 
-The mod is made for game build **5c25db8fe242**. On any other build the loader will not load it, because `mod.toml` names that build.
+The supported Dirt Town builds are `5c25db8fe242`, `3c3449b46d64` and `25c710534b58`. The list in `mod/mod.toml` must match the builds in `src/builds.h`.
+
+### Multiplayer performance
+
+The host runs the fleet and plans its routes. Guests can join without installing Fleet Board. To update the board everyone uses, update the host's DLL and web page together while the game is closed.
+
+If the game slows down around a busy dig face, compare the same camera view with the board visible and then minimized. The hidden page skips terrain downloads and map drawing. If the slowdown persists, check the game's `dirttown.log`. Compare `fps` in the `tick cost` lines with `all_ms`, `grains_ms` and `scene_ms` in the following `gpu cost` lines. A guest's log measures that guest's rendering and simulation. Use the host's log to check the host.
+
+With Python 3, run `python3 tools/game_perf.py dirttown.log` on a local copy of the log. Pass two log files to compare runs. The table shows medians of reporting intervals, so a short stall can disappear in the average. Use the same site, workload and camera view for both runs.
 
 ## Use
 
@@ -200,11 +208,11 @@ Without the board, Steady Loader runs as before.
 
 **Checked here (Linux, no game):**
 
-- 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 30 loads in 40 minutes.
-- Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground (600 m drawn, 4 trucks), trucks now come back from the dump by the road, taking their turn: 23 loads an hour, no hauler nose to nose with another.
-- Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground, trucks coming back from the dump "straight across" can still drive onto a one-lane road without taking their turn.
+- 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 27 loads in 40 minutes.
+- Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 26 loads an hour. With unsurveyed ground (600 m drawn, 4 trucks), trucks now come back from the dump by the road, taking their turn: 23 loads an hour, no hauler nose to nose with another.
 - Getting stuck on what the survey does not show (`FLEET_ONLY=stuck`): a stump, a 6 m bank, a wet 30% ramp, mud, a truck wedged between two rocks, and a person behind a truck that wants to back out. Every truck gets there, pushes at a standstill for 4 s at most at a time, and does not get stuck a second time at a stump it has learned; the wedged one stands blocked and pushed for 64 s in half an hour (746 s before). Two trucks that only twitched in each other's way for 448 s (`FLEET_ONLY=twitch`) now get past within 67 s.
 - Things standing in the way (`FLEET_ONLY=standing`), each one there from the start and put there while the truck drives: a broken-down hauler on a two-lane haul road, a dozer parked across a yard, a person standing on the road and a feeder at the roadside. The truck drives round each without stopping, losing 1 to 5 s on 55 s drives and keeping 2.3 m or more from a machine's body and 5 m from the person. Before, it lost 14 to 20 s behind the dozer and the feeder, waited without end behind the person and behind a hauler that broke down after it set off, and came within 0.6 m of the hauler. A hauler in a cutting with no room beside it: the truck waits behind it and says so. A loader working beside the way loses it 0 to 2 s.
+- Turning in tight places (`FLEET_ONLY=turns`). All ten machines reached the goal without crossing the walls in the simulator. In the 9 m cutting the dozer backed out 120 m to turn, taking 114 s in all. A blocked exit or an intervening road prevents that reverse.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
 - The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):
@@ -234,6 +242,9 @@ Without the board, Steady Loader runs as before.
 make test                 # the simulator checks (make && ./build/tests quick: without the long haul runs)
 ./build/fleet_sim         # the board on a simulated quarry: http://127.0.0.1:8787/ (--trucks N, --speed X, --nojob)
 make dll                  # cross-build fleet_board.dll with MinGW
+# Dashboard smoke test with Chrome installed and fleet_sim running on --port 18919
+npm install --prefix build --ignore-scripts playwright-core@1.66.0
+NODE_PATH="$PWD/build/node_modules" node tools/page_test.cjs
 ```
 
 `src/web_page.cpp` is made from `web/index.html` by `tools/embed.py` (make does it). The DLL serves `web\index.html` from disk when it is there, so you can edit the page while the game runs.

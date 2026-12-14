@@ -45,7 +45,7 @@ static bool ReadFile(const std::string& path, std::string& out) {
 }
 static bool WriteFileAtomic(const std::string& path, const std::string& text) {
     std::string tmp = path + ".tmp";
-    { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); if (!f) return false; f << text; if (!f) return false; }
+    { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); if (!f) return false; f << text; f.close(); if (!f) return false; }
 #ifdef _WIN32
     return MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 #else

@@ -37,14 +37,19 @@ std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& n) {
     }
     // swamp: the game has no mud of its own, but ground that hardly stands above water close by is soft. Every sample
     // learns its nearest water (two sweeps) and that water's level.
-    {
-        std::vector<int> near(N, -1); auto D = [&](size_t i, int s) { return std::hypot((double)((int)(i % w) - s % w), (double)((int)(i / w) - s / w)) * n.step; };
+    if (std::any_of(g.water.begin(), g.water.end(), [](float d) { return d > 0.05f; })) {
+        std::vector<int> near(N, -1);
+        // Compare squared cell distances during propagation. Only the final falloff needs metres.
+        auto dist2 = [w](int i, int s) {
+            long long dx = i % w - s % w, dz = i / w - s / w;
+            return dx * dx + dz * dz;
+        };
         for (size_t i = 0; i < N; i++) if (g.water[i] > 0.05f) near[i] = (int)i;
-        auto take = [&](size_t i, size_t j) { if (near[j] >= 0 && (near[i] < 0 || D(i, near[j]) < D(i, near[i]))) near[i] = near[j]; };
+        auto take = [&](size_t i, size_t j) { if (near[j] >= 0 && near[j] != near[i] && (near[i] < 0 || dist2((int)i, near[j]) < dist2((int)i, near[i]))) near[i] = near[j]; };
         for (int z = 1; z < h - 1; z++) for (int x = 1; x < w - 1; x++) { size_t i = (size_t)z * w + x; take(i, i - 1); take(i, i - w); take(i, i - w - 1); take(i, i - w + 1); }
         for (int z = h - 2; z > 0; z--) for (int x = w - 2; x > 0; x--) { size_t i = (size_t)z * w + x; take(i, i + 1); take(i, i + w); take(i, i + w + 1); take(i, i + w - 1); }
         for (size_t i = 0; i < N; i++) if (near[i] >= 0) {
-            double rise = n.y[i] - (n.y[near[i]] + g.water[near[i]]), d = D(i, near[i]);
+            double rise = n.y[i] - (n.y[near[i]] + g.water[near[i]]), d = std::sqrt((double)dist2((int)i, near[i])) * n.step;
             g.bog[i] = (float)(Cl(1 - d / 7, 0, 1) * Cl(1.3 - rise / 0.5, 0, 1)); if (g.water[i] > 0.05f) g.bog[i] = 1;
         }
     }
@@ -126,9 +131,9 @@ struct Field {
                 int nx = x + DX[m], nz = z + DZ[m]; if (nx < 0 || nz < 0 || nx >= w || nz >= h) continue;
                 int j = nz * w + nx; if (d[j] <= c) continue;
                 bool dia = m > 3; V2 dir = dia ? V2{DX[m] * S, DZ[m] * S} : V2{(double)DX[m], (double)DZ[m]};
-                double mu = Mul(P(j), dir); if (mu < 0 || Mul((P(i) + P(j)) * 0.5, dir) < 0) continue;
+                double mu = Mul(P(j), dir); if (mu < 0) continue;
                 float nd = c + (float)(mu * cell * (dia ? 1.41421 : 1));
-                if (nd < d[j]) { d[j] = nd; prev[j] = i; src[j] = src[i]; q.push({nd, j}); }
+                if (nd < d[j] && Mul((P(i) + P(j)) * 0.5, dir) >= 0) { d[j] = nd; prev[j] = i; src[j] = src[i]; q.push({nd, j}); }
             }
         }
     }
@@ -874,7 +879,43 @@ static bool Loops(const Path& p, const Net& n, const CostGrid& g, double h) {
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& n, const CostGrid& g) {
     double t0 = NowMs(); RouteAnswer A = PlanOnce(q, n, g);
     if (!q.canBack) {   // tracks: no room for even its tight loop, so it turns on the spot first, as little as it can (the follower pivots it)
-        if (!A.ok && q.radius <= 3.6) for (int i = 1; i <= 6 && !A.ok; i++) for (int sd : {1, -1}) { RouteAsk b = q; b.h = Wrap(q.h + sd * i * 30 * DEG); RouteAnswer B = PlanOnce(b, n, g); if (B.ok) { A = std::move(B); break; } }
+        if (!A.ok && q.radius <= 3.6) {
+            // A pivot sweeps the tail across the cutting. If that would cross a wall,
+            // back straight to the first clearing using the normal rear obstacle checks.
+            const double tail = q.wb + 2.6;
+            const V2 reverse = Dir(q.h) * -1;
+            auto room = [&](V2 p) {
+                if (!g.In(p, tail + 1)) return false;
+                int i = g.At(p);
+                if (g.ledgeD[i] < tail + 1 || g.treeD[i] < tail + 1) return false;
+                for (const auto& a : q.avoid)
+                    if (a.Hard() > 0 && Dist(a.first, p) < tail + a.Hard()) return false;
+                return true;
+            };
+            RouteAsk b = q;
+            double back = 0;
+            if (!room(q.from)) {
+                A.why = "no room to pivot or back out safely";
+                if (!q.noBackOut) {
+                    // The reverse leg holds no lane locks. Never back onto a road.
+                    for (double s = 0; s <= 160 + tail; s += 0.5) {
+                        V2 p = q.from + reverse * s;
+                        if (g.Mul(p, reverse, false) < 0 || Blocked(q, p) ||
+                            (!n.onRoad.empty() && n.onRoad[g.At(p)])) break;
+                        if (s <= tail) continue;
+                        V2 pivot = q.from + reverse * (s - tail);
+                        if (room(pivot)) { b.from = pivot; back = s - tail; break; }
+                    }
+                }
+            }
+            if (back > 0 || room(q.from)) {
+                for (int i = 1; i <= 6 && !A.ok; i++) for (int sd : {1, -1}) {
+                    b.h = Wrap(q.h + sd * i * 30 * DEG);
+                    RouteAnswer B = PlanOnce(b, n, g);
+                    if (B.ok) { B.path.back = back; A = std::move(B); break; }
+                }
+            }
+        }
         A.ms = NowMs() - t0; return A;
     }
     RouteAsk q2 = q; q2.from = q.from - Dir(q.h) * A.path.back;   // (after the straight back, if any)

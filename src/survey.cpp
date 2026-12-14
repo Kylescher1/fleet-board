@@ -84,16 +84,21 @@ void Survey::Loop() {
 #ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
-    long long next = -7000;
+    long long next = -7000; uint32_t active = 0;
     while (run) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        long long now = NowMs(); uint64_t s = site;
+        long long now = NowMs(); uint32_t load = epoch; uint64_t s = site;
+        if (active != load) {
+            active = load; next = now - 7000;
+            std::lock_guard<std::mutex> l(mu);
+            sw = sh = 0; tileVer.clear(); tiles.clear(); trees.clear(); treeVer++;
+            features = R"({"ready":false})"; staked.clear();
+        }
         bool page = now - askedAt < 12000, board = now - navAskedAt < 2000;   // who wants it: a page with the map, the board's way-finding
         if (!build || !s || !(page || board) || now < next + (page ? 0 : 7000)) continue;
         bool ok = false;
-        try { ok = Ground(s); Features(s); Trees(s); } catch (...) { ok = false; }   // (no memory for it: try again later)
+        try { ok = Ground(s); Features(s); Trees(s); if (ok && board && load == epoch) MakeNav(load); } catch (...) { ok = false; }   // (no memory for it: try again later)
         if (ok && !told) { told = true; if (say) { char t[160]; snprintf(t, sizeof t, "survey: the ground read in %lld ms, %d x %d samples", NowMs() - now, sw, sh); say(t); } }
-        if (ok && board) MakeNav();
         next = NowMs() + (ok ? 3000 : page ? 1000 : -6000);
     }
 }
@@ -199,8 +204,8 @@ bool Survey::Features(uint64_t s) {
 }
 
 // ---- for the board: 1 m samples, the trees and the sticks, and only when something that matters has changed
-void Survey::MakeNav() {
-    NavData now; { std::lock_guard<std::mutex> l(mu); now = nav; }
+void Survey::MakeNav(uint32_t load) {
+    NavData now; { std::lock_guard<std::mutex> l(navMu); if (load == navEpoch) now = nav; }
     bool roads = now.grid && now.roads.size() == staked.size();
     for (size_t i = 0; roads && i < staked.size(); i++) {
         roads = now.roads[i].key == staked[i].key && now.roads[i].pts.size() == staked[i].pts.size();
@@ -218,21 +223,25 @@ void Survey::MakeNav() {
         }
         g->trees.reserve(trees.size() / 2);
         for (size_t i = 0; i + 1 < trees.size(); i += 2) g->trees.push_back({trees[i], trees[i + 1]});
-        bool same = now.grid && now.grid->w == g->w && now.grid->h == g->h && now.grid->x0 == g->x0 && now.grid->z0 == g->z0 && now.grid->trees.size() == g->trees.size();
+        bool same = now.grid && now.grid->w == g->w && now.grid->h == g->h && now.grid->step == g->step && now.grid->x0 == g->x0 && now.grid->z0 == g->z0 && now.grid->trees.size() == g->trees.size();
         for (size_t i = 0; same && i < n; i++) same = std::fabs(now.grid->y[i] - g->y[i]) < 0.25f && std::fabs(now.grid->water[i] - g->water[i]) < 0.25f;
         for (size_t i = 0; same && i < g->trees.size(); i++) same = Dist(now.grid->trees[i], g->trees[i]) < 0.5;
         navGen = gen; navGroundVer = ver; navTreeVer = treeVer;
         if (same && roads) return;
         if (!same) now.grid = g;
     }
-    now.roads = staked; std::lock_guard<std::mutex> l(mu); nav = now; navVer++;
+    now.roads = staked;
+    std::lock_guard<std::mutex> l(navMu);
+    nav = std::move(now); navEpoch = load; navVer++;
 }
 bool Survey::Wanted() const {
     return NowMs() - askedAt.load(std::memory_order_relaxed) < 12000;
 }
 bool Survey::TakeNav(uint32_t* seen, NavData* out) {
     navAskedAt = NowMs(); if (navVer == *seen) return false;
-    std::lock_guard<std::mutex> l(mu); *seen = navVer; *out = nav; return true;
+    std::unique_lock<std::mutex> l(navMu, std::try_to_lock);
+    if (!l || epoch != navEpoch) return false;
+    *out = nav; *seen = navVer; return true;
 }
 
 bool Survey::Handle(const std::string& path, const std::string& query, std::string* type, std::string* body, int* code) {
