@@ -225,6 +225,8 @@ void Start() {
         char tip[16] = "none"; if (tipOffset >= 0) snprintf(tip, sizeof tip, "+%02X", tipOffset);
         ml->Log(MOD, "board at %s; hauler tip input %s%s, hauler load setting %s, drive machines %s", Url().c_str(), tip,
                 tipReversed ? " (reversed)" : "", haulerKgOffset < 0 ? "not read" : "read", driveMachines ? "on" : "off (watch only)");
+        char bl[16] = "none"; if (bladeOffset >= 0) snprintf(bl, sizeof bl, "+%02X", bladeOffset);
+        ml->Log(MOD, "dozer blade input %s%s (not seen in the game yet: check it in the controls lab before regrading)", bl, bladeReversed ? " (reversed)" : "");
     }
 }
 
@@ -370,7 +372,8 @@ void OnTick(uintptr_t site) {
             if (!atOk) continue;
             o.p = {at[0], at[2]}; o.y = at[1];
         }
-        if (i < nctl) { o.nctl = 16; ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }
+        if (i < nctl) { o.nctl = (int)(CTL_STRIDE / 4); ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }   // the whole row (57 inputs)
+        if (sp && !strcmp(sp->name, "dozer")) { o.bladeCtl = bladeOffset >= 0; o.bladeInput = bladeOffset; }
         Seen sn{m, (int)i, sp, o.p, {}}; memcpy(sn.row, o.ctl, sizeof sn.row);
         if (mt && mt->ok && o.geomKnown) { sn.mod = mt; sn.h = o.h; sn.g = o.g; Drive& d = drives[nm]; if (d.lastT >= 0 && snap.t > d.lastT) sn.v = Dot(o.p - d.last, Dir(o.h)) / (snap.t - d.lastT); d.last = o.p; d.lastT = snap.t; }
         byName[nm] = sn;
@@ -390,7 +393,7 @@ void OnTick(uintptr_t site) {
     std::vector<Controls> out = board->Tick(snap);
     if (!snap.host || !driveMachines) return;
     for (Controls c : out) {
-        if (lost) { c.drive = 0; c.steer = 0; c.tip = 0; c.brake = 1; }
+        if (lost) { c.drive = 0; c.steer = 0; c.tip = 0; c.blade = 0; c.brake = 1; }
         auto it = byName.find(c.name); if (it == byName.end() || it->second.idx >= (int)nctl) continue;
         if (it->second.idx == seat) continue;   // never fight the player's own hands
         const Seen& sn = it->second; if (!sn.spec && !sn.mod) continue;   // only machines whose inputs are known

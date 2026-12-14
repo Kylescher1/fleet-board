@@ -20,6 +20,8 @@ struct SimM {
     bool glue = false;                            // moves as in tools/glue_test's fake game: speed follows the pedal, and it brakes at once
     bool driven = false;                          // the board wrote to it this tick
     double blade = 0.5, cut = 0;                  // a dozer's blade over the ground (m, < 0: cutting), and the metres it cut
+    bool bladeCtl = true, bladeSeen = true;       // the glue has its blade input set; its blade's height is read (as the "_blade" part's)
+    double carried = 0; bool earthBlade = false;  // what the blade carries (m3); its blade moves the earth (World::earth), which then also moves it
     // walkers
     V2 walkTo; double pause = 0;
     Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }
@@ -44,6 +46,13 @@ public:
     // with a full body, 12 empty); soft ground takes half the grip
     std::shared_ptr<const CostGrid> hills;
     std::mt19937 rng{7};
+    // the earth a dozer's blade moves (sim only): cut where the ground is above its edge, up to what it can carry, and dropped
+    // where the ground is below it. The board sees it in a survey (Resurvey) every `surveyEvery` seconds after it changed, as in the game
+    std::shared_ptr<NavGrid> earth; double surveyEvery = 10, lastSurvey = -1e9; bool earthDirty = false;
+    double bladeRate = 0.35, bladeCap = 3.0, bladeMin = -0.4, bladeMax = 1.2;   // m/s, m3, m below and above the tracks
+    double cutM3 = 0, fillM3 = 0;
+    void Resurvey();
+    double EarthY(V2 p) const;
 
     SimM& Add(const std::string& name, V2 p, double hDeg);
     SimM* Find(const std::string& n) { for (auto& x : m) if (x.name == n) return &x; return nullptr; }
