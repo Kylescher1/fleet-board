@@ -124,13 +124,15 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
 ## How the trucks are driven
 
 - **Routes:** routes follow your roads, staked and drawn alike, shortest first, and cross the gaps between them. A truck that would arrive facing the wrong way makes a turn-round on the way in. Trucks keep right by 2.2 m on two-lane roads and on open ground.
-- **One-lane roads:** a one-lane road is split into sections. Trucks going one way hold a section; trucks the other way wait before it, and after 45 s the other way gets its turn. Two sections closer than 30 m are taken together, so nobody gets stuck between them.
+- **One-lane roads:** a one-lane road is split into sections. Trucks going one way hold a section; trucks the other way wait before it, and after 45 s the other way gets its turn. Two sections with less than 40 m between them are taken together, so nobody gets stuck between them. A passing place shorter than that has no room to wait in clear of both ends.
   - The first and last metres of a one-lane road count as part of it, even where a route joins it a little way along and drives them as open ground.
   - Where the ground is not surveyed, a truck takes a road that joins both ends unless it is much the longer way, rather than drive straight across. A route over open ground that still runs along or over a one-lane road holds that road for those metres, like any truck on it. Such a truck still goes round one that stands in its way, but never on or into the one-lane road.
   - Trucks for the same end of a one-lane road line up one behind the other, a truck's length and the gap apart, rather than arrive side by side.
   - A truck that has just come off a one-lane road keeps it until it is past the trucks waiting to go on at that end. If one of them stands in its way, it goes round it after 3 s, and the waiting truck stays where it is.
   - A truck that leaves a load or dump spot and stops to wait a little way off, for a one-lane road or anything else, gives the spot up straight away.
   - Between two one-lane stretches, no more trucks go on than fit in the passing place where they really wait.
+  - A truck that waits its turn at a load or dump spot past a one-lane road waits before the road, out of the way of trucks coming off it. If it is in the way all the same, the truck coming off goes round it after 3 s, and the waiting truck stays where it is.
+  - Only trucks going in at an end of a one-lane road line up there. A route that joins it in the middle, going round a truck say, does not.
 - **Load and dump spots:** only one truck at a time turns in at a spot. The others queue 28 m short. A truck leaving keeps the spot until it is 30 m clear.
 - **Trucks near each other:** trucks keep 8 m to anything ahead. Where two routes cross, the truck that gets there later gives way. Two trucks that each wait for the other are sorted out by name.
 - **Steering:** the board steers like an articulated machine (pure pursuit through the hinge) and slows for bends and stops.
