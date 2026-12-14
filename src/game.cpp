@@ -414,7 +414,8 @@ void OnTick(uintptr_t site) {
         if (!sn.mod) { put(CTL_BRAKE, Cl(c.brake, 0, 1)); put(CTL_PARK, Cl(c.park, 0, 1)); }
         if (!sn.mod && tipOffset >= 0 && StartsWith(c.name, "hauler")) { tip = Cl(tipReversed ? -c.tip : c.tip, -1, 1); put(tipOffset, tip); }
         double blade = 0;   // a dozer's blade (board_works.cpp): +1 up, -1 down, 0 hold
-        if (!sn.mod && bladeOffset >= 0 && !strcmp(sn.spec->name, "dozer")) {   // the game's own dozer only: other tracked machines' inputs are their own blade = Cl(bladeReversed ? -c.blade : c.blade, -1, 1); put(bladeOffset, blade); }
+        // the game's own dozer only: other tracked machines' inputs are their own
+        if (!sn.mod && bladeOffset >= 0 && !strcmp(sn.spec->name, "dozer")) { blade = Cl(bladeReversed ? -c.blade : c.blade, -1, 1); put(bladeOffset, blade); }
 
         // its engine: on for as long as there is work, and a little longer
         Drive& d = drives[c.name];
