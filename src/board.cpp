@@ -1513,6 +1513,7 @@ Json Board::CommandLocked(const Json& c) {
         } else if (op == "job.stop") { j->active = false; j->paused = false; j->draining = false; Log(1, "%s stopped", j->name.c_str()); }
         else if (op == "job.pause") { if (j->active) { j->paused = true; Log(1, "%s paused", j->name.c_str()); } }
         else if (op == "job.drain") {
+            if (!host) return Err("only the host's game can finish jobs");
             if (!j->active) return Err("job is not running");
             j->draining = true; j->paused = false;
             Log(1, "%s: finishing current loads and parking", j->name.c_str());

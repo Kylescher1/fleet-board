@@ -1278,6 +1278,20 @@ static void TestDrainAndStats() {
         CHECK(w4.Find("hauler_2")->p.z > 80, "truck exited one-lane road before stopping (z=%.1f)", w4.Find("hauler_2")->p.z);
         CHECK(!StateOf(w4.board)["jobs"][(size_t)0]["active"].Bool(), "drain completed clear of one-lane road");
     }
+
+    // 5. Guest cannot drain a running job
+    {
+        sim::World w5;
+        w5.Add("hauler_2", {0, 0}, 0);
+        int l5 = (int)Cmd(w5.board, R"({"op":"place.set","kind":"load","x":0,"z":40,"h":0})")["id"].Num();
+        int d5 = (int)Cmd(w5.board, R"({"op":"place.set","kind":"dump","x":0,"z":90,"h":0})")["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", l5, d5);
+        int j5 = (int)Cmd(w5.board, b)["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", j5); Cmd(w5.board, b);
+        Snapshot gs = w5.Snap(); gs.host = false; w5.board.Tick(gs);
+        snprintf(b, sizeof b, R"({"op":"job.drain","id":%d})", j5);
+        CHECK(!Cmd(w5.board, b)["ok"].Bool(), "guest cannot drain a job");
+    }
 }
 
 int main(int argc, char** argv) {
