@@ -637,11 +637,13 @@ static void TestGrading() {
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
+    bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
     if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
-    if (!quick) TestLongLane();
-    if (!quick) TestHaul();
+    TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
+    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); }
+    if (!quick && !smoke) TestLongLane();
+    if (!quick && !smoke) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

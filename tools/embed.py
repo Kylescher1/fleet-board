@@ -14,7 +14,8 @@ assert ')FBPAGE"' not in data.decode('utf-8')
 out = ['// made by tools/embed.py from web/index.html: do not edit', '#include <string>', 'namespace fb {',
        'static const char* const kParts[] = {']
 out += ['    ' + c + ',' for c in chunks]
-out += ['};', 'const char* BuiltInPage() {', '    static std::string page;',
-        '    if (page.empty()) for (const char* p : kParts) page += p;', '    return page.c_str();', '}', '}  // namespace fb', '']
+out += ['};', 'const char* BuiltInPage() {', '    static const std::string page = [] {',
+        '        std::string s; for (const char* p : kParts) s += p; return s;', '    }();',
+        '    return page.c_str();', '}', '}  // namespace fb', '']
 open(dst, 'w', encoding='utf-8').write('\n'.join(out))
 print(f'{dst}: {len(data)} bytes of page in {len(chunks)} pieces')
