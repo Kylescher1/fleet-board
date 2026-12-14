@@ -1122,12 +1122,76 @@ static void TestTurns() {
     }
 }
 
+static void TestSafetyRegressions() {
+    printf("safety regressions: plan.clear braking, site reload, seat locks, dig delete, guest start\n");
+    // 1. plan.clear while driving must still emit a brake+park frame on the next tick
+    {
+        sim::World w; w.Quarry(1);
+        for (int k = 0; k < 60 * 10; k++) w.Step(1.0 / 60);
+        CHECK(w.board.Runs().at("hauler_2").controlling, "hauler_2 driving before plan.clear");
+        CHECK(Cmd(w.board, R"({"op":"plan.clear"})")["ok"].Bool(), "plan.clear ok");
+        std::vector<Controls> cs = w.board.Tick(w.Snap());
+        bool braked = false;
+        for (auto& c : cs) if (c.name == "hauler_2" && c.drive == 0 && c.brake == 1 && c.park == 1) braked = true;
+        CHECK(braked, "plan.clear still emits brake+park on next tick");
+        cs = w.board.Tick(w.Snap());
+        CHECK(cs.empty(), "and writes nothing more after braking");
+    }
+    // 2. Site reload (time jumps backwards) must reset timers so a job starts promptly
+    {
+        sim::World w; w.Quarry(1);
+        w.t = 3600;
+        for (int k = 0; k < 60 * 6; k++) w.Step(1.0 / 60);
+        w.t = 5.0;
+        w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"job.start","id":1})")["ok"].Bool(), "restart job after reload");
+        for (int k = 0; k < 60 * 6; k++) w.Step(1.0 / 60);
+        CHECK(w.board.Runs().at("hauler_2").st != Run::Idle, "truck sets off after time jumped backwards (%s)", RunName(w.board.Runs().at("hauler_2").st));
+    }
+    // 3. Player entering a truck releases its one-lane & spot locks
+    {
+        sim::World w; w.Quarry(2);
+        for (int k = 0; k < 60 * 25; k++) w.Step(1.0 / 60);
+        w.seated = "hauler_2";
+        w.Step(1.0 / 60);
+        CHECK(w.board.Runs().at("hauler_2").held.empty() && !w.board.Runs().at("hauler_2").holdsGoal, "seated truck releases locks");
+    }
+    // 4. Deleting a job's dig place stops the job and bumps order_version
+    {
+        Board b;
+        Json r = Cmd(b, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})");
+        int job = (int)r["job"].Num(), dig = (int)r["dig"].Num();
+        int dump = (int)Cmd(b, R"({"op":"place.set","kind":"dump","x":50,"z":0,"h":0})")["id"].Num();
+        char buf[200]; snprintf(buf, sizeof buf, R"({"op":"job.set","id":%d,"dump":%d,"addTruck":"hauler_2"})", job, dump);
+        Cmd(b, buf);
+        snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job);
+        CHECK(Cmd(b, buf)["ok"].Bool(), "start before dig delete");
+        FleetLoaderOrder o1{}; CHECK(b.LoaderOrder("large_loader_2", &o1) == 1 && o1.active, "active before dig delete");
+        snprintf(buf, sizeof buf, R"({"op":"place.del","id":%d})", dig);
+        CHECK(Cmd(b, buf)["ok"].Bool(), "delete dig place");
+        Json st = StateOf(b);
+        CHECK(!st["jobs"][(size_t)0]["active"].Bool(), "job stopped when dig place deleted");
+    }
+    // 5. Guest cannot start jobs
+    {
+        Board b;
+        Snapshot s; s.t = 1; s.host = false;
+        b.Tick(s);
+        int load = (int)Cmd(b, R"({"op":"place.set","kind":"load","x":0,"z":0,"h":0})")["id"].Num();
+        int dump = (int)Cmd(b, R"({"op":"place.set","kind":"dump","x":50,"z":0,"h":0})")["id"].Num();
+        char buf[200]; snprintf(buf, sizeof buf, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump);
+        int job = (int)Cmd(b, buf)["id"].Num();
+        snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job);
+        CHECK(!Cmd(b, buf)["ok"].Bool(), "guest cannot start job");
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
-    TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions();
     TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
     if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); }
     if (!quick && !smoke) TestLongLane();
