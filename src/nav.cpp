@@ -780,8 +780,13 @@ struct Body {
     // the first `upTo` metres of a planned way, driven forwards from where it stands (a straight back first included), with `need` round the body
     bool Clear(const RouteAsk& q, const Path& p, double upTo, double need) const {
         V2 o[N]; Pts(q.from, q.h, 0, o); double start[N]; for (int j = 0; j < N; j++) start[j] = Room(o[j]);
-        for (double s = 0; s <= std::min(upTo, p.Length()); s += 1) {
-            V2 a = p.At(s), c = p.At(s + 1.5); if (Dist(a, c) < 0.3) continue; double h = HeadingOf(c - a), k = Wrap(HeadingOf(p.At(s + 3) - c) - h) / 1.5; Pts(a, h, Bend(Cl(k, -0.25, 0.25)), o);
+        // the back half as it is drawn along behind (its axle after the hinge, a rigid one's after the front axle): not where a steady
+        // curve would have it, which where the way bends one way and then the other swings the tail out over ground it never goes near
+        V2 R = o[4]; const double arm = lr > 0 ? lr : wb; int step = 0;
+        for (double s = 0; s <= std::min(upTo, p.Length()); s += 0.25, step++) {
+            V2 a = p.At(s), c = p.At(s + 1.5); if (Dist(a, c) < 0.3) continue; double h = HeadingOf(c - a);
+            V2 pv = lr > 0 ? a - Dir(h) * lf : a, e = pv - R; if (Len(e) > 1e-6) R = pv - e * (arm / Len(e));
+            if (step % 4) continue; Pts(a, h, Wrap(h - HeadingOf(pv - R)), o);
             for (int j = 0; j < N; j++) if (Room(o[j]) < std::min(need, start[j] - 0.15) && Dist(a, q.from) > 1) return false;
         }
         return true; }
@@ -881,7 +886,8 @@ RouteAnswer PlanRoute(const RouteAsk& q, const Net& n, const CostGrid& g) {
         road = road && Loops(A.path, n, g, q.h); if (!road && !tight) return A;
     }
     if (road || !A.ok || q.mustBack) { RouteAnswer B = PlanBackOut(q, n, g, A.ok && !q.mustBack ? WayCost(A.path, n, g) - 8 : DBL_MAX); if (B.ok) A = std::move(B); }
-    if (!q.noBackOut || !A.ok || scrapes) { RouteAnswer T = PlanTurn(q, n, g, A.ok && !scrapes ? WayCost(A.path, n, g) - 8 : DBL_MAX, q.mustBack); if (T.ok) A = std::move(T); }
+    // a turn in several goes only where there is no room to turn as it stands: where it can loop (beside a road or not), it loops
+    if (tight && (!q.noBackOut || !A.ok || scrapes)) { RouteAnswer T = PlanTurn(q, n, g, A.ok && !scrapes ? WayCost(A.path, n, g) - 8 : DBL_MAX, q.mustBack); if (T.ok) A = std::move(T); }
     A.ms = NowMs() - t0; return A;
 }
 
