@@ -24,6 +24,12 @@
 // the next lane over, round and round. With the ground known it waits while the pile at the face already stands
 // `feedBelow` m or more over the loader's ground.
 //
+// CLEARING a road of trees: the survey gives every standing tree. Those on the road's strip are taken in stands
+// (trees under 10 m apart along the road), and the dozer drives through each stand along the road with its blade
+// down, from 8 m before it to 4 m past it, on the stand's side of the line. A dozer knocks trees down in the game.
+// Once over them all it looks at the survey again and goes over what still stands, twice at most. Wet ground on
+// a road is only reported: a dozer cannot build it up without fill brought in.
+//
 // Not known yet, from the game: which control input moves a dozer's blade ("dozer blade input", default +08, the
 // lift lever every machine has), and how far the blade is down. So the blade is driven down and up for a set time
 // (`bladeSeconds` up, 1.6 times that down, so that it surely meets the ground whatever height it starts from) and then held; the controls lab's "blade down" and "blade up" tests show what the input does.
@@ -91,6 +97,33 @@ Path Board::PassPath(const GradeJob& j, int pass, int passes) const {
     return P;
 }
 
+std::vector<Path> Board::TreePasses(int road, double width, int* count) const {
+    std::vector<Path> out; if (count) *count = 0;
+    std::vector<V2> line; if (!navGrid || !RoadLine(road, line)) return out;
+    Path R; double s = 0;
+    for (size_t i = 0; i < line.size(); i++) { if (i) s += Dist(line[i - 1], line[i]); PathPt q; q.p = line[i]; q.s = s; R.pts.push_back(q); }
+    const double L = R.Length(), half = width / 2;
+    struct T { double s, lat; }; std::vector<T> ts;
+    for (V2 t : navGrid->trees) { double lat = 0, ss = R.Project(t, 0, L, &lat); if (Dist(R.At(ss), t) <= half + 0.5) ts.push_back({ss, lat}); }
+    if (count) *count = (int)ts.size();
+    std::sort(ts.begin(), ts.end(), [](const T& a, const T& b) { return a.s < b.s; });
+    auto leftAt = [&](double at) { V2 d = R.At(std::min(L, at + 0.5)) - R.At(std::max(0.0, at - 0.5)); double l = Len(d); return l > 1e-6 ? V2{d.z / l, -d.x / l} : V2{0, 0}; };
+    for (size_t i = 0; i < ts.size();) {
+        size_t k = i; double lat = ts[i].lat;
+        while (k + 1 < ts.size() && ts[k + 1].s - ts[k].s < 10) { k++; lat += ts[k].lat; }
+        lat /= (double)(k - i + 1); double off = half > 1.2 ? Cl(lat, -(half - 1.2), half - 1.2) : 0;
+        double s0 = std::max(0.0, ts[i].s - 8), s1 = std::min(L, ts[k].s + 4); if (s1 - s0 < 6) s1 = std::min(L, s0 + 6);
+        Path P; double ps = 0; V2 prev;
+        for (double a = s0; ; a = std::min(s1, a + 2)) {
+            PathPt q; q.p = R.At(a) + leftAt(a) * off; if (!P.pts.empty()) ps += Dist(prev, q.p); q.s = ps; prev = q.p; P.pts.push_back(q);
+            if (a >= s1) break;
+        }
+        P.direct = true; if (P.pts.size() >= 2) out.push_back(P);
+        i = k + 1;
+    }
+    return out;
+}
+
 double Board::PileAt(const GradeJob& j) const {
     const Place* d = FindPlace(j.dig); if (!d || !ground) return -1;
     V2 in = Dir(d->h), side = Left(d->h), stand = d->p - in * 4;
@@ -127,7 +160,19 @@ void Board::WearTick() {
                 for (double a = 0; a < sl; a += 2) { V2 q = l.pts[i - 1] + (l.pts[i] - l.pts[i - 1]) * (a / sl); if (ground->In(q, 1)) { sum += ground->rough[ground->At(q)]; n++; } }
             }
             w.rough = n ? sum / n : -1; w.roughOf = ground.get();
+            double wet = 0; bool in = false; w.wetAt.clear();   // and how much of it is in water or soft wet ground, and where
+            for (size_t i = 1; i < l.pts.size(); i++) {
+                double sl = Dist(l.pts[i - 1], l.pts[i]);
+                for (double a = 0; a < sl; a += 2) {
+                    V2 q = l.pts[i - 1] + (l.pts[i] - l.pts[i - 1]) * (a / sl); bool isWet = false;
+                    if (ground->In(q, 1)) { int k = ground->At(q); isWet = ground->water[k] > 0.3 || ground->bog[k] > 0.5; }
+                    if (isWet) { wet += std::min(2.0, sl - a); if (!in) w.wetAt.push_back({q, q}); w.wetAt.back().second = q; }
+                    in = isWet;
+                }
+            }
+            w.wet = wet;
         }
+        if (navGrid && w.treesOf != navGrid.get()) { int n = 0; TreePasses(l.id, 7, &n); w.trees = n; w.treesOf = navGrid.get(); }
     }
     for (auto& kv : mach) {
         const MachineView& m = kv.second;
@@ -182,7 +227,7 @@ void Board::WorksTick(std::vector<Controls>& out) {
         GradeRun& g = grades[j.dozer];
         if (g.job != j.id) { if (g.st != Grade::Idle && g.job) continue; g = GradeRun(); g.job = j.id; g.tr.name = j.dozer; }
         // upkeep: a finished job waits for its road to wear, and starts again
-        if (j.upkeep && !j.feed && !j.active && (g.st == Grade::Done || g.st == Grade::Waiting || g.st == Grade::Idle) && g.why != "everything stopped") {
+        if (j.upkeep && !j.feed && !j.clear && !j.active && (g.st == Grade::Done || g.st == Grade::Waiting || g.st == Grade::Idle) && g.why != "everything stopped") {
             std::vector<V2> line; RoadLine(j.road, line);
             auto wi = wear.find(j.road);
             if (!line.empty() && wi != wear.end() && wi->second.graded >= 0) {
@@ -231,9 +276,15 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
     switch (g.st) {
     case Grade::Idle: case Grade::Done: case Grade::Waiting: {   // (re)starting: the passes it takes for the width
         g.passes = std::max(1, (int)std::ceil((j.width - set.bladeWidth) / (set.bladeWidth * 0.85) - 1e-6) + 1);
-        g.pass = 0; g.metres = 0; g.pushes = 0; g.st = Grade::Raise; g.t0 = now; g.controlling = true;
+        g.pass = 0; g.metres = 0; g.pushes = 0; g.rounds = 0; g.plan.clear();
+        if (j.clear) {
+            int n = 0; g.plan = TreePasses(j.road, j.width, &n); g.passes = (int)g.plan.size();
+            if (g.plan.empty()) { j.active = false; g.st = Grade::Done; g.why = navGrid ? "no trees on " + rname : "the ground is not surveyed: no trees known"; g.controlling = false; Log(0, "%s: %s", j.name.c_str(), g.why.c_str()); return; }
+            Log(0, "%s: %s clears %d tree%s on %s, %d stand%s", j.name.c_str(), m.o.name.c_str(), n, n == 1 ? "" : "s", rname.c_str(), g.passes, g.passes == 1 ? "" : "s");
+        }
+        g.st = Grade::Raise; g.t0 = now; g.controlling = true;
         if (j.feed) Log(0, "%s: %s feeds %s, %d lane%s", j.name.c_str(), m.o.name.c_str(), rname.c_str(), g.passes, g.passes == 1 ? "" : "s");
-        else Log(0, "%s: %s grades %s in %d pass%s", j.name.c_str(), m.o.name.c_str(), rname.c_str(), g.passes, g.passes == 1 ? "" : "es");
+        else if (!j.clear) Log(0, "%s: %s grades %s in %d pass%s", j.name.c_str(), m.o.name.c_str(), rname.c_str(), g.passes, g.passes == 1 ? "" : "es");
         hold("starting"); return;
     }
     case Grade::Raise:
@@ -243,7 +294,7 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
         if (now - g.t0 >= set.bladeSeconds) { g.st = Grade::ToStart; g.t0 = now; }
         return;
     case Grade::ToStart: {
-        g.tr.path = PassPath(j, g.pass, g.passes);
+        g.tr.path = !g.plan.empty() ? g.plan[std::min(g.pass, (int)g.plan.size() - 1)] : PassPath(j, g.pass, g.passes);
         if (g.tr.path.pts.size() < 2) { j.active = false; StopGrade(g, j.feed ? "no dig place" : "the road is too short"); return; }
         if (j.feed && !g.transit) { double pile = PileAt(j); if (pile >= set.feedBelow) { g.controlling = true; g.st = Grade::Full; g.t0 = now; char b[100]; snprintf(b, sizeof b, "the pile stands %.1f m at the face: waiting", pile); hold(b); return; } }   // (before it sets off: nothing to do yet)
         V2 a = g.tr.path.pts.front().p, b = g.tr.path.pts[1].p;
@@ -321,6 +372,13 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
             back.pts = pts; back.direct = true; g.tr.path = back; g.tr.s = 0; g.tr.iv = 0; g.tr.lastMoveT = now; g.tr.lastMoveP = m.o.p; g.st = Grade::Back; g.t0 = now; return;
         }
         if (++g.pass < g.passes) { g.st = Grade::ToStart; g.t0 = now; return; }
+        if (j.clear) {   // over them all: what does the survey say now?
+            int n = 0; std::vector<Path> left = TreePasses(j.road, j.width, &n);
+            if (!left.empty() && g.rounds < 2) { g.rounds++; g.plan = left; g.passes = (int)left.size(); g.pass = 0; g.st = Grade::ToStart; g.t0 = now; Log(0, "%s: %d tree%s still standing on %s: over them again", j.name.c_str(), n, n == 1 ? "" : "s", rname.c_str()); return; }
+            j.active = false; g.st = Grade::Done; g.controlling = false; g.releaseOnce = true; wear[j.road].treesOf = nullptr;
+            g.why = n ? std::to_string(n) + " tree" + (n == 1 ? "" : "s") + " still standing on " + rname : "cleared " + rname;
+            Log(n ? 1 : 0, "%s: %s", j.name.c_str(), g.why.c_str()); return;
+        }
         {   // the road is graded: its wear starts again from nothing
             RoadWear& w = wear[j.road]; w.metres = 0; w.slow = 1; w.slowN = 0; w.roughOf = nullptr; w.graded = now; w.jobs++;
             j.active = false; g.st = j.upkeep ? Grade::Waiting : Grade::Done; g.why = "graded " + rname; g.controlling = false; g.releaseOnce = true;
@@ -335,7 +393,7 @@ Json Board::GradeJobsJ() const {
     Json a = Json::Arr();
     for (auto& j : gradeJobs) {
         Json x = Json::Obj(); x.Set("id", j.id); x.Set("name", j.name); x.Set("dozer", j.dozer); x.Set("road", j.road);
-        x.Set("width", j.width); x.Set("upkeep", j.upkeep); x.Set("below", j.below); x.Set("feed", j.feed); x.Set("dig", j.dig); x.Set("reach", j.reach); a.Push(x);
+        x.Set("width", j.width); x.Set("upkeep", j.upkeep); x.Set("below", j.below); x.Set("feed", j.feed); x.Set("dig", j.dig); x.Set("reach", j.reach); x.Set("clear", j.clear); a.Push(x);
     }
     return a;
 }
@@ -344,7 +402,7 @@ Json Board::WorksJ() const {
     for (auto& j : gradeJobs) {
         Json x = Json::Obj(); x.Set("id", j.id); x.Set("name", j.name); x.Set("dozer", j.dozer); x.Set("road", j.road);
         x.Set("width", j.width); x.Set("upkeep", j.upkeep); x.Set("below", j.below); x.Set("active", j.active);
-        x.Set("feed", j.feed); x.Set("dig", j.dig); x.Set("reach", j.reach);
+        x.Set("feed", j.feed); x.Set("dig", j.dig); x.Set("reach", j.reach); x.Set("clear", j.clear);
         if (j.feed) { double pile = PileAt(j); x.Set("pile", pile >= 0 ? Json(pile) : Json()); }
         auto it = grades.find(j.dozer);
         if (it != grades.end() && it->second.job == j.id) {
@@ -362,6 +420,9 @@ Json Board::WorksJ() const {
         x.Set("cond", Condition(id, w, len, &parts)); x.Set("parts", parts);
         x.Set("trips", w.metres / std::max(1.0, len)); x.Set("slow", w.slowN >= 20 ? Json(w.slow) : Json()); x.Set("rough", w.rough >= 0 ? Json(w.rough) : Json());
         x.Set("graded", w.graded >= 0 ? Json(now - w.graded) : Json()); x.Set("timesGraded", w.jobs);
+        x.Set("trees", w.treesOf ? Json(w.trees) : Json()); x.Set("wet", w.roughOf ? Json(w.wet) : Json());
+        Json wa = Json::Arr(); for (auto& e : w.wetAt) { auto xz = [](V2 v) { Json a = Json::Arr(); a.Push(v.x); a.Push(v.z); return a; }; Json q = Json::Obj(); q.Set("from", xz(e.first)); q.Set("to", xz(e.second)); wa.Push(q); }
+        x.Set("wetAt", wa);   // shape kept stable: fb15/fill-sites takes these as fill targets
         r.Push(x);
     };
     for (auto& rd : roads) one(rd.id);
@@ -377,7 +438,7 @@ void Board::WorksLoad(const Json& plan) {
         const Json& q = plan["gradeJobs"][i]; GradeJob x;
         x.id = (int)q["id"].Num(); x.name = q["name"].Str().substr(0, 40); x.dozer = q["dozer"].Str(); x.road = (int)q["road"].Num();
         x.width = Cl(q["width"].Num(7), 1, 40); x.upkeep = q["upkeep"].Bool(); x.below = Cl(q["below"].Num(60), 5, 95);
-        x.feed = q["feed"].Bool(); x.dig = (int)q["dig"].Num(); x.reach = Cl(q["reach"].Num(25), 8, 80);
+        x.feed = q["feed"].Bool(); x.dig = (int)q["dig"].Num(); x.reach = Cl(q["reach"].Num(25), 8, 80); x.clear = !x.feed && q["clear"].Bool();
         if (x.id <= 0) continue;
         gradeJobs.push_back(x); nextId = std::max(nextId, x.id + 1);
     }
@@ -389,8 +450,9 @@ Json Board::WorksCommand(const Json& c) {
         GradeJob* j = c.Has("id") ? FindGradeJob((int)c["id"].Num()) : nullptr;
         if (c.Has("id") && !j) return WErr("no such grading job");
         GradeJob nj; bool fresh = !j; if (fresh) { nj.id = nextId++; nj.name = "Grading " + std::to_string((int)gradeJobs.size() + 1); j = &nj; }
-        if (j->active && (c.Has("dozer") || c.Has("road") || c.Has("width") || c.Has("feed") || c.Has("dig") || c.Has("reach"))) return WErr("stop the job first");
+        if (j->active && (c.Has("dozer") || c.Has("road") || c.Has("width") || c.Has("feed") || c.Has("dig") || c.Has("reach") || c.Has("clear"))) return WErr("stop the job first");
         if (c.Has("feed")) { j->feed = c["feed"].Bool(); if (fresh && j->feed) j->name = "Feeding " + std::to_string((int)gradeJobs.size() + 1); }
+        if (c.Has("clear")) { j->clear = c["clear"].Bool() && !j->feed; if (fresh && j->clear) j->name = "Clearing " + std::to_string((int)gradeJobs.size() + 1); }
         if (c.Has("dig")) { const Place* d = FindPlace((int)c["dig"].Num()); if (!d || d->kind != PlaceKind::Dig) return WErr("that is not a dig place"); j->dig = d->id; }
         if (c.Has("reach")) j->reach = Cl(c["reach"].Num(25), 8, 80);
         if (c.Has("name")) { std::string n = c["name"].Str().substr(0, 40); if (!n.empty()) j->name = n; }

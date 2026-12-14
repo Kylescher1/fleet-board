@@ -671,12 +671,58 @@ static void TestFeed() {
     }
 }
 
+static void TestClear() {
+    printf("clear ahead: trees and wet ground on a road are found; a dozer drives its blade through each stand of trees\n");
+    sim::World w; w.board.PlanOnOwnThread(false);
+    { auto& x = w.Add("dozer_2", {-20, -10}, 0); x.steer = Obs::Steer::Tracks; x.geom = {1.5, 1.5, 0.5, 6}; x.geomKnown = x.canDrive = true; }
+    auto D = [&]() -> sim::SimM& { return *w.Find("dozer_2"); };
+    auto g = Land(300, Flat, [](double x, double z) { return z > 85 && z < 90 && std::fabs(x) < 6 ? 0.6 : 0.0; });
+    g->trees = {{1, 30}, {-1, 33}, {0.5, 36}, {2, 70}, {10, 50}};   // a stand of 3, a lone one, one well off the road
+    NavData d; d.grid = g; w.board.SetNav(d); w.Step(1.0 / 60);
+    Json r = Cmd(w.board, R"({"op":"road.set","pts":[[0,0],[0,100]],"oneLane":false})"); int road = (int)r["id"].Num();
+    for (int k = 0; k < 60 * 2; k++) w.Step(1.0 / 60);
+    Json wr = WearOf(w.board, road);
+    printf("    the road: %d trees on it, %.0f m wet\n", (int)wr["trees"].Num(), wr["wet"].Num());
+    CHECK((int)wr["trees"].Num() == 4, "the trees on the road, not the one off it (%d)", (int)wr["trees"].Num());
+    CHECK(wr["wetAt"].Size() == 1 && wr["wetAt"][(size_t)0]["from"][(size_t)1].Num() >= 80 && wr["wetAt"][(size_t)0]["to"][(size_t)1].Num() <= 95, "where the wet stretch is (%s)", wr["wetAt"].Dump().c_str());
+    CHECK(wr["wet"].Num() >= 3 && wr["wet"].Num() <= 12, "the wet stretch (5 m of it, read off the coarser ground) (%.1f m)", wr["wet"].Num());
+    char c[300]; snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d,"width":7})", road);
+    r = Cmd(w.board, c); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str()); int job = (int)r["id"].Num();
+    snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", job); CHECK(Cmd(w.board, c)["ok"].Bool(), "start");
+    // the sim has no trees of its own: a blade down within 2.5 m of a tree knocks it over, but the one at (2,70) will not go
+    int knocked = 0; bool bladeOffRoad = false;
+    for (int k = 0; k < 60 * 600 && WorksJob(w.board, job)["active"].Bool(); k++) {
+        w.Step(1.0 / 60);
+        if (D().blade < 0 && std::fabs(D().p.x) > 4.5) bladeOffRoad = true;
+        if (D().blade < 0 && k % 30 == 0) {
+            auto n = std::make_shared<NavGrid>(*g); size_t before = n->trees.size();
+            n->trees.erase(std::remove_if(n->trees.begin(), n->trees.end(), [&](V2 t) { return Dist(t, D().p) < 2.5 && !(t.x == 2 && t.z == 70); }), n->trees.end());
+            if (n->trees.size() != before) { knocked += (int)(before - n->trees.size()); g = n; NavData nd; nd.grid = g; w.board.SetNav(nd); }
+        }
+    }
+    Json j = WorksJob(w.board, job);
+    printf("    %d knocked down, now %s (%s)\n", knocked, j["st"].Str().c_str(), j["why"].Str().c_str());
+    CHECK(knocked == 3, "the stand of three is cleared (%d)", knocked);
+    CHECK(j["st"].Str() == "done" && j["why"].Str().find("1 tree still standing") != std::string::npos, "the one that would not go is reported (%s)", j["why"].Str().c_str());
+    CHECK(!bladeOffRoad, "the blade only down on the road's strip");
+    bool tree50 = false; for (V2 t : g->trees) if (t.x == 10 && t.z == 50) tree50 = true;
+    CHECK(tree50, "the tree off the road is left standing");
+    for (int k = 0; k < 60 * 3; k++) w.Step(1.0 / 60);
+    CHECK((int)WearOf(w.board, road)["trees"].Num() == 1, "the road's count is read again (%d)", (int)WearOf(w.board, road)["trees"].Num());
+    // a road with no trees: nothing to do
+    r = Cmd(w.board, R"({"op":"road.set","pts":[[60,0],[60,100]],"oneLane":false})"); int road2 = (int)r["id"].Num();
+    snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d})", road2); int job2 = (int)Cmd(w.board, c)["id"].Num();
+    snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", job2); Cmd(w.board, c);
+    for (int k = 0; k < 60 * 2; k++) w.Step(1.0 / 60);
+    CHECK(!WorksJob(w.board, job2)["active"].Bool() && WorksJob(w.board, job2)["why"].Str().find("no trees") != std::string::npos, "no trees: done straight away (%s)", WorksJob(w.board, job2)["why"].Str().c_str());
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestGrading(); TestFeed(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

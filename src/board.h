@@ -164,6 +164,7 @@ struct GradeJob {
     int id = 0; std::string name;
     std::string dozer;               // the machine that grades
     bool feed = false;               // false: grade a road. true: push material up to a loader's dig face (`dig`)
+    bool clear = false;              // clear the trees standing on the road (`road`), the blade through each stand of them
     int road = 0;                    // a drawn road (id > 0) or a road staked out in the game (id < 0)
     int dig = 0;                     // feed: the dig place the loader works at
     double reach = 25;               // feed: how far beyond the face the pushes start, m
@@ -183,6 +184,8 @@ struct GradeRun {
     bool controlling = false, releaseOnce = false;
     double metres = 0;               // driven with the blade down
     int pushes = 0;                  // feeding: pushes made
+    std::vector<Path> plan;          // clearing: one pass through each stand of trees, worked out when it starts
+    int rounds = 0;                  // clearing: how often it went over the road again for trees still standing
 };
 struct RoadWear {
     double metres = 0;               // driven by haul trucks over it since it was last graded (a loaded truck counts twice)
@@ -191,6 +194,9 @@ struct RoadWear {
     const void* roughOf = nullptr;   // the ground `rough` was read from
     double graded = -1;              // when a dozer last finished it (board time; -1 never)
     int jobs = 0;                    // grading jobs finished on it
+    int trees = 0; double wet = 0;   // trees standing on it; metres of it in water or soft wet ground (from the survey)
+    std::vector<std::pair<V2, V2>> wetAt;   // where: each wet stretch, from one end to the other along the road
+    const void* treesOf = nullptr;   // the survey those were read from
 };
 struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
 
@@ -288,7 +294,8 @@ private:
     GradeJob* FindGradeJob(int id);
     double Condition(int road, const RoadWear& w, double len, Json* parts = nullptr) const;   // 0 worn out .. 100 just graded
     Path PassPath(const GradeJob& j, int pass, int passes) const;
-    double PileAt(const GradeJob& j) const;   // feed: how high the pile stands at the face, m over the loader's ground (-1: not known)
+    double PileAt(const GradeJob& j) const;
+    std::vector<Path> TreePasses(int road, double width, int* trees = nullptr) const;   // clearing: a pass through each stand of trees on the road's strip   // feed: how high the pile stands at the face, m over the loader's ground (-1: not known)
     void WorksTick(std::vector<Controls>& out);
     void WearTick();
     void StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& c);
