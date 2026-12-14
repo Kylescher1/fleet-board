@@ -38,6 +38,7 @@ const char* MOD = "steady_loader";
 const MLApi* ml = nullptr;
 
 const Build* B = nullptr;                         // this game's numbers (builds.h); null: do nothing
+uintptr_t exeBase = 0, imageLo = 0, imageHi = 0;
 
 // ---- reading the game's memory without falling over a bad pointer
 bool ReadRaw(uintptr_t a, void* out, size_t n) {
@@ -49,7 +50,12 @@ bool WriteRaw(uintptr_t a, const void* in, size_t n) {
     __try { memcpy((void*)a, in, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool CallPos(uintptr_t m, double c[4]) {
-    __try { (*(void* (***)(double*, uintptr_t))m)[B->posSlot](c, m); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    if (m < 0x10000) return false;
+    __try {   // (only ever a function of the game itself)
+        uintptr_t fn = (*(uintptr_t**)m)[B->posSlot];
+        if (imageHi && (fn < imageLo || fn >= imageHi)) return false;
+        ((void* (*)(double*, uintptr_t))fn)(c, m); return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 template <class T> bool Rd(uintptr_t a, T& v) { return ReadRaw(a, &v, sizeof v); }
 template <class T> T RdOr(uintptr_t a, T def) { T v; return Rd(a, v) ? v : def; }
@@ -91,9 +97,29 @@ std::string Setting(const char* name, const char* def) {
     while (!s.empty() && s[0] == ' ') s.erase(0, 1);
     return s.empty() ? def : s;
 }
+bool ParseDoubleAscii(const char* s, double& out) {
+    if (!s) return false;
+    while (*s == ' ' || *s == '\t') s++;
+    bool neg = false; if (*s == '-' || *s == '+') neg = (*s++ == '-');
+    double v = 0; bool any = false;
+    while (*s >= '0' && *s <= '9') { v = v * 10.0 + (*s++ - '0'); any = true; }
+    if (*s == '.' || *s == ',') {
+        s++; double f = 0.1;
+        while (*s >= '0' && *s <= '9') { v += (*s++ - '0') * f; f *= 0.1; any = true; }
+    }
+    if (!any) return false;
+    if (*s == 'e' || *s == 'E') {
+        s++; bool eneg = false; if (*s == '-' || *s == '+') eneg = (*s++ == '-');
+        int ex = 0; bool eany = false;
+        while (*s >= '0' && *s <= '9') { if (ex < 1000) ex = ex * 10 + (*s - '0'); s++; eany = true; }
+        if (eany) v *= pow(10.0, eneg ? -ex : ex);
+    }
+    out = neg ? -v : v;
+    return std::isfinite(out);
+}
 double Number(const char* name, double def, double lo, double hi) {
-    std::string s = Setting(name, ""); char* e = nullptr; double v = strtod(s.c_str(), &e);
-    return s.empty() || e == s.c_str() || !std::isfinite(v) ? def : Cl(v, lo, hi);
+    std::string s = Setting(name, ""); double v = 0;
+    return s.empty() || !ParseDoubleAscii(s.c_str(), v) ? def : Cl(v, lo, hi);
 }
 std::string speaking;                             // the loader whose Core is running, for its log lines
 void CoreLog(const char* s) { ml->Log(MOD, "%s: %s", speaking.c_str(), s); }
@@ -124,7 +150,7 @@ struct Unit {
     bool ordered = false, go = false; int offT = 0;                      // the board has a job for it; it is at work
     double ox = 0, oz = 0, oh = 0, gy = 0; bool hasGy = false;           // the dig place as ordered
     std::string problem; int sayT = 0, rescans = 0;
-    V2 leftAt; double leftH = 0; bool parked = false; int still = 0;
+    V2 leftAt; double leftH = 0; bool parked = false, holdRoll = false, lastMine = true; int still = 0;
     float wrote[5] = {}; bool writing = false;
     bool proven = false, waitsClear = false; int step = 0, stepT = 0, first = -1; double was = 0, aim = 0; V2 from; int way = 0;   // its controls check (Prove)
     std::map<std::string, int> ids;
@@ -174,7 +200,7 @@ bool ReadHauler(uintptr_t m, Truck& k) {
     k.p = At(r); k.h = Yaw(r); k.y = r.P[1]; k.kg = 0;       // (where a hauler keeps its load is not known: buckets are counted)
     k.front = {At(f), Yaw(f), 1.45, 1.75}; k.rear = {k.p - Dir(k.h) * 0.45, k.h, 1.45, 2.85};
     Still& s = still[m];
-    if (hypot(s.p.x - k.p.x, s.p.z - k.p.z) > 0.05) { s.p = k.p; s.n = 0; } else s.n = std::min(s.n + 1, 100000);
+    if (Dist2(s.p, k.p) > 0.05 * 0.05) { s.p = k.p; s.n = 0; } else s.n = std::min(s.n + 1, 100000);
     bool down = true;
     if (ReadFrame(m, B->haulerBody, b)) {   // that frame is the tailgate, which hangs straight whatever the bed does; its hinge, round the bed's pivot, tells the angle (hauler.toml)
         double d[3] = {b.P[0] - r.P[0], b.P[1] - r.P[1], b.P[2] - r.P[2]}, y = Into(r, 1, d) - 0.55, z = Into(r, 2, d) + 2.075;
@@ -187,17 +213,26 @@ bool ReadHauler(uintptr_t m, Truck& k) {
 // a dump truck that a mod brings (mod_truck.inl): its size comes from the mod's own file
 struct ModSeen { ModTruck t; ModBed b; };
 std::map<uintptr_t, ModSeen> modTrucks;
+double cachedBuckets = 2.0; uint64_t cachedBucketsAt = 0;
+double BucketsSetting() {
+    uint64_t now = GetTickCount64();
+    if (!cachedBucketsAt || now - cachedBucketsAt > 500 || now < cachedBucketsAt) {
+        cachedBuckets = Number("buckets per truck", 2, 1, 12);
+        cachedBucketsAt = now;
+    }
+    return cachedBuckets;
+}
 bool ReadModHauler(uintptr_t m, const std::string& nm, Truck& k) {
-    uintptr_t vt = 0, spec = 0, live = 0; if (!B->dataVtable() || !Rd(m, vt) || vt != (uintptr_t)GetModuleHandleA(nullptr) + B->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return false;
+    uintptr_t vt = 0, spec = 0, live = 0; if (!B->dataVtable() || !exeBase || !Rd(m, vt) || vt != exeBase + B->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return false;
     ModSeen& q = modTrucks[m];
     if (q.t.spec != spec) { q.t = ReadModTruck(m, spec); q.b = q.t.ok ? FindModBed(nm) : ModBed();
         if (q.t.ok) ml->Log(MOD, q.b.ok ? "%s: a mod's dump truck, rails %.2f m over the ground, %.2f m wide, body %.1f m long" : "%s: a mod's dump truck, but the size of its body was not found: it is not loaded", nm.c_str(), q.b.railY - q.b.ground, 2 * q.b.railX, q.b.front - q.b.back); }
     if (!q.t.ok || !q.b.ok || !Rd(m + MOD_BODIES, live) || !live) return false;
     Frame f, r, b; auto at = [&](int i) { return live - m + 0xE0 * (uintptr_t)i + 0x20; }; if (!ReadFrame(m, at(q.t.front), f) || !ReadFrame(m, at(q.t.rear), r) || !ReadFrame(m, at(q.t.bed), b)) return false;
     k.p = At(r); k.h = Yaw(r); k.kg = 0; k.y = r.P[1] + q.b.ground + 1.1013; k.railUp = q.b.railY - q.b.ground - 1.1013; k.railX = q.b.railX; k.Body(q.b.front, q.b.back, q.b.tail + 0.1);
-    k.want = std::max(1, (int)lround(Number("buckets per truck", 2, 1, 12) * Cl(q.b.volume / STOCK_BED, 0.3, 6)));
+    k.want = std::max(1, (int)lround(BucketsSetting() * Cl(q.b.volume / STOCK_BED, 0.3, 6)));
     double cut = q.b.front + 0.1, fl = 0.5 * (q.b.nose - cut), rl = 0.5 * (cut - q.b.tail); k.front = {At(f) + Dir(Yaw(f)) * (cut + fl), Yaw(f), q.b.half, fl}; k.rear = {k.p + Dir(k.h) * (q.b.tail + rl), k.h, q.b.half, rl};
-    Still& s = still[m]; if (hypot(s.p.x - k.p.x, s.p.z - k.p.z) > 0.05) { s.p = k.p; s.n = 0; } else s.n = std::min(s.n + 1, 100000);
+    Still& s = still[m]; if (Dist2(s.p, k.p) > 0.05 * 0.05) { s.p = k.p; s.n = 0; } else s.n = std::min(s.n + 1, 100000);
     double turn = 0; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) turn += (double)r.R[i][j] * b.R[i][j];
     k.ready = turn > 1 + 2 * cos(7 * DEG) && s.n > 60 && fabs(r.R[0][1]) < 0.17 && fabs(r.R[2][1]) < 0.2;
     return true;
@@ -328,11 +363,12 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
 
     // ---- drive
     bool wrote = false, engine = false;
+    if (seated || other || !mine) u.holdRoll = false;
     if (checking) {
-        Out o; u.parked = false; u.still = 0; int r = Prove(u, in, o); Write(u, row, o); wrote = engine = true;
+        Out o; u.parked = false; u.holdRoll = true; u.still = 0; int r = Prove(u, in, o); Write(u, row, o); wrote = engine = true;
         if (r < 0) { u.failed = true; u.own = false; u.step = u.stepT = u.way = 0; ml->Log(MOD, "%s: controls check failed: %s. It does not work here", u.name.c_str(), u.problem.c_str()); ml->Toast(("Steady Loader stopped: " + u.problem).c_str()); }
     } else if (want) {
-        u.parked = false; u.still = 0; u.leftAt = in.org; u.leftH = in.h;
+        u.parked = false; u.holdRoll = true; u.still = 0; u.leftAt = in.org; u.leftH = in.h;
         Out out = u.core.Tick(in); Write(u, row, out); wrote = engine = true;
         if (out.honk) {                                           // loaded, and the bucket is clear of it
             std::string t = u.NameOfTruck(u.core.doneTruck); ml->Log(MOD, "%s: %s is full", u.name.c_str(), t.c_str());
@@ -373,8 +409,7 @@ void StopAll() {
     if (any) ml->Toast("Steady Loader: stopped");
 }
 
-void Keys(const Scene& sc, bool lost) {               // stop is read first and wins
-    bool kStop = ml->KeyPressed(MOD, "stop") != 0, kGo = ml->KeyPressed(MOD, "start or stop") != 0, kSet = ml->KeyPressed(MOD, "set the dig place") != 0;
+void Keys(const Scene& sc, bool lost, bool kStop, bool kGo, bool kSet) {               // stop is read first and wins
     bool working = false; for (auto& k : units) working |= k.second->go || k.second->own;
     if (kStop || (kGo && working)) { StopAll(); return; }          // at work: either key stops it, wherever you are
     if (!kGo && !kSet) return;
@@ -405,7 +440,7 @@ void Keys(const Scene& sc, bool lost) {               // stop is read first and 
 
 void OnTick(uintptr_t site) {
     if (!site || !B) return;
-    if (site != lastSite) { lastSite = site; units.clear(); figures.clear(); still.clear(); saidLost = false; }
+    if (site != lastSite) { lastSite = site; units.clear(); figures.clear(); still.clear(); modTrucks.clear(); run.clear(); runSite = 0; saidLost = false; }
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
     if (!Rd(site + B->machines, b) || !Rd(site + B->machines + 8, e) || e < b || (e - b) / 8 > 5000) return;
     Rd(site + B->controls, cb); Rd(site + B->controls + 8, ce);
@@ -421,9 +456,30 @@ void OnTick(uintptr_t site) {
         return o < 0 ? (l < 0 ? -1 : l) : l >= 0 && l != o ? -1 : o;   // both known: they must agree
     };
 
-    Scene sc; sc.seat = RdOr<int>(site + B->seat, -1);
+    bool kStop = ml->KeyPressed(MOD, "stop") != 0, kGo = ml->KeyPressed(MOD, "start or stop") != 0, kSet = ml->KeyPressed(MOD, "set the dig place") != 0;
+    bool needFull = kStop || kGo || kSet;
+    if (!needFull) {
+        FleetLoaderOrder tmp{};
+        for (auto& kv : units) {
+            Unit& u = *kv.second;
+            if (u.own || u.ordered || u.writing || u.core.state != OFF || u.holdRoll || (u.lastMine && u.link.Order(u.name.c_str(), &tmp))) { needFull = true; break; }
+        }
+    }
+
+    static Scene sc;
+    sc.loaders.clear(); sc.others.clear(); sc.haulers.clear(); sc.people.clear();
+    sc.seat = RdOr<int>(site + B->seat, -1);
     int64_t me = RdOr<int64_t>(site + B->figures, -1); if (me >= 0) me += RdOr<int>(site + B->player, 0);
-    sc.onFoot = sc.seat < 0 || sc.seat == me;
+    sc.onFoot = sc.seat < 0 || sc.seat == me; sc.placed = false; sc.me = {};
+
+    auto scanNonLoader = [&](size_t i, uintptr_t m, const std::string& nm) {
+        alignas(32) double at[4] = {}; if (!CallPos(m, at) || !std::isfinite(at[0]) || !std::isfinite(at[2])) return;
+        Thing t{nm, m, (int)i, {at[0], at[2]}};
+        HaulerSeen h; h.name = nm; if (IsStock(nm, "hauler") && ReadHauler(m, h.k)) { sc.haulers.push_back(h); return; }
+        if (ReadModHauler(m, nm, h.k)) { sc.haulers.push_back(h); return; }
+        sc.others.push_back(t);
+    };
+
     for (size_t i = 0; i < n; i++) {
         uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
         std::string nm = NameOf(m); if (nm.empty()) continue;
@@ -433,18 +489,50 @@ void OnTick(uintptr_t site) {
             V2 p{c[0], c[2]};
             if ((int64_t)i == me) { if (sc.onFoot) { sc.people.push_back(p); sc.placed = true; sc.me = p; } continue; }
             Figure& f = figures.emplace(m, Figure{p.x, p.z, false}).first->second;
-            if (hypot(p.x - f.x, p.z - f.z) > 0.5) f.moved = true;        // a figure nobody uses never moves
+            if (Dist2(p, {f.x, f.z}) > 0.25) f.moved = true;              // a figure nobody uses never moves
             int who = session ? ownerOf(i, m) : -1;                       // (but one that another player's game runs is a person, standing still or not)
             if (f.moved || (session && who != myPlayer && who >= 0)) sc.people.push_back(p);
             continue;
         }
-        alignas(32) double at[4] = {}; if (!CallPos(m, at) || !std::isfinite(at[0]) || !std::isfinite(at[2])) continue;
-        Thing t{nm, m, (int)i, {at[0], at[2]}};
-        if (IsStock(nm, "large_loader")) { sc.loaders.push_back(t); continue; }
-        HaulerSeen h; h.name = nm; if (IsStock(nm, "hauler") && ReadHauler(m, h.k)) { sc.haulers.push_back(h); continue; }
-        if (ReadModHauler(m, nm, h.k)) { sc.haulers.push_back(h); continue; }
-        sc.others.push_back(t);
+        if (IsStock(nm, "large_loader")) {
+            bool mine = !session || ownerOf(i, m) == myPlayer;
+            auto& u = units[nm];
+            bool isNew = !u;
+            if (isNew) { u = std::make_unique<Unit>(); u->name = nm; Config(*u); }
+            bool gained = !isNew && !u->lastMine && mine;
+            u->m = m; u->idx = (int)i; u->lastMine = mine;
+            if (!needFull && mine && (isNew || gained)) {
+                FleetLoaderOrder tmp{};
+                if (u->link.Order(nm.c_str(), &tmp)) {
+                    needFull = true;
+                    size_t kept = 0;
+                    for (size_t k = 0; k < sc.loaders.size(); k++) {
+                        alignas(32) double prev[4] = {};
+                        if (CallPos(sc.loaders[k].m, prev) && std::isfinite(prev[0]) && std::isfinite(prev[2])) {
+                            sc.loaders[k].p = {prev[0], prev[2]};
+                            sc.loaders[kept++] = std::move(sc.loaders[k]);
+                        }
+                    }
+                    sc.loaders.resize(kept);
+                    for (size_t j = 0; j < i; j++) {
+                        uintptr_t mj = 0; if (!Rd(b + 8 * j, mj) || !mj) continue;
+                        std::string nj = NameOf(mj); if (nj.empty() || Begins(nj, "walker") || IsStock(nj, "large_loader")) continue;
+                        scanNonLoader(j, mj, nj);
+                    }
+                }
+            }
+            if (!needFull) { sc.loaders.push_back({nm, m, (int)i, {}}); continue; }
+            alignas(32) double at[4] = {}; if (!CallPos(m, at) || !std::isfinite(at[0]) || !std::isfinite(at[2])) continue;
+            sc.loaders.push_back({nm, m, (int)i, {at[0], at[2]}});
+            continue;
+        }
+        if (!needFull) continue;
+        scanNonLoader(i, m, nm);
     }
+
+    for (auto it = units.begin(); it != units.end();) { bool here = false; for (auto& t : sc.loaders) here |= t.name == it->first; it = here ? std::next(it) : units.erase(it); }
+    if (!needFull) return;
+
     if (sc.onFoot && !sc.placed) {       // (PlayerPos answers 0, 0, 0 on foot in this build: then it says nothing)
         double x[3] = {};
         if (!ownTick && ml->PlayerPos(site, x) && (x[0] != 0 || x[2] != 0)) { sc.people.push_back({x[0], x[2]}); sc.placed = true; sc.me = {x[0], x[2]}; }
@@ -453,9 +541,7 @@ void OnTick(uintptr_t site) {
     if (lost && !saidLost) ml->Log(MOD, "cannot tell where you stand: loaders do not move");
     saidLost = lost;
 
-    for (auto& t : sc.loaders) { auto& u = units[t.name]; if (!u) { u = std::make_unique<Unit>(); u->name = t.name; Config(*u); } u->m = t.m; u->idx = t.idx; }
-    for (auto it = units.begin(); it != units.end();) { bool here = false; for (auto& t : sc.loaders) here |= t.name == it->first; it = here ? std::next(it) : units.erase(it); }
-    Keys(sc, lost);
+    Keys(sc, lost, kStop, kGo, kSet);
     for (auto& t : sc.loaders) {
         if ((size_t)t.idx >= nctl) continue;
         bool mine = !session || ownerOf((size_t)t.idx, t.m) == myPlayer;
@@ -485,6 +571,16 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID) {
     if (why != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(self);
     ml = MLBind(); if (!ml) return TRUE;             // no mod loader: do nothing
+    exeBase = ml->game ? (uintptr_t)ml->game : (uintptr_t)GetModuleHandleA(nullptr);
+    if (exeBase) {
+        auto dos = (IMAGE_DOS_HEADER*)exeBase;
+        if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 && dos->e_lfanew < 0x1000) {
+            auto nt = (IMAGE_NT_HEADERS64*)(exeBase + dos->e_lfanew);
+            if (nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.SizeOfImage > 0x1000) {
+                imageLo = exeBase; imageHi = exeBase + nt->OptionalHeader.SizeOfImage;
+            }
+        }
+    }
     B = ml->version >= 3 ? FindBuild(ml->game_id) : nullptr;
     if (!B) { ml->Log(MOD, "game build %s is not one this version knows: it does nothing", ml->version >= 3 && ml->game_id ? ml->game_id : "?"); return TRUE; }
     canStart = ml->HookCall && ml->HookCall(MOD, B->resetCall, B->resetFn, (void*)&AfterReset, (void**)&origReset) && origReset;

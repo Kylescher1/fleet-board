@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <type_traits>
 namespace sl {
 constexpr double PI = 3.14159265358979323846, DEG = PI / 180, DT = 1.0 / 60;
 inline double Cl(double v, double a, double b) { return v < a ? a : v > b ? b : v; }
@@ -21,6 +22,8 @@ inline V2 operator+(V2 a, V2 b) { return {a.x + b.x, a.z + b.z}; }
 inline V2 operator-(V2 a, V2 b) { return {a.x - b.x, a.z - b.z}; }
 inline V2 operator*(V2 a, double k) { return {a.x * k, a.z * k}; }
 inline double Dot(V2 a, V2 b) { return a.x * b.x + a.z * b.z; }
+inline double Dist2(V2 a, V2 b) { double dx = a.x - b.x, dz = a.z - b.z; return dx * dx + dz * dz; }
+inline double Dist(V2 a, V2 b) { return sqrt(Dist2(a, b)); }
 
 // ---- the machines, from the game's own large_loader.toml and hauler.toml
 constexpr double HALF = 1.76;                      // axle to hinge, the same for both halves (0.44+1.32, 0.88+0.88)
@@ -65,40 +68,107 @@ inline double Follow(const Pose& s, const Line& l, double q) {
 }
 struct End { double side = 0, head = 0, straight = 0; bool hit = false, ok = false; };
 constexpr double TOL_SIDE = 0.15, TOL_HEAD = 2.5 * DEG;
-inline bool Clear(const Pose& s, const std::vector<Box>& obs, bool bucketOver, double m = 0) {
-    V2 f = Dir(s.h), lf = Left(s.h), o = s.p - f * AXLE_Z;
-    double rh = s.h - s.g; V2 rf = Dir(rh), rl = Left(rh), hinge = s.p - f * HALF, ro = hinge - rf * 0.88;
-    for (const Box& b : obs) {
+struct BoxFast {
+    V2 c; double sh, ch, hx, hz, r;
+    BoxFast() = default;
+    explicit BoxFast(const Box& b) : c(b.c), sh(sin(b.h)), ch(cos(b.h)), hx(b.hx), hz(b.hz), r(b.hx + b.hz) {}
+    bool InsidePt(V2 p, double m) const {
+        double dx = p.x - c.x, dz = p.z - c.z;
+        return fabs(dx * ch - dz * sh) < hx + m && fabs(dx * sh + dz * ch) < hz + m;
+    }
+};
+struct Footprint {
+    V2 p; V2 pts[12]; int n = 0;
+    static Footprint From(const Pose& s, bool bucketOver) {
+        Footprint fp; fp.p = s.p;
+        V2 f = Dir(s.h), lf = Left(s.h), o = s.p - f * AXLE_Z;
+        double rh = s.h - s.g; V2 rf = Dir(rh), rl = Left(rh), hinge = s.p - f * HALF, ro = hinge - rf * 0.88;
+        V2 f1 = o + f * 1.36, f2 = o + f * 3.35, r1 = ro - rf * 2.7;
         for (double x : {-1.46, 0.0, 1.46}) {
-            if (Inside(b, o + f * 1.36 + lf * x, m)) return false;
-            if (!bucketOver && Inside(b, o + f * 3.35 + lf * (x * 1.04), m)) return false;
-            if (Inside(b, ro - rf * 2.7 + rl * x, m) || Inside(b, ro + rl * x, m)) return false;
+            fp.pts[fp.n++] = f1 + lf * x;
+            if (!bucketOver) fp.pts[fp.n++] = f2 + lf * (x * 1.04);
+            fp.pts[fp.n++] = r1 + rl * x;
+            fp.pts[fp.n++] = ro + rl * x;
         }
+        return fp;
+    }
+    bool ClearBox(const BoxFast& b, double m = 0) const {
+        double hx = b.hx + m, hz = b.hz + m;
+        if (hx <= 0 || hz <= 0) return true;
+        double R = 5.7 + hx + hz;
+        if (Dist2(p, b.c) >= R * R) return true;
+        for (int i = 0; i < n; i++) {
+            double dx = pts[i].x - b.c.x, dz = pts[i].z - b.c.z;
+            if (fabs(dx * b.ch - dz * b.sh) < hx && fabs(dx * b.sh + dz * b.ch) < hz) return false;
+        }
+        return true;
+    }
+};
+inline bool ClearBox(const Pose& s, const Box& b, bool bucketOver, double m = 0) {
+    double hx = b.hx + m, hz = b.hz + m;
+    if (hx <= 0 || hz <= 0) return true;
+    double R = 5.7 + hx + hz;
+    if (Dist2(s.p, b.c) >= R * R) return true;
+    return Footprint::From(s, bucketOver).ClearBox(BoxFast(b), m);
+}
+inline bool ClearFast(const Pose& s, const std::vector<BoxFast>& obs, bool bucketOver, double m = 0) {
+    if (obs.empty()) return true;
+    Footprint fp = Footprint::From(s, bucketOver);
+    for (const BoxFast& b : obs) if (!fp.ClearBox(b, m)) return false;
+    return true;
+}
+inline bool Clear(const Pose& s, const std::vector<Box>& obs, bool bucketOver, double m = 0) {
+    if (obs.empty()) return true;
+    Footprint fp = Footprint::From(s, bucketOver);
+    for (const Box& b : obs) {
+        double hx = b.hx + m, hz = b.hz + m;
+        if (hx <= 0 || hz <= 0) continue;
+        double R = 5.7 + hx + hz;
+        if (Dist2(s.p, b.c) >= R * R) continue;
+        if (!fp.ClearBox(BoxFast(b), m)) return false;
     }
     return true;
 }
 // drive it forward in the mind: where does it end up at the line's end? This is what decides when to leave the turn.
-inline End Predict(Pose s, const Line& l, const Slip& k, const std::vector<Box>& obs, double needStraight, double ds = 0.15, double m = 0) {
-    End r; double a = Along(l, s.p), good = 0; int n = 0;
+template <class Obs>
+inline End PredictImpl(Pose s, const Line& l, const Slip& k, const Obs& obs, double needStraight, double ds, double m) {
+    End r; V2 lf = Dir(l.h), ll = Left(l.h);
+    double a = Dot(s.p - l.p, lf), good = 0; int n = 0;
+    auto isClear = [&](const Pose& q, bool over, double mg) {
+        if constexpr (std::is_same_v<Obs, std::vector<BoxFast>>) return ClearFast(q, obs, over, mg);
+        else return Clear(q, obs, over, mg);
+    };
     while (a < 0 && n++ < 400) {
-        Move(s, ds, 1.6, Follow(s, l, k.fwd), k); a = Along(l, s.p);
-        double e = Side(l, s.p), h = Wrap(s.h - l.h);
+        double e0 = Dot(s.p - l.p, ll), h0 = Wrap(s.h - l.h);
+        double wantH = -Cl(atan(e0 / 2.4), -55 * DEG, 55 * DEG), curve = Cl((wantH - h0) * 0.85, -0.5, 0.5);
+        double steer = Cl(2 * atan(HALF * curve / k.fwd), -39 * DEG, 39 * DEG);
+        Move(s, ds, 1.6, steer, k); a = Dot(s.p - l.p, lf);
+        double e = Dot(s.p - l.p, ll), h = Wrap(s.h - l.h);
         good = (fabs(e) < TOL_SIDE && fabs(h) < TOL_HEAD) ? good + ds : 0;
-        if (!obs.empty() && (n & 1) && !Clear(s, obs, a > -3.2 && fabs(e) < 0.6, a > -3.2 ? 0 : m)) { r.hit = true; break; }
+        if (!obs.empty() && (n & 1) && !isClear(s, a > -3.2 && fabs(e) < 0.6, a > -3.2 ? 0 : m)) { r.hit = true; break; }
         if (fabs(h) > 150 * DEG) break;
     }
-    r.side = Side(l, s.p); r.head = Wrap(s.h - l.h); r.straight = good;
+    r.side = Dot(s.p - l.p, ll); r.head = Wrap(s.h - l.h); r.straight = good;
     r.ok = !r.hit && a >= 0 && fabs(r.side) < TOL_SIDE && fabs(r.head) < TOL_HEAD && good >= needStraight;
     return r;
+}
+inline End Predict(Pose s, const Line& l, const Slip& k, const std::vector<Box>& obs, double needStraight, double ds = 0.15, double m = 0) {
+    return PredictImpl(s, l, k, obs, needStraight, ds, m);
+}
+inline End Predict(Pose s, const Line& l, const Slip& k, const std::vector<BoxFast>& obs, double needStraight, double ds = 0.15, double m = 0) {
+    return PredictImpl(s, l, k, obs, needStraight, ds, m);
 }
 // ---- the real ground. y at a place, or false where it is not known
 using Ground = std::function<bool(V2, double&)>;
 // how the machine would stand there: its pitch and roll, from the ground under its tyres
-inline bool StandAt(const Ground& g, const Pose& s, double& pitch, double& roll) {
-    if (!g) return false; V2 l = Left(s.h), r = s.p - Dir(s.h) * HALF - Dir(s.h - s.g) * HALF, rl = Left(s.h - s.g); double y[4];
+template <class G>
+inline bool StandAtFn(const G& g, const Pose& s, double& pitch, double& roll) {
+    V2 f = Dir(s.h), l = Left(s.h); double rh = s.h - s.g; V2 r = s.p - f * HALF - Dir(rh) * HALF, rl = Left(rh); double y[4];
     if (!g(s.p + l * 1.1, y[0]) || !g(s.p - l * 1.1, y[1]) || !g(r + rl * 1.1, y[2]) || !g(r - rl * 1.1, y[3])) return false;
     pitch = atan((y[0] + y[1] - y[2] - y[3]) / (4 * HALF)); roll = std::max(fabs(atan((y[0] - y[1]) / 2.2)), fabs(atan((y[2] - y[3]) / 2.2))); return true;
 }
+template <class G> inline double SteepFn(const G& g, const Pose& s) { double p, r; return StandAtFn(g, s, p, r) ? std::max(fabs(p), 1.4 * r) : 0; }
+inline bool StandAt(const Ground& g, const Pose& s, double& pitch, double& roll) { return g && StandAtFn(g, s, pitch, roll); }
 inline double Steep(const Ground& g, const Pose& s) { double p, r; return StandAt(g, s, p, r) ? std::max(fabs(p), 1.4 * r) : 0; }   // leaning sideways is worse
 // ---- the way there: a search (hybrid A*) over short forward and reverse moves the loader can really make, until a
 // place is found from which the run-in predicted by Predict() ends lined up. Either line (side of the truck) will do.
@@ -108,21 +178,31 @@ struct Room { V2 a, b; double r = 1e9; bool In(V2 p) const { V2 d = b - a; doubl
 class Planner {
     struct Node { Pose s; int up, dir; double g, cost; };
     struct Q { double f; int n; bool operator<(const Q& o) const { return f > o.f; } };
-    std::vector<Node> nodes; std::vector<Q> open; std::vector<uint32_t> seen; std::vector<Line> ln; Slip k; std::vector<Box> obs; Room room; double need = 2, minRun = 2.6, steepMax = 0, leanLeast = 0; std::vector<double> lean; int left = 0; bool busy = false;
+    struct Goal { V2 q, lf, ll; };
+    std::vector<Node> nodes; std::vector<Q> open; std::vector<uint32_t> seen; std::vector<Line> ln; std::vector<Goal> goals; Slip k; std::vector<BoxFast> obs; Room room; double need = 2, minRun = 2.6, steepMax = 0, leanLeast = 0; std::vector<double> lean; int left = 0; bool busy = false;
     static constexpr double PLAN_G = 33 * DEG;   // tighter than this it could not correct any more
     static constexpr int HB = 1 << 17; static constexpr double SEG = 1.0, MARGIN = 0.35;
     uint32_t Key(const Node& n) const { int x = (int)floor((n.s.p.x - nodes[0].s.p.x) / 0.8) + 256, z = (int)floor((n.s.p.z - nodes[0].s.p.z) / 0.8) + 256, h = (int)floor(Wrap(n.s.h) / (15 * DEG)) + 12, g = n.s.g > 12 * DEG ? 2 : n.s.g < -12 * DEG ? 0 : 1; return 1u + ((uint32_t)(x & 511) << 17 | (uint32_t)(z & 511) << 8 | (uint32_t)(h & 31) << 3 | (uint32_t)(n.dir > 0) << 2 | g); }
     bool Put(uint32_t key) { uint32_t i = key * 2654435761u >> 15; for (int c = 0; c < 64; c++, i = (i + 1) & (HB - 1)) { if (seen[i] == key) return false; if (!seen[i]) { seen[i] = key; return true; } } return false; }
-    double Guess(const Pose& s) const { double b = 1e9; for (auto& l : ln) { V2 q = l.p - Dir(l.h) * (need + 1.5); double d = std::hypot(q.x - s.p.x, q.z - s.p.z), h = fabs(Wrap(s.h - l.h)); b = std::min(b, std::max(d, 4.5 * h) + 0.3 * std::min(d, 4.5 * h)); } return 2.0 * b; }
+    double Guess(const Pose& s) const { double b = 1e9; for (size_t i = 0; i < ln.size(); i++) { double d = Dist(goals[i].q, s.p), h = fabs(Wrap(s.h - ln[i].h)); b = std::min(b, std::max(d, 4.5 * h) + 0.3 * std::min(d, 4.5 * h)); } return 2.0 * b; }
 public:
     Ground ground; bool anyLine = false; double steepLim = 17 * DEG;         // where it may go, how steep it may stand there
     bool found = false; int line = 0, looked = 0; End end; std::vector<Step> path; double length = 0;
     bool Busy() const { return busy; } int Left() const { return left; }
     void Start(const Pose& s, const std::vector<Line>& l, const Slip& sl, const std::vector<Box>& o, const Room& rm, double needStraight, double runIn) {
         minRun = std::max(needStraight + 0.6, runIn);
-        ln = l; k = sl; room = rm; need = needStraight; obs.clear(); for (auto& b : o) if (Clear(s, {b}, false, MARGIN + 0.05)) obs.push_back(b); else for (double q : {0.1, 0.2, 0.3, 0.4, 0.6, 0.8}) { Box t = b; t.hx = std::max(0.1, t.hx - q); t.hz = std::max(0.1, t.hz - q); if (Clear(s, {t}, false, MARGIN + 0.02)) { obs.push_back(t); break; } }
+        ln = l; k = sl; room = rm; need = needStraight;
+        goals.clear(); goals.reserve(ln.size());
+        for (const auto& q : ln) { V2 lf = Dir(q.h), ll = sl::Left(q.h); goals.push_back({q.p - lf * (need + 1.5), lf, ll}); }
+        obs.clear(); obs.reserve(o.size());
+        Footprint fp = Footprint::From(s, false);
+        for (auto& b : o) {
+            BoxFast bf(b);
+            if (fp.ClearBox(bf, MARGIN + 0.05)) obs.push_back(bf);
+            else for (double q : {0.1, 0.2, 0.3, 0.4, 0.6, 0.8}) { BoxFast t = bf; t.hx = std::max(0.1, b.hx - q); t.hz = std::max(0.1, b.hz - q); t.r = t.hx + t.hz; if (fp.ClearBox(t, MARGIN + 0.02)) { obs.push_back(t); break; } }
+        }
         steepMax = std::max(steepLim, Steep(ground, s) + 2 * DEG);   // (standing steeper than that already: it may come off there)
-        lean.clear(); leanLeast = 1e9; for (auto& q : ln) { double m = 0; for (double a = -6; a < 0.1; a += 1) m = std::max(m, Steep(ground, Pose{q.p + Dir(q.h) * a, q.h, 0})); lean.push_back(m); leanLeast = std::min(leanLeast, m); }
+        lean.clear(); leanLeast = 1e9; for (size_t i = 0; i < ln.size(); i++) { double m = 0; for (double a = -6; a < 0.1; a += 1) m = std::max(m, Steep(ground, Pose{ln[i].p + goals[i].lf * a, ln[i].h, 0})); lean.push_back(m); leanLeast = std::min(leanLeast, m); }
         nodes.clear(); nodes.reserve(90000); open.clear(); seen.assign(HB, 0); nodes.push_back({s, -1, 0, 0, 0}); open.push_back({Guess(s), 0}); found = false; busy = true; bool picky = false; for (double q : lean) picky = picky || (!anyLine && q > std::max(steepLim + 2 * DEG, leanLeast + 2 * DEG)); left = picky ? 16000 : 30000; looked = 0; path.clear(); length = 0;
     }
     void Work(int n) {
@@ -131,7 +211,8 @@ public:
             if (open.empty() || left-- <= 0) { busy = false; return; }
             std::pop_heap(open.begin(), open.end()); int at = open.back().n; open.pop_back(); Node c = nodes[at]; looked++;
             for (size_t i = 0; i < ln.size(); i++) {
-                double a = Along(ln[i], c.s.p); if (a > -minRun || a < -16 || fabs(Wrap(c.s.h - ln[i].h)) > 110 * DEG || fabs(Side(ln[i], c.s.p)) > 9) continue;
+                V2 dp = c.s.p - ln[i].p;
+                double a = Dot(dp, goals[i].lf); if (a > -minRun || a < -16 || fabs(Wrap(c.s.h - ln[i].h)) > 110 * DEG || fabs(Dot(dp, goals[i].ll)) > 9) continue;
                 if (!anyLine && lean[i] > std::max(steepLim + 2 * DEG, leanLeast + 2 * DEG)) continue;   // (the other side of the truck is the flatter one)
                 End e = Predict(c.s, ln[i], k, obs, need + 0.4, 0.3, MARGIN * 0.8); if (!e.ok) continue;
                 found = true; busy = false; line = (int)i; end = e; length = c.cost;
@@ -139,7 +220,7 @@ public:
             }
             for (int dir = -1; dir <= 1; dir += 2) for (double g : G) {
                 Node m = c; m.up = at; m.dir = dir; m.g = g; bool ok = true;
-                for (int q = 0; q < 4 && ok; q++) { Move(m.s, dir * SEG / 4, 1.6, g, k); if ((q & 1) && (!room.In(m.s.p) || !Clear(m.s, obs, false, MARGIN))) ok = false; }
+                for (int q = 0; q < 4 && ok; q++) { Move(m.s, dir * SEG / 4, 1.6, g, k); if ((q & 1) && (!room.In(m.s.p) || !ClearFast(m.s, obs, false, MARGIN))) ok = false; }
                 if (!ok) continue;
                 double st = Steep(ground, m.s); if (st > steepMax) continue;
                 m.cost = c.cost + SEG * (dir < 0 ? 1.1 : 1) + SEG * 3 * Cl((st - 6 * DEG) / (10 * DEG), 0, 1.5) + (c.dir && c.dir != dir ? 5 : 0) + 0.5 * fabs(g - c.g);
@@ -305,7 +386,7 @@ public:
         case TO_TRUCK: {
             const Truck* k = Find(in, loadTruck); if (!k || !k->ready) { if (++gone > 60) { gone = 0; Go(Along(line, s.p) > -3.5 ? LEAVE : WAIT, "the truck moved"); } Brake(in, o); break; } gone = 0;
             double a = Along(line, s.p); std::vector<Box> obs = Obstacles(in, s);
-            bool run = leg == FWD, beside = std::hypot(s.p.x - line.p.x, s.p.z - line.p.z) < 3.4; Pose3(a > -6 && a < 1 && fabs(Side(line, s.p)) < 1.5 ? in.y : ThereY(*k), *k);
+            bool run = leg == FWD, beside = Dist2(s.p, line.p) < 3.4 * 3.4; Pose3(a > -6 && a < 1 && fabs(Side(line, s.p)) < 1.5 ? in.y : ThereY(*k), *k);
             if ((run && a > -7.5) || (beside && in.lift > 0)) ArmTo(in, dumpLift, 40 * DEG, o); else Carry(in, o);
             bool up = in.lift > dumpLift - 2.5 * DEG;
             hold = leg == FWD && !up ? -3.2 : 0;          // not past here before the bucket is over the rail's height
@@ -368,7 +449,7 @@ private:
     void Brake(const In& in, Out& o) { o.drive = 0; o.brake = fabs(in.v) > 0.05 ? 1 : 0.6; iv = 0; }
     void Speed(const In& in, double want, Out& o) {
         if (want == 0) { Brake(in, o); return; }
-        for (auto& p : in.people) if (std::min(std::hypot(p.x - in.org.x, p.z - in.org.z), std::hypot(p.x - in.rearP.x, p.z - in.rearP.z)) < 10) { want = Cl(want, -1.5, 1.5); break; }   // somebody about: slowly
+        for (auto& p : in.people) if (std::min(Dist2(p, in.org), Dist2(p, in.rearP)) < 100.0) { want = Cl(want, -1.5, 1.5); break; }   // somebody about: slowly
         if (want * in.v < 0 && fabs(in.v) > 0.25) { o.drive = 0; o.brake = 0.8; iv = 0; return; }
         double e = want - in.v; iv = Cl(iv + e * 0.25 * DT, -0.35, 0.35); double u = 0.13 * want + 0.35 * e + iv;
         if (u * want < 0) { o.drive = 0; o.brake = Cl(fabs(u) * 1.2, 0, 1); iv *= 0.95; } else { o.drive = Cl(u, -0.8, 0.8); o.brake = 0; }
@@ -401,11 +482,11 @@ private:
     }
     const Truck* Find(const In& in, int id) const { for (auto& k : in.trucks) if (k.id == id) return &k; return nullptr; }
     const Truck* Pick(const In& in, const Pose& s) {
-        const Truck* b = nullptr; double bd = cfg.truckRange; bool seen = false;
+        const Truck* b = nullptr; double bd2 = cfg.truckRange * cfg.truckRange; bool seen = false;
         for (auto& k : in.trucks) {
-            double d = std::hypot(k.p.x - s.p.x, k.p.z - s.p.z);
-if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and still standing there
-            if (k.ready && d < bd && (cfg.truckKg <= 0 || k.kg < cfg.truckKg)) { bd = d; b = &k; }
+            double d2 = Dist2(k.p, s.p);
+            if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and still standing there
+            if (k.ready && d2 < bd2 && (cfg.truckKg <= 0 || k.kg < cfg.truckKg)) { bd2 = d2; b = &k; }
         }
         if (!seen) doneTruck = -1; return b;
     }
@@ -425,11 +506,14 @@ if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and stil
         for (double sd : {side, -side}) { Line l; l.h = Wrap(k.h + (sd > 0 ? -PI / 2 : PI / 2)); l.p = c - Dir(l.h) * (standoff - AXLE_Z); sides.push_back(l); }
         line = sides[0]; return true;
     }
+    mutable std::vector<BoxFast> scratchFast;
     std::vector<Box> Obstacles(const In& in, const Pose& s) const {
-        std::vector<Box> v; v.push_back({dig.p + Dir(dig.h) * 5.5, dig.h, 14, 5});   // the pile: nothing past its foot, to either side either
-        auto add = [&](const Box& b) { if (std::hypot(b.c.x - s.p.x, b.c.z - s.p.z) < 35) v.push_back(b); };
+        std::vector<Box> v; v.reserve(1 + in.trucks.size() * 2 + in.others.size());
+        v.push_back({dig.p + Dir(dig.h) * 5.5, dig.h, 14, 5});   // the pile: nothing past its foot, to either side either
+        auto add = [&](const Box& b) { if (Dist2(b.c, s.p) < 35.0 * 35.0) v.push_back(b); };
         for (auto& k : in.trucks) { add(k.front); add(k.rear); }
-        for (auto& b : in.others) if (Clear(s, {b}, false)) add(b);
+        Footprint fp = Footprint::From(s, false);
+        for (auto& b : in.others) if (Dist2(b.c, s.p) < 35.0 * 35.0 && fp.ClearBox(BoxFast(b), 0)) v.push_back(b);
         return v;
     }
     void NewDrive() { leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; }
@@ -437,6 +521,7 @@ if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and stil
     // Move() the way was planned with, so the front half's swing while the hinge turns is expected, not "corrected"
     double Ahead(const Pose& s, const std::vector<Step>& p, double u, double v, const std::vector<Box>& obs) const {
         int dir = p[at + 1].dir; double best = 1e18, bg = s.g; const double ds = 0.2;
+        scratchFast.clear(); scratchFast.reserve(obs.size()); for (const Box& b : obs) scratchFast.emplace_back(b);
         auto cost = [&](double g) {
             Pose q = s; double c = 0, go = u; size_t i = at; double sp = std::max(0.7, v);
             for (int n = 1; n <= 14; n++) {
@@ -444,7 +529,7 @@ if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and stil
                 while (go >= 1 && i + 2 < p.size() && p[i + 2].dir == dir) { go -= 1; i++; }
                 double k = std::min(go, 1.0); const Pose a = Lead(p[i].s, dir), b = Lead(p[i + 1].s, dir), z = Lead(q, dir); V2 r = a.p + (b.p - a.p) * k;
                 double hr = a.h + Wrap(b.h - a.h) * k, e = Dot(z.p - r, Left(hr)), h = Wrap(z.h - hr), w = n / 14.0;
-                if ((n & 1) && !Clear(q, obs, false, 0.15)) c += 4; 
+                if ((n & 1) && !ClearFast(q, scratchFast, false, 0.15)) c += 4;
                 c += w * (e * e + 1.2 * h * h); if (go >= 1) { c += 6 * (e * e + 1.2 * h * h); break; }
             }
             return c + 0.01 * (g - s.g) * (g - s.g);
@@ -457,30 +542,46 @@ if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and stil
     // turn: the hinge turns where it stands first. far: look this far instead of its stopping distance.
     bool Hits(const Pose& s, double v, int dir, double want, const std::vector<Box>& obs, double far = 0, bool pile = false) const {
         double go = far > 0 ? far : 0.35 + 0.15 * fabs(v) + v * v / 5; want = Cl(want, -STEER_MAX, STEER_MAX);
+        double lim2 = (12.0 + far) * (12.0 + far);
+        Footprint fp0 = Footprint::From(s, false);
         for (size_t i = pile ? 0 : 1; i < obs.size(); i++) {                          // [0] is the pile: the plan keeps off it, touching it does no harm
-            std::vector<Box> b{obs[i]}; if (i && std::hypot(b[0].c.x - s.p.x, b[0].c.z - s.p.z) > 12 + far) continue;
-            double m = 0.12; while (m > -0.8 && !Clear(s, b, false, m)) m -= 0.04;     // closer than that already: it may not get closer still
+            if (i && Dist2(obs[i].c, s.p) > lim2) continue;
+            BoxFast bf(obs[i]);
+            double m = 0.12; while (m > -0.8 && !fp0.ClearBox(bf, m)) m -= 0.04;      // closer than that already: it may not get closer still
             if (m <= -0.8) continue;                                                   // it stands well inside: the box is wrong there
             double least = m > -0.005 ? std::max(0.015, m - 0.05) : m - 0.04; if (least > m) least = m;
-            Pose q = s; for (int n = 0, most = fabs(v) < 0.3 ? 20 : 5; n < most && fabs(want - q.g) > 2 * DEG; n++) { Swing(q, Cl(want - q.g, -4 * DEG, 4 * DEG)); if (!Clear(q, b, false, least)) return true; }
-            q = s; for (double d = 0; d < go; d += 0.1) { Move(q, dir * 0.1, std::max(0.6, fabs(v)), want, slip); if (!Clear(q, b, false, least)) return true; }
+            Pose q = s; for (int n = 0, most = fabs(v) < 0.3 ? 20 : 5; n < most && fabs(want - q.g) > 2 * DEG; n++) { Swing(q, Cl(want - q.g, -4 * DEG, 4 * DEG)); if (!Footprint::From(q, false).ClearBox(bf, least)) return true; }
+            q = s; for (double d = 0; d < go; d += 0.1) { Move(q, dir * 0.1, std::max(0.6, fabs(v)), want, slip); if (!Footprint::From(q, false).ClearBox(bf, least)) return true; }
         }
         return false;
     }
     static void Swing(Pose& s, double dg) { s.h += dg / (1 + cos(s.g)); s.g += dg; }   // the hinge turning where it stands
-    static double Gap(const Pose& s, const std::vector<Box>& obs) { double m = 0; while (m < 2.5 && Clear(s, obs, false, m)) m += 0.1; return m; }
+    static double Gap(const Pose& s, const std::vector<BoxFast>& obs) {
+        Footprint fp = Footprint::From(s, false);
+        double m = 0;
+        while (m < 2.5) {
+            bool ok = true; for (const BoxFast& b : obs) if (!fp.ClearBox(b, m)) { ok = false; break; }
+            if (!ok) break;
+            m += 0.1;
+        }
+        return m;
+    }
     // boxed in, or the plan cannot be driven from here: a few metres the way that gives the most room, then look again
     bool Escape(const Pose& s, const std::vector<Box>& obs) {
+        std::vector<BoxFast> obsF; obsF.reserve(obs.size()); for (const Box& b : obs) obsF.emplace_back(b);
         double best = -1; for (int dir : {-1, 1}) for (int n = -3; n <= 3; n++) { double g = n * 11 * DEG; for (double far : {1.0, 2.0, 3.5, 5.0}) {
             if (far == 1.0 && !tried.empty() && std::find(tried.begin(), tried.end(), dir * 10 + n) != tried.end()) break;
             if (Hits(s, 0, dir, g, obs, far, true)) break; Pose q = s; for (double d = 0; d < far; d += 0.1) Move(q, dir * 0.1, 1.0, g, slip);
-            double w = Gap(q, obs) + 0.15 * far - 0.004 * fabs(n) + 0.3 * (dir != escDir); if (w > best) { best = w; escG = g; escTo = far; bestDir = dir; escId = dir * 10 + n; } } }
+            double w = Gap(q, obsF) + 0.15 * far - 0.004 * fabs(n) + 0.3 * (dir != escDir); if (w > best) { best = w; escG = g; escTo = far; bestDir = dir; escId = dir * 10 + n; } } }
         if (best < 0) { if (tried.empty()) return false; tried.clear(); return Escape(s, obs); } escDir = bestDir; escFrom = s.p; escT = t; leg = ESC; Log("moves %.1f m %s to get more room", escTo, escDir > 0 ? "forward" : "back"); return true;
     }
     int boxed = 0; double rest0 = 0; std::vector<int> tried; int escId = 0, freed = 0; double escG = 0, escTo = 0, escT = 0; V2 escFrom; int escDir = 0, bestDir = 0;
     bool BackClear(const In& in, const Pose& s, double want) const {
-        std::vector<Box> obs; for (auto& k : in.trucks) { obs.push_back(k.front); obs.push_back(k.rear); } for (auto& b : in.others) if (Clear(s, {b}, false)) obs.push_back(b);
-        auto tail = [&](const Pose& q, double m) { Pose r = Lead(q, -1); V2 f = Dir(r.h), l = Left(r.h); for (auto& b : obs) for (double x : {-1.46, 0.0, 1.46}) if (Inside(b, r.p - f * 1.82 + l * x, m)) return false; return true; };
+        scratchFast.clear(); scratchFast.reserve(in.trucks.size() * 2 + in.others.size());
+        for (auto& k : in.trucks) { scratchFast.emplace_back(k.front); scratchFast.emplace_back(k.rear); }
+        Footprint fp = Footprint::From(s, false);
+        for (auto& b : in.others) { BoxFast bf(b); if (fp.ClearBox(bf, 0)) scratchFast.push_back(bf); }
+        auto tail = [&](const Pose& q, double m) { Pose r = Lead(q, -1); V2 f = Dir(r.h), l = Left(r.h), c = r.p - f * 1.82; for (auto& b : scratchFast) for (double x : {-1.46, 0.0, 1.46}) if (b.InsidePt(c + l * x, m)) return false; return true; };
         if (!tail(s, 0.1)) return false; Pose q = s; double v = fabs(in.v), go = 0.5 + 0.15 * v + v * v / 5; for (double d = 0; d < go; d += 0.1) { Move(q, -0.1, std::max(0.6, v), want, slip); if (!tail(q, 0.1)) return false; } return true;
     }
     // 1 = standing at the line's end, lined up. -1 = gives up. Every look ahead is the same Predict() the plan used.
@@ -496,7 +597,7 @@ if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and stil
             thinking = false; if (!pl.found) {
                 if (Escape(s, obs)) return 0;
                 // boxed in by things that may move on (a truck queueing behind it): wait for that, two minutes at most
-                bool others = false; for (size_t i = 1; i < obs.size(); i++) if (std::hypot(obs[i].c.x - s.p.x, obs[i].c.z - s.p.z) < 12) others = true;
+                bool others = false; for (size_t i = 1; i < obs.size(); i++) if (Dist2(obs[i].c, s.p) < 144.0) others = true;
                 if (others && boxed < 24) {
                     if (!boxed++) { Log("boxed in: waits for room, at %.1f %.1f facing %.0f, hinge %.0f", s.p.x, s.p.z, s.h / DEG, s.g / DEG); for (size_t i = 1; i < obs.size(); i++) Log("  in the way: %.1f %.1f facing %.0f, %.1f x %.1f m", obs[i].c.x, obs[i].c.z, obs[i].h / DEG, obs[i].hx * 2, obs[i].hz * 2); }
                     legs--; rest0 = t + 5; return 0; }
@@ -508,8 +609,8 @@ if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and stil
         }
         Line l = line; double a = Along(l, s.p);
         if (leg == ESC) {
-            o.steer = Steer(escG); bool there = std::hypot(s.p.x - escFrom.x, s.p.z - escFrom.z) > escTo || t - escT > 12;
-            if (there || Hits(s, in.v, escDir, escG, obs)) { Brake(in, o); o.steer = Steer(in.g); if (fabs(in.v) < 0.05) { if (std::hypot(s.p.x - escFrom.x, s.p.z - escFrom.z) < 0.5) tried.push_back(escId); else tried.clear(); leg = THINK; } return 0; }
+            o.steer = Steer(escG); bool there = Dist2(s.p, escFrom) > escTo * escTo || t - escT > 12;
+            if (there || Hits(s, in.v, escDir, escG, obs)) { Brake(in, o); o.steer = Steer(in.g); if (fabs(in.v) < 0.05) { if (Dist2(s.p, escFrom) < 0.25) tried.push_back(escId); else tried.clear(); leg = THINK; } return 0; }
             if (fabs(in.g - escG) > 10 * DEG && fabs(in.v) < 0.25) { hinge = true; double st0 = o.steer; Brake(in, o); o.steer = st0; return 0; }
             Speed(in, escDir * 1.0, o); return 0;
         }
@@ -518,8 +619,9 @@ if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and stil
             while (at + 1 < p.size()) { int dr = p[at + 1].dir; Pose q0 = Lead(p[at].s, dr), q1 = Lead(p[at + 1].s, dr); V2 d = q1.p - q0.p; double len = std::max(0.01, Dot(d, d)), u = Dot(Lead(s, dr).p - q0.p, d) / len; bool turn = at + 2 < p.size() ? p[at + 2].dir != p[at + 1].dir : p[at + 1].dir < 0; if (turn ? (u < 0.88 || fabs(in.v) > 0.12) : u < 1) break; at++; }
             if (at + 1 >= p.size()) { End e = Predict(s, l, slip, obs, strict ? need * 0.6 : 0.5, 0.1); bool near = !e.hit && a < 0 && fabs(e.side) < (strict ? 0.20 : 0.30) && fabs(e.head) < (strict ? 3 : 4) * DEG; if ((e.ok || near) && (!strict || a < -RUNIN + 0.8)) { leg = FWD; aligned = true; bad = 0; } else { Log("the way ended %.2f m, %.1f deg out: plans again", e.side, e.head / DEG); leg = THINK; } return 0; }
             if (tick % 10 == 0) {                         // has something come to stand on the way? (the pile and what it stands beside already are the guard's business)
-                std::vector<Box> far; for (size_t i = 1; i < obs.size(); i++) if (Clear(s, {obs[i]}, false, 0.5)) far.push_back(obs[i]);
-                for (size_t i = at + 2; i < p.size() && i < at + 9; i++) if (!Clear(p[i].s, far, false, 0)) { Log("something stands on the way now: plans again"); leg = THINK; Brake(in, o); return 0; }
+                scratchFast.clear(); Footprint fp = Footprint::From(s, false);
+                for (size_t i = 1; i < obs.size(); i++) { BoxFast bf(obs[i]); if (fp.ClearBox(bf, 0.5)) scratchFast.push_back(bf); }
+                for (size_t i = at + 2; i < p.size() && i < at + 9; i++) if (!ClearFast(p[i].s, scratchFast, false, 0)) { Log("something stands on the way now: plans again"); leg = THINK; Brake(in, o); return 0; }
             }
             const Step &u0 = p[at], &u1 = p[at + 1]; int dir = u1.dir; Pose l0 = Lead(u0.s, dir), l1 = Lead(u1.s, dir), ls0 = Lead(s, dir); V2 d = l1.p - l0.p; double u = Cl(Dot(ls0.p - l0.p, d) / std::max(0.01, Dot(d, d)), 0, 1);
             double hr = l0.h + Wrap(l1.h - l0.h) * u; V2 pr = l0.p + d * u; double e = Dot(ls0.p - pr, Left(hr)), h = Wrap(ls0.h - hr);
@@ -560,7 +662,7 @@ if (k.id == doneTruck && k.ready) { seen = true; continue; }   // full, and stil
             if (fabs(in.v) < 0.15 && touches(s, held ? 2.0 : 1.8)) in_way = true;      // it does not set off with somebody beside it
             Pose q = s; double want = -o.steer * STEER_MAX; for (double d = 0; d < room && !in_way; d += 0.3) { Move(q, dir * 0.3, std::max(0.6, fabs(in.v)), want, slip); if (touches(q, 1.1)) in_way = true; }
         }
-        if (state != PUSH && state != FILL) for (auto& b : in.others) if (Clear(s, {b}, false) && near(b.c, std::min(b.hx, b.hz))) in_way = true;
+        if (state != PUSH && state != FILL) for (auto& b : in.others) if (near(b.c, std::min(b.hx, b.hz)) && ClearBox(s, b, false)) in_way = true;
         if (in_way) { if (!held) { held = true; Log("waits: somebody or something is in the way"); } heldDir = dir; holdT = 1.0; }
         else if (held && (holdT -= DT) <= 0) { held = false; Log("the way is clear again"); }
         if (held) { o.drive = 0; o.brake = 1; iv = 0; o.lift = 0; o.tilt = 0; o.steer = Steer(in.g); t0 += DT; grow += DT; stuck = 0; return; }
