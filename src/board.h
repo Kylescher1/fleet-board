@@ -138,10 +138,16 @@ struct TruckRun {
     std::string giveWay;             // the truck it lets go first where their routes cross: settled once, so that the two do not change their minds in turn
     double dodgeAt = 0;              // no new way round a standing machine before this
     bool ask = false; int planId = 0; bool planning = false; std::string legWhy, lastFail;   // a route is wanted, or being worked out: it stands braked
-    bool mustBack = false; V2 stuckAt; int frees = 0; double behindT = 0, noBackUntil = 0, swapT = 0;   // stuck: backs away from there and finds another way, three times at most
+    bool mustBack = false; V2 stuckAt; double behindT = 0, noBackUntil = 0, swapT = 0;   // stuck: backs away from there and finds another way
+    // stuck at run time (Unstick): how often on this leg, since when it pushes without moving, how long it has tried without headway; backing up its own track (freeLine, for
+    // the rear axle); a stricter way asked for (as if loaded: gentle climbs, firm ground; a wider berth); blocked by it, and how often;
+    // headway: where it was headT ago, and the last machine that held it up (blocker, blockerT): no headway behind one for long, it goes round
+    int unstuck = 0; double pushT = -1, tryT = 0, tryAt = 0, headT = -1, blockerT = -1; V2 headP; std::string blocker; bool freeing = false; std::vector<V2> freeLine; double freeT = 0; bool strict = false, stuckBlocked = false; int blockedN = 0; double retryIn = 30;
     int backTries = 0;               // how often it stalled backing out and looked for another way
     bool backing = false, backingIn = false; double backS = 0; V2 backP; double backH = 0;
 };
+// ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
+struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };
 struct LoaderRun {
     std::string name; int job = 0;
     FleetLoaderReport rep{}; double repT = -1;   // the last report from Steady Loader (fleet_link.h)
@@ -229,6 +235,9 @@ private:
     void StepTruck(TruckRun& r, const MachineView& m, Controls& c);
     double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax);
     double ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what);
+    std::vector<BadSpot> badSpots; int nextBad = 1;
+    void Unstick(TruckRun& r, const MachineView& m, Controls& c, const char* how); bool Freeing(TruckRun& r, const MachineView& m, Controls& c);
+    void LearnBad(const TruckRun& r, V2 at, const char* what); void ForgetChanged(const CostGrid& was, const CostGrid& now);
     void BackTo(TruckRun& r, double v, double want, double most, Controls& c);
     void SpeedTo(TruckRun& r, double vNow, double want, Controls& c);
     void StopRun(TruckRun& r, const char* why);

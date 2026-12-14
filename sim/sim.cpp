@@ -24,8 +24,18 @@ Snapshot World::Snap() const {
     return s;
 }
 
-static void Physics(SimM& x, double dt, double slip, const CostGrid* hills) {
-    if (x.kind == Kind::Person) return;
+// the body as a row of discs along its two halves (as MinClearance sees it)
+static void Discs(const SimM& x, std::vector<V2>& out) {
+    Geometry G = GeometryOf(x.kind); V2 hinge = x.p - Dir(x.hf) * G.lf; out.clear();
+    for (double k = -0.8; k <= G.lf + 0.01; k += 1.0) out.push_back(x.p - Dir(x.hf) * k);
+    for (double k = 0.8; k <= G.lr + 2.6; k += 1.0) out.push_back(hinge - Dir(x.HR()) * k);
+}
+static double RockDepth(const SimM& x, const std::vector<World::Rock>& rocks) {   // how far the body is into a rock (0: clear)
+    if (rocks.empty()) return 0; std::vector<V2> ds; Discs(x, ds); double d = 0;
+    for (auto& k : rocks) for (V2 c : ds) d = std::max(d, k.r + 1.35 - Dist(c, k.p));
+    return d;
+}
+static void Move(SimM& x, double dt, double slip, const CostGrid* hills) {
     Geometry G = x.G();
     if (x.engine < x.engineDelay) { if (x.driven) x.engine += dt; x.in.drive = x.in.tip = 0; }
     if (x.glue) {
@@ -68,6 +78,21 @@ static void Physics(SimM& x, double dt, double slip, const CostGrid* hills) {
         else if (x.in.tip < -0.1) x.bed = std::max(0.0, x.bed - 10 * dt);
         if (x.bed > 35) x.kg = std::max(0.0, x.kg - 9000 * dt);
     }
+}
+
+static void Physics(SimM& x, double dt, double slip, const CostGrid* hills, const World& w) {
+    if (x.kind == Kind::Person) return;
+    if (w.rocks.empty() && w.mud.empty()) { Move(x, dt, slip, hills); return; }
+    // the hidden things: in mud the wheels are held back (standing, it does not get going at all); a move into a rock is taken back
+    double drive = x.in.drive;
+    for (auto& m : w.mud) if (Dist(x.p, m.p) < m.r || Dist(x.p - Dir(x.hf) * x.G().lf, m.p) < m.r) {
+        double d = m.drag * (x.v < -0.01 || (std::fabs(x.v) <= 0.01 && drive < 0) ? 0.4 : 1);
+        if (std::fabs(x.v) < 0.05 && 2.0 * std::fabs(Cl(drive, -1, 1)) <= d) { x.in.drive = 0; x.v = 0; } else x.v -= Cl(x.v, -d * dt, d * dt);
+        break;
+    }
+    SimM was = x; double d0 = RockDepth(x, w.rocks);
+    Move(x, dt, slip, hills); x.in.drive = drive;
+    double d1 = RockDepth(x, w.rocks); if (d1 > 0 && d1 > d0 - 1e-6) { double g = x.g, bed = x.bed, kg = x.kg; x = was; x.g = g; x.bed = bed; x.kg = kg; x.v = 0; x.in.drive = drive; }
 }
 
 void World::Step(double dt) {
@@ -119,7 +144,7 @@ void World::Step(double dt) {
     // the board drives; anything it did not write to this tick keeps its last inputs (as the game's machines do)
     std::vector<Controls> cs = board.Tick(Snap());
     for (auto& c : cs) if (SimM* x = Find(c.name)) { x->in = c; x->driven = true; }
-    for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) Physics(x, dt, slip, hills.get());
+    for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty()) Physics(x, dt, slip, hills.get(), *this);
 }
 
 double World::MinClearance(std::string* who) const {

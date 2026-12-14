@@ -42,6 +42,10 @@ public:
     // hills: with this set, slopes pull, and the engine has only so much power (a guess at the game's: about 7 kW a tonne
     // with a full body, 12 empty); soft ground takes half the grip
     std::shared_ptr<const CostGrid> hills;
+    // what the map does not show (the board is not told): a stump or boulder a body cannot pass through, and soft mud
+    // that holds a wheel back with `drag` m/s^2 (going back out in its own tracks, less than half as much)
+    struct Rock { V2 p; double r; }; std::vector<Rock> rocks;
+    struct Mud { V2 p; double r, drag; }; std::vector<Mud> mud;
     std::mt19937 rng{7};
 
     SimM& Add(const std::string& name, V2 p, double hDeg);
