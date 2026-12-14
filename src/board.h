@@ -218,6 +218,7 @@ struct RoadWear {
     int trees = 0; double wet = 0;   // trees standing on it; metres of it in water or soft wet ground (from the survey)
     std::vector<std::pair<V2, V2>> wetAt;   // where: each wet stretch, from one end to the other along the road
     const void* treesOf = nullptr;   // the survey those were read from
+    double shape = 0;                // the road's line when bumps, wet and trees were read (moved or redrawn: read again)
 };
 struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
 

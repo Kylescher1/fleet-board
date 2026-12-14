@@ -1215,6 +1215,9 @@ static void TestFeed() {
         } else {
             CHECK(maxPush == 0 && j["st"].Str() == "pile is high enough", "it waits while the pile at the face is tall (%s)", j["st"].Str().c_str());
             CHECK(j["pile"].Num() > 2.5, "pile height read from the ground (%.1f)", j["pile"].Num());
+            NavData flat; flat.grid = Land(300, Flat); w.board.SetNav(flat);   // the loader digs it down
+            bool resumed = false; for (int k = 0; k < 60 * 20 && !resumed; k++) { w.Step(1.0 / 60); if (WorksJob(w.board, job)["st"].Str() != "pile is high enough") resumed = true; }
+            CHECK(resumed, "once the pile is dug down it goes back to work (%s)", WorksJob(w.board, job)["st"].Str().c_str());
         }
         CHECK(nearest > 8, "never close to the loader (%.1f m)", nearest);
         CHECK(cutFar == 0, "the blade never down inside the loader's room");
@@ -1261,6 +1264,21 @@ static void TestClear() {
     CHECK(tree50, "the tree off the road is left standing");
     for (int k = 0; k < 60 * 3; k++) w.Step(1.0 / 60);
     CHECK((int)WearOf(w.board, road)["trees"].Num() == 1, "the road's count is read again (%d)", (int)WearOf(w.board, road)["trees"].Num());
+    // the road is redrawn away from the last tree and the wet: its warnings follow at once
+    snprintf(c, sizeof c, R"({"op":"road.set","id":%d,"pts":[[-30,0],[-30,100]]})", road); CHECK(Cmd(w.board, c)["ok"].Bool(), "redraw");
+    for (int k = 0; k < 60 * 2; k++) w.Step(1.0 / 60);
+    wr = WearOf(w.board, road);
+    CHECK((int)wr["trees"].Num() == 0 && wr["wet"].Num() == 0 && wr["wetAt"].Size() == 0, "a redrawn road's trees and wet are read again (%s)", wr.Dump().c_str());
+    // trees on opposite sides of a wide road: a pass each, not one down the middle that misses both
+    {
+        auto g2 = std::make_shared<NavGrid>(*g); g2->trees = {{3.5, 120}, {-3.5, 123}}; NavData nd; nd.grid = g2; w.board.SetNav(nd);
+        Json rr = Cmd(w.board, R"({"op":"road.set","pts":[[0,105],[0,140]],"oneLane":false})"); int wide = (int)rr["id"].Num();
+        snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d,"width":10})", wide); int jw = (int)Cmd(w.board, c)["id"].Num();
+        snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", jw); Cmd(w.board, c); w.Step(1.0 / 60);
+        Json jj = WorksJob(w.board, jw);
+        CHECK((int)jj["passes"].Num() == 2, "two trees 7 m apart across the road: two passes (%d)", (int)jj["passes"].Num());
+        Cmd(w.board, R"({"op":"stopall"})"); for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
+    }
     // a road with no trees: nothing to do
     r = Cmd(w.board, R"({"op":"road.set","pts":[[60,0],[60,100]],"oneLane":false})"); int road2 = (int)r["id"].Num();
     snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d})", road2); int job2 = (int)Cmd(w.board, c)["id"].Num();
