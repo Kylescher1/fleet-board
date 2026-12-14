@@ -240,6 +240,10 @@ canvas#map { touch-action: none; }
 #layers.shut { width: 92px; } #layerHead:hover { background: var(--paper2); } #layerHead:focus-visible, .spots button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .spots { display: flex; gap: 4px; margin: 1px 0 7px; } .spots button { flex: 1 1 auto; border: 1px solid var(--rule); background: #fff; border-radius: 7px; padding: 4px 5px; font-size: 12px; cursor: pointer; white-space: nowrap; } .spots button:hover { background: var(--paper2); }
 .k-slope { background: linear-gradient(90deg,#f0ad2e 50%,#cf3a22 50%); }
+.k-surface { background: linear-gradient(90deg,#3f9b4f,#e0b83a,#e57b2c,#c92f1c); }
+.rclist { padding: 2px 0 6px 23px; font-size: 11.5px; color: var(--ink2); } .rclist .rcn { padding: 2px 0 4px; } .rclist .rcs { display: flex; align-items: center; gap: 5px; padding: 2px 0; }
+.rclist .rcs i { width: 9px; height: 9px; border-radius: 50%; flex: none; border: 1px solid rgba(0,0,0,.35); } .rclist .rcs span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rclist button { border: 1px solid var(--rule); background: var(--paper2, #f4f1ea); border-radius: 5px; font-size: 11px; padding: 1px 5px; cursor: pointer; } .rclist button:hover { background: var(--paper, #fff); } .rclist .rcs.on span { font-weight: 700; color: var(--ink); }
 .stkey { display: flex; gap: 12px; padding: 1px 0 4px 43px; font-size: 11px; color: var(--ink2); } .stkey span { display: flex; align-items: center; gap: 5px; } .stkey i { width: 10px; height: 10px; border-radius: 2px; } .stkey .s1 { background: #f0ad2e; } .stkey .s2 { background: repeating-linear-gradient(135deg,#c92f1c 0 2px,#ea6a4a 2px 4px); }
 .ramp { position: relative; } #rampAt { display: none; position: absolute; top: -3px; width: 3px; height: 14px; margin-left: -1.5px; border-radius: 2px; background: var(--ink); box-shadow: 0 0 0 1.5px #fff; pointer-events: none; }
 #mapctl { z-index: 2; pointer-events: none; } #mapctl .grp { overflow: visible; pointer-events: auto; }
@@ -1088,15 +1092,61 @@ function chipLabel(l, t, b) {
   cx.font = l.font; cx.fillStyle = c.fg; cx.textAlign = "left"; cx.textBaseline = "middle"; cx.fillText(t, x + (c.dot ? 18 : 6.5), y + h / 2 + .5);
 }
 const nice = (n) => (n === "walker_you" ? "You" : n.replace(/^delivered_/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()));
+// ---- road surface (roadcond.cpp): each road's stretches by roughness, and its bad spots, worst first
+const RC_LEVEL = ["#3f9b4f", "#e0b83a", "#e57b2c", "#c92f1c"], RC_KIND = { pothole: ["Pothole", "#8a3b12"], rut: ["Rut", "#6b4a8f"], heap: ["Heap", "#c2701d"], ridge: ["Ridge", "#a0712c"], washboard: ["Washboard", "#2f6fb3"], cross: ["Side slope", "#4a6b7a"], edge: ["Edge", "#7a7a6a"] };
+function surfaceSpots() {   // every road's spots, worst first, with the road they are on
+  const out = []; if (!S.roadCond) return out;
+  for (const r of S.roadCond.roads) for (const p of r.spots || []) if (p.sev >= .25 && p.kind !== "edge") out.push({ ...p, road: r.id, roadName: (allRoads().find((q) => q.id === r.id) || {}).label || r.name, key: r.id + ":" + p.i });
+  return out.sort((a, b) => b.sev - a.sev);
+}
+function spotText(p) {
+  const [k] = RC_KIND[p.kind] || [p.kind], cm = (v) => Math.round(Math.abs(v) * 100);
+  const size = p.kind === "rut" || p.kind === "washboard" || p.kind === "cross" ? `${Math.round(p.len)} m long` : `${p.len.toFixed(1)} × ${p.wid.toFixed(1)} m`;
+  const d = p.kind === "cross" ? `${cm(p.depth)}% side slope` : p.kind === "washboard" ? `${cm(p.depth)} cm waves` : `${cm(p.depth)} cm ${p.depth < 0 ? "deep" : "high"}`;
+  return `${k} · ${d} · ${size}${p.vol >= .1 ? ` · ${p.vol.toFixed(1)} m³` : ""}`;
+}
+function surfaceList(all) {
+  if (!S.roadCond) return `<div class="rclist"><div class="rcn">Waiting for the ground along the roads…</div></div>`;
+  const coarse = S.roadCond.roads.some((r) => r.known && !r.seesRuts);
+  let h = `<div class="rclist"><div class="stkey" style="padding:0 0 4px"><span><i style="background:${RC_LEVEL[0]}"></i>good</span><span><i style="background:${RC_LEVEL[2]}"></i>poor</span><span><i style="background:${RC_LEVEL[3]}"></i>bad</span></div>`;
+  if (coarse) h += `<div class="rcn" title="Heights 1 m apart: ruts, small potholes and short washboard do not show">Some roads only from the 1 m ground: ruts may not show</div>`;
+  if (!all.length) h += `<div class="rcn">No bad spots on the roads</div>`;
+  all.slice(0, 8).forEach((p, n) => {
+    const fix = p.kind === "heap" || p.kind === "cross" || (p.kind === "ridge" && p.depth > .15) ? "Regrade" : "Roll";
+    h += `<div class="rcs${ui.rcSpot === p.key ? " on" : ""}" title="${esc(p.roadName)}, ${Math.round(p.s)} m along: ${esc(spotText(p))}"><i style="background:${(RC_KIND[p.kind] || [, "#888"])[1]}"></i><span>${esc((RC_KIND[p.kind] || [p.kind])[0])} ${p.kind === "cross" ? Math.round(Math.abs(p.depth) * 100) + "%" : Math.round(Math.abs(p.depth) * 100) + " cm"} · ${esc(p.roadName)}</span><button type="button" data-rcgo="${n}">Show</button><button type="button" data-rcfix="${n}" title="${fix} this stretch">${fix}</button></div>`;
+  });
+  if (all.length > 8) h += `<div class="rcn">and ${all.length - 8} more</div>`;
+  return h + `</div>`;
+}
+function drawSurface() {
+  if (!layers.surface || !S.roadCond) return;
+  cx.lineCap = "butt"; cx.lineJoin = "round";
+  for (const r of S.roadCond.roads) {
+    if (!r.known) continue; const w = Math.max(3, Math.min(r.width * view.s * .55, 60));
+    for (const t of r.stretches) { if (!t.pts || t.pts.length < 2) continue; pathLine(t.pts); cx.strokeStyle = RC_LEVEL[t.level] + (t.level ? "d0" : "90"); cx.lineWidth = w; cx.stroke(); }
+  }
+  cx.lineCap = "round";
+  for (const p of surfaceSpots()) {
+    const [a, b] = toS(p.x, p.z), on = ui.rcSpot === p.key, rad = Math.max(3.5, Math.min(14, Math.max(p.kind === "rut" || p.kind === "washboard" || p.kind === "cross" ? 1 : p.len, 1) * view.s * .5)) + (on ? 2 : 0);
+    if (p.kind === "rut" || p.kind === "washboard" || p.kind === "cross") {   // a long one: a bar along the road from s0 to s1
+      const road = S.roadCond.roads.find((q) => q.id === p.road), pts = [];
+      if (road) for (const t of road.stretches) if (t.s1 >= p.s0 && t.s0 <= p.s1) pts.push(...t.pts);
+      if (pts.length > 1) { pathLine(pts); cx.setLineDash(p.kind === "washboard" ? [3, 3] : []); cx.strokeStyle = (RC_KIND[p.kind] || [, "#888"])[1]; cx.lineWidth = on ? 4 : 2.2; cx.stroke(); cx.setLineDash([]); }
+    }
+    cx.beginPath(); cx.arc(a, b, rad, 0, 7); cx.fillStyle = (RC_KIND[p.kind] || [, "#888"])[1]; cx.fill(); cx.strokeStyle = on ? "#fff" : "rgba(255,255,255,.85)"; cx.lineWidth = on ? 3 : 1.4; cx.stroke();
+    if (on || view.s > 4) mapLabels.push({ k: "rc" + p.key, t: spotText(p), s: (RC_KIND[p.kind] || [p.kind])[0], at: [[a, b + rad + 4]], c: "#4a2c0c", b: 1, pr: on ? 1 : 9 });
+  }
+}
 // the layers card
-const LAYERS = [["relief", "Relief"], ["contours", "Contours"], ["slope", "Steep ground"], ["trees", "Trees"], ["water", "Water"], ["ore", "Ore on the surface"], ["built", "Roads"], ["sell", "Sell site"], ["machines", "Other machines"], ["grid", "Grid"]];
+const LAYERS = [["relief", "Relief"], ["contours", "Contours"], ["slope", "Steep ground"], ["trees", "Trees"], ["water", "Water"], ["ore", "Ore on the surface"], ["built", "Roads"], ["surface", "Road surface"], ["sell", "Sell site"], ["machines", "Other machines"], ["grid", "Grid"]];
 let legendHtml = "";
 function renderLegend() {
   const len = allRoads().reduce((a, r) => a + runLen(r.pts), 0), ore = {}; for (const o of ground.ores) ore[o.name] = (ore[o.name] || 0) + o.area;
   const sub = { built: len ? (len / 1000).toFixed(1) + " km" : "", trees: ground.trees ? (ground.trees.length / 2).toLocaleString("en") : "" };
+  const rcAll = surfaceSpots(); sub.surface = S.roadCond ? (rcAll.length ? `${rcAll.length} bad spot${rcAll.length > 1 ? "s" : ""}` : "no bad spots") : "";
   const spots = viewSpots(); sub.contours = ground.ok && layers.contours ? `every ${contourStep()} m` : "";
   let h = `<div class="spots"><button type="button" data-spot="site">Whole site</button>${spots.map((v) => `<button type="button" data-spot="${v.k}" title="${v.tip}">${v.t}</button>`).join("")}</div>`;
-  h += LAYERS.filter(([k]) => ground.ok || !/^(relief|contours|slope|trees|water|ore|grid)$/.test(k)).map(([k, t]) => `<label${k === "slope" ? ' title="Ground too steep for trucks"' : ""}><input type="checkbox" data-layer="${k}" ${layers[k] ? "checked" : ""}><i class="k k-${k}"></i>${t}<em>${sub[k] || ""}</em></label>${k === "slope" && layers.slope ? '<div class="stkey"><span><i class="s1"></i>over 18%</span><span><i class="s2"></i>over 32%</span></div>' : ""}`).join("");
+  h += LAYERS.filter(([k]) => ground.ok || !/^(relief|contours|slope|trees|water|ore|grid)$/.test(k)).map(([k, t]) => `<label${k === "slope" ? ' title="Ground too steep for trucks"' : ""}><input type="checkbox" data-layer="${k}" ${layers[k] ? "checked" : ""}><i class="k k-${k}"></i>${t}<em>${sub[k] || ""}</em></label>${k === "slope" && layers.slope ? '<div class="stkey"><span><i class="s1"></i>over 18%</span><span><i class="s2"></i>over 32%</span></div>' : ""}${k === "surface" && layers.surface ? surfaceList(rcAll) : ""}`).join("");
   if (ground.ok) {
     h += `<div class="ores">` + Object.entries(ore).map(([n, a]) => `<span><i style="background:${ORE_COLOR[n]}"></i>${n}<em>${Math.round(a).toLocaleString("en")} m²</em></span>`).join("") + `</div>`;
     h += `<div class="ramp"><i id="rampAt"></i></div><div class="rampt"><span>${Math.round(ground.lo)} m</span><span>height</span><span>${Math.round(ground.hi)} m</span></div>`;
@@ -1104,6 +1154,8 @@ function renderLegend() {
   if (h === legendHtml) return; legendHtml = h; const at = $("layerList").contains(document.activeElement) ? document.activeElement.dataset : {}; $("layerList").innerHTML = h;
   const back = at.layer ? `[data-layer=${at.layer}]` : at.spot ? `[data-spot=${at.spot}]` : ""; if (back && $("layerList").querySelector(back)) $("layerList").querySelector(back).focus({ preventScroll: true });
   $("layerList").querySelectorAll("[data-spot]").forEach((el) => (el.onclick = () => { goSpot(el.dataset.spot); if (narrow.matches) $("layers").classList.add("shut"); }));
+  $("layerList").querySelectorAll("[data-rcgo]").forEach((el) => (el.onclick = () => { const p = surfaceSpots()[+el.dataset.rcgo]; if (!p) return; ui.rcSpot = p.key; legendHtml = ""; renderLegend(); ui.follow = false; $("bFollow").classList.remove("on"); glideTo(p.x, p.z, Math.max(view.s, 5), 650); }));
+  $("layerList").querySelectorAll("[data-rcfix]").forEach((el) => (el.onclick = () => { const p = surfaceSpots()[+el.dataset.rcfix]; if (p) api("road.fix", { road: p.road, spot: p.i }).then((r) => r.ok && toast(r.note || "Asked for")); }));
   $("layerList").querySelectorAll("[data-layer]").forEach((el) => (el.onchange = () => { layers[el.dataset.layer] = el.checked; localStorage.fbLayers = JSON.stringify(layers); legendHtml = ""; renderLegend(); }));
 }
 $("layerHead").onclick = () => { const s = $("layers").classList.toggle("shut"); $("layerHead").setAttribute("aria-expanded", !s); if (!narrow.matches) localStorage.fbLayersShut = s ? "1" : "0"; };
@@ -1119,7 +1171,7 @@ function draw() {
   stepView();
   if (ui.follow && ui.sel && ui.sel.type === "machine") { const m = machine(ui.sel.id); if (m) { const p = drawnPose(m); view.cx += (p.x - view.cx) * 0.15; view.cz += (p.z - view.cz) * 0.15; } }
   labelBoxes = []; mapLabels = []; machineBoxes = [];
-  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); if (ui.trails) drawTrails(); drawPlaces(); drawPaths(); drawSell(); drawMachines(); drawDraft(); oreLabels();
+  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); drawSurface(); if (ui.trails) drawTrails(); drawPlaces(); drawPaths(); drawSell(); drawMachines(); drawDraft(); oreLabels();
   placeNames();   // names last, so none is hidden under a machine
   updateScale();
 }
@@ -2618,10 +2670,10 @@ function worksHtml() {
   if (!dozers.length && !W.jobs.length && !roadsW.length) return "";
   let h = `<div class="card" data-works="1"><h4>Road works<span class="chip"></span></h4>`;
   if (roadsW.length) {
-    h += `<div class="muted" style="margin-bottom:4px">Road condition, from haul traffic, trucks' speed and the ground's bumps</div>`;
+    h += `<div class="muted" style="margin-bottom:4px">Road condition, from haul traffic, trucks' speed and the road's surface (potholes, ruts, heaps: map layer Road surface)</div>`;
     for (const r of [...roadsW].sort((a, b) => a.cond - b.cond)) {
       const c = Math.round(r.cond), ago = r.graded == null ? "never graded" : `graded ${fmtT(r.graded)} ago`;
-      const why = [`${r.trips.toFixed(1)} trips`, r.slow != null ? `trucks at ${Math.round(r.slow * 100)}% of planned speed` : "", r.rough != null ? `bumps ${(r.rough * 100).toFixed(0)} cm` : ""].filter(Boolean).join(" · ");
+      const why = [`${r.trips.toFixed(1)} trips`, r.slow != null ? `trucks at ${Math.round(r.slow * 100)}% of planned speed` : "", r.surface != null ? `surface ${Math.round(r.surface)} of 100 bad, ${r.spots} bad spot${r.spots === 1 ? "" : "s"} (map layer Road surface)` : r.rough != null ? `bumps ${(r.rough * 100).toFixed(0)} cm` : ""].filter(Boolean).join(" · ");
       h += `<div class="loaderline" title="${esc(why)}"><b>${esc(r.name)}</b> <span style="display:inline-block;width:70px;height:7px;border-radius:4px;background:var(--rule);vertical-align:1px"><span style="display:block;width:${c}%;height:100%;border-radius:4px;background:${condColor(c)}"></span></span> ${c}% <span class="muted">${esc(ago)}</span></div>`;
     }
   }

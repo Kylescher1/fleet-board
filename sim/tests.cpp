@@ -1,6 +1,7 @@
 // Fleet Board tests: the JSON code, routing and one-lane rules, and whole haul cycles in the simulator.
 #include "sim.h"
 #include "../src/nav.h"
+#include "../src/roadcond.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -634,12 +635,142 @@ static void TestGrading() {
     CHECK(D().blade < b0 - 0.2, "the blade went down (%.2f to %.2f)", b0, D().blade);
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// road condition: potholes, ruts, heaps, washboard and side slope found in the surveyed heights, and nothing on a good road
+namespace rc {
+// a rolling site; road A (z = -40) smooth; road B (z = 0, one lane) with a pothole, two ruts, a heap and washboard;
+// road C (a diagonal) with a stretch of side slope (10 % on top of the site's own 3-5 %) and a pothole on it
+const V2 C0{-80, 60}, C1{80, 140};
+double Bowl(double d, double r) { return d < r ? 0.5 * (1 + std::cos(PI * d / r)) : 0; }
+double Ground(double x, double z) {
+    double y = 0.03 * x + 2 * std::sin(x / 40) + 0.5 * std::sin(z / 30);
+    if (std::fabs(z) < 6) {   // road B
+        y -= 0.15 * Bowl(std::hypot(x + 50, z), 0.75);                                                       // pothole, 1.5 m across, 15 cm
+        if (x > -20 && x < 20) for (double o : {-1.2, 1.2}) { double d = std::fabs(z - o); y -= 0.10 * (d < 0.25 ? 1 : d < 0.45 ? (0.45 - d) / 0.2 : 0); }   // ruts, 10 cm
+        y += 0.40 * Bowl(std::hypot(x - 50, z - 0.3), 1.2);                                                  // spilled load, 40 cm
+        if (x > 70 && x < 90) y += 0.02 * std::sin(2 * PI * x / 0.8);                                        // washboard, 4 cm, 0.8 m waves
+    }
+    if (x > -40 && x < 40) for (double o : {29.5, 31.5}) { double d = std::fabs(z - o); y -= 0.10 * (d < 0.25 ? 1 : d < 0.45 ? (0.45 - d) / 0.2 : 0); }   // road D: ruts between the 1 m samples
+    V2 d = C1 - C0; double L = Len(d); V2 u = d * (1 / L), lf{u.z, -u.x}; V2 p{x, z}; double s = Dot(p - C0, u), lat = Dot(p - C0, lf);
+    if (std::fabs(lat) < 6) {
+        double on = Cl((s - 60) / 5, 0, 1) * Cl((110 - s) / 5, 0, 1); y += 0.10 * lat * on;                 // side slope 10 %, s 60..110
+        y -= 0.20 * Bowl(Dist(p, C0 + u * 150 + lf * 0.5), 0.8);                                            // pothole, 20 cm
+    }
+    return y;
+}
+std::vector<RoadCondIn> Roads() {
+    RoadCondIn a; a.id = 1; a.name = "A"; a.pts = {{-100, -40}, {0, -40}, {100, -40}};
+    RoadCondIn b; b.id = 2; b.name = "B"; b.pts = {{-100, 0}, {100, 0}};
+    RoadCondIn c; c.id = 3; c.name = "C"; c.pts = {C0, C1};
+    RoadCondIn d; d.id = 4; d.name = "D"; d.pts = {{-100, 30.5}, {100, 30.5}};
+    return {a, b, c, d};
+}
+const RoadSpot* Find(const RoadCondition& r, SpotKind k, V2 near, double tol) { for (auto& p : r.spots) if (p.kind == k && Dist(p.p, near) < tol) return &p; return nullptr; }
+int Count(const RoadCondition& r, SpotKind k) { int n = 0; for (auto& p : r.spots) n += p.kind == k; return n; }
+std::shared_ptr<FineGround> Fine(const std::vector<std::vector<V2>>& lines, int cells, double step, std::function<double(double, double)> y) {
+    double x0 = -cells * step / 2;
+    return ReadStrips(lines, 6, cells, cells, step, x0, x0, [&](int k, int i0, int n, float* out) { for (int i = 0; i < n; i++) out[i] = (float)y(x0 + (i0 + i) * step, x0 + k * step); return true; });
+}
+}  // namespace rc
+static void TestRoadCondition() {
+    printf("road condition\n");
+    auto roads = rc::Roads(); std::vector<std::vector<V2>> lines; for (auto& r : roads) lines.push_back(r.pts);
+    auto ms = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    // the game's own 0.25 m heights along the roads (as the survey reads them)
+    double t0 = ms(); auto fine = rc::Fine(lines, 1600, 0.25, rc::Ground); double tRead = ms() - t0;
+    auto coarse = Land(400, [](double x, double z) { return std::round(rc::Ground(x, z) * 100) / 100; });   // the NavGrid: 1 m, to 1 cm
+    t0 = ms(); auto c = SurveyRoads(roads, *coarse, fine.get()); double tRun = ms() - t0;
+    printf("    fine ground: %zu blocks read in %.0f ms; four roads in %.0f ms\n", fine->blocks.size(), tRead, tRun);
+    const RoadCondition &A = c->roads[0], &B = c->roads[1], &C = c->roads[2];
+    auto say = [](const RoadCondition& r) {
+        printf("    road %s at %.2f m: score %.0f, %zu spots:", r.name.c_str(), r.res, r.score, r.spots.size());
+        for (auto& p : r.spots) printf(" %s(%.0f,%.0f %+.0f cm %.1fx%.1f m)", SpotKindName(p.kind), p.p.x, p.p.z, p.depth * 100, p.len, p.wid);
+        printf("\n");
+    };
+    const RoadCondition& D = c->roads[3]; say(A); say(B); say(C); say(D);
+    CHECK(A.known && B.known && C.known && A.res == 0.25 && A.seesRuts, "read from the fine ground");
+    CHECK(A.spots.empty(), "nothing on the smooth road: %zu spots", A.spots.size());
+    double worstA = 0; for (auto& t : A.stretches) worstA = std::max(worstA, t.score); CHECK(worstA < 15, "the smooth road is good all along: worst %.0f", worstA);
+    const RoadSpot* ph = rc::Find(B, SpotKind::Pothole, {-50, 0}, 1.5); CHECK(ph && ph->depth < -0.11 && ph->depth > -0.19 && ph->wid < 2.5, "the pothole: %.2f m", ph ? ph->depth : 0);
+    int ruts = 0; for (auto& p : B.spots) if (p.kind == SpotKind::Rut && std::fabs(std::fabs(p.off) - 1.2) < 0.3 && p.len > 30 && p.depth < -0.07) ruts++;
+    CHECK(ruts == 2, "both ruts, the length of them: %d", ruts);
+    const RoadSpot* hp = rc::Find(B, SpotKind::Heap, {50, 0.3}, 1.5); CHECK(hp && hp->depth > 0.33 && hp->depth < 0.45 && hp->vol > 0.2, "the heap: %.2f m, %.2f m3", hp ? hp->depth : 0, hp ? hp->vol : 0);
+    const RoadSpot* wb = rc::Find(B, SpotKind::Washboard, {80, 0}, 6); CHECK(wb && wb->len > 12 && wb->depth > 0.025, "the washboard: %.0f m, %.3f m", wb ? wb->len : 0, wb ? wb->depth : 0);
+    CHECK(rc::Count(B, SpotKind::Pothole) == 1 && rc::Count(B, SpotKind::Heap) == 1 && rc::Count(B, SpotKind::Rut) == 2 && rc::Count(B, SpotKind::Washboard) == 1 && B.spots.size() == 5, "nothing else on B");
+    V2 u = (rc::C1 - rc::C0) * (1 / Dist(rc::C0, rc::C1));
+    const RoadSpot* cs = rc::Find(C, SpotKind::CrossSlope, rc::C0 + u * 85, 15); CHECK(cs && cs->depth > 0.09 && cs->depth < 0.17 && cs->len > 40 && cs->len < 56, "the side slope: %.3f over %.0f m", cs ? cs->depth : 0, cs ? cs->len : 0);
+    CHECK(rc::Find(C, SpotKind::Pothole, rc::C0 + u * 150, 1.5), "the pothole on the diagonal");
+    CHECK(rc::Count(C, SpotKind::Rut) + rc::Count(C, SpotKind::Heap) + rc::Count(C, SpotKind::Ridge) == 0, "nothing more on C");
+    CHECK(B.score > 30 && B.level >= 2 && A.level == 0, "B is poor, A good: %.0f %.0f", B.score, A.score);
+    const RoadStretch* rs = B.At(100); CHECK(rs && rs->rut > 0.08 && rs->level >= 1, "the rutted stretch: rut %.2f, score %.0f", rs ? rs->rut : 0, rs ? rs->score : 0);
+    { const RoadCondition* on = nullptr; const RoadStretch* t = c->StretchAt({0, 1}, 3, &on); CHECK(t && on && on->id == 2 && t == rs, "StretchAt finds B's stretch"); CHECK(!c->StretchAt({0, 20}), "and nothing off the roads"); }
+    // the same over the NavGrid alone (1 m, to 1 cm): it says it cannot see ruts, finds the heap, and still nothing on A
+    auto k = SurveyRoads(roads, *coarse, nullptr); say(k->roads[0]); say(k->roads[1]);
+    CHECK(k->roads[1].res == 1 && !k->roads[1].seesRuts, "1 m: says it cannot see ruts");
+    CHECK(k->roads[0].spots.empty(), "1 m: nothing on the smooth road");
+    CHECK(rc::Find(k->roads[1], SpotKind::Heap, {50, 0.3}, 2), "1 m: the heap");
+    // ruts that fall between the 1 m samples: plain at 0.25 m, not there at all at 1 m (what the 1 m ground cannot tell)
+    say(k->roads[3]); CHECK(rc::Count(D, SpotKind::Rut) == 2 && D.spots.size() == 2, "0.25 m: road D's ruts"); CHECK(k->roads[3].spots.empty(), "1 m: road D looks smooth");
+    // grade sticks: the road's middle against them
+    { RoadCondIn g = roads[0]; g.pts = {{-100, -40}, {-50, -40}, {0, -40}, {50, -40}, {100, -40}}; for (V2 p : g.pts) g.grade.push_back(rc::Ground(p.x, p.z) - 0.2);
+      RoadCondition r = SurveyRoad(g, *fine); int n = 0; double worst = 0; for (auto& t : r.stretches) if (t.sticks) { n += t.sticks; worst = std::max(worst, std::fabs(t.toGrade - 0.2)); }
+      CHECK(n == 5 && worst < 0.03, "20 cm above its grade sticks: %d sticks, off by %.3f", n, worst); }
+
+    // the board: worked out when the ground comes, in the state, and the roll / regrade button
+    {
+        sim::World w; w.board.PlanOnOwnThread(false); NavData d; d.grid = coarse; d.fine = fine;
+        d.roads.push_back({"b", "Road B", {{-100, 0}, {-50, 0}, {0, 0}, {50, 0}, {100, 0}}, {}});
+        w.board.SetNav(d); Cmd(w.board, R"({"op":"road.set","name":"Smooth","oneLane":false,"pts":[[-100,-40],[100,-40]]})"); for (int i = 0; i < 200; i++) w.Step(1.0 / 60);
+        Json st = StateOf(w.board); const Json& rcj = st["roadCond"]["roads"];
+        CHECK(rcj.Size() == 2, "both roads in the state: %zu", rcj.Size());
+        const Json* jb = nullptr; const Json* js = nullptr; for (size_t i = 0; i < rcj.Size(); i++) (rcj[i]["name"].Str() == "Road B" ? jb : js) = &rcj[i];
+        CHECK(jb && js && (*jb)["spots"].Size() == 5 && (*js)["spots"].Size() == 0 && (*js)["width"].Num() == 8 && (*jb)["width"].Num() == 4, "spots and widths in the state");
+        if (jb) {
+            CHECK((*jb)["stretches"].Size() == 20 && (*jb)["stretches"][(size_t)0]["pts"].Size() >= 2, "stretches with their lines");
+            char q[160]; snprintf(q, sizeof q, R"({"op":"road.fix","road":%d,"spot":0})", (int)(*jb)["id"].Num()); Json r = Cmd(w.board, q);
+            CHECK(r["ok"].Bool() && !r["queued"].Bool() && !r["note"].Str().empty(), "the button answers, nothing wired: %s", r.Dump().c_str());
+            // with a grading job on the road (board_works.cpp), "regrade" starts it; and the road works' condition has the surface in it
+            { Json wr = StateOf(w.board)["works"]["roads"]; double cb = -1, cs = -1, sb = -1; int nb = -1;
+              for (size_t i = 0; i < wr.Size(); i++) { if (wr[i]["name"].Str() == "Road B") { cb = wr[i]["cond"].Num(); sb = wr[i]["surface"].Num(-1); nb = (int)wr[i]["spots"].Num(); } if (wr[i]["name"].Str() == "Smooth") cs = wr[i]["cond"].Num(); }
+              printf("    road works' condition: Road B %.0f%% (surface %.0f, %d spots), Smooth %.0f%%\n", cb, sb, nb, cs);
+              CHECK(sb > 30 && nb == 5 && cb < cs - 10 && cs > 90, "the surface feeds the road works' condition"); }
+            CHECK(r["note"].Str().find("Road works") != std::string::npos, "regrade with no grading job: says where to set one up");
+            { auto& x = w.Add("dozer_2", {-90, -10}, 0); x.steer = Obs::Steer::Tracks; x.geom = {1.5, 1.5, 0.5, 6}; x.geomKnown = x.canDrive = true; w.Step(1.0 / 60);
+              char g[160]; snprintf(g, sizeof g, R"({"op":"grade.set","dozer":"dozer_2","road":%d})", (int)(*jb)["id"].Num()); CHECK(Cmd(w.board, g)["ok"].Bool(), "grading job");
+              Json a = Cmd(w.board, q); Json jobs = StateOf(w.board)["works"]["jobs"];
+              CHECK(a["ok"].Bool() && a["queued"].Bool() && jobs.Size() == 1 && jobs[(size_t)0]["active"].Bool(), "regrade starts the road's grading job: %s", a.Dump().c_str());
+              Cmd(w.board, R"({"op":"stopall"})"); }
+            RoadFixAsk got; w.board.SetRoadFixHook([&](const RoadFixAsk& a) { got = a; Json o = Json::Obj(); o.Set("ok", true); o.Set("queued", true); return o; });
+            r = Cmd(w.board, q); CHECK(r["queued"].Bool() && got.road == (int)(*jb)["id"].Num() && got.spot == 0 && got.s1 > got.s0, "a hook gets the spot: %s %.0f-%.0f", got.how.c_str(), got.s0, got.s1);
+            CHECK(got.how == (got.kind == SpotKind::Heap ? "regrade" : "roll"), "roll or regrade by its kind");
+        }
+        // the ground changes (the heap is taken away): worked out again
+        auto clean = rc::Fine(lines, 1600, 0.25, [](double x, double z) { return rc::Ground(x, z) - (std::fabs(z) < 6 ? 0.40 * rc::Bowl(std::hypot(x - 50, z - 0.3), 1.2) : 0); });
+        int v0 = w.board.RoadCond()->ver; d.fine = clean; w.board.SetNav(d); for (int i = 0; i < 60 * 3; i++) w.Step(1.0 / 60);
+        auto now = w.board.RoadCond(); const RoadCondition* nb = nullptr; for (auto& r : now->roads) if (r.name == "Road B") nb = &r;
+        CHECK(now->ver > v0 && nb && !rc::Find(*nb, SpotKind::Heap, {50, 0.3}, 2), "the heap is gone from it once the ground changed");
+    }
+    // a big site: 4 km2 at 0.25 m (8000 x 8000 cells), 24 roads of 500 m; and over a 2000 x 2000 NavGrid alone
+    {
+        std::vector<RoadCondIn> many; std::vector<std::vector<V2>> ls;
+        for (int i = 0; i < 24; i++) { RoadCondIn r; r.id = i + 1; r.name = "R" + std::to_string(i); double a = i * 0.26; V2 o{-600.0 + 50 * (i % 12), -400.0 + 400 * (i / 12)}; r.pts = {o, o + Dir(a) * 250, o + Dir(a + 0.3) * 500}; r.width = i % 2 ? 8 : 4; many.push_back(r); ls.push_back(r.pts); }
+        auto bump = [](double x, double z) { return 0.02 * x + 3 * std::sin(z / 50) + (std::fmod(std::fabs(x * 7 + z * 3), 37) < 1 ? 0.12 : 0); };
+        t0 = ms(); auto big = rc::Fine(ls, 8000, 0.25, bump); double tr = ms() - t0;
+        t0 = ms(); auto bc = SurveyRoads(many, *Land(10, Flat), big.get()); double tf = ms() - t0;
+        auto g2 = std::make_shared<NavGrid>(); g2->w = g2->h = 2000; g2->step = 1; g2->x0 = g2->z0 = -1000; g2->y.resize(4000000); for (int z = 0; z < 2000; z++) for (int x = 0; x < 2000; x++) g2->y[(size_t)z * 2000 + x] = (float)bump(x - 1000.0, z - 1000.0);
+        t0 = ms(); auto bn = SurveyRoads(many, *g2, nullptr); double tn = ms() - t0;
+        int sp = 0; bool all = true; for (auto& r : bc->roads) { sp += (int)r.spots.size(); all = all && r.known && r.res == 0.25; }
+        printf("    big site: %zu blocks (%.0f MB) read in %.0f ms; 12 km of road worked out in %.0f ms at 0.25 m (%d spots), %.0f ms over a 1 m NavGrid\n", big->blocks.size(), big->Cells() * 4 / 1e6, tr, tf, sp, tn);
+        CHECK(all && tf < 3000 && tn < 1500, "quick enough, off the tick");
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "roadcond") TestRoadCondition(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRoadCondition(); TestRealGround();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

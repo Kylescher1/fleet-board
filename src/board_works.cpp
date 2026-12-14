@@ -14,7 +14,8 @@
 //   - the metres haul trucks have driven over it since it was last graded (loaded: counted twice), against its length
 //     times `gradeEveryTrips`;
 //   - how fast trucks on it really go against what their route planned for there (a rough road slows them down);
-//   - the mean bumps of the ground along it, from the survey, when the ground is known.
+//   - what its surface is like: the road condition's score (roadcond.h: potholes, ruts, heaps, washboard and side slope
+//     found in the surveyed heights, at 0.25 m along the roads); without it, the mean bumps of the 1 m ground along it.
 // Its CONDITION (0 worn out .. 100 just graded) is a mix of the three. A job set to UPKEEP waits once it is done and
 // starts again by itself when the road's condition falls below its mark.
 //
@@ -23,6 +24,7 @@
 // (`bladeSeconds` up, 1.6 times that down, so that it surely meets the ground whatever height it starts from) and then held; the controls lab's "blade down" and "blade up" tests show what the input does.
 #include "board.h"
 #include "nav.h"
+#include "roadcond.h"
 #include <algorithm>
 #include <cmath>
 
@@ -79,7 +81,7 @@ Path Board::PassPath(const GradeJob& j, int pass, int passes) const {
 double Board::Condition(int road, const RoadWear& w, double len, Json* parts) const {
     double traffic = Cl(w.metres / std::max(1.0, len * set.gradeEveryTrips), 0, 1);
     double slow = w.slowN >= 20 ? Cl((0.9 - w.slow) / 0.4, 0, 1) : 0;
-    double rough = w.rough >= 0 ? Cl((w.rough - 0.04) / 0.16, 0, 1) : -1;
+    double rough = w.surface >= 0 ? Cl((w.surface - 10) / 50, 0, 1) : w.rough >= 0 ? Cl((w.rough - 0.04) / 0.16, 0, 1) : -1;   // surface 10: good, 60: bad
     double bad = rough >= 0 ? 0.45 * traffic + 0.2 * slow + 0.35 * rough : 0.7 * traffic + 0.3 * slow;
     if (parts) { parts->Set("traffic", traffic); parts->Set("slow", slow); parts->Set("rough", rough >= 0 ? Json(rough) : Json()); }
     return 100 * (1 - Cl(bad, 0, 1));
@@ -104,6 +106,8 @@ void Board::WearTick() {
             }
             w.rough = n ? sum / n : -1; w.roughOf = ground.get();
         }
+        const RoadCondition* c = conds ? conds->Find(l.id) : nullptr;
+        if (c && c->known) { w.surface = c->score; w.spots = (int)c->spots.size(); } else { w.surface = -1; w.spots = 0; }
     }
     for (auto& kv : mach) {
         const MachineView& m = kv.second;
@@ -304,6 +308,7 @@ Json Board::WorksJ() const {
         Json x = Json::Obj(), parts = Json::Obj(); x.Set("road", id); x.Set("name", name); x.Set("len", len);
         x.Set("cond", Condition(id, w, len, &parts)); x.Set("parts", parts);
         x.Set("trips", w.metres / std::max(1.0, len)); x.Set("slow", w.slowN >= 20 ? Json(w.slow) : Json()); x.Set("rough", w.rough >= 0 ? Json(w.rough) : Json());
+        x.Set("surface", w.surface >= 0 ? Json(std::round(w.surface)) : Json()); x.Set("spots", w.spots);
         x.Set("graded", w.graded >= 0 ? Json(now - w.graded) : Json()); x.Set("timesGraded", w.jobs);
         r.Push(x);
     };

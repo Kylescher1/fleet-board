@@ -70,7 +70,17 @@ In the **Jobs** tab, under **Road works**:
 **Road condition** is shown for every road. It is worked out from three things:
 - how much haul traffic has gone over the road since it was last graded (loaded trucks count double; **Settings → gradeEveryTrips** sets what "worn out" means);
 - how much slower trucks run on it than their route planned;
-- the bumps in the ground along it, when the ground is known.
+- what its surface is like: the potholes, ruts, heaps, washboard and side slope found in the ground along it (see **Road surface** below). Without that, the bumps in the 1 m ground along it.
+
+### Road surface
+
+The map layer **Road surface** colours each road by how rough it is, in 10 m stretches (green good, yellow fair, orange poor, red bad), and marks its bad spots:
+- **potholes** (dips in the road), **ruts** (long grooves along the wheel tracks), **heaps** (spilled load), **ridges**, **washboard** (regular little waves along the road) and too much **side slope** (over 6%);
+- each with how deep or high it is, its size, and for potholes and heaps how many m³ it takes to fill or clear.
+
+The layer's card lists the worst spots. **Show** goes there. **Regrade** starts the road's grading job, if it has one (see above). **Roll** is a placeholder: there is no roller job yet. The same results feed the road's condition under **Road works**.
+
+How fine it can see: the game holds a height every 0.25 m. For each road (drawn or staked), the board reads that full resolution in a 12 m strip along the road, so ruts from 0.5 m wide, potholes of half a metre and washboard with waves of 0.5 m or more show. A road the strips do not cover yet falls back to the 1 m map heights. Then ruts that run between two samples do not show at all, and washboard shows with the wrong wavelength. The card says when that happens. Spots shallower or lower than 5 cm are left out. For staked roads, each stretch also says how far its middle lies above or below the grade sticks.
 
 The dozer follows the same safety rules as the trucks. It keeps its distance from anything ahead. While someone stands within 6 m of it, nothing moves, not even the blade. STOP ALL stops it too.
 
@@ -87,7 +97,7 @@ The ground is read live from the game: relief, contours (the closer you zoom, th
 
 - Only ore that lies open shows, not ore still buried.
 - A staked road's line runs through its grade sticks, so it sits where you put the sticks: beside the road if you staked its edge.
-- The survey (`src/survey.cpp`) only reads, on a thread of its own, and only while a page is open.
+- The survey (`src/survey.cpp`) only reads, on a thread of its own, and only while a page is open (and, for the roads' full-resolution strips, while the board is running).
 - `tools/live_preview` shows the page under work on the running game without installing anything.
 
 ## First time in the game: check the driving (5 minutes)
@@ -160,7 +170,11 @@ Without the board, Steady Loader runs as before.
 
 **Measured in your game earlier:** the site and machine offsets, the control inputs (drive, steer, brake, park), and the loader's and hauler's frames.
 
+- Road surface: potholes, ruts, a heap, washboard and side slope on synthetic ground are each found, and nothing is found on a smooth road (`FLEET_ONLY=roadcond`). Reading the full-resolution strips is checked only against a stand-in for the game's memory.
+
 **Not checked:**
+
+- The road strips read from the game's height field (`gSurface`, the offsets the map already uses). Whether ruts that trucks wear into Dirt Town's ground are deep enough, and whether the 5 cm threshold suits real roads.
 
 - That the game obeys inputs written to a machine nobody sits in. The lab's **Creep** test shows this.
 - Which input tips the body.
@@ -177,7 +191,7 @@ Without the board, Steady Loader runs as before.
 
 ```
 make test                 # the simulator checks (make && ./build/tests quick: without the long haul runs)
-./build/fleet_sim         # the board on a simulated quarry: http://127.0.0.1:8787/ (--trucks N, --speed X, --nojob)
+./build/fleet_sim         # the board on a simulated quarry: http://127.0.0.1:8787/ (--trucks N, --speed X, --nojob, --surface: a damaged Pit road)
 make dll                  # cross-build fleet_board.dll with MinGW
 ```
 

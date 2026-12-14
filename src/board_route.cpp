@@ -49,26 +49,28 @@ void Board::SetNav(NavData d) {
     std::lock_guard<std::mutex> l(mu);
     bool same = d.roads.size() == staked.size();
     for (size_t i = 0; same && i < staked.size(); i++) {
-        const GameRoad& a = d.roads[i]; const StakedRoad& b = staked[i]; same = a.key == b.key && a.pts.size() == b.pts.size() && a.name == b.name;
+        const GameRoad& a = d.roads[i]; const StakedRoad& b = staked[i]; same = a.key == b.key && a.pts.size() == b.pts.size() && a.name == b.name && a.grade.size() == b.grade.size();
         for (size_t k = 0; same && k < a.pts.size(); k++) same = Dist(a.pts[k], b.pts[k]) < 0.05;
+        for (size_t k = 0; same && k < a.grade.size(); k++) same = std::fabs(a.grade[k] - b.grade[k]) < 0.02 || (std::isnan(a.grade[k]) && std::isnan(b.grade[k]));
     }
     if (!same) {
         staked.clear();
         for (auto& r : d.roads) {
             if (r.pts.size() < 2) continue;
             RoadPref& p = prefs[r.key]; if (!p.id) p.id = -(++lastStaked);   // the number stays with the sticks
-            staked.push_back(StakedRoad{r.key, r.name, p.id, r.pts});
+            staked.push_back(StakedRoad{r.key, r.name, p.id, r.pts, r.grade});
         }
         RoadsChanged();
     }
-    if (d.grid && d.grid != navGrid) { navGrid = d.grid; gridDirty = true; }
+    if (d.grid && d.grid != navGrid) { navGrid = d.grid; gridDirty = true; condDirty = true; }
+    if (d.fine != fineGround) { fineGround = d.fine; condDirty = true; }
 }
 void Board::RoadsChanged() {
-    graphDirty = true;
+    graphDirty = true; condDirty = true;
     if (ground) return;   // (with the ground known, routes that the change touches are found again when the new net is there)
     for (auto& kv : runs) { TruckRun& r = kv.second; if (r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark) { ReleaseLocks(r, true); r.resume = r.st; r.st = Run::Blocked; r.t0 = now - 29.5; r.why = "roads changed: a new route"; } }
 }
-void Board::PlanOnOwnThread(bool on) { std::lock_guard<std::mutex> l(mu); ownThread = on; worker.reset(); }
+void Board::PlanOnOwnThread(bool on) { std::lock_guard<std::mutex> l(mu); ownThread = on; worker.reset(); condBusy = false; condOut.reset(); }
 
 void Board::PumpNav() {
     std::vector<RouteAnswer> got; std::shared_ptr<const Net> n; std::shared_ptr<const CostGrid> g; bool fresh = false;
@@ -113,7 +115,7 @@ void Board::PumpNav() {
 
 // a new net, or new ground under the same one. Trucks on their way keep going where their route is still good
 void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g) {
-    bool changed = n != net; net = n; ground = g;
+    bool changed = n != net; net = n; ground = g; if (changed) condDirty = true;   // (roads of "auto" lanes may have been found one or two lanes)
     if (changed) { for (auto& kv : runs) kv.second.held.clear(), kv.second.exits.clear(); locks.clear(); }   // sections have other numbers now
     if (!ground) return;
     for (auto& kv : runs) {

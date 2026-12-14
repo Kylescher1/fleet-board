@@ -8,6 +8,7 @@
 #include "json.h"
 #include "fleet_link.h"
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -54,8 +55,9 @@ struct NavGrid {                     // w x h samples, row after row along x: sa
     std::vector<float> y, water;     // ground height; water depth in m
     std::vector<V2> trees;           // standing trees
 };
-struct GameRoad { std::string key, name; std::vector<V2> pts; };   // one unbroken run of grade sticks; key keeps it apart from the others
-struct NavData { std::shared_ptr<const NavGrid> grid; std::vector<GameRoad> roads; };
+struct GameRoad { std::string key, name; std::vector<V2> pts; std::vector<double> grade; };   // one unbroken run of grade sticks; key keeps it apart from the others. grade: each stick's height (may be empty)
+struct FineGround;                   // roadcond.h: the game's heights at full resolution along the roads
+struct NavData { std::shared_ptr<const NavGrid> grid; std::vector<GameRoad> roads; std::shared_ptr<const FineGround> fine; };
 // ---- what the board asks of a machine this tick. Values as the game's inputs take them.
 struct Controls {
     std::string name;
@@ -184,12 +186,14 @@ struct RoadWear {
     double slow = 1; int slowN = 0;  // trucks' speed against what their route planned for it (1: as planned), a running mean
     double rough = -1;               // mean bumps of the ground along it from the survey, m (-1: no ground known)
     const void* roughOf = nullptr;   // the ground `rough` was read from
+    double surface = -1; int spots = 0;   // the road condition's own score from the heights (roadcond.h; 0 smooth .. 100 wrecked; -1: not known), and its bad spots
     double graded = -1;              // when a dozer last finished it (board time; -1 never)
     int jobs = 0;                    // grading jobs finished on it
 };
 struct LogLine { double t; int level; std::string text; };   // level 0 info, 1 notice, 2 problem
 
 struct Net; struct CostGrid; class NavWorker; struct NavOut;   // nav.h
+struct RoadConds; struct RoadFixAsk; struct CondOut;           // roadcond.h
 class Board {
 public:
     Board(); ~Board();
@@ -207,6 +211,12 @@ public:
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
+    // ---- road condition (roadcond.h), any thread
+    std::shared_ptr<const RoadConds> RoadCond();      // the latest, worked out off the tick when the ground or the roads change (null: not yet)
+    std::vector<std::vector<V2>> RoadLines();          // every road's line (staked and drawn): where the survey reads the fine ground
+    // what "road.fix" (the page's roll / regrade button) does: called under the board's lock, so it must not call back into
+    // the board's public methods. Returns the command's answer ({"ok":true,...}). Not set: the answer says nothing does it yet
+    void SetRoadFixHook(std::function<Json(const RoadFixAsk&)> fn) { std::lock_guard<std::mutex> l(mu); fixHook = std::move(fn); }
     // the controls lab: the machine whose raw inputs the browser watches
     void SetLog(void (*fn)(const char*)) { logFn = fn; }
 
@@ -231,11 +241,15 @@ private:
     struct SecLock { int entry = -1; std::set<std::string> users; struct Wait { int entry; double since, asked; }; std::map<std::string, Wait> waiting; double lastEnter = -1; };
     std::shared_ptr<const Net> net; bool graphDirty = true;   // graphDirty: the roads changed, the net is out of date
     // the ground and the grade-stick roads (SetNav). With them, nets and routes are made on the worker's thread
-    struct StakedRoad { std::string key, name; int id = 0; std::vector<V2> pts; };
+    struct StakedRoad { std::string key, name; int id = 0; std::vector<V2> pts; std::vector<double> grade; };
     struct RoadPref { int id = 0; std::string name; int lanes = 0; };   // what was set for a grade-stick road; lanes 0: from the ground
     std::vector<StakedRoad> staked; std::map<std::string, RoadPref> prefs; int lastStaked = 0;
     std::shared_ptr<const NavGrid> navGrid; bool gridDirty = false, netBusy = false; int netId = 0; double navMs = 0;
     std::shared_ptr<const CostGrid> ground; std::shared_ptr<NavOut> navOut; std::unique_ptr<NavWorker> worker; bool ownThread = true;
+    // road condition: worked out on the worker's thread, at most every 2 s, when the ground, the fine ground or the roads changed
+    std::shared_ptr<const FineGround> fineGround; std::shared_ptr<const RoadConds> conds; std::shared_ptr<CondOut> condOut;
+    bool condDirty = false, condBusy = false; double condAt = -1e9; int condVer = 0; std::function<Json(const RoadFixAsk&)> fixHook;
+    void PumpCond(); Json CondJ() const; Json RoadFix(const Json& c);
     void PumpNav(); void InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g); void AskRoute(TruckRun& r, const MachineView& m);
     bool GoalOf(const TruckRun& r, Place& out) const; Json DestJ(const TruckRun& r) const;
     bool SideStep(TruckRun& r, const MachineView& m, const MachineView& b);

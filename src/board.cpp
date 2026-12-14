@@ -116,7 +116,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         if (mv.recording && (mv.rec.empty() || Dist(mv.rec.back(), o.p) > 4)) mv.rec.push_back(o.p);
     }
     for (auto it = mach.begin(); it != mach.end();) { if (now - it->second.seen > 10 || it->second.seen > now + 1) it = mach.erase(it); else ++it; }
-    PumpNav();
+    PumpNav(); PumpCond();
 
     std::vector<Controls> out;
     for (auto& kv : runs) {
@@ -922,6 +922,7 @@ std::string Board::State(bool full) {
         if (net) for (auto& l : net->links) { Json pts = Json::Arr(); for (V2 p : l) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); pts.Push(q); } Json x = Json::Obj(); x.Set("pts", pts); lk.Push(x); }
         o.Set("links", lk); o.Set("groundKnown", ground != nullptr);
         o.Set("roads", b);
+        if (conds) o.Set("roadCond", CondJ());
         o.Set("settings", SettingsJ());
     }
     Json lg = Json::Arr();
@@ -971,6 +972,7 @@ static Json Ok() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
     if (op.rfind("grade.", 0) == 0) return WorksCommand(c);   // road works (board_works.cpp)
+    if (op == "road.fix") return RoadFix(c);
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
     auto nameFree = [&](PlaceKind k) {
         const char* base = k == PlaceKind::Dig ? "Dig" : k == PlaceKind::Load ? "Load" : k == PlaceKind::Dump ? "Dump" : "Park";

@@ -7,6 +7,9 @@
 //   GET /api/terrain?since=V&gen=G   heights, top material and water depth (binary, see survey.cpp)
 //   GET /api/trees?since=V     where the trees stand (binary)
 //   GET /api/features          the site's materials and the roads Kyle has staked out with grade sticks (JSON)
+//
+// For the board it also reads the game's heights at full resolution (0.25 m) in a strip along each road, for the road
+// condition (roadcond.h): NavData::fine.
 #pragma once
 #include "board.h"
 #include <atomic>
@@ -27,12 +30,13 @@ public:
     void Start(void* process = nullptr, void (*log)(const char*) = nullptr);   // nullptr: this process (the game)
     void Stop();
     void SetSite(uintptr_t s) { site = s; }
-    bool TakeNav(uint32_t* seen, NavData* out);   // what Board::SetNav needs, when it changed since *seen. Quick: called every tick
+    bool TakeNav(uint32_t* seen, NavData* out);
+    void SetRoadLines(std::vector<std::vector<V2>> l) { std::lock_guard<std::mutex> g(mu); boardLines.swap(l); }   // the board's drawn roads too (Board::RoadLines)   // what Board::SetNav needs, when it changed since *seen. Quick: called every tick
     bool Handle(const std::string& path, const std::string& query, std::string* type, std::string* body, int* code);
 private:
     bool Read(uint64_t a, void* out, size_t n) const;
     template <class T> bool Rd(uint64_t a, T& v) const { return Read(a, &v, sizeof v); }
-    void Loop(); void MakeNav();
+    void Loop(); void MakeNav(); bool Strips(uint64_t s);
     bool Ground(uint64_t s); bool Trees(uint64_t s); bool Features(uint64_t s);
     void* proc = nullptr; void (*say)(const char*) = nullptr; bool told = false;
     std::thread th; std::atomic<bool> run{false}; std::atomic<uintptr_t> site{0}; std::atomic<long long> askedAt{-1000000};
@@ -43,5 +47,6 @@ private:
     std::vector<float> trees; std::string features = "{\"ready\":false}";
     // for the board's way-finding (TakeNav)
     std::atomic<long long> navAskedAt{-1000000}; std::atomic<uint32_t> navVer{0}; NavData nav; std::vector<GameRoad> staked;   // staked: the survey thread's own
+    std::vector<std::vector<V2>> boardLines; std::shared_ptr<const FineGround> fine;   // fine: the survey thread's own
 };
 }  // namespace fb
