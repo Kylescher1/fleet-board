@@ -634,12 +634,49 @@ static void TestGrading() {
     CHECK(D().blade < b0 - 0.2, "the blade went down (%.2f to %.2f)", b0, D().blade);
 }
 
+static void TestFeed() {
+    printf("a dozer feeds a loader's dig face: pushes towards it, never into the loader's room; waits while the pile is high\n");
+    for (int tall = 0; tall < 2; tall++) {
+        sim::World w; w.board.PlanOnOwnThread(false);
+        { auto& x = w.Add("dozer_2", {-30, 40}, 0); x.steer = Obs::Steer::Tracks; x.geom = {1.5, 1.5, 0.5, 6}; x.geomKnown = x.canDrive = true; }
+        w.Add("large_loader_2", {0, -8}, 0);   // facing north into the pile, its bucket at the dig place
+        auto D = [&]() -> sim::SimM& { return *w.Find("dozer_2"); };
+        NavData d; d.grid = Land(300, tall ? std::function<double(double, double)>([](double x, double z) { return z > 0 && z < 40 && std::fabs(x) < 15 ? 3.0 : 0.0; }) : std::function<double(double, double)>(Flat));
+        w.board.SetNav(d); w.Step(1.0 / 60);
+        Json r = Cmd(w.board, R"({"op":"place.set","kind":"dig","x":0,"z":0,"h":0})"); int dig = (int)r["id"].Num();
+        char c[300]; snprintf(c, sizeof c, R"({"op":"grade.set","feed":true,"dozer":"dozer_2","dig":%d,"width":8,"reach":25})", dig); r = Cmd(w.board, c); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str());
+        int job = (int)r["id"].Num();
+        CHECK(!Cmd(w.board, R"({"op":"grade.set","feed":true,"dig":999})")["ok"].Bool(), "a dig place is needed");
+        snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", job); r = Cmd(w.board, c); CHECK(r["ok"].Bool(), "start: %s", r.Dump().c_str());
+        double nearest = 1e9, cutFar = 0; int maxPush = 0; std::string sts;
+        for (int k = 0; k < 60 * 300; k++) {
+            w.Step(1.0 / 60);
+            nearest = std::min(nearest, Dist(D().p, w.Find("large_loader_2")->p));
+            if (D().blade < 0 && D().p.z < 8) cutFar = std::max(cutFar, 8 - D().p.z);   // blade down in the loader's room
+            if (k % 60 == 0) { Json j = WorksJob(w.board, job); maxPush = std::max(maxPush, (int)j["pushes"].Num()); std::string st = j["st"].Str(); if (sts.find(st) == std::string::npos) sts += st + ", "; }
+        }
+        Json j = WorksJob(w.board, job);
+        printf("    %s: %d pushes in 5 min, closest to the loader %.1f m, now %s (%s); went through: %s\n", tall ? "pile already tall" : "flat face", maxPush, nearest, j["st"].Str().c_str(), j["why"].Str().c_str(), sts.c_str());
+        if (!tall) {
+            CHECK(maxPush >= 4, "it keeps pushing (%d)", maxPush);
+            CHECK(D().cut > 3 * 20, "the blade is down on the pushes (%.0f m)", D().cut);
+        } else {
+            CHECK(maxPush == 0 && j["st"].Str() == "pile is high enough", "it waits while the pile at the face is tall (%s)", j["st"].Str().c_str());
+            CHECK(j["pile"].Num() > 2.5, "pile height read from the ground (%.1f)", j["pile"].Num());
+        }
+        CHECK(nearest > 8, "never close to the loader (%.1f m)", nearest);
+        CHECK(cutFar == 0, "the blade never down inside the loader's room");
+        Cmd(w.board, R"({"op":"stopall"})"); for (int k = 0; k < 60 * 4; k++) w.Step(1.0 / 60);
+        CHECK(std::fabs(D().v) < 0.05 && !WorksJob(w.board, job)["active"].Bool(), "stop all stops it");
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
-    TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
+    TestStakedRoads(); TestGoto(); TestGrading(); TestFeed(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

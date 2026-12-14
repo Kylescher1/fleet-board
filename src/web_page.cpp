@@ -2650,26 +2650,31 @@ function worksHtml() {
   for (const j of W.jobs) {
     const run = j.active, road = roadsW.find((r) => r.road === j.road), opts = (list, cur, none) => `<option value="">${none}</option>` + list.map(([v, t]) => `<option value="${esc(v)}" ${String(v) === String(cur) ? "selected" : ""}>${esc(t)}</option>`).join("");
     h += `<div class="card ${run ? "active" : ""}" data-gjob="${j.id}" style="margin-top:8px"><h4>${esc(j.name)}<span class="chip ${run ? "go" : ""}">${esc(run ? j.st || "starting" : j.st === "waiting for wear" ? "upkeep" : j.st === "done" ? "done" : "stopped")}</span></h4>`;
-    if (j.why) h += `<div class="loaderline">${esc(j.why)}${run && j.passes ? ` · ${Math.round(j.metres)} m graded` : ""}</div>`;
+    if (j.why) h += `<div class="loaderline">${esc(j.why)}${run && j.passes ? (j.feed ? ` · ${j.pushes} push${j.pushes === 1 ? "" : "es"}` : ` · ${Math.round(j.metres)} m graded`) : ""}</div>`;
     h += `<div class="btns" style="flex-wrap:wrap;gap:6px">
       <label>Dozer <select data-gset="dozer" ${run ? "disabled" : ""}>${opts(dozers.map((m) => [m.name, nice(m.name)]), j.dozer, "pick one")}</select></label>
-      <label>Road <select data-gset="road" ${run ? "disabled" : ""}>${opts(allRoads().map((r) => [r.id, r.name || "Road " + r.id]), j.road || "", "pick one")}</select></label>
+      ${j.feed ? `<label>Feed <select data-gset="dig" ${run ? "disabled" : ""}>${opts(S.places.filter((p) => p.kind === "dig").map((p) => [p.id, p.name]), j.dig || "", "pick a dig place")}</select></label>
+      <label title="How far beyond the face each push starts">From <input data-gset="reach" type="number" min="8" max="80" step="1" value="${j.reach}" style="width:4em" ${run ? "disabled" : ""}> m back</label>` : `<label>Road <select data-gset="road" ${run ? "disabled" : ""}>${opts(allRoads().map((r) => [r.id, r.name || "Road " + r.id]), j.road || "", "pick one")}</select></label>`}
       <label>Width <input data-gset="width" type="number" min="1" max="40" step="0.5" value="${j.width}" style="width:4.5em" ${run ? "disabled" : ""}> m</label>
-      <label title="When the road's condition falls below this, the dozer comes back by itself"><input type="checkbox" data-gset="upkeep" ${j.upkeep ? "checked" : ""}> Keep it up below <input data-gset="below" type="number" min="5" max="95" step="5" value="${j.below}" style="width:3.8em">%</label></div>`;
-    h += `<div class="btns">${run ? `<button class="btn" data-gact="grade.stop">&#x25A0; Stop</button>` : `<button class="btn go" data-gact="grade.start" ${j.dozer && j.road ? "" : "disabled"}>&#x25B6; Grade${road ? " " + esc(road.name) : ""}</button><button class="btn" data-gact="grade.delete">Delete</button>`}</div></div>`;
+      ${j.feed ? (j.pile != null ? `<span class="muted">pile at the face ${j.pile.toFixed(1)} m</span>` : "") : `<label title="When the road's condition falls below this, the dozer comes back by itself"><input type="checkbox" data-gset="upkeep" ${j.upkeep ? "checked" : ""}> Keep it up below <input data-gset="below" type="number" min="5" max="95" step="5" value="${j.below}" style="width:3.8em">%</label>`}</div>`;
+    h += `<div class="btns">${run ? `<button class="btn" data-gact="grade.stop">&#x25A0; Stop</button>` : `<button class="btn go" data-gact="grade.start" ${j.dozer && (j.feed ? j.dig : j.road) ? "" : "disabled"}>&#x25B6; ${j.feed ? "Feed the face" : "Grade" + (road ? " " + esc(road.name) : "")}</button><button class="btn" data-gact="grade.delete">Delete</button>`}</div></div>`;
   }
-  h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button></div>`;
+  const hasDig = S.places.some((p) => p.kind === "dig");
+  h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button><button class="btn" data-gnew="feed" ${dozers.length && hasDig ? "" : "disabled title='Needs a dozer and a dig place'"} title="A dozer pushes material up to a loader's dig face">+ Feed a dig face</button></div>`;
   h += `<div class="muted" style="margin-top:4px">A dozer grades the road in passes side by side, blade down going along and up between passes. Check its blade first in the controls lab (select it, Controls lab, Blade down).</div></div>`;
   return h;
 }
 function bindWorks(P) {
-  P.querySelectorAll("[data-gnew]").forEach((el) => (el.onclick = () => { const d = S.machines.find((m) => m.kind === "dozer"); api("grade.set", d ? { dozer: d.name } : {}); }));
+  P.querySelectorAll("[data-gnew]").forEach((el) => (el.onclick = () => {
+    const d = S.machines.find((m) => m.kind === "dozer"), dig = S.places.find((p) => p.kind === "dig"), feed = el.dataset.gnew === "feed";
+    api("grade.set", { ...(d ? { dozer: d.name } : {}), ...(feed ? { feed: true, ...(dig ? { dig: dig.id } : {}) } : {}) });
+  }));
   P.querySelectorAll("[data-gjob]").forEach((card) => {
     const id = +card.dataset.gjob;
     card.querySelectorAll("[data-gact]").forEach((el) => (el.onclick = () => api(el.dataset.gact, { id }).then((r) => r.ok && el.dataset.gact === "grade.start" && toast("Grading started"))));
     card.querySelectorAll("[data-gset]").forEach((el) => (el.onchange = () => {
       const k = el.dataset.gset, v = el.type === "checkbox" ? el.checked : k === "dozer" ? el.value : +el.value;
-      if ((k === "road" || k === "dozer") && !el.value) return;
+      if ((k === "road" || k === "dozer" || k === "dig") && !el.value) return;
       api("grade.set", { id, [k]: v });
     }));
   });
@@ -2741,15 +2746,15 @@ function bindPlaces3(P) {
   P.querySelectorAll("[data-turn3]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); if (p) api("place.set", { id: p.id, h: p.h + +el.dataset.turn3 }); }));
   P.querySelectorAll("[data-use3]").forEach((el) => (el.onchange = () => { const p = placeById(ui.sel.id); if (p && +el.value) api("job.set", { id: +el.value, [p.kind]: p.id }); }));
   P.querySelectorAll("[data-showr3]").forEach((el) => (el.onclick = () => { const r = roadById(ui.sel.id); if (r) showRoad(r); }));
-  P.querySelectorAll(".card.p3 h4 input").forEach((el) => (el.onkeydown = (e) => { if (e.key === "Enter") el.blur(); }));
+  P.que)FBPAGE",
+    R"FBPAGE(rySelectorAll(".card.p3 h4 input").forEach((el) => (el.onkeydown = (e) => { if (e.key === "Enter") el.blur(); }));
   const c = P.querySelector(".card.p3"), key = c ? c.dataset.key3 : ""; if (c && key !== cardShown3) c.scrollIntoView({ block: "nearest" }); cardShown3 = key;   // chosen on the map: bring it into sight, once
 }
 // what the ground is like where a place stands (the mod looks: slope, water, trees, drops), and a button to a better spot
 function groundNote(p) {
   const g = p.ground; if (!g || !g.level) return "";
   const b = g.better, far = b ? Math.hypot(b.x - p.x, b.z - p.z) : 0, turn = b ? Math.round(Math.abs(((b.h - p.h + 540) % 360 + 360) % 360 - 180)) : 0;
-  return `<div class="need ${g.level > 1 ? "bad" : ""}"><b>${esc(p.name)}: ${g.level > 1 ? "bad ground" : "poor ground"}</b>${(g.notes || []).map(esc).join("<br>")}${b ? `<div class="btns"><button class="btn sm pri" data-better="${p.id}">${p.kind === "dig" ? "Dig from a better side" : far < 1 ? `Turn it ${turn}° to better ground` : `Move to better ground (${Math.round(far)} m)`}</button></div>` : ""}</)FBPAGE",
-    R"FBPAGE(div>`;
+  return `<div class="need ${g.level > 1 ? "bad" : ""}"><b>${esc(p.name)}: ${g.level > 1 ? "bad ground" : "poor ground"}</b>${(g.notes || []).map(esc).join("<br>")}${b ? `<div class="btns"><button class="btn sm pri" data-better="${p.id}">${p.kind === "dig" ? "Dig from a better side" : far < 1 ? `Turn it ${turn}° to better ground` : `Move to better ground (${Math.round(far)} m)`}</button></div>` : ""}</div>`;
 }
 function placeCard(p) {
   const users = jobsAt(p), free = p.kind === "park" ? [] : S.jobs.filter((j) => !users.includes(j));
@@ -2856,14 +2861,14 @@ function bindSide() {
   P.querySelectorAll("[data-m]").forEach((el) => (el.onclick = () => { fleetAnchor = { name: el.dataset.m, top: el.getBoundingClientRect().top }; select({ type: "machine", id: el.dataset.m }); const m = machine(el.dataset.m); if (m) centerOn(m.x, m.z); }));
   P.querySelectorAll("[data-p]").forEach((el) => (el.onclick = () => { const p = placeById(+el.dataset.p); select({ type: "place", id: p.id }); centerOn(p.x, p.z); }));
   P.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => { const r = roadById(+el.dataset.r); select({ type: "road", id: r.id }); showRoad(r); }));
-  P.querySelectorAll("[data-act]").forEach((el) => (el.onclick = () => { const m = machine(ui.sel.id), a = m && machineActions(m).find((q) => q.text === el.textContent), r = el.getBoundingClientRect(); menuAt = [r.left, r.bottom + 4]; if (a) a.fn(); }));
+  P.querySelectorAll("[data-act]").forEach((el) => (el.onclick = () => { const m = machine(ui.sel.id), a = m && machineActions(m).find((q) => q.text === el.textContent), r =)FBPAGE",
+    R"FBPAGE( el.getBoundingClientRect(); menuAt = [r.left, r.bottom + 4]; if (a) a.fn(); }));
   P.querySelectorAll("[data-stop]").forEach((el) => (el.onclick = () => api("machine.stop", { name: ui.sel.id }).then((r) => r.ok && toast("Stopped"))));
   P.querySelectorAll("[data-lab]").forEach((el) => (el.onclick = () => { ui.lab = ui.lab === ui.sel.id ? null : ui.sel.id; api("lab.watch", { name: ui.lab || "" }); renderSide(true); }));
   P.querySelectorAll("[data-test]").forEach((el) => (el.onclick = () => api("machine.test", { name: ui.sel.id, what: el.dataset.test }).then((r) => r.ok && toast("Testing… watch the log"))));
   P.querySelectorAll("[data-gojob]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); setTab("jobs"); }));
   P.querySelectorAll("[data-newjob]").forEach((el) => (el.onclick = newJob));
-  P.querySelectorAll("[data-digtool]").forEach((el) => (el.onclick = (e) => { ui.digLoader = null; const r = el.getBoundingClientRect(); const ls = S.machines.filter((m) => m.kind === "loader"); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pick)FBPAGE",
-    R"FBPAGE(LoaderThen(r.left, r.bottom + 4, () => {}); }));
+  P.querySelectorAll("[data-digtool]").forEach((el) => (el.onclick = (e) => { ui.digLoader = null; const r = el.getBoundingClientRect(); const ls = S.machines.filter((m) => m.kind === "loader"); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(r.left, r.bottom + 4, () => {}); }));
   P.querySelectorAll(".card[data-job]").forEach((card) => {
     const id = +card.dataset.job;
     card.querySelectorAll("[data-jname]").forEach((el) => (el.onchange = () => api("job.set", { id, name: el.value })));
@@ -2980,7 +2985,8 @@ const HELP = [
     <dt>The mod in the game is older than this page</dt><dd>Restart the game to get the new one.</dd>
     <dt>Not connected</dt><dd>The game has to be running, with a site loaded. The page reconnects by itself.</dd></dl>`],
 ];
-let helpAt = "", helpFrom = null;   // the page that is open ("welcome", or one of HELP), and what had the focus before
+let helpAt = ")FBPAGE",
+    R"FBPAGE(", helpFrom = null;   // the page that is open ("welcome", or one of HELP), and what had the focus before
 function helpShow(at, html, wide) {
   const box = $("modalBox"); if (!helpAt) helpFrom = document.activeElement;
   helpAt = at; hideMenu(); box.className = "box hp" + (wide ? "" : " wel"); box.innerHTML = html; box.tabIndex = -1; box.setAttribute("role", "dialog"); box.setAttribute("aria-labelledby", "hpTitle");
@@ -2991,8 +2997,7 @@ function helpShow(at, html, wide) {
 const helpTop = (title) => `<div class="hp-top"><h2 id="hpTitle">${title}</h2><button class="hp-x" data-hp="close" title="Close (Esc)" aria-label="Close">&times;</button></div>`;
 function openHelp(at) {
   if (at instanceof Event) { if (helpAt && helpAt !== "welcome") { closeModal(); return; } at = ""; }   // the ? button: open, or away again
-  const s = HELP.find((q) => q[)FBPAGE",
-    R"FBPAGE(0] === at) || HELP[0];
+  const s = HELP.find((q) => q[0] === at) || HELP[0];
   helpShow(s[0], `${helpTop("How Fleet Board works")}<div class="hp-body"><nav class="hp-nav" aria-label="Help pages">${HELP.map((q) => `<button data-hppage="${q[0]}" ${q === s ? `class="on" aria-current="page"` : ""}>${q[1]}</button>`).join("")}</nav><div class="hp-main" tabindex="0"><h2>${s[1]}</h2>${s[2]()}</div></div>`, true);
   const on = $("modalBox").querySelector(".hp-nav .on"); on.scrollIntoView({ block: "nearest", inline: "center" });
 }

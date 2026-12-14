@@ -103,6 +103,7 @@ struct Settings {
     double bladeSeconds = 2.5;       // how long the blade is driven up after a pass (and 1.6 times that down before one)
     double bladeWidth = 3.6;         // m: one pass's width (passes overlap by 15%)
     double gradeEveryTrips = 40;     // a road counts as worn out after this many haul trips over its whole length
+    double feedBelow = 1.5;          // m: a dozer feeds a dig face while the pile there stands lower than this (ground known)
 };
 
 
@@ -162,13 +163,16 @@ struct MachineView {                 // what the board keeps about each machine 
 struct GradeJob {
     int id = 0; std::string name;
     std::string dozer;               // the machine that grades
+    bool feed = false;               // false: grade a road. true: push material up to a loader's dig face (`dig`)
     int road = 0;                    // a drawn road (id > 0) or a road staked out in the game (id < 0)
+    int dig = 0;                     // feed: the dig place the loader works at
+    double reach = 25;               // feed: how far beyond the face the pushes start, m
     double width = 7;                // m: how wide a strip to grade; passes side by side cover it
     bool upkeep = false;             // start again by itself when the road's condition falls below `below`
     double below = 60;
     bool active = false;
 };
-enum class Grade { Idle, Raise, ToStart, Lower, Pass, Lift, Done, Waiting };
+enum class Grade { Idle, Raise, ToStart, Lower, Pass, Lift, Done, Waiting, Back, Full };   // Back, Full: feeding only
 const char* GradeName(Grade g);
 struct GradeRun {
     int job = 0; Grade st = Grade::Idle; std::string why;
@@ -178,6 +182,7 @@ struct GradeRun {
     bool transit = false;            // on its way to a pass's start through the board's own routes (runs[])
     bool controlling = false, releaseOnce = false;
     double metres = 0;               // driven with the blade down
+    int pushes = 0;                  // feeding: pushes made
 };
 struct RoadWear {
     double metres = 0;               // driven by haul trucks over it since it was last graded (a loaded truck counts twice)
@@ -283,6 +288,7 @@ private:
     GradeJob* FindGradeJob(int id);
     double Condition(int road, const RoadWear& w, double len, Json* parts = nullptr) const;   // 0 worn out .. 100 just graded
     Path PassPath(const GradeJob& j, int pass, int passes) const;
+    double PileAt(const GradeJob& j) const;   // feed: how high the pile stands at the face, m over the loader's ground (-1: not known)
     void WorksTick(std::vector<Controls>& out);
     void WearTick();
     void StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& c);
