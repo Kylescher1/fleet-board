@@ -17,6 +17,7 @@
 #include <windows.h>
 typedef SOCKET sock_t;
 #define CLOSESOCK closesocket
+#define SHUT_BOTH SD_BOTH
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -28,6 +29,7 @@ typedef SOCKET sock_t;
 typedef int sock_t;
 #define CLOSESOCK close
 #define INVALID_SOCKET (-1)
+#define SHUT_BOTH SHUT_RDWR
 #endif
 
 namespace fb {
@@ -90,15 +92,34 @@ bool WebServer::Open() {
     Say("web: the board is at http://127.0.0.1:%d/%s", port.load(), cfg.lan ? " (and on this computer's network address)" : "");
     return true;
 }
+void WebServer::ReapClients() {
+    std::vector<std::unique_ptr<Client>> done;
+    {
+        std::lock_guard<std::mutex> lk(clientMu);
+        for (auto it = clients.begin(); it != clients.end();) {
+            if ((*it)->done.load(std::memory_order_acquire)) {
+                done.push_back(std::move(*it));
+                it = clients.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& cl : done) if (cl->th.joinable()) cl->th.join();
+}
 void WebServer::Stop() {
     if (!run) return;
     run = false;
     if (th.joinable()) th.join();
     bool had = ls != -1;
-    if (ls != -1) CLOSESOCK((sock_t)ls);
-    ls = -1;
-    for (int i = 0; i < 40 && activeClients.load(std::memory_order_acquire) > 0; i++)
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    if (ls != -1) { CLOSESOCK((sock_t)ls); ls = -1; }
+    std::vector<std::unique_ptr<Client>> live;
+    {
+        std::lock_guard<std::mutex> lk(clientMu);
+        for (auto& cl : clients) if (cl->sock != -1) shutdown((sock_t)cl->sock, SHUT_BOTH);
+        live = std::move(clients);
+    }
+    for (auto& cl : live) if (cl->th.joinable()) cl->th.join();
     if (had && b && !cfg.planFile.empty() && b->Dirty()) {
         if (!WriteFileAtomic(cfg.planFile, b->PlanJson())) b->MarkDirty();
     }
@@ -106,25 +127,35 @@ void WebServer::Stop() {
 
 void WebServer::Loop() {
     using clk = std::chrono::steady_clock; auto t0 = clk::now();
+    saveFails = 0; lastSave = 0; nextSaveTry = 0;
     for (int k = 0; run && ls == -1; k++) {   // waiting for the port. Until it is ours the plan is not ours to write: a second game may have it
         std::this_thread::sleep_for(std::chrono::milliseconds(100)); if (k % 10 != 9 || !run || !Open()) continue;
         std::string text; if (!cfg.planFile.empty() && !b->IsDirty() && ReadFile(cfg.planFile, text)) b->LoadPlan(text, nullptr);
     }
-    while (run) {
+    while (run && ls != -1) {
+        ReapClients();
         fd_set rs; FD_ZERO(&rs); FD_SET((sock_t)ls, &rs);
         timeval tv{0, 250000};
         int n = select((int)ls + 1, &rs, nullptr, nullptr, &tv);
         double now = std::chrono::duration<double>(clk::now() - t0).count();
-        if (now - lastSave > 1.0) {   // the plan is written here, never on the game's threads
+        if (now - lastSave > 1.0 && now >= nextSaveTry) {   // the plan is written here, never on the game's threads
             lastSave = now;
             if (!cfg.planFile.empty() && b->Dirty()) {
-                if (!WriteFileAtomic(cfg.planFile, b->PlanJson())) {
-                    b->MarkDirty();   // retry on the next pass instead of silently losing the edit
-                    Say("web: could not write %s (will retry)", cfg.planFile.c_str());
+                if (WriteFileAtomic(cfg.planFile, b->PlanJson())) {
+                    if (saveFails > 0) Say("web: plan saved again (%s)", cfg.planFile.c_str());
+                    saveFails = 0; nextSaveTry = 0;
+                } else {
+                    b->MarkDirty();   // retry with backoff instead of silently losing the edit or spamming every second
+                    saveFails++;
+                    static const double kBackoff[] = {2.0, 5.0, 15.0, 60.0};
+                    double wait = kBackoff[std::min(saveFails - 1, 3)];
+                    nextSaveTry = now + wait;
+                    if (saveFails <= 4 || saveFails % 5 == 0)
+                        Say("web: could not write %s (retrying in %.0f s)", cfg.planFile.c_str(), wait);
                 }
             }
         }
-        if (n <= 0 || !FD_ISSET((sock_t)ls, &rs)) continue;
+        if (n <= 0 || !run || ls == -1 || !FD_ISSET((sock_t)ls, &rs)) continue;
         sock_t c = accept((sock_t)ls, nullptr, nullptr);
         if (c == INVALID_SOCKET) continue;
         int nodelay = 1;
@@ -138,16 +169,29 @@ void WebServer::Loop() {
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rto, sizeof rto);
         setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &sto, sizeof sto);
 #endif
-        if (activeClients.load(std::memory_order_relaxed) >= 12) {
+        ReapClients();
+        size_t cur = 0;
+        { std::lock_guard<std::mutex> lk(clientMu); cur = clients.size(); }
+        if (cur >= 64) {
+            static const char kBusy[] = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nRetry-After: 1\r\nConnection: close\r\n\r\nbusy";
+            send(c, kBusy, (int)sizeof(kBusy) - 1, 0);
             CLOSESOCK(c);
             continue;
         }
-        activeClients.fetch_add(1, std::memory_order_acq_rel);
-        std::thread([this, c] {
+        auto cl = std::make_unique<Client>();
+        cl->sock = (intptr_t)c;
+        Client* raw = cl.get();
+        cl->th = std::thread([this, raw, c] {
             Handle((intptr_t)c);
+            {
+                std::lock_guard<std::mutex> lk(clientMu);
+                raw->sock = -1;
+            }
             CLOSESOCK(c);
-            activeClients.fetch_sub(1, std::memory_order_acq_rel);
-        }).detach();
+            raw->done.store(true, std::memory_order_release);
+        });
+        std::lock_guard<std::mutex> lk(clientMu);
+        clients.push_back(std::move(cl));
     }
 }
 
@@ -208,7 +252,7 @@ void WebServer::Handle(intptr_t sk) {
     for (int reqs = 0; reqs < 64 && run.load(std::memory_order_relaxed); reqs++) {
         size_t headEnd = bufIn.find("\r\n\r\n");
         while (headEnd == std::string::npos) {
-            if (!WaitReadable(c, run, reqs == 0 ? 1500 : 10000)) return;
+            if (!WaitReadable(c, run, reqs == 0 ? 1500 : 3000)) return;
             int k = recv(c, buf, sizeof buf, 0); if (k <= 0) return;
             bufIn.append(buf, (size_t)k); headEnd = bufIn.find("\r\n\r\n");
             if (bufIn.size() > 64 * 1024 && headEnd == std::string::npos) { Reply(c, 413, "text/plain", "too large"); return; }
