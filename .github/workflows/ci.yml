@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main, fleet-board-1.5]
+  pull_request:
+    branches: [main, fleet-board-1.5]
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW cross-compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix
+
+      - name: Check web/index.html JavaScript syntax
+        run: |
+          python3 -c "import re; html=open('web/index.html', encoding='utf-8').read(); js=re.search(r'<script>(.*)</script>', html, re.S).group(1); open('/tmp/fb_ui.js','w',encoding='utf-8').write(js)"
+          node --check /tmp/fb_ui.js
+
+      - name: Verify src/web_page.cpp matches web/index.html
+        run: |
+          python3 tools/embed.py web/index.html /tmp/web_page_check.cpp
+          diff -u src/web_page.cpp /tmp/web_page_check.cpp || (echo "Run 'python3 tools/embed.py web/index.html src/web_page.cpp' to update embedded page." && exit 1)
+
+      - name: Build simulator, tests, and fake_game glue
+        run: make all build/fake_game
+
+      - name: Cross-compile Windows fleet_board.dll (MinGW)
+        run: make dll
+
+      - name: Build tests with AddressSanitizer + UBSan
+        run: make clean && CXXFLAGS="-std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter" make build/tests
+
+      - name: Run smoke simulator tests (ASan + UBSan)
+        run: ./build/tests smoke
