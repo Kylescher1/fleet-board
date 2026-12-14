@@ -990,14 +990,85 @@ static void TestStanding() {
     }
 }
 
+// moving things near a truck's route: it drives 160 m north over open ground while something moves near or across its way
+//   0 a player's truck crosses at 5 m/s; 1 one crosses at 3 m/s and stops on the route for 6 s; 2 a person walks across;
+//   3 a person walks down the route's edge towards it; 4 another board truck comes the other way; 5 a loader backs into its lane;
+//   6 a player's truck comes the other way down the middle of the open ground at 4 m/s, and does not keep right
+struct MoveRes { double arrive = -1, arrive2 = -1, clear = 1e9, person = 1e9, personMoving = 1e9, decel = 0; int contacts = 0; std::string why; };
+static double BodyClear(const sim::SimM& a, const sim::SimM& b) {   // as World::MinClearance, for one pair
+    auto discs = [](const sim::SimM& x) { std::vector<std::pair<V2, double>> d; if (x.kind == Kind::Person) { d.push_back({x.p, 0.4}); return d; }
+        Geometry G = GeometryOf(x.kind); V2 hinge = x.p - Dir(x.hf) * G.lf;
+        for (double k = -0.8; k <= G.lf + 0.01; k += 1.0) d.push_back({x.p - Dir(x.hf) * k, 1.35});
+        for (double k = 0.8; k <= G.lr + 2.6; k += 1.0) d.push_back({hinge - Dir(x.HR()) * k, 1.35});
+        return d; };
+    double best = 1e9; for (auto& p : discs(a)) for (auto& q : discs(b)) best = std::min(best, Dist(p.first, q.first) - p.second - q.second); return best;
+}
+static MoveRes MoveCase(int what, double tMeet, bool ground, bool with) {
+    sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, what == 4 ? -85.0 : -80.0}, 0);
+    if (getenv("FLEET_DBG") && atoi(getenv("FLEET_DBG")) > 2) w.board.SetLog([](const char* l) { printf("        log: %s\n", l); });
+    const char* other = what <= 1 || what == 6 ? "truck_9" : what <= 3 ? "walker_2" : what == 4 ? "hauler_3" : "large_loader_9";
+    auto& o0 = w.Add(other, what == 4 ? V2{0, 85} : V2{300, 300}, what == 4 ? 180 : 0); o0.pause = 1e9;
+    if (ground) { NavData d; d.grid = Land(400, Flat); w.board.SetNav(d); }
+    w.Step(1.0 / 60); Cmd(w.board, what == 4 ? R"({"op":"machine.goto","name":"hauler_2","x":0,"z":70,"h":0})" : R"({"op":"machine.goto","name":"hauler_2","x":0,"z":80,"h":0})");
+    if (what == 4 && with) Cmd(w.board, R"({"op":"machine.goto","name":"hauler_3","x":0,"z":-70,"h":180})");
+    if (what == 4 && !with) o0.p = {300, 300};
+    // where the scripted one is at time t (false: leave it to the simulator)
+    auto script = [&](double t, V2& p, double& h, double& v) {
+        if (!with || what == 4) return false;
+        if (what == 0) { double x = Cl(-70 + 5 * (t - (tMeet - 14)), -70, 70); p = {x, 0}; h = 90 * DEG; v = x > -70 && x < 70 ? 5 : 0; return true; }
+        if (what == 1) { double u = t - (tMeet - 70 / 3.0), x = u < 70 / 3.0 ? -70 + 3 * u : u < 70 / 3.0 + 6 ? 0 : 3 * (u - 70 / 3.0 - 6); x = Cl(x, -70, 70); p = {x, 0}; h = 90 * DEG; v = (x > -70 && x < 0) || (x > 0 && x < 70) ? 3 : 0; return true; }
+        if (what == 6) { double z = Cl(100 - 4 * (t - (tMeet - 25)), -110, 100); p = {1.0, z}; h = 180 * DEG; v = z < 100 && z > -110 ? 4 : 0; return true; }
+        if (what == 2) { double x = Cl(-15 + 1.2 * (t - (tMeet - 12.5)), -15, 15); p = {x, 0}; h = 90 * DEG; v = 0; return true; }
+        if (what == 3) { double z = Cl(60 - 1.2 * (t - (tMeet - 50)), -60, 60); p = {2.6, z}; h = 180 * DEG; v = 0; return true; }
+        // the loader stands beside the route facing away from it, backs 5 m into the lane at 1.5 m/s, waits 8 s, and drives out again
+        double u = t - (tMeet - 4), x = u < 0 ? 10 : u < 3.4 ? 10 - 1.5 * u : u < 11.4 ? 4.9 : std::min(10.0, 4.9 + 1.5 * (u - 11.4)); p = {x, 0}; h = 90 * DEG; v = u > 0 && u < 3.4 ? -1.5 : u > 11.4 && x < 10 ? 1.5 : 0; return true;
+    };
+    MoveRes res; double vPrev = 0, tPrev = 0; std::string last;
+    auto* a = w.Find("hauler_2"); auto* b = w.Find(other);
+    for (int i = 0; i < 60 * 150; i++) {
+        V2 p; double h, v; if (script(w.t + 1.0 / 60, p, h, v)) { b->p = p; b->hf = h; b->v = v; b->g = 0; }
+        w.Step(1.0 / 60);
+        if (script(w.t, p, h, v)) { b->p = p; b->hf = h; b->v = v; b->g = 0; }
+        double c = BodyClear(*a, *b);
+        if (b->kind == Kind::Person) { res.person = std::min(res.person, c); if (std::fabs(a->v) > 0.2 && Dot(b->p - a->p, Dir(a->hf)) > -2) res.personMoving = std::min(res.personMoving, c); }   // (driving towards them, not away)
+        else { if (c < 0 && res.clear >= 0) res.contacts++; res.clear = std::min(res.clear, c); }
+        if (w.t - tPrev >= 0.5) { res.decel = std::max(res.decel, (vPrev - a->v) / (w.t - tPrev)); vPrev = a->v; tPrev = w.t; }
+        auto& rs = w.board.Runs(); auto r2 = rs.find("hauler_2"), r3 = rs.find("hauler_3");
+        if (res.arrive < 0 && r2 != rs.end() && r2->second.st == Run::Parked) res.arrive = w.t;
+        if (res.arrive2 < 0 && r3 != rs.end() && r3->second.st == Run::Parked) res.arrive2 = w.t;
+        if (r2 != rs.end() && r2->second.why != last) { last = r2->second.why; if (getenv("FLEET_DBG") && atoi(getenv("FLEET_DBG")) > 1) printf("      %.1f s: %s (%.1f m/s at %.1f,%.0f, route %.1f m on at %.1f; other at %.1f,%.1f)\n", w.t, last.c_str(), a->v, a->p.x, a->p.z, r2->second.s, r2->second.path.At(r2->second.s + 10).x, b->p.x, b->p.z); }
+        static std::string last3; if (r3 != rs.end() && r3->second.why != last3) { last3 = r3->second.why; if (getenv("FLEET_DBG") && atoi(getenv("FLEET_DBG")) > 1) printf("      %.1f s: hauler_3 %s (%.1f m/s at %.1f,%.1f)\n", w.t, last3.c_str(), b->v, b->p.x, b->p.z); }
+        if (res.arrive > 0 && (what != 4 || !with || res.arrive2 > 0)) break;
+    }
+    return res;
+}
+static void TestMoving() {
+    const char* names[] = {"a player's truck crosses at 5 m/s", "a player's truck crosses at 3 m/s and stops on the route for 6 s", "a person walks across", "a person walks down the edge of the route towards it", "another board truck comes the other way", "a loader backs into its lane", "a player's truck comes the other way and does not keep right"};
+    for (int what = 0; what < 7; what++) for (int ground = 0; ground < 2; ground++) {
+        if (getenv("FLEET_CASE") && atoi(getenv("FLEET_CASE")) != what) continue;
+        MoveRes alone = MoveCase(what, 0, ground, false); double lost = 0, worst = 1e9, person = 1e9, personMoving = 1e9, decel = 0; int contacts = 0, n = 0, failed = 0;
+        for (double tMeet : what == 4 ? std::vector<double>{0} : std::vector<double>{11, 14, 17, 20}) {
+            MoveRes r = MoveCase(what, tMeet, ground, true); n++;
+            if (getenv("FLEET_DBG")) printf("      meet at %.0f s: arrives %.0f s / %.0f s, clear %.2f, person %.1f / %.1f moving, braking %.1f\n", tMeet, r.arrive, r.arrive2, r.clear, r.person, r.personMoving, r.decel);
+            if (r.arrive < 0 || (what == 4 && r.arrive2 < 0)) failed++;
+            lost += (std::max(r.arrive, r.arrive2) < 0 ? 150 : std::max(r.arrive, r.arrive2)) - alone.arrive; worst = std::min(worst, r.clear); person = std::min(person, r.person); personMoving = std::min(personMoving, r.personMoving); decel = std::max(decel, r.decel); contacts += r.contacts;
+        }
+        printf("    %s, ground %s: %.0f s lost on average (alone %.0f s), ", names[what], ground ? "known" : "unknown", lost / n, alone.arrive);
+        if (what == 2 || what == 3) printf("nearest the person %.1f m, %.1f m while driving towards them", person, personMoving); else printf("closest %.2f m, %d contacts", worst, contacts);
+        printf(", hardest braking %.1f m/s2%s\n", decel, failed ? ", DID NOT ARRIVE" : "");
+        CHECK(!failed, "arrives"); CHECK(contacts == 0, "no contact");
+        if (what == 2 || what == 3) CHECK(personMoving > 6, "keeps away from the person while it drives towards them: %.1f m", personMoving); else if (what != 6) CHECK(worst > 0.5, "clear of it: %.2f m", worst);
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
     TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
-    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); }
+    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); }
     if (!quick && !smoke) TestLongLane();
     if (!quick && !smoke) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);

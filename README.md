@@ -79,6 +79,11 @@ The dozer follows the same safety rules as the trucks. It keeps its distance fro
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
 - **Getting into a machine** takes it back from the board until you get out. You can change this in Settings.
 - **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them. Someone who has stood still on a truck's way for a few seconds is driven round, 5 m clear.
+- **People:** machines on jobs keep 12 m from a person ahead, and do not move at all while someone stands within 4 m of them.
+  - "Ahead" is anyone within 4.3 m of the route, so a truck stops 12 m short rather than driving up beside someone and freezing there.
+  - Someone walking towards or across the route counts where they will be over the next 4 s as well as where they are: the truck slows early and stops well short.
+  - Once stopped for a person it does not creep up to them. It waits until they are clear of the route, or walking away and more than 4 m off, and then a moment longer.
+  - It also waits while someone walks about within 6.5 m of the truck, unless they are walking away from it.
 - **Multiplayer:** only the host's game drives machines, and only machines its game simulates. A guest's board just watches.
 
 ## The map
@@ -148,6 +153,12 @@ The page's own settings (speeds, gaps, tipping, keep-right) are in its **Setting
 
   Bad ground is forgotten after 30 minutes (an hour if trucks got stuck there twice), or as soon as a new survey shows the ground there changed. `{"op":"stuck.clear"}` clears it all, `{"op":"stuck.clear","id":N}` one spot.
 - **No headway behind a machine:** a truck held up by another machine for 45 s (60 s for the first in name order) without getting 5 m on goes round it. Waiting for a turn at a spot, for a one-lane road or for its own loader does not count.
+- **Things that move:** a truck looks at where moving machines will be over the next few seconds, not only where they are now.
+  - A truck the board drives is predicted along its own route at the speed it is going.
+  - Any other machine is predicted straight on, turning as it turns now. That covers a loader backing up or swinging round.
+  - The truck slows in good time to arrive after the other machine has gone. If it will be well past the crossing before the machine gets there (1.5 s to spare, 2.5 s for machines the board does not drive), it keeps going.
+  - Machines the board does not drive (players, or a machine you sit in) get more room while they move and for 10 s after they stop: 12 m ahead instead of 8 m, and 3.8 m to the side instead of 3 m.
+  - Trucks meeting head-on keep right and pass: two-lane roads have a lane each way, and routes over open ground keep right away from their ends. A truck coming down the same line is stopped for well short. If two board trucks both end up waiting, the rule above sorts them out by name.
 - **Steering:** the board steers like an articulated machine (pure pursuit through the hinge) and slows for bends and stops.
 
 ## Steady Loader
