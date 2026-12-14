@@ -364,6 +364,28 @@ bool NetStillGood(const Net& n, const CostGrid& g) {
 // spans: stretches of one section; the entry is the section's end it comes in by
 void MakeSpans(Path& path, const Net& n) {
     path.spans.clear();
+    // A route found over the ground often joins a one-lane road a little way along it, not at its end, and drives the first or
+    // last metres of it as open ground. Those metres are the same narrow road: they belong to its section all the same, or a
+    // truck would drive into that end of it unasked while another comes along it the other way.
+    std::vector<int> added(path.pts.size(), 0);
+    for (size_t i = 0; i + 1 < path.pts.size(); i++) {
+        PathPt& a = path.pts[i]; const PathPt& b = path.pts[i + 1]; if (a.sec >= 0 || a.road) continue;
+        double l = Dist(a.p, b.p); if (l < 0.05) continue; V2 d = (b.p - a.p) * (1 / l);
+        int k = std::max(1, (int)std::ceil(l / 4)), sec = -1;
+        for (int t = 0; t < k; t++) {
+            V2 c = a.p + (b.p - a.p) * ((t + 0.5) / k); int here = -1; double best = 3.2;
+            for (auto& E : n.edges) {
+                if (!E.oneLane || E.sec < 0) continue; V2 x = n.nodes[E.a].p, y = n.nodes[E.b].p; double u = SegT(x, y, c);
+                auto isEnd = [&](int nd) { const auto& e = n.secEnds[E.sec]; return std::find(e.begin(), e.end(), nd) != e.end(); };
+                if ((u <= 0 && isEnd(E.a)) || (u >= 1 && isEnd(E.b))) continue;   // beyond the road's end: open ground
+                double dd = Dist(c, x + (y - x) * u);
+                if (dd < best && std::fabs(Dot(Unit(y - x), d)) > 0.8) { best = dd; here = E.sec; }
+            }
+            if (here < 0 || (sec >= 0 && here != sec)) { sec = -1; break; }
+            sec = here;
+        }
+        if (sec >= 0) { a.sec = sec; added[i] = 1; }
+    }
     for (size_t i = 0; i + 1 < path.pts.size();) {
         int sec = path.pts[i].sec; if (sec < 0) { i++; continue; }
         size_t j = i; while (j + 1 < path.pts.size() && path.pts[j].sec == sec) j++;
@@ -372,6 +394,12 @@ void MakeSpans(Path& path, const Net& n) {
         if (isEnd(path.pts[i].node)) sp.entry = path.pts[i].node;
         else if (isEnd(path.pts[j].node) && ends.size() == 2) sp.entry = ends[0] == path.pts[j].node ? ends[1] : ends[0];
         else sp.entry = -2;   // it starts and ends inside the section: it takes the whole section for itself
+        if (sp.entry == -2 && ends.size() == 2 && (added[i] || added[j - 1])) {   // it comes on or goes off by an end after all, over the ground
+            auto nearest = [&](V2 p, double& dd) { int e = -1; dd = 1e9; for (int x : ends) if (double q = Dist(n.nodes[x].p, p); q < dd) { dd = q; e = x; } return e; };
+            double d0, d1; int e0 = nearest(path.pts[i].p, d0), e1 = nearest(path.pts[j].p, d1);
+            if (d0 < 12 && !(e1 == e0 && d1 < d0)) sp.entry = e0;
+            else if (d1 < 12) sp.entry = ends[0] == e1 ? ends[1] : ends[0];
+        }
         path.spans.push_back(sp); i = j;
     }
 }

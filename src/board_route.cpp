@@ -358,7 +358,8 @@ double Board::GoalHold(const TruckRun& r) const {
 int Board::RoomAfter(const TruckRun& r, size_t last) const {
     const auto& sp = r.path.spans; const double len = GeometryOf(Kind::Hauler).len, slot = len + set.keepDist, end = sp[last].s1;
     const bool goal = last + 1 >= sp.size(); if (goal && r.st == Run::ToPark) return 99;
-    const double h = goal ? GoalHold(r) : sp[last + 1].s0 - set.holdDist; int room = h - end >= len + 3 ? 1 + (int)((h - end - len - 3) / slot) : 0;
+    // (between two one-lane stretches the first one waits where HoldBefore puts it, which is often further back than holdDist)
+    const double h = goal ? GoalHold(r) : std::min(sp[last + 1].s0 - set.holdDist, HoldBefore(r, last + 1)); int room = h - end >= len + 3 ? 1 + (int)((h - end - len - 3) / slot) : 0;
     if (goal) room++;   // the one whose turn it is
     const double L = r.path.Length();
     for (auto& kv : runs) {
@@ -437,8 +438,22 @@ bool Board::TryChain(TruckRun& r, size_t idx) {
     return true;
 }
 
+// It has come off a one-lane road, and those who wait to go on at that end stand on or by its way out: the road stays its
+// own until it is past them. Were it given up, the first of them would set off into it, nose to nose, and neither could move.
+bool Board::PassingWaiters(const TruckRun& r, const MachineView& m, int sec) const {
+    auto x = r.exits.find(sec); auto k = locks.find(sec); if (x == r.exits.end() || k == locks.end() || Dist(m.o.p, x->second) > 60) return false;
+    for (auto& w : k->second.waiting) {
+        if (w.first == r.name || now - w.second.asked > 2) continue;
+        if (std::fabs(m.o.v) < 0.3 && r.blockedBy != w.first) continue;   // it stands, and not for them: it waits for something else, not on its way past them
+        const MachineView* o = Mach(w.first); if (!o || Dist(o->o.p, m.o.p) > 60) continue;
+        if (Dist(o->o.p, m.o.p) < 14) return true;
+        for (double s = r.s; s < std::min(r.s + 50, r.path.Length()); s += 2) if (Dist(r.path.At(s), o->o.p) < 9) return true;
+    }
+    return false;
+}
+
 void Board::ReleaseLocks(TruckRun& r, bool all) {
-    Geometry G = GeometryOf(Kind::Hauler);
+    Geometry G = GeometryOf(Kind::Hauler); const MachineView* m0 = Mach(r.name);
     for (auto it = r.held.begin(); it != r.held.end();) {
         int sec = *it; bool keep = false;
         for (auto& sp : r.path.spans) if (sp.sec == sec && r.s < sp.s1 + G.len && (!all || (r.s > sp.s0 - 2 && r.st != Run::Idle && r.st != Run::Parked))) keep = true;   // its tail is still in; and while it stands on one and looks for another way, that road stays its own
@@ -446,6 +461,7 @@ void Board::ReleaseLocks(TruckRun& r, bool all) {
             bool before = false; for (auto& sp : r.path.spans) before = before || (sp.sec == sec && r.s < sp.s0 - 2);
             auto x = r.exits.find(sec); if (!before && x != r.exits.end() && Dist(m->o.p, x->second) < G.len + 3) keep = true;
         }
+        if (!keep && m0 && r.st != Run::Idle && r.st != Run::Parked && PassingWaiters(r, *m0, sec)) keep = true;
         if (keep) { ++it; continue; }
         SecLock& L = locks[sec]; L.users.erase(r.name); if (L.users.empty()) L.entry = -1;
         it = r.held.erase(it);

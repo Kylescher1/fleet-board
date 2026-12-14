@@ -223,6 +223,7 @@ private:
     int RoomAfter(const TruckRun& r, size_t last) const;     // how many more trucks fit past a one-lane stretch (99: no limit)
     double HoldBefore(const TruckRun& r, size_t idx) const;  // where it waits before a one-lane stretch, clear of those who come out
     void ReleaseLocks(TruckRun& r, bool all);
+    bool PassingWaiters(const TruckRun& r, const MachineView& m, int sec) const;   // just off a one-lane road, and not yet past those who wait to go on
     void ReleaseGoal(TruckRun& r); void ReleaseLeaving(TruckRun& r);
     void StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const char* why);
     void StepTruck(TruckRun& r, const MachineView& m, Controls& c);

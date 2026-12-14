@@ -432,6 +432,7 @@ static void TestLongLane() {
         auto line = [&](double x) { return 25 * std::sin((x - X1) / c.len * PI * 2); };
         auto bay = [&](double x) { for (int b = 1; b <= c.bays; b++) if (std::fabs(x - (X1 - c.len * b / (c.bays + 1))) < 32) return true; return false; };
         sim::World w; w.board.PlanOnOwnThread(false);
+        static sim::World* logW; logW = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* s) { printf("      [%.0f] %s\n", logW->t, s); });
         w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"});
         for (int i = 0; i < c.trucks; i++) w.Add("hauler_" + std::to_string(i + 2), {20.0 + 16 * (i % 4), -45.0 - 16 * (i / 4)}, -90);
         std::vector<V2> pts; for (double x = X1; x >= X0 - 0.1; x -= 20) pts.push_back({x, line(x)});
@@ -454,7 +455,14 @@ static void TestLongLane() {
             bool moving = false; std::vector<std::pair<double, int>> on; int in = 0;
             for (auto& x : w.m) if (x.kind == Kind::Hauler) { if (std::fabs(x.v) > 0.3) moving = true; if (x.p.x < X1 - 15 && x.p.x > X0 + 15 && std::fabs(x.p.z - line(x.p.x)) < 12) { in++; if (!bay(x.p.x)) on.push_back({x.p.x, Dir(x.hf).x < 0 ? -1 : 1}); } }
             most = std::max(most, in); std::sort(on.begin(), on.end());
-            for (size_t k = 0; k + 1 < on.size(); k++) if (on[k].second > 0 && on[k + 1].second < 0) { bool between = false; for (double x = on[k].first; x < on[k + 1].first; x += 4) between |= bay(x); if (!between) both++; }   // nose to nose with no bay between them
+            for (size_t k = 0; k + 1 < on.size(); k++) if (on[k].second > 0 && on[k + 1].second < 0) { bool between = false; for (double x = on[k].first; x < on[k + 1].first; x += 4) between |= bay(x); if (!between) { both++; if (getenv("FLEET_LOG") && both % 200 == 1) { printf("      [%.0f] nose to nose:", w.t); for (auto& o : on) printf(" %.0f(%+d)", o.first, o.second); printf("\n"); } } }   // nose to nose with no bay between them
+            if (getenv("FLEET_LOG")) {   // the one-lane locks as they change, and the spans of each new route
+                static std::string lastSec; Json st; Json::Parse(w.board.State(false), st); std::string now = st["sections"].Dump();
+                if (now != lastSec) { lastSec = now; printf("      [%.0f] locks %s\n", w.t, now.c_str()); }
+                static std::map<std::string, std::string> lastSp;
+                for (auto& kv : w.board.Runs()) { std::string d; for (auto& sp : kv.second.path.spans) { char b[80]; snprintf(b, sizeof b, "sec %d in %d %.0f-%.0f; ", sp.sec, sp.entry, sp.s0, sp.s1); d += b; } if (d != lastSp[kv.first]) { lastSp[kv.first] = d; printf("      [%.0f] %s spans %s(len %.0f)\n", w.t, kv.first.c_str(), d.c_str(), kv.second.path.Length()); } }
+            }
+            if (getenv("FLEET_LOG") && atoi(getenv("FLEET_LOG")) > 1 && i % 300 == 0) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      [%.0f] %s: %s | %s; at %.0f,%.0f h %.0f v %.1f, s %.0f of %.0f, by '%s' held %zu\n", w.t, kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z, x->hf / DEG, x->v, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str(), kv.second.held.size()); }
             quiet = moving ? 0 : quiet + 10 / 60.0; if (quiet > worst) worst = quiet, worstAt = w.t;
             for (auto& kv : w.board.Runs()) if (kv.second.st == Run::Blocked && seen.insert(kv.first).second) { stuck++; printf("    blocked: %s at %.0f s: %s\n", kv.first.c_str(), w.t, kv.second.why.c_str()); }
             if (quiet > 180 && !said) { said = true; printf("    JAM at %.0f s\n", w.t); for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      %s: %s, %s; at %.0f,%.0f h %.0f, s %.0f of %.0f, blocked by '%s'\n", kv.first.c_str(), RunName(kv.second.st), (kv.second.why + " | " + kv.second.waitingFor).c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str()); } }
