@@ -218,9 +218,116 @@ static void TestHandLoading() {
     CHECK(off < 1.5 && hd < 8, "stands where the place is: %.2f m, %.1f deg", off, hd);
 }
 
+static void TestSafetyRegressions() {
+    printf("safety regressions: plan.clear braking, site reload, park locks, seat locks, tip reset\n");
+    // 1. plan.clear while driving must still emit a brake+park frame on the next tick
+    {
+        sim::World w; w.Quarry(1);
+        for (int k = 0; k < 60 * 10; k++) w.Step(1.0 / 60);
+        CHECK(w.board.Runs().at("hauler_2").controlling, "hauler_2 driving before plan.clear");
+        CHECK(Cmd(w.board, R"({"op":"plan.clear"})")["ok"].Bool(), "plan.clear ok");
+        std::vector<Controls> cs = w.board.Tick(w.Snap());
+        bool braked = false;
+        for (auto& c : cs) if (c.name == "hauler_2" && c.drive == 0 && c.brake == 1 && c.park == 1) braked = true;
+        CHECK(braked, "plan.clear still emits brake+park on next tick");
+        cs = w.board.Tick(w.Snap());
+        CHECK(cs.empty(), "and writes nothing more after braking");
+    }
+    // 2. Site reload (time jumps backwards) must reset timers so a new job starts promptly
+    {
+        sim::World w; w.Quarry(1);
+        w.t = 3600;
+        for (int k = 0; k < 60 * 6; k++) w.Step(1.0 / 60);
+        // reload to t = 5.0
+        w.t = 5.0;
+        w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"job.start","id":1})")["ok"].Bool(), "restart job after reload");
+        for (int k = 0; k < 60 * 6; k++) w.Step(1.0 / 60);
+        CHECK(w.board.Runs().at("hauler_2").st != Run::Idle, "truck sets off after time jumped backwards (%s)", RunName(w.board.Runs().at("hauler_2").st));
+    }
+    // 3. Parking near a one-lane road end releases the section lock completely
+    {
+        sim::World w;
+        w.Add("hauler_2", {0, 0}, 0);
+        w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"road.set","name":"Lane","oneLane":true,"pts":[[0,0],[0,50]]})");
+        int pk = (int)Cmd(w.board, R"({"op":"place.set","kind":"park","name":"EndPark","x":0,"z":52,"h":0})")["id"].Num();
+        char b[200]; snprintf(b, sizeof b, R"({"op":"truck.park","name":"hauler_2","place":%d})", pk);
+        CHECK(Cmd(w.board, b)["ok"].Bool(), "park command");
+        // Edit a road mid-park: truck must survive and still reach Parked
+        for (int k = 0; k < 60 * 5; k++) w.Step(1.0 / 60);
+        CHECK(Cmd(w.board, R"({"op":"road.set","name":"Other","oneLane":false,"pts":[[100,0],[120,0]]})")["ok"].Bool(), "edit road mid-park");
+        for (int k = 0; k < 60 * 40; k++) w.Step(1.0 / 60);
+        CHECK(w.board.Runs().find("hauler_2") == w.board.Runs().end(), "parked truck cleaned up after parking");
+        Json st; Json::Parse(w.board.State(false), st);
+        CHECK(st["sections"].Size() == 0, "no leaked one-lane lock after parking (%zu)", st["sections"].Size());
+    }
+    // 4. Player entering a truck releases its one-lane & spot locks
+    {
+        sim::World w; w.Quarry(2);
+        for (int k = 0; k < 60 * 25; k++) w.Step(1.0 / 60);
+        w.seated = "hauler_2";
+        w.Step(1.0 / 60);
+        CHECK(w.board.Runs().at("hauler_2").held.empty() && !w.board.Runs().at("hauler_2").holdsGoal, "seated truck releases locks");
+    }
+    // 5. Deleting a job's dig place stops the job and bumps order_version
+    {
+        Board b;
+        Json r = Cmd(b, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})");
+        int job = (int)r["job"].Num(), dig = (int)r["dig"].Num();
+        int dump = (int)Cmd(b, R"({"op":"place.set","kind":"dump","x":50,"z":0,"h":0})")["id"].Num();
+        char buf[200]; snprintf(buf, sizeof buf, R"({"op":"job.set","id":%d,"dump":%d,"addTruck":"hauler_2"})", job, dump);
+        Cmd(b, buf);
+        snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job);
+        CHECK(Cmd(b, buf)["ok"].Bool(), "start before dig delete");
+        FleetLoaderOrder o1{}; CHECK(b.LoaderOrder("large_loader_2", &o1) == 1 && o1.active, "active before dig delete");
+        snprintf(buf, sizeof buf, R"({"op":"place.del","id":%d})", dig);
+        CHECK(Cmd(b, buf)["ok"].Bool(), "delete dig place");
+        Json st; Json::Parse(b.State(true), st);
+        CHECK(!st["jobs"][(size_t)0]["active"].Bool(), "job stopped when dig place deleted");
+    }
+    // 6. Guest cannot start jobs
+    {
+        Board b;
+        Snapshot s; s.t = 1; s.host = false;
+        b.Tick(s);
+        int load = (int)Cmd(b, R"({"op":"place.set","kind":"load","x":0,"z":0,"h":0})")["id"].Num();
+        int dump = (int)Cmd(b, R"({"op":"place.set","kind":"dump","x":50,"z":0,"h":0})")["id"].Num();
+        char buf[200]; snprintf(buf, sizeof buf, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump);
+        int job = (int)Cmd(b, buf)["id"].Num();
+        snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job);
+        CHECK(!Cmd(b, buf)["ok"].Bool(), "guest cannot start job");
+    }
+    // 7. Interrupted tipping resets upAt so the next dump cycle still tips the bed
+    {
+        sim::World w;
+        w.Add("hauler_2", {0, 0}, 0);
+        int load = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":0,"z":40,"h":0})")["id"].Num();
+        int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":0,"z":80,"h":0})")["id"].Num();
+        char buf[200]; snprintf(buf, sizeof buf, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump);
+        int job = (int)Cmd(w.board, buf)["id"].Num();
+        snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job); Cmd(w.board, buf);
+        for (int k = 0; k < 60 * 40 && w.board.Runs().at("hauler_2").st != Run::Loading; k++) w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
+        // Wait until Tipping has raised the bed (upAt >= 0) then immediately stop the job
+        for (int k = 0; k < 60 * 40 && w.board.Runs().at("hauler_2").upAt < 0; k++) w.Step(1.0 / 60);
+        CHECK(w.board.Runs().at("hauler_2").upAt >= 0, "reached upAt during tipping");
+        snprintf(buf, sizeof buf, R"({"op":"job.stop","id":%d})", job); Cmd(w.board, buf);
+        w.Step(1.0 / 60);
+        CHECK(w.board.Runs().at("hauler_2").upAt < 0, "upAt reset on stop");
+        // Lower bed manually, restart job (still loaded), ensure it actually raises bed > 40 deg again
+        w.Find("hauler_2")->bed = 0;
+        for (int k = 0; k < 60 * 5; k++) w.Step(1.0 / 60);
+        snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job); Cmd(w.board, buf);
+        double maxBed = 0;
+        for (int k = 0; k < 60 * 40; k++) { w.Step(1.0 / 60); maxBed = std::max(maxBed, w.Find("hauler_2")->bed); }
+        CHECK(maxBed >= 48.0, "second dump cycle still tips body fully (maxBed=%.1f)", maxBed);
+    }
+}
+
 int main(int argc, char** argv) {
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
+    TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions();
     if (!quick) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

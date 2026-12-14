@@ -39,6 +39,7 @@ struct Snapshot {
     std::vector<Obs> m;
     std::string seated;              // the machine the player drives ("" on foot)
     bool host = true;                // false on a multiplayer guest's game: the board then drives nothing
+    bool reset = false;              // true when the site pointer changed (save reloaded / new site)
 };
 // ---- what the board asks of a machine this tick. Values as the game's inputs take them.
 struct Controls {
@@ -97,7 +98,7 @@ enum class Run { Idle, ToLoad, Loading, ToDump, Tipping, Lowering, ToPark, Parke
 const char* RunName(Run r);
 
 struct TruckRun {
-    std::string name; int job = 0; Run st = Run::Idle; std::string why;   // why: the line the browser shows
+    std::string name; int job = 0; Run st = Run::Idle; Run prevSt = Run::Idle; std::string why;   // why: the line the browser shows
     Path path; double s = 0; int goal = 0;   // the place the path ends at
     double t0 = 0, stuckT = 0, lastMoveT = 0; V2 lastMoveP; bool loaded = false, sendNow = false;
     int bucketsIn = 0, loads = 0; double kgAtLoad = 0;
@@ -131,6 +132,7 @@ public:
     std::string PlanJson();                           // the plan (places, roads, jobs, settings) for saving
     bool LoadPlan(const std::string& text, std::string* err);
     bool Dirty() { std::lock_guard<std::mutex> l(mu); bool d = dirty; dirty = false; return d; }
+    bool DriveWhileSeated() { std::lock_guard<std::mutex> l(mu); return set.driveWhileSeated; }
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
@@ -169,10 +171,10 @@ private:
     void ReleaseLocks(TruckRun& r, bool all);
     void ReleaseGoal(TruckRun& r); void ReleaseLeaving(TruckRun& r);
     void StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const char* why);
-    void StepTruck(TruckRun& r, const MachineView& m, Controls& c);
-    double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax);
+    void StepTruck(TruckRun& r, const MachineView& m, Controls& c, double dt);
+    double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax, double dt);
     double ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what);
-    void SpeedTo(TruckRun& r, double vNow, double want, Controls& c);
+    void SpeedTo(TruckRun& r, double vNow, double want, Controls& c, double dt);
     void StopRun(TruckRun& r, const char* why);
     void JobChanged(Job& j);
     Json PlaceJ(const Place& p) const; Json RoadJ(const Road& r) const; Json JobJ(const Job& j) const; Json SettingsJ() const;

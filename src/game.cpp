@@ -135,7 +135,7 @@ void ReadSettings() {
     lan = Yes(Setting("allow other devices", "false"));
     driveMachines = Yes(Setting("drive machines", "true"));
     tipOffset = Offset(Setting("hauler tip input", "+08"), 0x08);
-    if (tipOffset >= (int)CTL_STRIDE) tipOffset = -1;
+    if (tipOffset + 4 > (int)CTL_STRIDE) tipOffset = -1;
     tipReversed = Yes(Setting("hauler tip reversed", "false"));
     haulerKgOffset = Offset(Setting("hauler load", "none"), -1);
 }
@@ -165,10 +165,13 @@ void Start() {
 
 // ---- one step
 struct Seen { uintptr_t m; int idx; };
+uintptr_t lastSite = 0;
 void OnTick(uintptr_t site) {
     if (!site || failed) return;
     if (!started) Start();
     if (failed || !board) return;
+    bool siteChanged = (lastSite != 0 && site != lastSite);
+    lastSite = site;
     if (ml->KeyPressed(MOD, "open the board")) ShellExecuteA(nullptr, "open", Url().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (ml->KeyPressed(MOD, "stop everything")) {
         Json c = Json::Obj(); c.Set("op", "stopall"); board->Command(c);
@@ -176,6 +179,7 @@ void OnTick(uintptr_t site) {
     }
 
     Snapshot snap;
+    snap.reset = siteChanged;
     int myPlayer = 0;
     if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { myPlayer = p; snap.host = (p == 0); } }
     if (!known) { board->Tick(snap); return; }   // a game build this glue does not know: the page still works, empty
@@ -233,9 +237,10 @@ void OnTick(uintptr_t site) {
 
     std::vector<Controls> out = board->Tick(snap);
     if (!snap.host || !driveMachines) return;
+    const bool allowSeated = board->DriveWhileSeated();
     for (const Controls& c : out) {
         auto it = byName.find(c.name); if (it == byName.end() || it->second.idx >= (int)nctl) continue;
-        if (it->second.idx == seat) continue;   // never fight the player's own hands
+        if (it->second.idx == seat && !allowSeated) continue;   // never fight the player's own hands unless driveWhileSeated is enabled
         uintptr_t a = cb + CTL_STRIDE * (size_t)it->second.idx;
         float drive = (float)Cl(c.drive, -1, 1), steer = (float)Cl(c.steer, -1, 1), brake = (float)Cl(c.brake, 0, 1), park = (float)Cl(c.park, 0, 1);
         WriteRaw(a + CTL_DRIVE, &drive, 4); WriteRaw(a + CTL_STEER, &steer, 4);
