@@ -41,6 +41,9 @@ private:
     int sw = 0, sh = 0, tw = 0, th_ = 0; float step = 0, x0 = 0, z0 = 0;
     std::vector<uint8_t> tiles; std::vector<uint32_t> tileVer;
     std::vector<float> trees; std::string features = "{\"ready\":false}";
+    // reusable scratch buffers owned exclusively by Survey::Loop thread (avoids multi-MB reallocations every 3-10 s)
+    std::vector<uint8_t> rowBuf, bandBuf, treeBuf; std::vector<float> srBuf, wrBuf;
+    uint32_t navGroundVer = 0, navTreeVer = 0, navGen = 0;
     // for the board's way-finding (TakeNav)
     std::atomic<long long> navAskedAt{-1000000}; std::atomic<uint32_t> navVer{0}; NavData nav; std::vector<GameRoad> staked;   // staked: the survey thread's own
 };
