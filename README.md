@@ -74,6 +74,21 @@ In the **Jobs** tab, under **Road works**:
 
 The dozer follows the same safety rules as the trucks. It keeps its distance from anything ahead. While someone stands within 6 m of it, nothing moves, not even the blade. STOP ALL stops it too.
 
+### Roll a road
+
+A roller drives a road slowly, forward one pass and backwards the next (it never turns round), in strips across the road that overlap a little, until every strip has had its passes. The game's own roller is the **compactor**: the board knows it as a roller. Any other machine the board drives can be marked as one (right-click it: "Count it as a roller").
+
+1. Right-click the roller and choose **Roll a road with it**, or press **Roll this road** on a road's card.
+2. In the **Jobs** tab, under **Road works**, **Rolling roads**: pick the road, and if you want only part of it, the stretch (metres along it). Set the passes, the speed (4 km/h), and the width if it is not the usual (4.5 m for one lane, 8 m for two).
+3. Press **Roll**. The roller drives to the nearer end and works along the road a piece at a time (40 m). The map shows each piece, paler until it has had all its passes, and green when it has.
+
+Trucks still use the road. While the roller works on a piece, trucks wait short of it; on a one-lane road the roller holds the road as a truck would. At the end of each pass, if a truck is waiting, the roller pulls aside off the road's edge and lets the trucks by. So a truck waits for one pass at most. After 60 s aside (Settings, Rollers) it takes its piece back as soon as no truck is on it. Where there is no room beside the road (a cutting), trucks wait until each piece is done. The roller stops for people and machines like anything else the board drives.
+
+- **Drum width:** not known for the game's compactor. 2 m is a cautious guess, so strips overlap more rather than leave gaps. Set it on the job once you have measured it.
+- **Vibration:** the compactor's vibration input is not known, so the board writes nothing for it. Find it in the controls lab (sit in the compactor, switch vibration on and off, see which line turns red), then pick that line under Settings, Rollers. The job's **Vibration** box then sets it during passes.
+- "Done" means every strip has had its passes. The game's compaction is not read.
+- It is a road works job, as grading is (src/board_roll.cpp on the hooks of src/board_works.cpp): its strips are laid out as the dozer's passes are, STOP ALL, **Stop**, sending the roller elsewhere or loading a plan end it, and the plan keeps it. Unlike the dozer, it never turns round: it backs up along every other pass.
+
 ### Safety
 
 - **STOP ALL** (top right, or **Ctrl+End** in the game) stops every job and brakes every machine the board drives.
@@ -150,6 +165,7 @@ Without the board, Steady Loader runs as before.
 
 - 59 simulator checks with 1 to 6 haulers on a one-lane road: no contacts and no deadlocks. With 3 trucks, 30 loads in 40 minutes.
 - Long one-lane roads, an hour each in the simulator over surveyed ground, 2 to 4 haulers: 300 m drawn on the board, 600 m and 1 km of grade sticks, 1 km drawn, and 1 km with two passing bays. In every case no hauler stood still longer than 12 s and none touched another. Each hauler made at least 3 loads, and the 300 m road with 4 trucks made 27 loads an hour. With unsurveyed ground, trucks coming back from the dump "straight across" can still drive onto a one-lane road without taking their turn.
+- Rolling (`FLEET_ONLY=roller`), in the quarry while 3 haulers keep hauling over the same road: the two-lane Dump road (72 m, articulated roller, 2 passes) was done in 28 minutes, 20 of 20 strip passes, with 19 loads hauled meanwhile; the one-lane Narrow cut (143 m) in 53 minutes with 2 passes (24 of 24, 34 loads), and in 18 minutes with 1 pass and a front-wheel roller over known ground (12 of 12, 15 loads). No contacts (closest 1.0 m), never two trucks both ways in the cut, no truck stood longer than 125 s.
 - The page in Chromium, driven through dig here, dump spot, road drawing, dragging, jobs and STOP ALL.
 - The page's sending, the one road list and joining roads part-way along, with a real mouse in a browser, at widths from 375 to 1440 px. That was against a stand-in for the mod with real ground from your site, so it checks the page and not the driving.
 - The game glue (`src/game.cpp`) run against a fake site laid out like build 5c25 (Windows itself could not run here):
@@ -165,6 +181,7 @@ Without the board, Steady Loader runs as before.
 - That the game obeys inputs written to a machine nobody sits in. The lab's **Creep** test shows this.
 - Which input tips the body.
 - Where a hauler keeps its load.
+- Rolling with the game's compactor: that it takes the board's inputs, backs up straight along its strip, and how wide its drum is. Its vibration input is not known.
 - The MSVC build. It was compiled here with MinGW only.
 - Nothing is left to check about the map's direction: north is up (the game's -z) and east is +x, as the game's own mission texts name the ore and the pillars. *Settings → flip it* is there if it ever looks mirrored.
 

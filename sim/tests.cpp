@@ -634,14 +634,82 @@ static void TestGrading() {
     CHECK(D().blade < b0 - 0.2, "the blade went down (%.2f to %.2f)", b0, D().blade);
 }
 
+// a roller rolls a road that a haul job uses at the same time: a two-lane road and a one-lane one (the quarry's)
+static int rollAside = 0;
+static void TestRoll() {
+    struct C { const char* road; int passes; double minutes; Obs::Steer steer; bool ground; };
+    for (C c : {C{"Dump road", 2, 30, Obs::Steer::Hinge, false}, C{"Narrow cut", 2, 60, Obs::Steer::Hinge, false}, C{"Narrow cut", 1, 30, Obs::Steer::Wheels, true}}) {
+        static int ci = -1; ci++; if (getenv("FLEET_ROLL") && atoi(getenv("FLEET_ROLL")) != ci) continue;
+        sim::World w; w.Quarry(3, false); if (c.ground) { w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(700, Flat); w.board.SetNav(d); }
+        w.Find("walker")->p = {-140, -40}; w.Find("walker")->walkTo = {-140, -40};   // (off the cut: the roller stops for people, but this test is about trucks)
+        auto& ro = w.AddRoller(c.steer == Obs::Steer::Hinge ? "compactor" : "compactor_w", {-182, -124}, -60, c.steer); (void)ro;
+        rollAside = 0; w.board.SetLog([](const char* s) { if (strstr(s, "aside on")) rollAside++; if (getenv("FLEET_LOG")) printf("      %s\n", s); });
+        w.Step(1.0 / 60);
+        Json st = StateOf(w.board); int road = 0; for (size_t i = 0; i < st["roads"].Size(); i++) if (st["roads"][i]["name"].Str() == c.road) road = (int)st["roads"][i]["id"].Num();
+        CHECK(road, "road %s", c.road);
+        char b[300]; snprintf(b, sizeof b, R"({"op":"roll.set","roller":"%s","road":%d,"passes":%d,"speed":5})", ro.name.c_str(), road, c.passes);
+        Json r = Cmd(w.board, b); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str()); int id = (int)r["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"roll.start","id":%d})", id); r = Cmd(w.board, b); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str());
+        Cmd(w.board, R"({"op":"job.start","id":1})");
+        std::vector<V2> cut{{-80, -40}, {-120, -80}, {-160, -100}, {-200, -110}};
+        auto inCut = [&](V2 p, double h, int& dir) {
+            for (size_t i = 0; i + 1 < cut.size(); i++) { V2 a = cut[i], bb = cut[i + 1]; V2 q = a + (bb - a) * SegT(a, bb, p); if (Dist(p, q) > 3.5) continue; if (Dist(p, cut.front()) < 8 || Dist(p, cut.back()) < 8) return false; dir = Dot(Dir(h), bb - a) > 0 ? 1 : -1; return true; }
+            return false;
+        };
+        double clear = 1e9, worstStill = 0, doneAt = -1; std::string near, worstWhy; std::map<std::string, double> still; int conflicts = 0; Json rs;
+        for (int k = 0; k < c.minutes * 3600; k++) {
+            w.Step(1.0 / 60);
+            if (k % 6) continue;
+            std::string who; double cl = w.MinClearance(&who); if (cl < clear) { clear = cl; near = who + " at " + std::to_string((int)w.t) + " s"; }
+            for (auto& kv : w.board.Runs()) {   // a truck on its way that stands
+                const TruckRun& t = kv.second; const sim::SimM* x = w.Find(kv.first); if (!x || x->kind != Kind::Hauler) continue;
+                bool onWay = t.st == Run::ToLoad || t.st == Run::ToDump; double& s = still[kv.first];
+                s = onWay && std::fabs(x->v) < 0.1 ? s + 0.1 : 0; if (s > worstStill) { worstStill = s; worstWhy = kv.first + ": " + t.why + " at " + std::to_string((int)w.t) + " s"; }
+            }
+            int fwd = 0, back = 0; for (auto& x : w.m) if (x.kind == Kind::Hauler || x.kind == Kind::Roller) { int d; if (std::fabs(x.v) > 0.2 && inCut(x.p, x.hf, d) && x.kind == Kind::Hauler) (d > 0 ? fwd : back)++; }
+            if (fwd && back) conflicts++;
+            if (k % 600 == 0 && doneAt < 0) { Json s2; Json::Parse(w.board.State(false), s2); rs = s2["rolls"][(size_t)0]; if (rs["done"].Bool()) doneAt = w.t; }
+        }
+        Json s2; Json::Parse(w.board.State(false), s2); rs = s2["rolls"][(size_t)0]; if (rs["done"].Bool() && doneAt < 0) doneAt = w.t;
+        int loads = 0; for (auto& kv : w.board.Runs()) loads += kv.second.loads;
+        printf("roll %s, %s roller, %d passes, ground %s: %s after %.0f s (%d of %d strip passes, %d strips), pulled aside %d times; %d loads hauled meanwhile, a truck stood at most %.0f s (%s), closest %.2f m (%s), %d lane conflicts\n",
+               c.road, c.steer == Obs::Steer::Hinge ? "articulated" : "front-wheel", c.passes, c.ground ? "known" : "unknown", rs["done"].Bool() ? "done" : rs["why"].Str().c_str(), doneAt, (int)rs["got"].Num(), (int)rs["need"].Num(), (int)rs["strips"].Num(), rollAside, loads, worstStill, worstWhy.c_str(), clear, near.c_str(), conflicts);
+        CHECK(rs["done"].Bool() && rs["got"].Num() == rs["need"].Num() && rs["need"].Num() > 0, "every strip rolled: %s", rs.Dump().c_str());
+        CHECK(clear > 0.3, "no contact: %.2f m (%s)", clear, near.c_str());
+        CHECK(worstStill < 150, "trucks are not held up long: %.0f s", worstStill);
+        CHECK(loads >= 6, "the haul goes on: %d loads", loads);
+        CHECK(conflicts == 0, "never both ways in the one-lane cut");
+        w.board.SetLog(nullptr);
+    }
+    {   // commands: the roller kind, marking, a stretch too short, changes while it rolls
+        CHECK(KindFromName("compactor_2") == Kind::Roller && KindFromName("hauler_2") == Kind::Hauler, "the game's compactor is a roller");
+        sim::World w; w.Add("hauler_2", {0, 0}, 0); w.AddRoller("compactor", {0, 20}, 0); w.Step(1.0 / 60);
+        int road = (int)Cmd(w.board, R"({"op":"road.set","oneLane":false,"pts":[[0,30],[0,130]]})")["id"].Num(); char b[200];
+        CHECK(Cmd(w.board, R"({"op":"machine.mark","name":"hauler_2","roller":true})")["ok"].Bool(), "mark");
+        Json s = StateOf(w.board); bool marked = false; for (size_t i = 0; i < s["machines"].Size(); i++) if (s["machines"][i]["name"].Str() == "hauler_2") marked = s["machines"][i]["roller"].Bool(); CHECK(marked, "marked as a roller");
+        snprintf(b, sizeof b, R"({"op":"roll.set","roller":"compactor","road":%d,"from":10,"to":15})", road); int id = (int)Cmd(w.board, b)["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"roll.start","id":%d})", id); CHECK(!Cmd(w.board, b)["ok"].Bool(), "too short a stretch");
+        snprintf(b, sizeof b, R"({"op":"roll.set","id":%d,"to":-1,"passes":1,"vibrate":true})", id); Cmd(w.board, b);
+        Cmd(w.board, R"({"op":"settings.set","settings":{"vibInput":0}})"); CHECK(StateOf(w.board)["settings"]["vibInput"].Num() == -1, "never the drive input");
+        Cmd(w.board, R"({"op":"settings.set","settings":{"vibInput":9}})");
+        snprintf(b, sizeof b, R"({"op":"roll.start","id":%d})", id); CHECK(Cmd(w.board, b)["ok"].Bool(), "start");
+        snprintf(b, sizeof b, R"({"op":"roll.set","id":%d,"road":%d,"from":20})", id, road); CHECK(!Cmd(w.board, b)["ok"].Bool(), "no new stretch while it rolls");
+        bool vib = false, vibOff = false; for (int k = 0; k < 60 * 120; k++) { auto cs = w.board.Tick(w.Snap()); for (auto& c : cs) if (c.name == "compactor") { if (c.aux == 9 && c.auxV == 1) vib = true; if (c.aux == 9 && c.auxV == 0) vibOff = true; } w.Step(1.0 / 60); }
+        CHECK(vib && vibOff, "vibration on while it rolls, off between (input 9 as set)");
+        std::string plan = w.board.PlanJson(); Board b2; std::string err; CHECK(b2.LoadPlan(plan, &err) && b2.PlanJson() == plan, "the roll job is in the plan");
+        CHECK(Cmd(w.board, R"({"op":"stopall"})")["ok"].Bool(), "stop all"); CHECK(!StateOf(w.board)["rolls"][(size_t)0]["active"].Bool(), "stops the roll job");
+    }
+}
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "roller") TestRoll(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat();
     TestStakedRoads(); TestGoto(); TestGrading(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestTwoTrucks(); TestPits(); TestRealGround();
     if (!quick) TestLongLane();
     if (!quick) TestHaul();
+    if (!quick) TestRoll();
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
