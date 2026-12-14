@@ -476,21 +476,26 @@ Drive Arcs(const Field& f, V2 from, double h0, double R, const Aim& aim, int bud
 }
 }  // namespace
 
+// what stands about, on the field's squares: dearer within `second`, not at all within `hard` (when the field is hard). A square
+// counts by its middle, so one given a hard distance of its own is marked a little wider: no point of the square comes nearer
+static void MarkAvoid(Field& f, const RouteAsk& q, std::vector<uint8_t>& extra) {
+    extra.assign((size_t)f.w * f.h, 0);
+    for (auto& a : q.avoid) {
+        double h = a.Hard() + (a.hard >= 0 ? 0.7 : 0), far = std::max(a.second, h); int r = (int)std::ceil(far / f.cell), c = f.I(a.first), cx = c % f.w, cz = c / f.w;
+        for (int z = std::max(0, cz - r); z <= std::min(f.h - 1, cz + r); z++) for (int x = std::max(0, cx - r); x <= std::min(f.w - 1, cx + r); x++) {
+            double d = Dist(f.P(z * f.w + x), a.first); uint8_t& e = extra[(size_t)z * f.w + x]; if (d < far) e = std::max<uint8_t>(e, d < h ? 255 : 12); }
+    }
+    f.extra = &extra;
+}
+// where along a road line something stands so close that it cannot be driven past on it (hard distances only): from, to; -1 none
+static bool Blocked(const RouteAsk& q, V2 p) { for (auto& a : q.avoid) if (a.Hard() > 0 && Dist(p, a.first) < a.Hard()) return true; return false; }
 static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& g) {
     double t0 = NowMs(); RouteAnswer A; A.name = q.name; A.id = q.id;
     auto done = [&](const char* why) { A.why = why; A.ok = !why[0]; A.ms = NowMs() - t0; return A; };
     if (!g.In(q.from, 5)) return done("it stands at the edge of the site, off the map");
     if (!g.In(q.to, 5)) return done("that point is at the edge of the site, off the map");
     Field f(g); f.road = &n.onRoad; f.load = q.loaded ? Load::Full : Load::Empty; f.soft = {{q.from, 7}, {q.to, 5}}; std::vector<uint8_t> extra;
-    if (!q.avoid.empty()) {
-        extra.assign((size_t)f.w * f.h, 0);
-        for (auto& a : q.avoid) {
-            int r = (int)std::ceil(a.second / f.cell), c = f.I(a.first), cx = c % f.w, cz = c / f.w;
-            for (int z = std::max(0, cz - r); z <= std::min(f.h - 1, cz + r); z++) for (int x = std::max(0, cx - r); x <= std::min(f.w - 1, cx + r); x++) {
-                double d = Dist(f.P(z * f.w + x), a.first); uint8_t& e = extra[(size_t)z * f.w + x]; if (d < a.second) e = std::max<uint8_t>(e, a.second < 8 && d < (a.second > 7 ? 5.0 : 3.4) ? 255 : 12); }
-        }
-        f.extra = &extra; f.hard = q.hard;
-    }
+    if (!q.avoid.empty()) { MarkAvoid(f, q, extra); f.hard = q.hard; }
     // the run-in: the last metres straight, the way the place faces
     Aim in; double run = 0;
     if (q.hasH) {
@@ -511,7 +516,8 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     for (int x = 0; x < E2; x++) {
         const Net::Edge& e = n.edges[x / 2]; V2 a = n.nodes[tail(x)].p, b = n.nodes[head(x)].p; double c;
         if (!g.Line(a, b, true, &c, q.loaded ? Load::Full : Load::Empty)) c = e.len * OFF * 1.5;
-        ec[x] = e.road < 0 ? c * 1.3 : c; for (auto& v : q.avoid) if (Dist(v.first, a + (b - a) * SegT(a, b, v.first)) < 3.5) ec[x] += 150;
+        ec[x] = e.road < 0 ? c * 1.3 : c; int near = 0; for (auto& v : q.avoid) if (Dist(v.first, a + (b - a) * SegT(a, b, v.first)) < std::max(3.5, v.Hard())) near++;
+        ec[x] += 150 * std::min(near, 3);   // (a body is many points: as dear as a few)
     }
     for (int x = 0; x < E2; x++) {
         V2 p = n.nodes[tail(x)].p; double c = S.d[S.I(p)]; if (c >= FLT_MAX) continue;
@@ -533,6 +539,19 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     std::reverse(seq.begin(), seq.end());
     Aim road; if (!seq.empty()) { std::vector<V2> p{n.nodes[tail(seq[0])].p}; for (int x : seq) p.push_back(n.nodes[head(x)].p); road.Set(p); }
     bool onNet = last >= 0 && via < direct + 20 && road.s1 > 12;
+    // something stands on the road ahead, too close to drive by on it: back onto the road only past it, round it over the ground beside
+    // (no room there either: the same ask without hard distances keeps to the road, and the truck waits behind it)
+    double rejoin = 0;
+    if (onNet && q.hard && !q.avoid.empty()) {
+        double from = 0, best = DBL_MAX, b0 = -1, b1 = -1;
+        for (double s = 0; s <= road.s1; s += 1) { double d = Dist(road.At(s), q.from); if (d < best) { best = d; from = s; } }
+        for (double s = from; s <= std::min(road.s1, from + 120); s += 1) {
+            size_t i = 1; while (i + 1 < road.s.size() && road.s[i] < s) i++;   // (the stretch it is on, and how wide that is)
+            V2 dir = Unit(road.At(s + 1) - road.At(s - 1)), p = road.At(s) + V2{-dir.z, dir.x} * (n.edges[seq[i - 1] / 2].oneLane ? 0 : q.laneOffset);
+            if (Blocked(q, p)) { if (b0 < 0) b0 = s; b1 = s; } else if (b0 >= 0 && s > b1 + 8) break;
+        }
+        if (b0 >= 0) { rejoin = b1 + 6; if (rejoin > road.s1 - 4) onNet = false; }
+    }
 
     Drive on, off; double back = 0, leave = 0, L = road.s1;
     // first as it stands; when there is no room to turn, back up a little first, straight
@@ -545,7 +564,7 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
         if (on.ok) break; if (over != (b > 0 && lip(b))) continue;
         if (b > 0) { if (!q.canBack) break; bool ok = true; for (double s = 0; s <= b + 8; s += 1) if (f.Mul(q.from - Dir(q.h) * s, Dir(q.h)) < 0) ok = false; if (!ok) break; }
         V2 p0 = q.from - Dir(q.h) * b; back = b; bool net = onNet;
-        if (net) { road.s0 = 0; road.s1 = std::min(L, 70.0); on = Arcs(f, p0, q.h, q.radius, road, 60000); }
+        if (net) { road.s0 = rejoin; road.s1 = std::min(L, std::max(70.0, rejoin + 45)); on = Arcs(f, p0, q.h, q.radius, road, rejoin > 0 ? 150000 : 60000); }
         if (!net || !on.ok) { net = false; on = Arcs(f, p0, q.h, q.radius, in, 250000); }
         if (on.ok) { onNet = net; break; }
     }
@@ -598,7 +617,7 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     for (size_t i = 0; i < N; i++) {
         V2 a = raw[i ? i - 1 : 0].p, b = raw[std::min(i + 1, N - 1)].p, dir = Unit(b - a); sh[i] = {-dir.z, dir.x}; bool l = raw[i].road && raw[i].two, pl = i && raw[i - 1].road && raw[i - 1].two; double w = 0;
         if (l || pl) w = l && pl ? 1 : 0.5; else if (!raw[i].road && !(i && raw[i - 1].road)) w = Cl((std::min(ss[i], ss.back() - ss[i]) - 18) / 12, 0, 1);
-        for (double k = 0.25; w > 0 && k <= 1; k += 0.25) if (g.Mul(raw[i].p + sh[i] * (q.laneOffset * k), dir, l || pl) < 0) w = 0;   // clear all the way across, not only at the far side
+        for (double k = 0.25; w > 0 && k <= 1; k += 0.25) if (g.Mul(raw[i].p + sh[i] * (q.laneOffset * k), dir, l || pl) < 0 || Blocked(q, raw[i].p + sh[i] * (q.laneOffset * k))) w = 0;   // clear all the way across, not only at the far side (and of what stands there)
         amt[i] = w * q.laneOffset;
         if (w > 0 && !raw[i].road && ((m0 > 0 && ss[i] < m0 && ss[i] > m0 - 55) || (m1 > 0 && ss[i] > m1 && ss[i] < m1 + 55))) { double x = amt[i]; while (x < w * 3.5 && g.Mul(raw[i].p + sh[i] * (x + 0.5), dir, false) >= 0) x += 0.5; amt[i] = x; }
     }
@@ -635,14 +654,7 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
 static RouteAnswer PlanBackIn(const RouteAsk& q, const Net& n, const CostGrid& g) {
     double t0 = NowMs(); RouteAnswer A; A.name = q.name; A.id = q.id; A.why = "no way to back in"; if (!g.In(q.to, 5) || !g.In(q.from, 5)) return A;
     std::vector<uint8_t> extra; Field f(g); f.road = &n.onRoad; f.load = q.loaded ? Load::Full : Load::Empty; f.soft = {{q.from, 7}, {q.to, 4}};
-    if (!q.avoid.empty()) {
-        extra.assign((size_t)f.w * f.h, 0);
-        for (auto& a : q.avoid) {
-            int r = (int)std::ceil(a.second / f.cell), c = f.I(a.first), cx = c % f.w, cz = c / f.w;
-            for (int z = std::max(0, cz - r); z <= std::min(f.h - 1, cz + r); z++) for (int x = std::max(0, cx - r); x <= std::min(f.w - 1, cx + r); x++) {
-                double d = Dist(f.P(z * f.w + x), a.first); uint8_t& e = extra[(size_t)z * f.w + x]; if (d < a.second) e = std::max<uint8_t>(e, a.second < 8 && d < (a.second > 7 ? 5.0 : 3.4) ? 255 : 12); } }
-        f.extra = &extra; f.hard = true;
-    }
+    if (!q.avoid.empty()) { MarkAvoid(f, q, extra); f.hard = true; }
     f.Run({q.from});
     struct Nd { V2 p; double h, len, c; int prev; double k; }; std::vector<Nd> nd; const double R = q.radius * 1.15, DS = 1.5, OUT = 7;
     using Q = std::pair<double, int>; std::priority_queue<Q, std::vector<Q>, std::greater<Q>> pq; std::unordered_map<long long, double> best;
@@ -693,14 +705,7 @@ static RouteAnswer PlanOnce(const RouteAsk& q, const Net& n, const CostGrid& g);
 static RouteAnswer PlanBackOut(const RouteAsk& q, const Net& n, const CostGrid& g, double most) {
     double t0 = NowMs(); RouteAnswer A; A.name = q.name; A.id = q.id; A.why = "no way to back out"; if (!g.In(q.to, 5) || !g.In(q.from, 5)) return A;
     Field f(g); f.road = &n.onRoad; f.load = q.loaded ? Load::Full : Load::Empty; f.soft = {{q.from, 7}, {q.to, 5}}; std::vector<uint8_t> extra;
-    if (!q.avoid.empty()) {
-        extra.assign((size_t)f.w * f.h, 0);
-        for (auto& a : q.avoid) {
-            int r = (int)std::ceil(a.second / f.cell), c = f.I(a.first), cx = c % f.w, cz = c / f.w;
-            for (int z = std::max(0, cz - r); z <= std::min(f.h - 1, cz + r); z++) for (int x = std::max(0, cx - r); x <= std::min(f.w - 1, cx + r); x++) {
-                double d = Dist(f.P(z * f.w + x), a.first); uint8_t& e = extra[(size_t)z * f.w + x]; if (d < a.second) e = std::max<uint8_t>(e, a.second < 8 && d < (a.second > 7 ? 5.0 : 3.4) ? 255 : 12); } }
-        f.extra = &extra; f.hard = true;
-    }
+    if (!q.avoid.empty()) { MarkAvoid(f, q, extra); f.hard = true; }
     Field G(f); G.rev = true; G.Run({q.to});
     auto onRoad = [&](V2 a) { return !n.onRoad.empty() && g.In(a, 1) && n.onRoad[g.At(a)]; };
     struct Nd { V2 p; double h, len, c, str; int prev; double k; }; std::vector<Nd> nd; const double R = q.radius * 1.2, DS = 1.5, wb = std::max(3.0, q.wb), tail = wb + 1.5;

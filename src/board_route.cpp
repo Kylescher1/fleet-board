@@ -79,7 +79,8 @@ void Board::PumpNav() {
     if (fresh) InstallNet(n, g);
     for (RouteAnswer& a : got) {
         auto it = runs.find(a.name); if (it == runs.end()) continue;
-        TruckRun& r = it->second; if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
+        TruckRun& r = it->second; if (r.peeking && r.peekId == a.id) { r.peeking = false; if (r.planId == a.id) TakePeek(r, a); continue; }   // a way round something ahead
+        if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
         if (!a.ok) {
             if (a.why != r.lastFail) Log(2, "%s: cannot get to %s: %s", r.name.c_str(), to.c_str(), a.why.c_str());
@@ -157,32 +158,105 @@ bool Board::TipEdge(const MachineView& m, Place& gp, std::string* into) const {
     gp.p = gp.p - d * by; return true;
 }
 
-void Board::AskRoute(TruckRun& r, const MachineView& m) {
+// What stands about, as points along each body (every metre and a half from nose to tail) and how far a route keeps from them: a
+// body's half width, the truck's own and a metre between. Machines the board drives move off by themselves and are left out (but
+// not the one that holds this truck up, nor those that are parked or stuck); so are people and machines on the move, unless they
+// keep to one patch of ground (a loader at work): then the whole patch. Ahead: only what has stood still for a few seconds.
+std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
+    std::vector<Stand> out; const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
+    for (auto& kv : mach) {
+        const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1) continue;
+        auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first) continue;   // it moves off by itself
+        bool own = j && j->loader == kv.first, person = o.o.kind == Kind::Person; if (ahead && own) continue;   // (its own loader: the job's rules)
+        double still = o.stillSince < 0 ? 0 : now - o.stillSince; bool stands = still >= 3 && (person || std::fabs(o.o.v) < 0.3);
+        if (!ahead && !person && std::fabs(o.o.v) <= 0.3) stands = true;   // (planning: as it is now)
+        bool works = !stands && !own && !person && o.workSince >= 0 && now - o.workSince >= 10;
+        if (!stands && !works && !(own && !ahead)) continue;
+        Stand st; st.name = kv.first;
+        if (person) { st.name = "a person"; st.pts = {o.o.p}; st.soft = 9; st.hard = 5; }   // (a truck stops for someone within 3 m of its way: more than that)
+        else if (Plant(kv.first)) { st.pts = {o.o.p}; st.soft = 7.5; st.hard = 5; }   // long, and which way it lies is not known
+        else if (!o.o.headingKnown || o.o.kind == Kind::Other) { st.pts = {o.o.p}; st.soft = 7; st.hard = 5; }
+        else {
+            Geometry og = GeometryOf(o.o); V2 nose = o.o.p + Dir(o.o.h) * 1.6, hinge = o.o.p - Dir(o.o.h) * og.lf, tail = hinge - Dir(o.o.h - o.o.g) * (og.lr + 2.2);
+            for (auto seg : {std::make_pair(nose, hinge), std::make_pair(hinge, tail)}) { int k = std::max(1, (int)std::ceil(Dist(seg.first, seg.second) / 1.5)); for (int i = 0; i <= k; i++) st.pts.push_back(seg.first + (seg.second - seg.first) * ((double)i / k)); }
+            st.soft = own ? 5 : 6.5; st.hard = own ? 3.4 : 4.0;   // (its own loader works right beside the place it goes to)
+        }
+        if (works) { Stand w; w.name = kv.first; w.pts = {o.workP}; w.soft = o.workR + 7; w.hard = o.workR + 4; out.push_back(w); }
+        out.push_back(st);
+    }
+    return out;
+}
+
+void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double fromH) {
     Place gp; if (!GoalOf(r, gp) || !ground || !net) return;
-    Geometry G = GeometryOf(m.o); RouteAsk q; q.name = r.name; q.id = ++r.planId; q.from = m.o.p; q.h = m.o.h; q.to = gp.p; q.toH = gp.h; q.hasH = r.goal != -1 || r.dest.hasH;
+    Geometry G = GeometryOf(m.o); RouteAsk q; q.name = r.name; q.id = ++r.planId; q.from = from ? *from : m.o.p; q.h = from ? fromH : m.o.h; q.to = gp.p; q.toH = gp.h; q.hasH = r.goal != -1 || r.dest.hasH;
     if (m.o.steer == Obs::Steer::Tracks) { q.radius = 3.5; q.canBack = false; }
     else if (m.o.steer == Obs::Steer::Wheels) q.radius = 1.15 * G.lf / std::sin(G.gmax);
     else q.radius = 1.15 * (G.lf * std::cos(G.gmax) + G.lr) / std::sin(G.gmax);
     q.radius = Cl(q.radius, 3.5, 20); q.wb = m.o.steer == Obs::Steer::Wheels ? G.lf : G.lf + G.lr; q.laneOffset = set.laneOffset; q.loaded = m.o.kind == Kind::Hauler && (r.loaded || r.st == Run::ToDump); const Job* j = FindJob(r.job);
     if (r.st == Run::ToDump && gp.kind == PlaceKind::Dump) { r.onEdge = TipEdge(m, gp, nullptr); q.to = gp.p; q.backFirst = true; }
-    for (auto& kv : mach) {
-        const MachineView& o = kv.second; if (kv.first == r.name || o.o.kind == Kind::Person || now - o.seen > 1) continue;
-        if (std::fabs(o.o.v) > 0.3 && !(j && j->loader == kv.first)) continue;   // it will be gone; its own loader stays about
-        auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first) continue;   // it moves off by itself
-        if (Plant(kv.first)) { q.avoid.push_back({o.o.p, 7.5}); continue; }   // long, and which way it lies is not known
-        Geometry og = GeometryOf(o.o); q.avoid.push_back({o.o.p, 5});
-        if (o.o.headingKnown) { V2 hinge = o.o.p - Dir(o.o.h) * og.lf, b = Dir(o.o.h - o.o.g); q.avoid.push_back({hinge, 5}); q.avoid.push_back({hinge - b * (og.lr + 2), 5}); }
-    }
+    for (const Stand& st : Standing(r, false)) for (V2 p : st.pts) q.avoid.push_back({p, st.soft, st.hard});
     if (const Place* dig = j ? FindPlace(j->dig) : nullptr) q.avoid.push_back({dig->p - Dir(dig->h) * 5, 11});   // the loader's working ground
-    { std::string what; q.noBackOut = now < r.noBackUntil || BehindLimit(m, what) < 1.0; }
-    if (r.mustBack) { q.mustBack = q.canBack; r.mustBack = false; }
+    if (from) q.noBackOut = true;   // (on its way: from a point ahead of it, forwards)
+    else { std::string what; q.noBackOut = now < r.noBackUntil || BehindLimit(m, what) < 1.0; }
+    if (r.mustBack && !from) { q.mustBack = q.canBack; r.mustBack = false; }
     for (auto& b : badSpots) q.avoid.push_back({b.p, r.strict ? 7.5 : b.r});   // ground trucks got stuck on, that the map does not show (the careful way: a wider berth)
     if (r.strict) q.loaded = true;                              // stuck more than once on this leg: the careful way, as if loaded
-    r.ask = false; r.planning = true;
+    if (from) { r.peeking = true; r.peekId = q.id; }
+    else { r.ask = false; r.planning = true; r.peeking = false; }
     if (!worker) worker = std::make_unique<NavWorker>(ownThread);
     if (!navOut) navOut = std::make_shared<NavOut>();
     auto out = navOut; auto n = net; auto g = ground;
     worker->Post([=] { RouteAnswer a = PlanRoute(q, *n, *g); std::lock_guard<std::mutex> l(out->mu); out->routes.push_back(std::move(a)); });
+}
+
+// Looking ahead along the route, twice a second: something that has stood a while within its way (closer than the route should keep
+// to it), between some metres ahead and 80 m: a way round it is asked for from a point a little ahead, and it drives on meanwhile.
+// Not near the route's end (it goes there whatever stands about), and not by a one-lane road (that has rules of its own)
+void Board::LookAhead(TruckRun& r, const MachineView& m) {
+    if (!ground || !net || !r.path.planned || r.backing || r.backingIn || r.ask || r.planning || r.peeking || now < r.peekAt || !r.held.empty()) return;
+    r.peekAt = now + 0.5; const double L = r.path.Length(); if (L - r.s < 30) return;
+    for (auto& sp : r.path.spans) if (sp.s1 > r.s - 15 && sp.s0 < r.s + 95) return;
+    double hit = 1e9; std::string who;
+    for (const Stand& st : Standing(r, true))
+        for (double s = r.s + 6; s < std::min(L - 15, r.s + 80) && s < hit; s += 1) { V2 p = r.path.At(s); for (V2 b : st.pts) if (Dist(p, b) < st.hard - 0.4) { hit = s; who = st.name; break; } }
+    if (who.empty()) { r.noRound.clear(); return; }
+    if (auto it = r.peekNo.find(who); it != r.peekNo.end() && now < it->second) return;
+    double lead = std::max(4.0, std::fabs(m.o.v) * 3 + 2) * (1 + 0.6 * std::min(r.peekLate, 3)), from = r.s + lead;
+    if (from > hit - 8) {   // too close to turn out on the way: once it stands (held up by it), a new route from where it stands
+        if (std::fabs(m.o.v) < 0.1 && m.stillSince >= 0 && now - m.stillSince > 2 && now > r.dodgeAt) { r.dodgeAt = now + 30; r.peekNo[who] = now + 30; r.ask = true; r.legWhy = "round " + who + ", to"; }
+        return;
+    }
+    V2 p = r.path.At(from), d = r.path.At(from + 1) - r.path.At(from - 1); r.peekS = from; r.peekFor = who;
+    AskRoute(r, m, &p, HeadingOf(d));
+}
+
+// the answer: taken when the truck is still short of where it starts, it keeps clear of what stands about, and it is not much longer.
+// It is joined on to the route it drives, at that point
+bool Board::TakePeek(TruckRun& r, RouteAnswer& a) {
+    auto no = [&](const char* why) {
+        r.peekNo[r.peekFor] = now + 15; if (!why) return false;
+        if (r.noRound != r.peekFor) Log(1, "%s: %s stands in its way ahead and it cannot go round it (%s): it keeps to its route", r.name.c_str(), r.peekFor.c_str(), why);
+        r.noRound = r.peekFor; return false;
+    };
+    if (r.ask || r.planning || r.backing || r.backingIn || !(r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark) || r.path.pts.size() < 2) return false;
+    if (r.s > r.peekS - 1) { r.peekLate++; return no(nullptr); }   // the answer came too late: next time from further ahead
+    if (!a.ok || a.path.back > 0 || !a.path.backOut.empty()) return no(a.ok ? "only by backing" : a.why.c_str());
+    for (const Stand& st : Standing(r, true)) for (auto& t : a.path.pts) { if (t.s > 200) break; for (V2 b : st.pts) if (Dist(t.p, b) < st.hard - 0.8) return no("no room beside it"); }
+    const Path& O = r.path; double left = O.Length() - r.s, now2 = r.peekS - r.s + a.path.Length();
+    if (now2 > left + std::max(50.0, std::min(150.0, 0.4 * left))) return no("the way round is too long");
+    size_t i0 = 0; while (i0 + 1 < O.pts.size() && O.pts[i0 + 1].s <= r.s - 4) i0++;
+    Path P; P.planned = true; P.direct = a.path.direct; P.backIn = a.path.backIn;
+    auto add = [&](PathPt t) { double s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, t.p); if (!P.pts.empty() && s - P.pts.back().s < 0.3) return; t.s = s; P.pts.push_back(t); };
+    size_t i = i0; for (; i < O.pts.size() && O.pts[i].s < r.peekS - 0.3; i++) add(O.pts[i]);
+    PathPt jn = O.pts[i ? i - 1 : 0]; jn.p = jn.q = O.At(r.peekS); jn.node = -1; add(jn);
+    double off = P.pts.back().s; size_t n0 = P.pts.size();
+    for (const PathPt& t : a.path.pts) add(t);
+    if (ground) for (size_t k = n0 ? n0 - 1 : 0; k + 1 < P.pts.size(); k++) { V2 d = P.pts[k + 1].p - P.pts[k].p; if (Len(d) > 0.3) P.pts[k].bad = ground->Mul(P.pts[k].p, d * (1 / Len(d)), true) < 0; }
+    P.sOffRoad = a.path.sOffRoad >= 0 ? a.path.sOffRoad + off : -1; MakeSpans(P, *net);
+    Log(0, "%s: goes round %s, which stands in its way ahead (%+.0f m)", r.name.c_str(), r.peekFor.c_str(), now2 - left);
+    r.s -= O.pts[i0].s; r.path = std::move(P); r.peekLate = 0; r.noRound.clear(); r.peekNo.erase(r.peekFor);
+    return true;
 }
 
 bool Board::GoalOf(const TruckRun& r, Place& out) const {
