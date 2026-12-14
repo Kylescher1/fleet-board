@@ -78,6 +78,7 @@ select { max-width: 100%; }
 canvas#map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
 canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbing; } canvas#map.pointer { cursor: pointer; } canvas#map.move { cursor: move; }
 #hint { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: rgba(38,35,29,.92); color: #f3efe6; padding: 8px 14px; border-radius: 9px; font-size: 13px; pointer-events: none; box-shadow: var(--shadow); max-width: 80%; text-align: center; }
+#hint a { pointer-events: auto; }
 #hint:empty { display: none; }
 #hint b { color: #ffd479; }
 #log { position: absolute; left: 12px; bottom: 12px; width: min(560px, calc(100% - 200px)); background: rgba(251,249,244,.95); border: 1px solid var(--rule); border-radius: 10px; box-shadow: var(--shadow); font-size: 12px; }
@@ -211,27 +212,61 @@ async function api(op, data = {}) {
     return j;
   } catch (e) { toast("Not connected to the game", true); return { ok: false }; }
 }
-let polling = false;
+let polling = false, lastLogSeq = -1;
 async function poll() {
-  if (polling) return; polling = true;
+  if (polling || document.hidden) return; polling = true;
   try {
     const full = needFull || performance.now() - fullAt > 2500;
-    const r = await fetch("/api/state" + (full ? "?full=1" : ""), { cache: "no-store" });
+    const qs = [];
+    if (full) qs.push("full=1");
+    if (lastLogSeq >= 0) qs.push("logSeq=" + lastLogSeq);
+    const r = await fetch("/api/state" + (qs.length ? "?" + qs.join("&") : ""), { cache: "no-store" });
     const j = await r.json();
     const now = performance.now();
-    for (const m of S.machines) prev.set(m.name, { x: m.x, z: m.z, h: m.h, g: m.g, at: now });
-    Object.assign(S, j);
-    if (full) { fullAt = now; needFull = false; }
+    const prevByName = new Map(S.machines.map((m) => [m.name, m]));
+    let anyMoved = false, anyRec = false;
+    const liveNames = new Set();
+    for (const m of j.machines || []) {
+      liveNames.add(m.name);
+      if (m.rec) anyRec = true;
+      const old = prevByName.get(m.name);
+      if (old) {
+        prev.set(m.name, { x: old.x, z: old.z, h: old.h, g: old.g, at: now });
+        if (Math.abs(m.x - old.x) > 0.01 || Math.abs(m.z - old.z) > 0.01 || m.h !== old.h || Math.abs((m.g || 0) - (old.g || 0)) > 0.1 || Math.abs(m.v || 0) > 0.05) anyMoved = true;
+      } else anyMoved = true;
+    }
+    for (const k of prev.keys()) if (!liveNames.has(k)) prev.delete(k);
+    for (const k of Object.keys(labSeen)) if (!liveNames.has(k)) delete labSeen[k];
+    // Don't clobber places or roads mid-drag when a full poll lands
+    const draggingEdit = drag && (drag.kind === "move" || drag.kind === "turn" || drag.kind === "roadpt");
+    const { log: newLog, logDelta, places: newPlaces, roads: newRoads, ...rest } = j;
+    Object.assign(S, rest);
+    if (!draggingEdit) {
+      if (newPlaces !== undefined) S.places = newPlaces;
+      if (newRoads !== undefined) S.roads = newRoads;
+    }
+    if (newLog !== undefined) {
+      if (logDelta) { if (newLog.length) { S.log = S.log.concat(newLog); if (S.log.length > 300) S.log = S.log.slice(-300); } }
+      else S.log = newLog;
+    }
+    if (j.logSeq != null) lastLogSeq = j.logSeq;
+    if (full && !draggingEdit) { fullAt = now; needFull = false; }
     if (!connected) { connected = true; everConnected = true; setConn(); }
     lastOk = now;
     if (!view.fitted && (S.machines.length || S.places.length)) { fit(); view.fitted = true; }
+    markDirty(anyMoved || anyRec ? 320 : 0);
     renderSide(); renderLog(); setConn();
   } catch (e) {
-    if (connected || !everConnected) { connected = false; setConn(); }
+    if (connected || !everConnected) { connected = false; setConn(); markDirty(); }
   } finally { polling = false; }
 }
-async function pollTrails() { if (!connected || !ui.trails) return; try { trails = await (await fetch("/api/trails", { cache: "no-store" })).json(); } catch (e) {} }
-setInterval(poll, 250); setInterval(pollTrails, 4000); poll();
+async function pollTrails() {
+  if (!connected || !ui.trails || document.hidden) return;
+  try { trails = await (await fetch("/api/trails", { cache: "no-store" })).json(); markDirty(); } catch (e) {}
+}
+setInterval(poll, 250); setInterval(pollTrails, 4000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { needFull = true; poll(); markDirty(300); } });
+poll();
 
 function setConn() {
   $("conn").className = "conn " + (connected ? "on" : "off");
@@ -250,7 +285,7 @@ function toast(text, err) {
 // ======================================================================================================== map maths
 const cv = $("map"), cx = cv.getContext("2d");
 let W = 0, H = 0, DPR = 1;
-function resize() { const r = cv.getBoundingClientRect(); DPR = window.devicePixelRatio || 1; W = r.width; H = r.height; cv.width = W * DPR; cv.height = H * DPR; }
+function resize() { const r = cv.getBoundingClientRect(); DPR = window.devicePixelRatio || 1; W = r.width; H = r.height; cv.width = W * DPR; cv.height = H * DPR; markDirty(); }
 new ResizeObserver(resize).observe(cv); resize();
 const MX = () => (ui.mirror ? -1 : 1);   // the game's x points LEFT when you face +z: on a map seen from above it runs right to left
 function toS(x, z) { return [W / 2 + MX() * (x - view.cx) * view.s, H / 2 - (z - view.cz) * view.s]; }
@@ -271,11 +306,13 @@ function fit() {
   view.cx = (x0 + x1) / 2; view.cz = (z0 + z1) / 2;
   const [sx, sy] = toS(view.cx, view.cz), [tx, ty] = [padL + (W - padL - padR) / 2, padT + (H - padT - padB) / 2];
   view.cx -= MX() * (tx - sx) / view.s; view.cz += (ty - sy) / view.s;
+  markDirty();
 }
 function zoomAt(px, py, k) {
   const [wx, wz] = toW(px, py);
   view.s = Math.max(0.08, Math.min(40, view.s * k));
   const [nx, nz] = toW(px, py); view.cx += wx - nx; view.cz += wz - nz;
+  markDirty();
 }
 function lerpAngle(a, b, t) { let d = ((b - a + 540) % 360) - 180; return a + d * t; }
 // a machine where it is now, moved smoothly between polls
@@ -287,11 +324,38 @@ function drawnPose(m) {
 }
 
 // ======================================================================================================== drawing
+// Demand-driven rendering: 0 FPS when idle or hidden, immediate frame on interaction, and capped at 20 FPS during
+// passive telemetry interpolation so a browser on a second monitor does not compete with Dirt Town for GPU/DWM time.
+let mapDirty = true, animUntil = 0, lastDrawAt = 0, rafId = 0;
+function markDirty(animateMs = 0) {
+  mapDirty = true;
+  if (animateMs > 0) animUntil = Math.max(animUntil, performance.now() + animateMs);
+  if (!rafId && !document.hidden) rafId = requestAnimationFrame(drawFrame);
+}
+function drawFrame(now) {
+  rafId = 0;
+  if (document.hidden) return;
+  const animating = now < animUntil;
+  if (!mapDirty && (!animating || now - lastDrawAt < 50)) {
+    if (animating) rafId = requestAnimationFrame(drawFrame);
+    return;
+  }
+  mapDirty = false; lastDrawAt = now;
+  draw();
+  if (now < animUntil || (ui.follow && ui.sel && ui.sel.type === "machine")) {
+    rafId = requestAnimationFrame(drawFrame);
+  }
+}
 function draw() {
-  requestAnimationFrame(draw);
   cx.setTransform(DPR, 0, 0, DPR, 0, 0);
   cx.fillStyle = "#f3efe6"; cx.fillRect(0, 0, W, H);
-  if (ui.follow && ui.sel && ui.sel.type === "machine") { const m = machine(ui.sel.id); if (m) { const p = drawnPose(m); view.cx += (p.x - view.cx) * 0.15; view.cz += (p.z - view.cz) * 0.15; } }
+  if (ui.follow && ui.sel && ui.sel.type === "machine") {
+    const m = machine(ui.sel.id);
+    if (m) {
+      const p = drawnPose(m), dx = p.x - view.cx, dz = p.z - view.cz;
+      if (Math.hypot(dx, dz) > 0.05) { view.cx += dx * 0.15; view.cz += dz * 0.15; animUntil = Math.max(animUntil, performance.now() + 100); }
+    }
+  }
   labelBoxes = [];
   drawGrid(); drawRoads(); if (ui.trails) drawTrails(); drawPlaces(); drawPaths(); drawMachines(); drawDraft();
   // labels last, so none is hidden under a machine: the selected first, then machines, then places
@@ -491,14 +555,17 @@ function drawDraft() {
     const sp = snapPoint(mouse.w); if (sp.snapped) { const [a, b] = toS(...sp); cx.strokeStyle = "#2f6fb3"; cx.lineWidth = 2; cx.beginPath(); cx.arc(a, b, 9, 0, 7); cx.stroke(); }
   }
 }
+let lastScaleS = -1;
 function updateScale() {
+  if (view.s === lastScaleS) return;
+  lastScaleS = view.s;
   const target = 110 / view.s, steps = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000];
   const m = steps.reduce((a, b) => (Math.abs(b - target) < Math.abs(a - target) ? b : a));
   const el = $("scale"); const txt = `${m} m`;
   if (el.dataset.m !== txt) { el.dataset.m = txt; el.innerHTML = `<span style="display:inline-block;width:${Math.round(m * view.s)}px;border-bottom:2px solid #5d564a;border-left:2px solid #5d564a;border-right:2px solid #5d564a;height:6px;margin-right:6px"></span>${txt}`; }
   else el.firstChild.style.width = Math.round(m * view.s) + "px";
 }
-requestAnimationFrame(draw);
+markDirty();
 
 // ======================================================================================================== hit testing
 function snapPoint(w) {
@@ -551,14 +618,15 @@ const mouse = { x: 0, y: 0, w: null };
 let drag = null;   // {kind:'pan'|'new'|'move'|'turn'|'roadpt', ...}
 cv.addEventListener("contextmenu", (e) => e.preventDefault());
 cv.addEventListener("pointerdown", (e) => {
-  hideMenu(); cv.setPointerCapture(e.pointerId);
+  hideMenu();
   const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top, w = toW(px, py);
   if (e.button === 2) { openMapMenu(e.clientX, e.clientY, w); return; }
+  cv.setPointerCapture(e.pointerId);
   if (e.button === 1 || spaceDown) { drag = { kind: "pan", px, py, cx: view.cx, cz: view.cz }; return; }
   if (ui.tool === "road") { addRoadPoint(w, e.detail >= 2); return; }
   if (ui.tool !== "select") {
     if (ui.tool === "dig" && !ui.digLoader) { pickLoaderThen(e.clientX, e.clientY, () => {}); return; }
-    drag = { kind: "new", w0: w, px, py, h: defaultHeading(w) }; return;
+    drag = { kind: "new", w0: w, px, py, h: defaultHeading(w) }; markDirty(); return;
   }
   const hit = hitTest(px, py);
   if (ui.pick && hit && hit.type === "place") { const p = placeById(hit.id); if (p && pickWants(p.kind)) { finishPick(p.id); return; } }
@@ -574,29 +642,30 @@ cv.addEventListener("pointermove", (e) => {
   mouse.x = px; mouse.y = py; mouse.w = toW(px, py);
   $("coords").textContent = `x ${mouse.w[0].toFixed(1)}  z ${mouse.w[1].toFixed(1)}`;
   if (drag) {
-    if (drag.kind === "pan") { if (Math.hypot(px - drag.px, py - drag.py) > 3) { drag.moved = true; ui.follow = false; $("bFollow").classList.remove("on"); } view.cx = drag.cx - MX() * (px - drag.px) / view.s; view.cz = drag.cz + (py - drag.py) / view.s; cv.className = "grabbing"; return; }
-    if (drag.kind === "new") { if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.h = headingFrom(mouse.w[0] - drag.w0[0], mouse.w[1] - drag.w0[1]); return; }
+    if (drag.kind === "pan") { if (Math.hypot(px - drag.px, py - drag.py) > 3) { drag.moved = true; ui.follow = false; $("bFollow").classList.remove("on"); } view.cx = drag.cx - MX() * (px - drag.px) / view.s; view.cz = drag.cz + (py - drag.py) / view.s; cv.className = "grabbing"; markDirty(); return; }
+    if (drag.kind === "new") { if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.h = headingFrom(mouse.w[0] - drag.w0[0], mouse.w[1] - drag.w0[1]); markDirty(); return; }
     const p = placeById(drag.id);
-    if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; return; }
-    if (drag.kind === "turn" && p) { drag.moved = true; p.h = headingFrom(mouse.w[0] - p.x, mouse.w[1] - p.z); if (e.shiftKey) p.h = Math.round(p.h / 15) * 15; return; }
-    if (drag.kind === "roadpt") { const rd = S.roads.find((x) => x.id === drag.id); if (rd) { drag.moved = true; const sp = snapPoint(mouse.w); rd.pts[drag.i] = [sp[0], sp[1]]; } return; }
+    if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; markDirty(); return; }
+    if (drag.kind === "turn" && p) { drag.moved = true; p.h = headingFrom(mouse.w[0] - p.x, mouse.w[1] - p.z); if (e.shiftKey) p.h = Math.round(p.h / 15) * 15; markDirty(); return; }
+    if (drag.kind === "roadpt") { const rd = S.roads.find((x) => x.id === drag.id); if (rd) { drag.moved = true; const sp = snapPoint(mouse.w); rd.pts[drag.i] = [sp[0], sp[1]]; markDirty(); } return; }
   }
   const hit = ui.tool === "select" || ui.pick ? hitTest(px, py) : null;
+  const hoverChanged = (hit?.type !== ui.hover?.type) || (hit?.id !== ui.hover?.id) || (hit?.part !== ui.hover?.part);
   ui.hover = hit;
+  if (hoverChanged || ui.tool === "road") markDirty();
   cv.className = ui.tool !== "select" ? "crosshair" : hit ? (hit.type === "place" ? "move" : "pointer") : "";
   showTip(hit, px, py);
 });
 cv.addEventListener("pointerup", async (e) => {
-  const d = drag; drag = null; cv.className = ui.tool !== "select" ? "crosshair" : "";
+  const d = drag; drag = null; cv.className = ui.tool !== "select" ? "crosshair" : ""; markDirty();
   if (!d) return;
   if (d.kind === "new") { await createPlace(ui.tool, d.w0, d.h); return; }
-  if (d.kind === "move" && d.moved) { const p = placeById(d.id); await api("place.set", { id: d.id, x: p.x, z: p.z }); return; }
-  if (d.kind === "turn" && d.moved) { const p = placeById(d.id); await api("place.set", { id: d.id, h: p.h }); return; }
-  if (d.kind === "roadpt" && d.moved) { const rd = S.roads.find((x) => x.id === d.id); await api("road.set", { id: d.id, pts: rd.pts }); return; }
+  if (d.kind === "move" && d.moved) { const p = placeById(d.id); if (p) await api("place.set", { id: d.id, x: p.x, z: p.z }); return; }
+  if (d.kind === "turn" && d.moved) { const p = placeById(d.id); if (p) await api("place.set", { id: d.id, h: p.h }); return; }
+  if (d.kind === "roadpt" && d.moved) { const rd = S.roads.find((x) => x.id === d.id); if (rd) await api("road.set", { id: d.id, pts: rd.pts }); return; }
 });
-cv.addEventListener("pointerleave", () => { $("tip").style.display = "none"; ui.hover = null; });
+cv.addEventListener("pointerleave", () => { $("tip").style.display = "none"; if (ui.hover) { ui.hover = null; markDirty(); } });
 cv.addEventListener("wheel", (e) => { e.preventDefault(); const r = cv.getBoundingClientRect(); zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
-cv.addEventListener("dblclick", (e) => { if (ui.tool === "road") finishRoad(); });
 let spaceDown = false;
 document.addEventListener("keydown", (e) => {
   if (e.target.matches("input, select, textarea")) { if (e.key === "Escape") e.target.blur(); return; }
@@ -604,9 +673,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && e.shiftKey) { stopAll(); return; }
   const k = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (k === "escape") { if (ui.tool === "road" && ui.roadPts.length) { ui.roadPts = []; setHint(); return; } if (ui.pick) { ui.pick = null; setHint(); return; } hideMenu(); closeModal(); setTool("select"); return; }
+  if (k === "escape") { if (ui.tool === "road" && ui.roadPts.length) { ui.roadPts = []; setHint(); markDirty(); return; } if (ui.pick) { ui.pick = null; setHint(); return; } hideMenu(); closeModal(); setTool("select"); return; }
   if (k === "enter" && ui.tool === "road") { finishRoad(); return; }
-  if (k === "backspace" && ui.tool === "road" && ui.roadPts.length) { ui.roadPts.pop(); setHint(); e.preventDefault(); return; }
+  if (k === "backspace" && ui.tool === "road" && ui.roadPts.length) { ui.roadPts.pop(); setHint(); markDirty(); e.preventDefault(); return; }
   if ((k === "delete" || k === "backspace") && ui.sel) { deleteSelected(); e.preventDefault(); return; }
   const tools = { v: "select", d: "dig", l: "load", u: "dump", p: "park", r: "road" };
   if (tools[k]) { setTool(tools[k]); return; }
@@ -649,7 +718,7 @@ function setTool(t) {
   ui.tool = t;
   document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("on", b.dataset.tool === t));
   cv.className = t === "select" ? "" : "crosshair";
-  setHint();
+  setHint(); markDirty();
 }
 function setHint(extra) {
   const h = $("hint"); let s = "";
@@ -666,7 +735,7 @@ function setHint(extra) {
   h.innerHTML = s;
   const a = document.getElementById("chgLoader"); if (a) a.onclick = (e) => { e.preventDefault(); const r = a.getBoundingClientRect(); pickLoaderThen(r.left, r.bottom + 4, () => {}); };
 }
-document.addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "o" && ui.tool === "road" && !e.target.matches("input,select")) { ui.oneLane = !ui.oneLane; setHint(); } });
+document.addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "o" && ui.tool === "road" && !e.target.matches("input,select")) { ui.oneLane = !ui.oneLane; setHint(); markDirty(); } });
 function defaultHeading(w) {
   if (ui.tool === "dig" && ui.digLoader) { const m = machine(ui.digLoader); if (m) return headingFrom(w[0] - m.x, w[1] - m.z); }
   // along the nearest road
@@ -693,12 +762,13 @@ function addRoadPoint(w, dbl) {
   if (dbl) { finishRoad(); return; }
   const sp = snapPoint(w), last = ui.roadPts[ui.roadPts.length - 1];
   if (last && Math.hypot(sp[0] - last[0], sp[1] - last[1]) < 1) return;
-  ui.roadPts.push([sp[0], sp[1]]); setHint();
+  ui.roadPts.push([sp[0], sp[1]]); setHint(); markDirty();
 }
 async function finishRoad() {
   if (ui.roadPts.length < 2) { toast("A road needs two points or more", true); return; }
-  const r = await api("road.set", { pts: ui.roadPts, oneLane: ui.oneLane });
-  ui.roadPts = []; setHint();
+  const pts = ui.roadPts;
+  ui.roadPts = []; setHint(); markDirty();
+  const r = await api("road.set", { pts, oneLane: ui.oneLane });
   if (r.ok) { select({ type: "road", id: r.id }); toast("Road added"); }
 }
 function select(hit) {
@@ -706,9 +776,9 @@ function select(hit) {
   if (hit && hit.type === "machine") { ui.lab = null; }
   if (hit && hit.type === "machine" && ui.tab !== "fleet") setTab("fleet");
   if (hit && hit.type !== "machine" && ui.tab === "fleet") setTab("places");
-  renderSide(true);
+  renderSide(true); markDirty();
 }
-function centerOn(x, z) { view.cx = x; view.cz = z; if (view.s < 1.5) view.s = 2.5; }
+function centerOn(x, z) { view.cx = x; view.cz = z; if (view.s < 1.5) view.s = 2.5; markDirty(); }
 async function deleteSelected() {
   const s = ui.sel; if (!s) return;
   if (s.type === "place") { const p = placeById(s.id); if (p && confirm(`Delete ${p.name}?`)) { await api("place.del", { id: s.id }); ui.sel = null; } }
@@ -717,8 +787,8 @@ async function deleteSelected() {
 function stopAll() { api("stopall").then((r) => r.ok && toast("Everything stopped")); }
 $("stopall").onclick = stopAll;
 document.querySelectorAll(".tool").forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
-function toggleFollow() { ui.follow = !ui.follow; $("bFollow").classList.toggle("on", ui.follow); if (ui.follow && !(ui.sel && ui.sel.type === "machine")) toast("Select a machine to follow"); }
-function toggleTrails() { ui.trails = !ui.trails; localStorage.fbTrails = ui.trails ? "1" : "0"; $("bTrails").classList.toggle("on", ui.trails); if (ui.trails) pollTrails(); }
+function toggleFollow() { ui.follow = !ui.follow; $("bFollow").classList.toggle("on", ui.follow); if (ui.follow && !(ui.sel && ui.sel.type === "machine")) toast("Select a machine to follow"); markDirty(150); }
+function toggleTrails() { ui.trails = !ui.trails; localStorage.fbTrails = ui.trails ? "1" : "0"; $("bTrails").classList.toggle("on", ui.trails); if (ui.trails) pollTrails(); markDirty(); }
 $("bFollow").onclick = toggleFollow; $("bTrails").onclick = toggleTrails; $("bTrails").classList.toggle("on", ui.trails);
 $("zin").onclick = () => zoomAt(W / 2, H / 2, 1.3); $("zout").onclick = () => zoomAt(W / 2, H / 2, 1 / 1.3); $("zfit").onclick = fit;
 $("helpBtn").onclick = openHelp;
@@ -727,7 +797,7 @@ $("log").querySelector("header").onclick = () => { ui.logOpen = !ui.logOpen; $("
 // picking a place or truck for a job's field
 function pickWants(kind) { return ui.pick && ui.pick.field === kind; }
 function startPick(job, field) {
-  ui.pick = { job, field }; setTool(field === "truck" ? "select" : "select");
+  ui.pick = { job, field }; setTool("select");
   setHint(); if (field !== "truck") toast(`Click a ${field} place on the map, or draw a new one`);
 }
 async function finishPick(placeId) { const p = ui.pick; ui.pick = null; setHint(); await api("job.set", { id: p.job, [p.field]: placeId }); }
@@ -804,10 +874,12 @@ function machineActions(m) {
 document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 function setTab(t) { ui.tab = t; document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === t)); renderSide(true); }
 let lastSideHtml = "", sideFrozenUntil = 0;
-// while a field or list in the panel is in use, live updates would wipe it: hold them until it is done with
+// while a field, list, or button click in the panel is in use, live updates would wipe it and swallow clicks: hold them until done
 const editing = (el) => el.matches && el.matches("input[type=text], input[type=number], input:not([type]), select");
 $("pane").addEventListener("focusin", (e) => { if (editing(e.target)) sideFrozenUntil = Infinity; });
 $("pane").addEventListener("focusout", (e) => { if (editing(e.target)) sideFrozenUntil = performance.now() + 300; });
+$("pane").addEventListener("pointerdown", () => { sideFrozenUntil = Math.max(sideFrozenUntil, performance.now() + 2000); }, true);
+window.addEventListener("pointerup", () => { if (sideFrozenUntil !== Infinity && sideFrozenUntil > performance.now() + 250) sideFrozenUntil = performance.now() + 250; });
 $("pane").addEventListener("change", (e) => { if (editing(e.target)) { sideFrozenUntil = 0; setTimeout(() => e.target.blur(), 0); } }, true);
 function renderSide(force) {
   $("nFleet").textContent = S.machines.filter((m) => m.kind !== "person").length || "";
@@ -899,7 +971,7 @@ function jobsHtml() {
     h += `</div><div class="muted" style="margin:6px 0 4px">Trucks</div><div class="btns" style="margin-top:0">`;
     for (const t of j.trucks) { const m = machine(t); h += `<span class="chip ${m && m.run ? (runColor(m) === "#c0392b" ? "bad" : runColor(m) === "#c98a12" ? "wait" : runColor(m) ? "go" : "") : "bad"}" title="${esc(m && m.run ? m.run.why : "not on the site")}"><span class="dot" style="width:9px;height:9px;background:${KIND_COLOR.hauler}"></span>${esc(t)} · ${esc(m && m.run ? m.run.st : "missing")}${m && m.run && m.run.st === "loading" ? ` <a href="#" data-send="${esc(t)}" title="Send it on">send</a>` : ""}<span class="x" data-rm="${esc(t)}" title="Take it off the job">&times;</span></span>`; }
     const free = trucks.filter((m) => !j.trucks.includes(m.name));
-    h += `<select data-addtruck="1" style="max-width:150px"><option value="">+ add a truck…</option>${free.map((m) => `<option>${esc(m.name)}${jobOfTruck(m.name) ? " (from " + esc(jobOfTruck(m.name).name) + ")" : ""}</option>`).join("")}</select><button class="btn pick" title="Click a truck on the map" data-pick="truck">&#x2316;</button></div>`;
+    h += `<select data-addtruck="1" style="max-width:150px"><option value="">+ add a truck…</option>${free.map((m) => `<option value="${esc(m.name)}">${esc(m.name)}${jobOfTruck(m.name) ? " (from " + esc(jobOfTruck(m.name).name) + ")" : ""}</option>`).join("")}</select><button class="btn pick" title="Click a truck on the map" data-pick="truck">&#x2316;</button></div>`;
     if (j.loader) h += `<div class="loaderline"><b>${esc(j.loader)}:</b> ${esc(j.loaderStatus)}</div>`;
     else if (j.trucks.length) h += `<div class="loaderline">No loader: load each truck yourself, then press <b>send</b> on it.</div>`;
     const missing = [!j.load && "a load spot", !j.dump && "a dump spot", j.loader && !j.dig && "a dig place", !j.trucks.length && !j.loader && "a truck"].filter(Boolean);
@@ -975,7 +1047,7 @@ function bindSide() {
     card.querySelectorAll("[data-jname]").forEach((el) => (el.onchange = () => api("job.set", { id, name: el.value })));
     card.querySelectorAll("[data-jf]").forEach((el) => (el.onchange = () => { const f = el.dataset.jf; api("job.set", { id, [f]: f === "loader" ? el.value : +el.value }); }));
     card.querySelectorAll("[data-pick]").forEach((el) => (el.onclick = () => startPick(id, el.dataset.pick)));
-    card.querySelectorAll("[data-addtruck]").forEach((el) => (el.onchange = () => { if (el.value) api("job.set", { id, addTruck: el.value.replace(/ \(from .*\)$/, "") }); }));
+    card.querySelectorAll("[data-addtruck]").forEach((el) => (el.onchange = () => { if (el.value) api("job.set", { id, addTruck: el.value }); }));
     card.querySelectorAll("[data-rm]").forEach((el) => (el.onclick = () => api("job.set", { id, removeTruck: el.dataset.rm })));
     card.querySelectorAll("[data-send]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); api("truck.send", { name: el.dataset.send }); }));
     card.querySelectorAll("[data-jact]").forEach((el) => (el.onclick = () => api(el.dataset.jact, { id })));
@@ -989,8 +1061,8 @@ function bindSide() {
   P.querySelectorAll("[data-del]").forEach((el) => (el.onclick = deleteSelected));
   P.querySelectorAll("[data-center]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); centerOn(p.x, p.z); }));
   P.querySelectorAll("[data-set]").forEach((el) => (el.onchange = () => api("settings.set", { settings: { [el.dataset.set]: el.type === "checkbox" ? el.checked : +el.value } })));
-  P.querySelectorAll("[data-mirror]").forEach((el) => (el.onchange = () => { ui.mirror = el.checked; localStorage.fbMirror = ui.mirror ? "1" : "0"; }));
-  P.querySelectorAll("[data-labels]").forEach((el) => (el.onchange = () => { ui.labels = el.checked; localStorage.fbLabels = ui.labels ? "1" : "0"; }));
+  P.querySelectorAll("[data-mirror]").forEach((el) => (el.onchange = () => { ui.mirror = el.checked; localStorage.fbMirror = ui.mirror ? "1" : "0"; markDirty(); }));
+  P.querySelectorAll("[data-labels]").forEach((el) => (el.onchange = () => { ui.labels = el.checked; localStorage.fbLabels = ui.labels ? "1" : "0"; markDirty(); }));
   P.querySelectorAll("[data-help]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); openHelp(); }));
   P.querySelectorAll("[data-clear]").forEach((el) => (el.onclick = () => { if (confirm("Clear every place, road and job? (Save a copy first if you may want it back.)")) api("plan.clear"); }));
   P.querySelectorAll("[data-import]").forEach((el) => (el.onchange = async () => {
