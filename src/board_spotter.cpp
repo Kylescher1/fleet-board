@@ -3,7 +3,7 @@
 //     once in 15 s). That covers machines a player drives as well as the board's own, which is the point: the
 //     board's trucks already keep their distance (ObstacleLimit), people at the wheel are the ones it can't stop;
 //   - warns about people standing on a road while board-driven machines are working on it;
-//   - as a LAST RESORT, if a machine the board drives comes within `stop` m of someone while moving, it stops
+//   - as a LAST RESORT (off by default for now: see Spotter), if a machine the board drives comes within `stop` m of someone while moving, it stops
 //     everything (as STOP ALL). The trucks' own rules hold them 4 m and more away, so this only fires when those
 //     rules failed: a person stepping out from behind something, a position read wrong, a bug.
 // It only reads what Tick already has, ten times a second, and drives nothing itself.
@@ -24,7 +24,11 @@ void Board::SpotterTick() {
     for (auto& kv : mach) {
         const MachineView& m = kv.second;
         if (now - m.seen > 1 || IsPart(kv.first)) continue;
-        if (m.o.kind == Kind::Person) people.push_back(&m);
+        if (m.o.kind == Kind::Person) {
+            people.push_back(&m);
+            auto st = still.find(kv.first);
+            if (st == still.end() || Dist(st->second.p, m.o.p) > 0.3) still[kv.first] = Still{m.o.p, now};
+        }
         else if (std::fabs(m.o.v) > 0.5 && kv.first != "walker_you") moving.push_back(&m);
     }
     auto drivenByBoard = [&](const std::string& n) { auto r = runs.find(n); return r != runs.end() && r->second.controlling; };
@@ -48,7 +52,10 @@ void Board::SpotterTick() {
                 Log(1, "near miss: %s passed %.1f m from %s at %.0f km/h%s", m->o.name.c_str(), d, p->o.name.c_str(), x.speed,
                     driven ? " (the board was driving it)" : m->o.name == seated ? " (you were driving)" : "");
             }
-            if (driven && spot.autoStop && d < spot.stop && now - autoStoppedAt > 10) {
+            // a figure that has not moved for 30 s may be a stale one (a guest who left, or got into a machine): it is
+            // logged, but it never stops the site. The trucks' own rules still stop for it as for anybody.
+            auto st = still.find(p->o.name); bool stale = st != still.end() && now - st->second.since > 30;
+            if (driven && spot.autoStop && !stale && d < spot.stop && now - autoStoppedAt > 10) {
                 autoStoppedAt = now;
                 Json c = Json::Obj(); c.Set("op", "stopall"); CommandLocked(c);
                 Log(2, "SPOTTER: %s came within %.1f m of %s while the board drove it: everything stopped", m->o.name.c_str(), d, p->o.name.c_str());
@@ -64,6 +71,7 @@ void Board::SpotterTick() {
         for (auto& r : staked) { auto pr = prefs.find(r.key); check(pr != prefs.end() && !pr->second.name.empty() ? pr->second.name : r.name, r.pts); }
     }
     for (auto it = missAt.begin(); it != missAt.end();) if (now - it->second > 60) it = missAt.erase(it); else ++it;
+    for (auto it = still.begin(); it != still.end();) if (!mach.count(it->first)) it = still.erase(it); else ++it;
 }
 
 Json Board::SpotterJ() const {

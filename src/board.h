@@ -242,8 +242,10 @@ private:
 
     // ---- the safety spotter (board_spotter.cpp): watches people against every moving machine
     struct NearMiss { double t = 0; std::string person, machine; V2 p; double dist = 0, speed = 0; bool driven = false; };
-    struct Spotter { double near = 5, stop = 2.5; bool autoStop = true; };   // m: what counts as a near miss; how close a board-driven machine may come before everything stops
+    struct Spotter { double near = 5, stop = 2.5; bool autoStop = false; };   // m: what counts as a near miss; how close a board-driven machine may come before everything stops
+    // (autoStop is off by default until multiplayer's stale on-foot figures are cleaned up upstream: fb15/ghost-walkers)
     Spotter spot; std::deque<NearMiss> misses; int missTotal = 0; std::map<std::string, double> missAt; double spotT = -1, autoStoppedAt = -1e9;
+    struct Still { V2 p; double since = 0; }; std::map<std::string, Still> still;   // where each person last moved, and when: a figure that has not moved for 30 s may be a stale one
     std::vector<std::pair<std::string, std::string>> onRoads;   // people standing on a road with board traffic on it: person, road
     void SpotterTick();
     Json SpotterJ() const;

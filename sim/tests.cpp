@@ -585,6 +585,8 @@ static void TestSpotter() {
     {   // 3. the last resort: someone turns up right in front of a truck the board drives
         sim::World w; w.board.PlanOnOwnThread(false);
         w.Add("hauler_2", {0, -60}, 0); w.Add("walker_3", {200, 200}, 0); w.Find("walker_3")->pause = 1e9; w.Step(1.0 / 60);
+        CHECK(!spotJ(w.board)["autoStop"].Bool(), "the last-resort stop is off by default (until stale figures are cleaned up upstream)");
+        CHECK(Cmd(w.board, R"({"op":"spotter.set","autoStop":true})")["ok"].Bool(), "switched on");
         CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60})")["ok"].Bool(), "goto");
         for (int k = 0; k < 60 * 12; k++) w.Step(1.0 / 60);
         auto* h = w.Find("hauler_2"); double v0 = h->v;
@@ -596,6 +598,19 @@ static void TestSpotter() {
         CHECK(sp["stoppedAgo"].t == Json::NUM, "the spotter stopped everything: %s", sp.Dump().c_str());
         CHECK(r == w.board.Runs().end() || r->second.st == Run::Idle, "the truck's run is over");
         CHECK(std::fabs(w.Find("hauler_2")->v) < 0.05, "and it stands");
+    }
+    {   // 3b. a figure that has stood still for a long time may be stale (a guest who left): logged, but no stop
+        sim::World w; w.board.PlanOnOwnThread(false);
+        w.Add("hauler_2", {0, -60}, 0); w.Add("walker_9", {0, 30}, 0); w.Find("walker_9")->pause = 1e9; w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"spotter.set","autoStop":true})");
+        for (int k = 0; k < 60 * 35; k++) w.Step(1.0 / 60);   // it stands there for 35 s
+        CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":-10})")["ok"].Bool(), "goto");
+        for (int k = 0; k < 60 * 10; k++) w.Step(1.0 / 60);
+        auto* h = w.Find("hauler_2"); h->p = w.Find("walker_9")->p - Dir(h->hf) * 3.0;   // (a position read wrong puts it right by the figure)
+        for (int k = 0; k < 60 * 3; k++) w.Step(1.0 / 60);
+        Json sp = spotJ(w.board);
+        printf("    a figure standing still for 35 s, 3 m from a moving truck: %d near miss(es), %s\n", (int)sp["total"].Num(), sp["stoppedAgo"].t == Json::NUM ? "everything stopped" : "no stop");
+        CHECK(sp["stoppedAgo"].t == Json::NUL, "a possibly stale figure does not stop the site");
     }
     {   // 4. settings: kept within bounds and saved with the plan
         Board b; CHECK(Cmd(b, R"({"op":"spotter.set","near":7,"stop":9,"autoStop":false})")["ok"].Bool(), "set");

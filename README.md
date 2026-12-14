@@ -72,7 +72,7 @@ The board watches every person on the site against every machine that moves, inc
 
 - **Near misses:** a moving machine that passes within 5 m of someone is logged, with how close it came and how fast it was going. It shows in the **Safety** card at the top of the Fleet tab, and as a warning sign on the map for 10 minutes. Click an entry to find it on the map.
 - **People on busy roads:** someone standing on a road while trucks the board drives are working on it is flagged in the same card.
-- **Last resort:** if a machine the board drives comes within 2.5 m of someone while moving, the spotter presses STOP ALL. The trucks' own rules hold them 4 m and more away, so this only happens when something went wrong. Untick it in the Safety card to switch it off.
+- **Last resort (off by default for now):** tick it in the Safety card, and if a machine the board drives comes within 2.5 m of someone while moving, the spotter presses STOP ALL. The trucks' own rules hold them 4 m and more away, so this only happens when something went wrong. A figure that hasn't moved for 30 s never triggers it, since it may be a guest who has already left. It will be on by default once multiplayer's stale figures are cleaned up.
 
 ## The map
 
