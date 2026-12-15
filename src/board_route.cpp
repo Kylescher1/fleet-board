@@ -546,11 +546,24 @@ bool Board::TryChain(TruckRun& r, size_t idx) {
     // One that waits for a road this truck stands on cannot go before this one is off it: it has no say in where this one goes next,
     // however long it has waited. (It was kept the road ahead, empty, while this one stood at the end of the road it wanted too.)
     auto waitsForUs = [&](const std::string& w) { for (int s : r.held) if (auto k = locks.find(s); k != locks.end() && k->second.waiting.count(w)) return true; return false; };
+    // Those on the road who will not come near the stretch of it this one drives: gone past it, away from it (a truck that set off
+    // beside the road, behind one that went by, and first drove a few metres back to turn round, waited for it to leave the whole
+    // section, 450 m). This one may go on with them; and then nobody more comes in till all are off (entry -3: mixed)
+    auto clearOf = [&](const Span& s, const std::string& u) {
+        auto it = runs.find(u); const MachineView* m = Mach(u); if (it == runs.end() || !m) return false; const TruckRun& t = it->second;
+        std::vector<V2> mine; for (double x = std::max(r.s, s.s0); x <= s.s1 + 0.01; x += 2) mine.push_back(r.path.At(x)); if (mine.empty()) return false;
+        auto near = [&](V2 p) { for (V2 q : mine) if (Dist(p, q) < 14) return true; return false; };
+        if (near(m->o.p)) return false;
+        for (auto& q : t.path.spans) if (q.sec == s.sec) for (double x = std::max(t.s, q.s0); x <= q.s1; x += 2) if (near(t.path.At(x))) return false;
+        return true;
+    };
+    std::vector<char> mixed(k + 1, 0);
     bool ok = true;
     for (size_t i = idx; i <= k; i++) {
         SecLock& L = locks[sp[i].sec]; auto mine = L.waiting.find(r.name); const double since = mine == L.waiting.end() ? now : mine->second.since;
         if (L.users.count(r.name) && (L.users.size() == 1 || L.entry == sp[i].entry)) continue;
         bool same = L.users.empty() || (sp[i].entry >= 0 && L.entry == sp[i].entry);
+        if (!same && L.entry != -3 && L.waiting.size() <= 1) { bool all = true; for (auto& u : L.users) all = all && clearOf(sp[i], u); if (all) same = true, mixed[i] = 1; }
         // fairness: an empty road goes to whoever has waited longest; and once a truck has waited 45 s at the other end, no more
         // trucks follow in this direction
         bool otherWaits = false;
@@ -563,7 +576,7 @@ bool Board::TryChain(TruckRun& r, size_t idx) {
     }
     for (size_t i = idx; i <= k; i++) {
         SecLock& L = locks[sp[i].sec];
-        if (L.users.empty()) L.entry = sp[i].entry;
+        if (L.users.empty()) L.entry = sp[i].entry; else if (mixed[i]) L.entry = -3;
         L.users.insert(r.name); L.waiting.erase(r.name); L.lastEnter = now; r.held.insert(sp[i].sec); r.exits[sp[i].sec] = EndOf(r.path, sp[i]);
     }
     return true;
