@@ -174,11 +174,14 @@ bool Board::TipEdge(const MachineView& m, Place& gp, std::string* into) const {
 // not the one that holds this truck up, nor those that are parked or stuck); so are people and machines on the move, unless they
 // keep to one patch of ground (a loader at work): then the whole patch. Ahead: only what has stood still for a few seconds.
 std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
-    std::vector<Stand> out; const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
+    std::vector<Stand> out; const MachineView* m0 = Mach(r.name); const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
     for (auto& kv : mach) {
         const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1) continue;
         auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first
             && !(!ahead && IsSpot(r.goal) && SiteOf(it->second.goal) == SiteOf(r.goal) && (it->second.st == Run::Tipping || it->second.st == Run::Lowering))) continue;   // it moves off by itself (not one that tips at the same fill site: round it)
+        // one at the place this one goes to, or held up on its way into it: its turn comes first, and this one's only when it has gone
+        if (!ahead && it != runs.end() && it->second.controlling && it->second.goal == r.goal && r.goal > 0 && it->second.st != Run::Parked && r.blockedBy != kv.first)
+            if (Place gp; GoalOf(r, gp) && Dist(o.o.p, gp.p) < 20 && Dist(m0 ? m0->o.p : gp.p, gp.p) > 40) continue;
         bool own = j && j->loader == kv.first, person = o.o.kind == Kind::Person; if (ahead && own) continue;   // (its own loader: the job's rules)
         double still = o.stillSince < 0 ? 0 : now - o.stillSince; bool stands = still >= 3 && (person || std::fabs(o.o.v) < 0.3);
         if (!ahead && !person && std::fabs(o.o.v) <= 0.3) stands = true;   // (planning: as it is now)
@@ -209,7 +212,9 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     if (m.o.steer == Obs::Steer::Hinge) q.lr = std::min(G.lr, q.wb - 0.5);   // (for turning in tight places: how its back half swings in)
     if (r.st == Run::ToDump && gp.kind == PlaceKind::Dump) { r.onEdge = TipEdge(m, gp, nullptr); q.to = gp.p; q.backFirst = true; }
     for (const Stand& st : Standing(r, false)) for (V2 p : st.pts) q.avoid.push_back({p, st.soft, st.hard});
-    if (const Place* dig = j ? FindPlace(j->dig) : nullptr) q.avoid.push_back({dig->p - Dir(dig->h) * 5, 11});   // the loader's working ground
+    // the loaders' working ground, at every job that runs: not through it while there is any other way (a full truck turned round right
+    // in front of the bucket, and loader and truck planned round each other until both stood)
+    for (auto& x : jobs) if (const Place* dig = &x == j || (x.active && !x.loader.empty()) ? FindPlace(x.dig) : nullptr) { V2 c = dig->p - Dir(dig->h) * 5; double d = std::min(Dist(c, q.from), Dist(c, q.to)); q.avoid.push_back({c, 11, x.loader.empty() ? -1 : Cl(d - 4, 0, 8)}); }
     if (from) q.noBackOut = true;   // (on its way: from a point ahead of it, forwards)
     else { std::string what; q.noBackOut = now < r.noBackUntil || BehindLimit(m, what) < 1.0; }
     if (r.mustBack && !from) { q.mustBack = q.canBack; r.mustBack = false; }
@@ -538,6 +543,9 @@ bool Board::TryChain(TruckRun& r, size_t idx) {
     }
     if (RoomAfter(r, k) <= 0) { drop(); r.noRoom = true; return false; }   // it does not ask for the road either: those who can go, go
     r.noRoom = false;
+    // One that waits for a road this truck stands on cannot go before this one is off it: it has no say in where this one goes next,
+    // however long it has waited. (It was kept the road ahead, empty, while this one stood at the end of the road it wanted too.)
+    auto waitsForUs = [&](const std::string& w) { for (int s : r.held) if (auto k = locks.find(s); k != locks.end() && k->second.waiting.count(w)) return true; return false; };
     bool ok = true;
     for (size_t i = idx; i <= k; i++) {
         SecLock& L = locks[sp[i].sec]; auto mine = L.waiting.find(r.name); const double since = mine == L.waiting.end() ? now : mine->second.since;
@@ -546,7 +554,7 @@ bool Board::TryChain(TruckRun& r, size_t idx) {
         // fairness: an empty road goes to whoever has waited longest; and once a truck has waited 45 s at the other end, no more
         // trucks follow in this direction
         bool otherWaits = false;
-        for (auto& w : L.waiting) if (w.first != r.name && w.second.entry != sp[i].entry && now - w.second.asked < 1 && (L.users.empty() ? w.second.since < since : now - w.second.since > 45)) otherWaits = true;
+        for (auto& w : L.waiting) if (w.first != r.name && w.second.entry != sp[i].entry && now - w.second.asked < 1 && !waitsForUs(w.first) && (L.users.empty() ? w.second.since < since : now - w.second.since > 45)) otherWaits = true;
         if (!same || otherWaits) { ok = false; break; }
     }
     if (!ok) {
