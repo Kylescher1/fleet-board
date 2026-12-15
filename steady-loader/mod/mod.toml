@@ -2,7 +2,7 @@
 # Fleet Board when that is installed, or from the keys below. Installed as mods\steady_loader\ with steady_loader.dll next
 # to this file.
 name = "Steady Loader"
-version = "1.5"
+version = "1.5.1"
 author = "Kyle"
 description = "A large loader that digs a pile and loads your haulers by itself."
 loader = "2.0"

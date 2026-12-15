@@ -678,6 +678,9 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
     r.why = want < 0.3 && !what.empty() ? "waiting: " + what + " behind it" : "backing in to " + to;
     if (Dist(m.o.p, r.lastMoveP) > 1.0) { r.lastMoveP = m.o.p; r.lastMoveT = now; }
     if (want < 0.15) { c.brake = 1; r.lastMoveT = now; return false; }
+    // it pushes against the foot of the place (a kerb, a ramp's lip, its own heap) a step short of it, in line: it is there
+    if (left < 1.5 && now - r.lastMoveT > 5 && std::fabs(v) < 0.1 && std::fabs(lat) < 0.9) if (Place gp; GoalOf(r, gp) && std::fabs(Wrap(hr - gp.h)) < 12 * DEG) {
+        Log(0, "%s: at %s, %.1f m short of the mark: near enough", r.name.c_str(), to.c_str(), left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
     BackTo(r, v, want, 0.85, c);
     if (std::fabs(lat) > 4 || now - r.lastMoveT > 20) { r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "could not back in"; Log(2, "%s: could not back in to %s (tries again in 30 s)", r.name.c_str(), to.c_str()); c.drive = 0; c.brake = 1; }
     return false;
@@ -959,6 +962,13 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         // its turn at the place it leaves is kept until it is clear of it; but not while it stands and waits for a one-lane road
         // a little way off: the next truck may be on that very road, and could not get off it for the place
         if (r.leaving) { Place lpt; const Place* lp = PlaceOrSpot(r.leaving, lpt); if (!lp || (Dist(m.o.p, lp->p) > 30 && r.s > 15) || r.s > 60 || ((wasYielding || wasWaiting) && std::fabs(m.o.v) < 0.3 && Dist(m.o.p, lp->p) > GeometryOf(m.o).len + 6)) ReleaseLeaving(r); }
+        // It waits for a one-lane road that one coming to the place it leaves still holds, its tail just off the road's end: that one
+        // waits for the place, this one for the road. The place goes to the one that waits for it, and the road comes free once it is in
+        if (r.leaving) for (auto& kv : runs) {
+            const TruckRun& t = kv.second; if (kv.first == r.name || t.goal != r.leaving || t.holdsGoal || !t.controlling) continue;
+            bool mine = false; for (auto& sp : r.path.spans) if (sp.s1 > r.s && t.held.count(sp.sec)) mine = true;
+            if (mine) { Log(0, "%s: lets %s into %s, which holds the road it waits for", r.name.c_str(), kv.first.c_str(), [&] { Place pt; const Place* p = PlaceOrSpot(r.leaving, pt); return p ? p->name : std::string("the place"); }().c_str()); ReleaseLeaving(r); break; }
+        }
         // whose turn at the place: one truck at a time at a load or dump place
         if (r.st != Run::ToPark && !r.holdsGoal) {
             auto it = goalLock.find(r.goal);

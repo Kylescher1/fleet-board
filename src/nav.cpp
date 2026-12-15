@@ -231,6 +231,7 @@ struct Maker {
         n.links.push_back(pts);
     }
 };
+constexpr double BAY = 40;   // m: the shortest two-lane stretch worth having between one-lane ones (a truck waits in it, clear of both ends)
 bool Wide(const CostGrid& g, V2 a, V2 b) {   // room for two trucks side by side: level and clear 4 m to both sides
     V2 d = Unit(b - a), r{-d.z, d.x}; int k = std::max(1, (int)std::ceil(Dist(a, b) / 2));
     for (int i = 0; i <= k; i++) {
@@ -238,6 +239,65 @@ bool Wide(const CostGrid& g, V2 a, V2 b) {   // room for two trucks side by side
         for (double o : {-4.0, -2.2, 2.2, 4.0}) { V2 q = p + r * o; if (g.Mul(q, d, true) < 0 || std::fabs(g.Y(q) - g.Y(p)) > 0.12 * std::fabs(o) || g.water[g.At(q)] > 0.3) return false; }
     }
     return true;
+}
+// Passing places. The sticks run along one side of a road as often as down its middle, so a stretch with room for two trucks may
+// lie all to one side of the line, and a haul road a kilometre long came out as one lane from end to end: a truck waited at the
+// top for one at the bottom. Where there is room like that, long enough to wait in, the line is moved over to its middle (4 m at
+// most, gently in and out), and there it is two lanes like any other wide stretch. Junctions and roads told how many lanes stay.
+void Bays(Net& n, const CostGrid& g) {
+    std::vector<char> seen(n.edges.size(), 0);
+    auto can = [&](int e) { return n.edges[e].lanes == 0 && n.edges[e].road >= 0; };
+    for (size_t e0 = 0; e0 < n.edges.size(); e0++) {
+        if (seen[e0] || !can((int)e0)) continue;
+        // the chain of stretches it is in, from junction to junction
+        std::vector<int> nodes{n.edges[e0].a, n.edges[e0].b}, es{(int)e0}; seen[e0] = 1;
+        for (int end = 0; end < 2; end++) {
+            for (;;) {
+                int nd = nodes.back(), last = es.back(); const auto& N = n.nodes[nd].edges; if (N.size() != 2) break;
+                int x = N[0] == last ? N[1] : N[0]; if (seen[x] || !can(x)) break;
+                seen[x] = 1; es.push_back(x); nodes.push_back(n.edges[x].a == nd ? n.edges[x].b : n.edges[x].a);
+            }
+            std::reverse(nodes.begin(), nodes.end()); std::reverse(es.begin(), es.end());
+        }
+        const int m = (int)nodes.size(), K = 9; if (m < 4) continue;   // each node: moved over by -4..4 m
+        std::vector<V2> p0(m), side(m); for (int i = 0; i < m; i++) p0[i] = n.nodes[nodes[i]].p;
+        for (int i = 0; i < m; i++) { V2 d = p0[std::min(i + 1, m - 1)] - p0[std::max(0, i - 1)]; double l = Len(d); side[i] = l > 1e-6 ? V2{d.z / l, -d.x / l} : V2{0, 0}; }
+        auto at = [&](int i, int c) { return p0[i] + side[i] * (double)(c - K / 2); };
+        std::vector<char> wide((size_t)(m - 1) * K * K, 0), ok((size_t)(m - 1) * K * K, 0), barred(m - 1, 0); auto ix = [&](int i, int a, int b) { return ((size_t)i * K + a) * K + b; };
+        bool any = false;
+        for (int i = 0; i + 1 < m; i++) for (int a = 0; a < K; a++) for (int b = 0; b < K; b++) {
+            if (std::abs(a - b) > 2) continue; V2 A = at(i, a), B = at(i + 1, b);
+            ok[ix(i, a, b)] = (a == K / 2 && b == K / 2) || g.Line(A, B, true); wide[ix(i, a, b)] = ok[ix(i, a, b)] && Wide(g, A, B); any = any || wide[ix(i, a, b)];
+        }
+        if (!any) continue;
+        std::vector<int> best(m, K / 2); bool good = false;
+        for (int round = 0; round < 8 && !good; round++) {
+            std::vector<double> d((size_t)m * K, DBL_MAX); std::vector<int> from((size_t)m * K, -1);
+            for (int i = 0; i < m; i++) for (int b = 0; b < K; b++) {
+                bool fixed = i == 0 || i == m - 1; if (fixed && b != K / 2) continue; double off = 0.15 * std::abs(b - K / 2);
+                if (!i) { d[b] = 0; continue; }
+                double l = Dist(p0[i - 1], p0[i]);
+                for (int a = 0; a < K; a++) {
+                    double c = d[(size_t)(i - 1) * K + a]; if (c == DBL_MAX || !ok[ix(i - 1, a, b)]) continue;
+                    bool w = wide[ix(i - 1, a, b)] && !barred[i - 1]; c += (w ? 0 : l * (1 + 0.5 * std::abs(b - K / 2))) + off + 0.3 * std::abs(a - b);
+                    if (c < d[(size_t)i * K + b]) { d[(size_t)i * K + b] = c; from[(size_t)i * K + b] = a; }
+                }
+            }
+            if (d[(size_t)(m - 1) * K + K / 2] == DBL_MAX) break;
+            for (int i = m - 1, c = K / 2; i >= 0; i--) { best[i] = c; c = i ? from[(size_t)i * K + c] : c; }
+            // a wide stretch too short to wait in is none: without it, once more
+            good = true;
+            for (int i = 0; i + 1 < m;) {
+                if (barred[i] || !wide[ix(i, best[i], best[i + 1])]) { i++; continue; }
+                int k = i; double L = 0; while (k + 1 < m && !barred[k] && wide[ix(k, best[k], best[k + 1])]) { L += Dist(at(k, best[k]), at(k + 1, best[k + 1])); k++; }
+                if (L < BAY) { good = false; for (int x = i; x < k; x++) barred[x] = 1; }
+                i = k;
+            }
+        }
+        if (!good) continue;
+        for (int i = 1; i + 1 < m; i++) n.nodes[nodes[i]].p = at(i, best[i]);
+        for (int i = 0; i + 1 < m; i++) n.edges[es[i]].len = Dist(n.nodes[nodes[i]].p, n.nodes[nodes[i + 1]].p);
+    }
 }
 }  // namespace
 
@@ -328,6 +388,7 @@ std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* 
             M.Link((int)i, to, std::vector<V2>(p.begin() + 1, p.end() - 1));
         }
     }
+    if (g) Bays(n, *g);
     // lanes: where the ground is level and wide two trucks can pass, if such a stretch is long enough to wait in
     for (auto& e : n.edges) {
         V2 a = n.nodes[e.a].p, b = n.nodes[e.b].p; e.oneLane = e.lanes == 1 || (e.lanes == 0 && !(g && Wide(*g, a, b)));
@@ -343,7 +404,7 @@ std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* 
                 Net::Edge E = n.edges[run[k]]; L += E.len; if (E.lanes != 0) autos = false;
                 for (int nd : {E.a, E.b}) if (n.nodes[nd].edges.size() == 2) for (int x : n.nodes[nd].edges) if (!seen[x] && !n.edges[x].oneLane) { seen[x] = 1; run.push_back(x); }
             }
-            if (autos && L < 40) for (int e : run) n.edges[e].oneLane = true;
+            if (autos && L < BAY) for (int e : run) n.edges[e].oneLane = true;
         }
     }
     // one-lane sections (see board_route.cpp)
@@ -852,15 +913,28 @@ static RouteAnswer PlanBackIn(const RouteAsk& q, const Net& n, const CostGrid& g
         }
     }
     std::sort(cs.begin(), cs.end(), [](const Cand& a, const Cand& b) { return a.c < b.c; });
-    std::vector<int> tried; RouteAnswer got; double gotC = DBL_MAX; int tries = 0;
+    // They are told apart by the last of the way only, from where it comes near the place: over a whole haul the first one found
+    // looked good enough, and it drove round the place in a circle to it. What counts is metres driven, backwards two for one
+    std::vector<int> tried; RouteAnswer got; double gotC = DBL_MAX; int tries = 0; V2 near0 = q.from; double nearH = q.h; bool far = Dist(q.from, q.to) > 110;
+    auto ask = [&](const Nd& a) { RouteAsk b = q; b.backFirst = false; b.to = a.p + Dir(a.h) * tail; b.toH = a.h; return b; };
+    std::vector<std::pair<double, int>> order;
     for (const Cand& c : cs) {
-        if (tries >= 10 || c.c > gotC) break; const Nd& a = nd[c.i]; bool near = false;
+        if (tries >= 12 || (tries >= 3 && NowMs() - t0 > 2500)) break; const Nd& a = nd[c.i]; bool near = false;
         for (int t : tried) if (Dist(nd[t].p, a.p) < 5 && std::fabs(Wrap(nd[t].h - a.h)) < 25 * DEG) near = true; if (near) continue;
-        tried.push_back(c.i); tries++; RouteAsk b = q; b.backFirst = false; b.to = a.p + Dir(a.h) * tail; b.toH = a.h; RouteAnswer B = PlanForward(b, n, g); if (!B.ok) continue;
-        double cost = a.c; V2 last = q.from; for (auto& p : B.path.pts) { cost += Dist(p.p, last) * 1.2; last = p.p; } if (cost >= gotC) continue;
-        gotC = cost; got = std::move(B); auto& L = got.path.backIn; L.clear(); for (double s = tail; s > 0.5; s -= 1) L.push_back(a.p + Dir(a.h) * s);
-        for (int i = c.i; i >= 0; i = nd[i].prev) L.push_back(nd[i].p);
+        if (0.75 * a.c + Dist(near0, a.p) * 0.9 > gotC) continue;
+        tried.push_back(c.i); tries++; RouteAsk b = ask(a); if (far && order.empty()) {   // how it comes to the place
+            RouteAnswer F = PlanForward(b, n, g); if (!F.ok) continue; const Path& P = F.path; double s = 0; for (double x = 0; x < P.Length(); x += 2) if (Dist(P.At(x), q.to) > 70) s = x; near0 = P.At(s); nearH = HeadingOf(P.At(s + 2) - P.At(s)); }
+        if (far) { b.from = near0; b.h = nearH; b.canBack = false; }
+        RouteAnswer B = PlanForward(b, n, g); if (!B.ok) continue;
+        double cost = 0.75 * a.c + B.path.Length() + (B.path.back > 0 ? 10 + 2 * B.path.back : 0); order.push_back({cost, c.i}); gotC = std::min(gotC, cost);
+    }
+    std::sort(order.begin(), order.end());
+    for (auto& o : order) {
+        const Nd& a = nd[o.second]; RouteAnswer B = PlanForward(ask(a), n, g); if (!B.ok) continue;
+        got = std::move(B); auto& L = got.path.backIn; L.clear(); for (double s = tail; s > 0.5; s -= 1) L.push_back(a.p + Dir(a.h) * s);
+        for (int i = o.second; i >= 0; i = nd[i].prev) L.push_back(nd[i].p);
         V2 d = Dir(q.toH); for (double s = 1; s < q.wb; s += 1) L.push_back(q.to - d * s); L.push_back(q.to - d * q.wb);   // for the rear axle, which leads
+        break;
     }
     if (got.ok) A = std::move(got); A.ms = NowMs() - t0; return A;
 }

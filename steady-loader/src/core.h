@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <type_traits>
+#include <chrono>
 namespace sl {
 constexpr double PI = 3.14159265358979323846, DEG = PI / 180, DT = 1.0 / 60;
 inline double Cl(double v, double a, double b) { return v < a ? a : v > b ? b : v; }
@@ -606,7 +607,10 @@ private:
             Brake(in, o); if (fabs(in.v) > 0.08 || t < rest0) return 0;
             if (!thinking) { if (++legs > 8) return -1; meter.Commit(slip); pl.ground = ground; pl.steepLim = 17 * DEG; pl.anyLine = noWay > 0; aligned = false; thinking = true; relaxed = false;
                 Room rm{dig.p - Dir(dig.h) * 3, ls[0].p, cfg.room}; V2 d = s.p; if (!rm.In(d)) rm.r = 1e9; pl.Start(s, ls, slip, obs, rm, need, strict ? RUNIN : 0); way = rm; }
-            pl.Work(30); if (pl.Busy()) return 0;
+            // as much of the search as fits in a millisecond and a half of the game's frame (it used to be 30 places a tick: a search
+            // that came to nothing stood the loader still for 9 s, with a full bucket and the truck waiting)
+            { using C = std::chrono::steady_clock; auto t0 = C::now(); int done = 0; do { pl.Work(40); done += 40; } while (pl.Busy() && done < 2400 && C::now() - t0 < std::chrono::microseconds(1500)); }
+            if (pl.Busy()) return 0;
             if (!pl.found) Log("no way found%s: %d places looked at, %s, %.1f m from the line's end", relaxed ? " (looser too)" : "", pl.looked, pl.Left() > 0 ? "nowhere left to go" : "gave up looking", std::hypot(s.p.x - ls[0].p.x, s.p.z - ls[0].p.z));
             if (!pl.found && !relaxed) { relaxed = true; way.r += 10; pl.steepLim = 24 * DEG; pl.anyLine = true; pl.Start(s, ls, slip, obs, way, std::max(0.8, need - 1), strict ? RUNIN : 0); return 0; }
             thinking = false; if (!pl.found) {
@@ -636,7 +640,12 @@ private:
             if (tick % 10 == 0) {                         // has something come to stand on the way? (the pile and what it stands beside already are the guard's business)
                 scratchFast.clear(); Footprint fp = Footprint::From(s, false);
                 for (size_t i = 1; i < obs.size(); i++) { BoxFast bf(obs[i]); if (fp.ClearBox(bf, 0.5)) scratchFast.push_back(bf); }
-                for (size_t i = at + 2; i < p.size() && i < at + 9; i++) if (!ClearFast(p[i].s, scratchFast, false, 0)) { Log("something stands on the way now: plans again"); leg = THINK; Brake(in, o); return 0; }
+                bool hit = false; for (size_t i = at + 2; i < p.size() && i < at + 9; i++) if (!ClearFast(p[i].s, scratchFast, false, 0)) hit = true;
+                // a truck going by: it waits a few seconds for it before it plans the whole way again
+                if (hit) { if (wayHit < 0) wayHit = t; if (t - wayHit > 4) { wayHit = -1; Log("something stands on the way now: plans again"); leg = THINK; } } else wayHit = -1;
+            }
+            if (wayHit >= 0) { Brake(in, o); return 0; }
+            {
             }
             const Step &u0 = p[at], &u1 = p[at + 1]; int dir = u1.dir; Pose l0 = Lead(u0.s, dir), l1 = Lead(u1.s, dir), ls0 = Lead(s, dir); V2 d = l1.p - l0.p; double u = Cl(Dot(ls0.p - l0.p, d) / std::max(0.01, Dot(d, d)), 0, 1);
             double hr = l0.h + Wrap(l1.h - l0.h) * u; V2 pr = l0.p + d * u; double e = Dot(ls0.p - pr, Left(hr)), h = Wrap(ls0.h - hr);
@@ -660,7 +669,7 @@ private:
             if (!strict && end == 0) return 1; return 0; }
         double curveV = fabs(g) > 15 * DEG ? 1.5 : cfg.speed; Speed(in, std::min(curveV, Cl(sqrt(2 * 0.45 * rest), 0.18, cfg.speed)), o); return 0;
     }
-    bool thinking = false, relaxed = false; Room way;
+    bool thinking = false, relaxed = false; Room way; double wayHit = -1;
     void Safety(const In& in, const Pose& s, Out& o) {
         if (hinge && !held) { hingeT += DT; hingeLo = std::min(hingeLo, in.g); hingeHi = std::max(hingeHi, in.g); if (hingeT > 6) { hingeT = 0; if (hingeHi - hingeLo > 3 * DEG) { Log("cannot settle the hinge here: plans again"); leg = THINK; } else Fail("it does not answer: is its engine running?"); o.drive = 0; o.brake = 1; } } else if (!hinge) hingeT = 0; if (hingeT == 0) hingeLo = hingeHi = in.g; hinge = false;
         bool close = false; { V2 f = Dir(s.h), r = Dir(s.h - s.g); Box a{in.org + f * 1.3, s.h, 1.6, 2.8}, b{in.rearP - r * 0.9, s.h - s.g, 1.5, 2.2}; for (auto& p : in.people) if (Inside(a, p, 1.2) || Inside(b, p, 1.2)) close = true; }
