@@ -33,6 +33,8 @@ public:
         std::memset(out, 0, sizeof *out);
         return order_(loader, out) == 1 && out->version == FLEET_LINK_VERSION;
     }
+    // on grade (and the slope, m per m) for `loader`; false: dig as the ground lies (also with a board too old to say)
+    bool Grade(const char* loader, double* slope) { *slope = 0; return grade_ && grade_(loader, slope) == 1 && std::isfinite(*slope); }
     // true once each time the job changed (a new dig place, other trucks...): re-read the order then
     bool Changed(const FleetLoaderOrder& o) {
         Slot* s = SlotFor(name_);
@@ -71,6 +73,7 @@ private:
         if (!h) return false;
         order_ = (FleetBoardLoaderOrderFn)(void*)GetProcAddress(h, "FleetBoardLoaderOrder");
         report_ = (FleetBoardLoaderReportFn)(void*)GetProcAddress(h, "FleetBoardLoaderReport");
+        grade_ = (FleetBoardDigGradeFn)(void*)GetProcAddress(h, "FleetBoardDigGrade");   // newer boards only
         return order_ && report_;
     }
     struct Slot { char name[48] = {}; unsigned lastVersion = 0; bool seen = false; };
@@ -79,6 +82,6 @@ private:
         for (int i = 0; i < 4; i++) if (!slots_[i].seen) { std::snprintf(slots_[i].name, sizeof slots_[i].name, "%s", loader); return &slots_[i]; }
         std::snprintf(slots_[0].name, sizeof slots_[0].name, "%s", loader); slots_[0].seen = false; return &slots_[0];
     }
-    FleetBoardLoaderOrderFn order_ = nullptr; FleetBoardLoaderReportFn report_ = nullptr;
+    FleetBoardLoaderOrderFn order_ = nullptr; FleetBoardLoaderReportFn report_ = nullptr; FleetBoardDigGradeFn grade_ = nullptr;
     char name_[48] = {}; unsigned tries_ = 0; Slot slots_[4];
 };

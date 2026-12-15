@@ -49,6 +49,12 @@ double Path::Project(V2 p, double from, double to, double* lateral) const {
 // the ground and the roads staked out in the game
 void Board::SetNav(NavData d) {
     std::lock_guard<std::mutex> l(mu);
+    {   // grade sticks moved or set higher or lower: a loader digging to their group's grade is told
+        bool moved = d.sticks.size() != gradeSticks.size();
+        for (size_t i = 0; !moved && i < d.sticks.size(); i++) moved = d.sticks[i].group != gradeSticks[i].group || Dist(d.sticks[i].p, gradeSticks[i].p) > 0.05 || std::fabs(d.sticks[i].y - gradeSticks[i].y) > 0.01;
+        gradeSticks = d.sticks;
+        if (moved) for (auto& j : jobs) if (const Place* g = FindPlace(j.dig); g && g->gradeGroup >= 0) JobChanged(j);
+    }
     bool same = d.roads.size() == staked.size();
     for (size_t i = 0; same && i < staked.size(); i++) {
         const GameRoad& a = d.roads[i]; const StakedRoad& b = staked[i]; same = a.key == b.key && a.pts.size() == b.pts.size() && a.name == b.name && a.grade.size() == b.grade.size();

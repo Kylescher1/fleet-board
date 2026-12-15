@@ -148,7 +148,7 @@ struct Unit {
     bool own = false, waitOut = false;             // started with this mod's key; it waits until the player has got out
     bool stopped = false, failed = false;          // the player said stop; it gave up. Either lasts until it is started anew
     bool ordered = false, go = false; int offT = 0;                      // the board has a job for it; it is at work
-    double ox = 0, oz = 0, oh = 0, gy = 0; bool hasGy = false;           // the dig place as ordered
+    double ox = 0, oz = 0, oh = 0, gy = 0, gs = 0; bool hasGy = false, onGrade = false;           // the dig place as ordered
     std::string problem; int sayT = 0, rescans = 0;
     V2 leftAt; double leftH = 0; bool parked = false, holdRoll = false, lastMine = true; int still = 0;
     float wrote[5] = {}; bool writing = false;
@@ -245,7 +245,12 @@ bool SetDig(Unit& u, uintptr_t site) {
     Grid g; Site s; V2 p{u.ox, u.oz};
     if (!ReadGrid(site, g)) { u.problem = "the ground could not be read"; return false; }
     if (!FindFoot(g, p, u.oh, s)) { u.problem = "no pile with level ground before it there"; return false; }
-    if (u.hasGy) {
+    u.core.onGrade = u.onGrade;
+    if (u.onGrade) {   // the grade itself, however far from the ground there: it cuts down to it a slice at a time
+        if (u.hasGy) s.y = u.gy + Cl(u.gs, -0.12, 0.12) * Dot(s.p - p, Dir(u.oh));   // the grade is given at the ordered place: at the foot, along its slope
+        s.slope = Cl(u.gs, -0.12, 0.12);
+        ml->Log(MOD, "%s: digs on grade: %.2f m at the pile's foot, %+.1f%% along the dig line", u.name.c_str(), s.y, s.slope * 100);
+    } else if (u.hasGy) {
         double d = u.gy - s.y;
         if (d < -0.4 || d > 0.6) ml->Log(MOD, "%s: the grade is %+.1f m from the ground there: it keeps to %+.1f m", u.name.c_str(), d, Cl(d, -0.4, 0.6));
         s.y += Cl(d, -0.4, 0.6); s.slope = 0;
@@ -304,6 +309,7 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
     speaking = u.name;
     In in; std::string bad; bool ok = ReadLoader(u.m, in, bad), seated = u.idx == sc.seat;
     FleetLoaderOrder o{}; bool had = u.ordered; u.ordered = u.link.Order(u.name.c_str(), &o);
+    double gs = 0; bool og = u.ordered && u.link.Grade(u.name.c_str(), &gs);
     if (!u.ordered && had) { Halt(u, "no job any more"); u.failed = false; u.problem.clear(); }
     bool active = u.ordered && o.active;
 
@@ -311,8 +317,8 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
     if (u.ordered) {
         u.own = u.waitOut = false;
         if (u.link.Changed(o)) {
-            bool moved = hypot(o.dig_x - u.ox, o.dig_z - u.oz) > 0.05 || fabs(Wrap(o.dig_heading - u.oh)) > 0.01 || (o.has_grade != 0) != u.hasGy || (u.hasGy && fabs(o.grade_y - u.gy) > 0.02);
-            u.ox = o.dig_x; u.oz = o.dig_z; u.oh = o.dig_heading; u.hasGy = o.has_grade != 0; u.gy = o.grade_y;
+            bool moved = hypot(o.dig_x - u.ox, o.dig_z - u.oz) > 0.05 || fabs(Wrap(o.dig_heading - u.oh)) > 0.01 || (o.has_grade != 0) != u.hasGy || (u.hasGy && fabs(o.grade_y - u.gy) > 0.02) || og != u.onGrade || (og && fabs(gs - u.gs) > 1e-4);
+            u.onGrade = og; u.gs = gs; u.ox = o.dig_x; u.oz = o.dig_z; u.oh = o.dig_heading; u.hasGy = o.has_grade != 0; u.gy = o.grade_y;
             if (moved || !had) { u.core.dig.set = false; u.go = false; u.core.Stop("a new dig place"); u.failed = false; u.problem.clear(); u.rescans = 0; }
         }
         // Stopped or given up: only a job that is started anew ends that. (The board also lets go while you sit in the

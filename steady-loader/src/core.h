@@ -273,6 +273,8 @@ struct Stats { int digs = 0, dumps = 0, replans = 0, gateBack = 0, noseUp = 0; d
 
 class Core {
 public:
+    bool onGrade = false;   // the edge holds the dig place's plane (cutting a slice at most SLICE under the ground a pass), never follows a dip
+    static constexpr double SLICE = 0.15;
     Cfg cfg; Site dig; Slip slip; Stats st; void (*log)(const char*) = nullptr; void (*toast)(const char*) = nullptr;
     St state = OFF; std::string why; bool held = false; Ground ground;   // ground: the surface as it is now; without it the dig place's plane has to do
     double curlFrac = 0.55;
@@ -328,14 +330,14 @@ public:
         case LOWER: {                                     // roll on slowly while the edge comes down, touching nothing yet
             // Down is where the ground is, not where a plane on paper is: a pit floor has ruts and humps half a metre high. So the
             // edge goes to the real surface under it, and when it lies on something and goes no lower, that is down too.
-            double a = Along(DigLine(0), s.p), over = LevelUnder(in, s) - Grade(s, LipZ(in.lift, in.tilt) - AXLE_Z); shift = Cl(over, -0.6, 1.2);
+            double a = Along(DigLine(0), s.p), over = LevelUnder(in, s) - Grade(s, LipZ(in.lift, in.tilt) - AXLE_Z); shift = onGrade ? Cl(over - SLICE, 0, 3.0) : Cl(over, -0.6, 1.2);
             Edge(in, s, o, shift + 0.04, -7 * DEG); double e = EdgeErr(in, s, shift + 0.04);
             bool asked = o.lift < -0.3 || o.tilt < -0.3, moves = fabs(in.lift - armL) > 0.05 * DEG || fabs(in.tilt - armT) > 0.1 * DEG;
             if (tick2++ % 6 == 0) { rests = asked && !moves && in.tilt < 8 * DEG ? rests + 1 : 0; armL = in.lift; armT = in.tilt; }
             bool flat = in.tilt < 6 * DEG, lies = rests >= 4 && flat, down = fabs(e) < 0.10 && flat && fabs(in.tilt - edgeTilt) < 5 * DEG;
             Track(in, s, o); Speed(in, down ? 1.0 : a < -1.5 ? 0.6 : 0, o);
             if (down || lies || (T() > 6 && flat && e > -0.35)) {
-                if (!down) { shift = Cl(shift - e, -0.6, 1.2); Log("the bucket lies on the ground %+.2f m from the grade: digs from there", shift); }
+                if (!down) { shift = onGrade ? Cl(shift - e, 0, 3.0) : Cl(shift - e, -0.6, 1.2); Log("the bucket lies on the ground %+.2f m from the grade: digs from there", shift); }
                 Go(PUSH, "bucket on the ground"); touch = 0; touched = false; rise = 0; best = in.kg; grow = t; noseMax = 0; lowN = 0; cutAt = a; }
             else if (T() > 9) {                           // it hangs: off again and at it from a little further back, then beside there
                 Log("the bucket stays %.2f m over the ground (boom %.0f, bucket %.0f, nose %.0f deg)", -e, in.lift / DEG, in.tilt / DEG, in.pitch / DEG);
@@ -343,7 +345,8 @@ public:
         case PUSH: {
             double a = Along(DigLine(0), s.p); double nose = in.pitch - Lie(s);
             // from the height it came down at to the grade: gently, as a blade goes in, never with a jump. Over a dip it stays at the grade.
-            { double ds = std::max(0.0, a - cutAt); cutAt = std::max(cutAt, a); shift += Cl(-shift, -0.16 * ds, 0.16 * ds); }
+            // (on grade it holds the slice it came down at: level with the grade, or one slice under the ground over it)
+            if (!onGrade) { double ds = std::max(0.0, a - cutAt); cutAt = std::max(cutAt, a); shift += Cl(-shift, -0.16 * ds, 0.16 * ds); }
             Nose(nose); if (nose > 2.2 * DEG) rise = std::min(0.45, rise + 0.35 * DT); else rise = std::max(0.0, rise - 0.08 * DT);
             Edge(in, s, o, 0.03 + rise + shift, -7 * DEG); Track(in, s, o);
             if (!touched && (in.kg > 250 || (T() > 0.8 && o.drive > 0 && in.v < 0.4))) { touched = true; touch = a; lanes[lane].at = a; lanes[lane].known = true; }

@@ -546,6 +546,9 @@ bool HookTick() {
 extern "C" __declspec(dllexport) int FleetBoardLoaderOrder(const char* loader, FleetLoaderOrder* out) {
     return (board && loader && out) ? board->LoaderOrder(loader, out) : 0;
 }
+extern "C" __declspec(dllexport) int FleetBoardDigGrade(const char* loader, double* slope) {
+    return (board && loader && slope) ? board->DigGrade(loader, slope) : 0;
+}
 extern "C" __declspec(dllexport) void FleetBoardLoaderReport(const char* loader, const FleetLoaderReport* rep) {
     if (board && loader && rep) board->LoaderReport(loader, rep);
 }

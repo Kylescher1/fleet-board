@@ -1283,6 +1283,36 @@ void Board::BringLoaders() {
         StartLeg(r, *Mach(j.loader), Run::ToPark, -1, "to its dig,");
     }
 }
+int Board::DigGrade(const char* loader, double* slope) {
+    std::lock_guard<std::mutex> l(mu);
+    Job* j = JobOfLoader(loader); const Place* dig = j ? FindPlace(j->dig) : nullptr;
+    if (!dig || (!dig->onGrade && dig->gradeGroup < 0)) return 0;
+    double y; return GradeOf(*dig, y, *slope) || dig->onGrade ? 1 : 0;
+}
+bool Board::GradeOf(const Place& d, double& y, double& slope, int* used) const {
+    slope = d.gradeSlope / 100; y = d.grade; if (used) *used = 0;
+    if (d.gradeGroup < 0) return d.hasGrade || d.onGrade;
+    // the 8 nearest of its group within 80 m, nearer ones counting more: the plane through them (one or two: level at their mean)
+    std::vector<std::pair<double, const GradeStick*>> near;
+    for (auto& s : gradeSticks) if (s.group == d.gradeGroup) if (double r = Dist(s.p, d.p); r < 80) near.push_back({r, &s});
+    std::sort(near.begin(), near.end(), [](auto& a, auto& b) { return a.first < b.first; }); if (near.size() > 8) near.resize(8);
+    if (near.empty()) return false;
+    if (used) *used = (int)near.size();
+    double W = 0, Y = 0; for (auto& q : near) { double w = 1 / (q.first * q.first + 25); W += w; Y += w * q.second->y; } y = Y / W; slope = 0;
+    if (near.size() >= 3) {   // weighted least squares: y = a + b x + c z, about the dig place
+        double M[3][4] = {};
+        for (auto& q : near) { double w = 1 / (q.first * q.first + 25), v[3] = {1, q.second->p.x - d.p.x, q.second->p.z - d.p.z}; for (int r = 0; r < 3; r++) { for (int c = 0; c < 3; c++) M[r][c] += w * v[r] * v[c]; M[r][3] += w * v[r] * q.second->y; } }
+        bool ok = true;
+        for (int c = 0; c < 3 && ok; c++) {
+            int p = c; for (int r = c + 1; r < 3; r++) if (std::fabs(M[r][c]) > std::fabs(M[p][c])) p = r;
+            if (std::fabs(M[p][c]) < 1e-9) { ok = false; break; } for (int k = 0; k < 4; k++) std::swap(M[c][k], M[p][k]);
+            for (int r = 0; r < 3; r++) if (r != c) { double f = M[r][c] / M[c][c]; for (int k = 0; k < 4; k++) M[r][k] -= f * M[c][k]; }
+        }
+        if (ok) { double a = M[0][3] / M[0][0], b = M[1][3] / M[1][1], c = M[2][3] / M[2][2]; V2 f = Dir(d.h);
+            if (std::isfinite(a) && std::isfinite(b) && std::isfinite(c) && std::hypot(b, c) < 0.3) { y = a; slope = Cl(b * f.x + c * f.z, -0.12, 0.12); } }
+    }
+    return true;
+}
 int Board::LoaderOrder(const char* loader, FleetLoaderOrder* out) {
     if (!loader || !out) return 0;
     std::lock_guard<std::mutex> l(mu);
@@ -1303,7 +1333,7 @@ int Board::LoaderOrder(const char* loader, FleetLoaderOrder* out) {
     auto br = runs.find(loader); const bool brought = (br != runs.end() && br->second.bring) || LoaderFar(*j);   // the board drives it there first
     out->active = j->active && !j->paused && loaderNeeded && host && !brought && !(seated == loader && !set.driveWhileSeated);
     snprintf(out->job, sizeof out->job, "%s", j->name.c_str());
-    out->dig_x = dig->p.x; out->dig_z = dig->p.z; out->dig_heading = dig->h; out->has_grade = dig->hasGrade; out->grade_y = dig->grade;
+    out->dig_x = dig->p.x; out->dig_z = dig->p.z; out->dig_heading = dig->h; { double gy, gs; bool g = GradeOf(*dig, gy, gs); out->has_grade = g && (dig->hasGrade || dig->gradeGroup >= 0); out->grade_y = gy; }
     if (const Place* lp = FindPlace(j->load)) { out->load_x = lp->p.x; out->load_z = lp->p.z; out->load_heading = lp->h; }
     out->buckets_per_truck = j->trucks.empty() ? j->buckets : 0;   // of the truck that stands there (set below)
     for (auto& t : j->trucks) {
@@ -1349,6 +1379,10 @@ Json Board::PlaceJ(const Place& p) const {
     o.Set("id", p.id); o.Set("kind", PlaceKindName(p.kind)); o.Set("name", p.name);
     o.Set("x", p.p.x); o.Set("z", p.p.z); o.Set("h", DegOut(p.h));
     o.Set("grade", p.hasGrade ? Json(p.grade) : Json());
+    if (p.kind == PlaceKind::Dig) {
+        o.Set("onGrade", p.onGrade); o.Set("gradeSlope", p.gradeSlope); o.Set("gradeGroup", p.gradeGroup);
+        if (p.gradeGroup >= 0) { double y, s; int n = 0; Json g = Json::Obj(); if (GradeOf(p, y, s, &n)) { g.Set("y", std::round(y * 100) / 100); g.Set("slope", std::round(s * 1000) / 10); } g.Set("sticks", n); o.Set("stickGrade", g); }
+    }
     if (p.kind == PlaceKind::FillSite) FillPlaceJ(p, o);
     return o;
 }
@@ -1742,6 +1776,9 @@ Json Board::CommandLocked(const Json& c) {
             if (c.Has("name") && !c["name"].Str().empty()) pl->name = c["name"].Str().substr(0, 40);
         }
         if (c.Has("grade")) { pl->hasGrade = c["grade"].t == Json::NUM; pl->grade = c["grade"].Num(); }
+        if (c.Has("onGrade")) pl->onGrade = c["onGrade"].Bool();
+        if (c.Has("gradeGroup")) pl->gradeGroup = c["gradeGroup"].t == Json::NUM ? (int)Cl(c["gradeGroup"].Num(), -1.0, 7.0) : -1;
+        if (c.Has("gradeSlope") && std::isfinite(c["gradeSlope"].Num())) pl->gradeSlope = Cl(c["gradeSlope"].Num(), -12.0, 12.0);
         for (auto& j : jobs) if (j.dig == pl->id || j.load == pl->id || j.dump == pl->id) JobChanged(j);
         Json o = Ok(); o.Set("id", pl->id); return o;
     }
@@ -2044,6 +2081,7 @@ Json Board::CommandLocked(const Json& c) {
                 x.p = {px, pz}; x.h = Wrap(ph * DEG);
                 double gr = q["grade"].Num();
                 x.hasGrade = q["grade"].t == Json::NUM && std::isfinite(gr); x.grade = x.hasGrade ? gr : 0;
+                x.onGrade = q["onGrade"].Bool(); x.gradeGroup = q["gradeGroup"].t == Json::NUM ? (int)Cl(q["gradeGroup"].Num(), -1.0, 7.0) : -1; if (double sl = q["gradeSlope"].Num(); std::isfinite(sl)) x.gradeSlope = Cl(sl, -12.0, 12.0);
                 if (x.kind == PlaceKind::FillSite) FillFromJ(x, q);
                 np.push_back(x); nid = std::max(nid, x.id + 1);
             }
