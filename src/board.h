@@ -461,6 +461,8 @@ private:
     void SpeedTo(TruckRun& r, double vNow, double want, Controls& c);
     void StopRun(TruckRun& r, const char* why);
     void JobChanged(Job& j);
+    // what is in its body says whether it goes to load or to tip (when the game says how much): loaded or not, and a note for the log
+    bool LoadedNow(TruckRun& r, const MachineView& m, const Job* j);
     struct Checked { const void* on = nullptr; V2 p, dig; double h = 0, digH = 0; Json j; };   // a place's ground, looked at once for each ground and spot
     std::map<int, Checked> checks; void CheckPlaces(); bool Better(const Place& p, V2& at, double& h) const;
     Json PlaceJ(const Place& p) const; Json RoadJ(const Road& r) const; Json JobJ(const Job& j) const; Json SettingsJ() const;

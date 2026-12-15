@@ -897,7 +897,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         // trucks set off one at a time, a few seconds apart, so a row of them does not all pull out at once
         if (now - lastSetOff < 4) { c.brake = 1; r.why = "waiting to set off"; return; }
         lastSetOff = now;
-        if (r.loaded) StartLeg(r, m, Run::ToDump, j->dump, "loaded, to");
+        if (LoadedNow(r, m, j)) StartLeg(r, m, Run::ToDump, j->dump, "loaded, to");
         else StartLeg(r, m, Run::ToLoad, j->load, "empty, to");
         if (r.cycleStart < 0) r.cycleStart = now;
         c.brake = 1; return;
@@ -1231,7 +1231,9 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
     case Run::Blocked:
         c.brake = 1;
         if (now - r.t0 > (r.stuckBlocked ? r.retryIn : 30)) { int goal = r.goal; r.stuckBlocked = false; if (r.unstuck > 2) r.unstuck = 2;   // (stuck: one more go, the careful way)
-            Run back = r.resume == Run::ToPark ? Run::ToPark : r.loaded ? Run::ToDump : Run::ToLoad; StartLeg(r, m, back, goal, "trying again:"); }
+            Run back = r.resume == Run::ToPark ? Run::ToPark : LoadedNow(r, m, j) ? Run::ToDump : Run::ToLoad;
+            if (j && back != r.resume && back != Run::ToPark) goal = back == Run::ToDump ? j->dump : j->load;   // what it carries changed while it stood
+            StartLeg(r, m, back, goal, "trying again:"); }
         return;
     }
 }
@@ -1282,6 +1284,14 @@ void Board::BringLoaders() {
         Log(0, "%s: %.0f m from %s, the board drives it there first", j.loader.c_str(), Dist(Mach(j.loader)->o.p, dig->p), dig->name.c_str());
         StartLeg(r, *Mach(j.loader), Run::ToPark, -1, "to its dig,");
     }
+}
+bool Board::LoadedNow(TruckRun& r, const MachineView& m, const Job* j) {
+    if (!m.o.kgKnown || !std::isfinite(m.o.kg)) return r.loaded;
+    // worth a trip to the dump: most of what the job sends a truck on with, else 2 t. Less goes to be loaded (topped up)
+    const double worth = j && j->truckKg > 0 ? 0.6 * j->truckKg : 2000;
+    bool full = m.o.kg >= worth;
+    if (full != r.loaded) Log(0, "%s: %.1f t in its body: %s", r.name.c_str(), m.o.kg / 1000, full ? "it goes to tip" : "it goes to be loaded");
+    r.loaded = full; return full;
 }
 int Board::DigGrade(const char* loader, double* slope) {
     std::lock_guard<std::mutex> l(mu);
