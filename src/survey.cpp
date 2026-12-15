@@ -177,7 +177,7 @@ bool Survey::Features(uint64_t s) {
             if (Rd(a, str) && str[1] < sizeof nm) Read(str[0], nm, (size_t)str[1]);
             Rd(a + MAT_PRICE, price); m.Set("name", std::string(nm)); m.Set("price", std::isfinite(price) ? (double)price : 0.0); mats.Push(m);
         }
-    std::vector<GameRoad> found;
+    std::vector<GameRoad> found; std::vector<GradeStick> sticks;
     for (int i = 0; i < STICK_AREAS; i++) {
         int32_t mode = 0; uint64_t a = s + build->sticks + 0x20ull * i;
         if (!Rd(a, mode) || !Rd(a + 8, v) || v[1] <= v[0] || (v[1] - v[0]) % STICK || (v[1] - v[0]) / STICK > 4000) continue;
@@ -185,6 +185,7 @@ bool Survey::Features(uint64_t s) {
         std::vector<std::pair<double, double>> p; bool ok = true;
         for (size_t k = 0; k < n; k++) { float x = f[k * 6], z = f[k * 6 + 1]; if (!(std::fabs(x) < 1e5f && std::fabs(z) < 1e5f)) ok = false; p.push_back({x, z}); }
         if (!ok) continue;
+        for (size_t k = 0; k < n; k++) { float y = f[k * 6 + 3]; if (std::isfinite(y) && std::fabs(y) < 1e4f) sticks.push_back({i, {p[k].first, p[k].second}, (double)y}); }
         Json r = Json::Obj(), runs = Json::Arr(); r.Set("area", i); r.Set("mode", (int)mode);
         int part = 0;
         for (auto& c : ChainSticks(p, 60)) {
@@ -201,7 +202,7 @@ bool Survey::Features(uint64_t s) {
         r.Set("runs", runs); roads.Push(r);
     }
     o.Set("ready", true); o.Set("materials", mats); o.Set("roads", roads);
-    std::string d = o.Dump(); staked.swap(found); std::lock_guard<std::mutex> l(mu); features.swap(d); return true;
+    std::string d = o.Dump(); staked.swap(found); stickPts.swap(sticks); std::lock_guard<std::mutex> l(mu); features.swap(d); return true;
 }
 
 // ---- for the board: 1 m samples, the trees and the sticks, and only when something that matters has changed
@@ -209,6 +210,8 @@ void Survey::MakeNav(uint32_t load) {
     NavData now; { std::lock_guard<std::mutex> l(navMu); if (load == navEpoch) now = nav; }
     bool roads = now.grid && now.roads.size() == staked.size();
     for (size_t i = 0; roads && i < staked.size(); i++) { roads = now.roads[i].key == staked[i].key && now.roads[i].pts.size() == staked[i].pts.size() && now.roads[i].grade.size() == staked[i].grade.size(); for (size_t j = 0; roads && j < staked[i].pts.size(); j++) roads = Dist(now.roads[i].pts[j], staked[i].pts[j]) < 0.05; for (size_t j = 0; roads && j < staked[i].grade.size(); j++) roads = std::fabs(now.roads[i].grade[j] - staked[i].grade[j]) < 0.02 || (std::isnan(now.roads[i].grade[j]) && std::isnan(staked[i].grade[j])); }
+    roads = roads && now.sticks.size() == stickPts.size();
+    for (size_t i = 0; roads && i < stickPts.size(); i++) roads = now.sticks[i].group == stickPts[i].group && Dist(now.sticks[i].p, stickPts[i].p) < 0.05 && std::fabs(now.sticks[i].y - stickPts[i].y) < 0.01;
     // Fast path: if no terrain tile, tree, or site generation changed since last NavGrid build, skip allocating & scanning the whole grid
     bool gridUnchanged = now.grid && gen == navGen && ver == navGroundVer && treeVer == navTreeVer;
     if (gridUnchanged && roads && now.fine == fine) return;
@@ -230,7 +233,7 @@ void Survey::MakeNav(uint32_t load) {
         if (!same) now.grid = g;
     }
     now.fine = fine;
-    now.roads = staked;
+    now.roads = staked; now.sticks = stickPts;
     std::lock_guard<std::mutex> l(navMu);
     nav = std::move(now); navEpoch = load; navVer++;
 }

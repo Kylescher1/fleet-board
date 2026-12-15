@@ -52,7 +52,7 @@ private:
     // for the board's way-finding (TakeNav)
     std::atomic<uint32_t> epoch{0};
     std::mutex navMu; uint32_t navEpoch = 0;   // separate from potentially large HTTP tile copies
-    std::atomic<long long> navAskedAt{-1000000}; std::atomic<uint32_t> navVer{0}; NavData nav; std::vector<GameRoad> staked;   // staked: the survey thread's own
+    std::atomic<long long> navAskedAt{-1000000}; std::atomic<uint32_t> navVer{0}; NavData nav; std::vector<GameRoad> staked; std::vector<GradeStick> stickPts;   // staked: the survey thread's own
     std::vector<std::vector<V2>> boardLines; std::shared_ptr<const FineGround> fine;   // fine: the survey thread's own
 };
 }  // namespace fb

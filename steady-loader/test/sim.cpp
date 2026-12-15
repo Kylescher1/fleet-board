@@ -56,7 +56,7 @@ int main(int c, char** a) {
         w.p = {w.dig_p, w.dig_h, 0}; w.gcmd = 0;
         auto Park = [&]() { w.k.kg = 0; w.k.ready = true; w.k.id++; for (int n = 0; n < 500; n++) { double ang = U(-75, 75) * DEG + PI, dist = U(15, 28); w.k.p = w.dig_p + Dir(w.dig_h + ang) * dist; w.k.h = U(-PI, PI); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
             bool ok = std::hypot(w.k.p.x - w.p.p.x, w.k.p.z - w.p.p.z) > 13; for (double q = -12; q < 3; q += 1) { V2 c = w.dig_p + Dir(w.dig_h) * q; if (Inside(w.k.rear, c, 3) || Inside(w.k.front, c, 3)) ok = false; } if (ok) break; } };
-        w.k.id = 0; Core k; k.log = LogIt; k.dig = Core::Mark(w.See()); w.p.p = w.p.p - Dir(w.dig_h) * 7; w.p.p = w.p.p + Left(w.dig_h) * U(-1.5, 1.5); w.p.h += U(-0.3, 0.3); Park();
+        w.k.id = 0; Core k; k.log = LogIt; k.dig = Core::Mark(w.See()); if (getenv("ONGRADE")) { k.onGrade = true; k.dig.slope = 0; k.dig.y -= atof(getenv("ONGRADE")); } w.p.p = w.p.p - Dir(w.dig_h) * 7; w.p.p = w.p.p + Left(w.dig_h) * U(-1.5, 1.5); w.p.h += U(-0.3, 0.3); Park();
         if (!k.Start(w.See())) continue; double t = 0, leave = -1, last = 0; St firstHit = OFF; double hitAt = 0, hitS = 0, hitZ = 0; int dn = 0; w.person = crowd;
         while (t < 1200 && k.state != OFF && k.st.dumps < 8) {
             if (crowd) { double ph = t * 0.05; V2 to = (w.dig_p + w.k.p) * 0.5 + V2{6 * sin(ph), 6 * cos(ph * 1.3)}; V2 d = to - w.man; double l = std::hypot(d.x, d.z), st = 1.4 * DT; w.man = t == 0 || l < st ? to : w.man + d * (st / l); }   // walks there (a new truck far off must not make him jump)

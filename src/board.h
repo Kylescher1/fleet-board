@@ -61,7 +61,8 @@ struct NavGrid {                     // w x h samples, row after row along x: sa
 };
 struct GameRoad { std::string key, name; std::vector<V2> pts; std::vector<double> grade; };   // one unbroken run of grade sticks; key keeps it apart from the others. grade: each stick's height (may be empty)
 struct FineGround;                   // roadcond.h: the game's heights at full resolution along the roads
-struct NavData { std::shared_ptr<const NavGrid> grid; std::vector<GameRoad> roads; std::shared_ptr<const FineGround> fine; };
+struct GradeStick { int group = 0; V2 p; double y = 0; };   // one grade stick: its group (the colour it was set with in the game, 0..7) and grade height
+struct NavData { std::shared_ptr<const NavGrid> grid; std::vector<GameRoad> roads; std::shared_ptr<const FineGround> fine; std::vector<GradeStick> sticks; };
 // ---- what the board asks of a machine this tick. Values as the game's inputs take them.
 struct Controls {
     std::string name;
@@ -83,6 +84,8 @@ struct Place {
     V2 p; double h = 0;              // dig: where the bucket meets the pile, facing into it. Others: where a truck's front
                                      // stands, facing the way it drives in (it leaves the same way, forward)
     bool hasGrade = false; double grade = 0;   // dig: the grade height to cut to (else: the ground where it starts)
+    bool onGrade = false; double gradeSlope = 0;   // dig: the bucket holds that grade (rising gradeSlope %), not the ground's bumps
+    int gradeGroup = -1;                          // dig: the grade from this group's grade sticks (height and slope; implies on grade); -1: none
     // fill site (board_fill.cpp): an area the loads are spread over. p: its middle; h: the way trucks face at its spots, towards
     // where they come from (they back up to a spot, the load goes out behind). autoH: h follows the job's load spot until it is set
     std::vector<V2> area; double spacing = 10; bool hasTarget = false; double target = 0; bool autoH = true;
@@ -358,6 +361,10 @@ public:
     void MarkDirty() { std::lock_guard<std::mutex> l(mu); dirty = true; }
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
+    int DigGrade(const char* loader, double* slope);
+    // a dig place's grade: from its stick group (a plane through the nearest sticks), else the height set; n: sticks it used
+    bool GradeOf(const Place& d, double& y, double& slope, int* n = nullptr) const;
+    std::vector<GradeStick> gradeSticks;
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
     // ---- road condition (roadcond.h), any thread
     std::shared_ptr<const RoadConds> RoadCond();      // the latest, worked out off the tick when the ground or the roads change (null: not yet)

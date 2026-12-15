@@ -53,6 +53,10 @@ typedef struct FleetLoaderReport {
 
 typedef int (*FleetBoardLoaderOrderFn)(const char* loader, FleetLoaderOrder* out);
 typedef void (*FleetBoardLoaderReportFn)(const char* loader, const FleetLoaderReport* report);
+/* FleetBoardDigGrade(name, &slope): 1 when the dig place is to be dug on grade: the bucket's edge holds the order's grade_y
+ * (or, without one, the ground at the pile's foot), rising `slope` m per m along the dig line, and does not follow the ground
+ * up or down. 0: dig as the ground lies. A separate function, so a board without it and a loader that never asks both work. */
+typedef int (*FleetBoardDigGradeFn)(const char* loader, double* slope);
 
 #ifdef __cplusplus
 }
