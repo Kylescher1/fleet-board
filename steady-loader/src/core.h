@@ -401,7 +401,9 @@ public:
             else if (r < 0) { if (++noWay > 3) Fail("no clear way to the truck: give it more room"); else { more = 3.0 * noWay; Go(BACK, "no way from here: backs off and looks again"); } } break; }
         case DUMP: {
             Brake(in, o); ArmHold(in, dumpLift, o); const Truck* k = Find(in, loadTruck);
-            if (!k || !k->ready) { o.tilt = 1; if (T() > 3 || !k) Go(LEAVE, "the truck moved while dumping"); break; }
+            // not ready: hold the bucket back. Given up only when that lasts two seconds (a bucket landing settles the truck,
+            // and it is "still" again a second later), not at the first such tick once three seconds have gone
+            if (!k || !k->ready) { o.tilt = 1; if (!k || ++gone > 120) { gone = 0; Go(LEAVE, "the truck moved while dumping"); } break; } gone = 0;
             if (in.kg < low - 25) { low = in.kg; grow = t; }
             bool out = in.tilt < dumpTilt + 3 * DEG;
             // leaning, the bucket's lower end comes down on the rail before it is tipped out: hold it just over that and let it run
