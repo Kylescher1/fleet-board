@@ -118,7 +118,7 @@ void TickDigger(DigUnit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool
     if (got && have.state != FLEET_DIGGER_DONE) u.calOk = false;
     bool clear = true; if (ok) for (const V2& p : sc.people) clear = clear && Dist(p, in.c) > (u.calOk ? u.core.cal.reachMax : 12) + 3;
     if (got && have.state == FLEET_DIGGER_ASKED && !u.setupOn && ok && !seated && u.mine && !lost && canStart) {
-        if (!clear) { if (++u.sayT >= 30) { u.sayT = 0; u.link.DiggerPut(u.name.c_str(), DigPut(u, FLEET_DIGGER_ASKED, nullptr, "waits: everybody must stand clear of its reach (12 m or more)")); } }
+        if (!clear) { if (++u.sayT >= 30) { u.sayT = 0; u.link.DiggerPut(u.name.c_str(), DigPut(u, FLEET_DIGGER_ASKED, nullptr, "waits: everybody must stand clear of its reach (15 m or more)")); } }
         else { std::array<std::vector<int>, dig::NJ> c; std::vector<int> r; DigCandidates(u.md.ctl, c, r, u.brake); u.setup.Start((int)u.md.ctl.size(), c, r); u.used = r; for (auto& l : c) u.used.insert(u.used.end(), l.begin(), l.end()); u.setupOn = true; u.go = false; u.calOk = false;
             ml->Log(MOD, "%s: setup: moving each control a little to see what it does (stand clear)", u.name.c_str()); u.link.DiggerPut(u.name.c_str(), DigPut(u, FLEET_DIGGER_RUNNING, nullptr, "moving each control a little: stand clear")); }
     }

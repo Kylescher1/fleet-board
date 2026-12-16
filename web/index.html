@@ -2086,8 +2086,8 @@ function setTool(t) {
   if (t !== "send") ui.sendWho = null;
   if ((t === "dig" || t === "site") && !ui.digLoader) {
     const sel = ui.sel && ui.sel.type === "machine" && machine(ui.sel.id);
-    const loaders = S.machines.filter((m) => m.kind === "loader");
-    if (sel && sel.kind === "loader") ui.digLoader = sel.name;
+    const loaders = S.machines.filter((m) => digsFor(m));
+    if (sel && digsFor(sel)) ui.digLoader = sel.name;
     else if (loaders.length === 1) ui.digLoader = loaders[0].name;
   }
   if (t !== "road" && ui.roadPts.length > 1) { const pts = ui.roadPts; offerUndo("The road you were drawing is put away", () => { setTool("road"); ui.roadPts = pts; setHint(); }); }
@@ -2121,7 +2121,7 @@ function setHint(extra) {
     s = pickHint();
   } else if (ui.tool === "dig" && !ui.digLoader) s = "Pick the loader first: press anywhere on the map";
   else if (STEPS3[ui.tool]) {
-    const held = drag && drag.kind === "new", more = ui.tool === "dig" && S.machines.filter((m) => m.kind === "loader").length > 1 && !held;
+    const held = drag && drag.kind === "new", more = ui.tool === "dig" && S.machines.filter((m) => digsFor(m)).length > 1 && !held;
     s = stepHint((ui.tool === "dig" ? `${esc(nice(ui.digLoader))} digs here` : KIND3[ui.tool]) + forJob, STEPS3[ui.tool], held ? 1 : 0, ui.tool === "dump" ? "The load goes out behind it." : "") + hintButtons([...(more ? [["loader", "Other loader"]] : []), ["cancel", "Cancel", "Esc"]]);
   }
   else if (ui.tool === "fill") s = fillHint(forJob);
@@ -2488,12 +2488,12 @@ function openMenu(x, y, items) {
 }
 document.addEventListener("pointerdown", (e) => { if (!$("menu").contains(e.target) && e.target !== cv) hideMenu(); });
 function pickLoaderThen(x, y, then) {
-  const loaders = S.machines.filter((m) => m.kind === "loader");
+  const loaders = S.machines.filter((m) => digsFor(m));
   if (!loaders.length) { toast("No loader on the site", true); setTool("select"); return; }
   openMenu(x, y, [{ head: "Which loader digs?" }, ...loaders.map((m) => ({ html: `<span class="dot" style="background:${KIND_COLOR.loader}"></span>${esc(nice(m.name))}`, fn: () => { ui.digLoader = m.name; setTool("dig"); then(); } }))]);
 }
 function openMapMenu(x, y, w) {
-  const loaders = S.machines.filter((m) => m.kind === "loader"), items = [];
+  const loaders = S.machines.filter((m) => digsFor(m)), items = [];
   const hit = hitTest(x - cv.getBoundingClientRect().left, y - cv.getBoundingClientRect().top);
   const who = ui.sel && ui.sel.type === "machine" && movable(machine(ui.sel.id)) ? machine(ui.sel.id) : null;   // the machine a right-click sends
   const sendItem = (what, go, to) => {
@@ -2608,7 +2608,7 @@ function stateOf(m) {
     else if (held) { q.cls = "wait"; q.short = held.short; q.need = { title: `${nice(m.name)} has not moved for ${fleetAgo(fleetWaited(m))}`, why: held.full + ".", stop: trip, send: trip }; }
     return q;
   }
-  if (m.kind === "loader" && jobOfLoader(m.name)) {
+  if (digsFor(m) && jobOfLoader(m.name)) {
     const q = jobOfLoader(m.name), on = q.active && !q.paused, st = m.loaderRun && m.loaderRun.status;
     if (noLoaderMod(st) || !m.loaderRun || /not installed/.test(st)) return { cls: on ? "go" : "", text: `On ${q.name} · you drive it`, working: on };
     return { cls: on ? "go" : "", text: on ? (/^full/.test(st) ? "Bucket " + fleetNames(st) : fleetCap(fleetNames(st))) : q.paused ? `Paused · on ${q.name}` : `Ready · on ${q.name}`, working: on };
@@ -2805,7 +2805,8 @@ function machineCard(m) {
   const tip = (a) => (!j || !/^(Stop it|Send)/.test(a.text) ? "" : isTruck(m) ? `This takes it off ${j.name}` : /^Stop/.test(a.text) && j.active ? `This stops ${j.name} too` : ""), b = (a) => `<button class="btn sm ${a.pri ? "pri" : ""}" data-act="1" title="${esc(tip(a))}">${esc(a.text)}</button>`;
   h += `<div class="btns">${acts.filter((a) => !more(a) && a.text !== "Stop here").map(b).join("")}</div>`;
   const lab = `<button class="btn sm" data-lab="1">${ui.lab === m.name ? "Close the controls lab" : "Controls lab"}</button>`;
-  if (ui.lab === m.name) h += `<div class="btns">${lab}</div>` + labHtml(m);
+  if (ui.lab === m.name) h += `<div class="btns">${lab}</div>` + diggerHtml(m) + labHtml(m);
+  else if (m.digger && m.digger.state !== "done" && fleetMine()) h += `<div class="small">An excavator: set it up in its Controls lab before a job uses it as its loader.</div>`;
   if (m.kind === "dozer" && fleetMine()) h += regradeHtml(m);
   if (!sell) {
     h += fold("more", "More");
@@ -2821,6 +2822,18 @@ function machineCard(m) {
   return h + `</div>`;
 }
 const labSeen = {};
+// a machine a job may have as its loader: a wheel loader, or an excavator Steady Loader works once it is set up (board_digger.cpp)
+function digsFor(m) { return m.kind === "loader" || !!m.digger; }
+function diggerHtml(m) {
+  const d = m.digger; if (!d) return "";
+  const j = jobOfLoader(m.name), busy = S.seated === m.name ? "Get out of it first." : j && j.active && !j.paused ? `It is running ${j.name}: pause or stop that first.` : "";
+  const say = { none: "Not set up yet: a job with it as its loader will not start.", asked: "Asked for: get out, stand 15 m clear, and wait.", running: "Running: keep clear, it moves each control.", done: "Set up.", failed: "The setup failed." }[d.state] || d.state;
+  let h = `<div class="muted" style="margin-top:8px"><b>Excavator setup</b>. Steady Loader learns which control moves the boom, the stick, the bucket and the swing by moving each a little, and how far the arm reaches. Park it on flat open ground, get out, keep 15 m clear (it holds still while anyone is closer), and press the button. It takes a minute or two.</div>
+    <div class="note"><b>${esc(say)}</b>${d.note ? " " + esc(d.note) : ""}</div>`;
+  if (d.state === "done" && d.joints) h += `<div class="small">${d.joints.map((x) => `${esc(x.joint)}: input +${String(x.input).padStart(2, "0")}${x.sign < 0 ? " (reversed)" : ""}, ${x.degS}°/s`).join(" · ")} · reach ${(+d.reachMin).toFixed(1)} to ${(+d.reachMax).toFixed(1)} m</div>`;
+  if (fleetMine()) h += `<div class="btns"><button class="btn sm pri" data-digsetup="1" ${busy ? `disabled title="${esc(busy)}"` : ""}>${d.state === "done" ? "Set it up again" : "Set up the excavator"}</button>${d.state !== "none" ? `<button class="btn sm" data-digforget="1" ${busy ? "disabled" : ""}>Forget it</button>` : ""}</div>`;
+  return h;
+}
 function labHtml(m) {
   if (!m.ctl) return `<div class="muted" style="margin-top:8px">Reading its control inputs…</div>`;
   const names = m.kind === "dozer" ? ["", "", "", "", "brake", "park", "", "", "", "", "", "", "left track", "right track"] : ["drive", "steer", "lift", "tilt", "brake", "park"];
@@ -2938,7 +2951,7 @@ function jobHolds(j) {
 let freshJob = 0;   // the job made last on this page: first in the list while it is being set up
 const handLoad = new Set();   // jobs where the player said: I load the trucks myself
 async function newJob() {
-  const ls = S.machines.filter((m) => m.kind === "loader"), free = ls.filter((m) => !jobOfLoader(m.name));
+  const ls = S.machines.filter((m) => digsFor(m)), free = ls.filter((m) => !jobOfLoader(m.name));
   const r = await api("job.set", ls.length === 1 && free.length === 1 ? { loader: free[0].name } : {}); if (!r.ok) return;
   freshJob = r.id; folds["setup" + r.id] = true; $("pane").scrollTop = 0;
 }
@@ -3027,7 +3040,7 @@ function jobTruckRow(j, t, holds) {
   return `<div class="tr jt"><button class="jgo" data-jshow="${esc(t)}" title="Show ${esc(nice(t))} on the map"><span class="dot" style="background:${KIND_COLOR[m ? m.kind : "hauler"]}"></span><span class="grow"><b>${esc(nice(t))}</b>${leg == null ? "" : `<span class="legs" title="${JOB_LEGS[leg]}">${JOB_LEGS.map((_, i) => `<i class="${i === leg ? "on " + cls : i < leg ? "past" : ""}"></i>`).join("")}</span>`}<span class="sub"><span class="pil ${cls}">${esc(text)}</span></span></span>${r.loads ? `<span class="ld" title="${r.cycle ? "Last round " + fmtT(r.cycle) : ""}"><b>${r.loads}</b> load${r.loads === 1 ? "" : "s"}</span>` : ""}</button>${r.st === "loading" ? `<button class="btn sm ${j.loader && !/waiting for Send/.test(r.why || "") ? "" : "pri"}" data-send="${esc(t)}" title="It is loaded: let it drive to the dump spot">Loaded, go tip</button>` : ""}<button class="x" data-rm="${esc(t)}" title="Take it off the job" aria-label="Take ${esc(nice(t))} off the job">&times;</button></div>`;
 }
 function jobsHtml() {
-  const loaders = S.machines.filter((m) => m.kind === "loader");
+  const loaders = S.machines.filter((m) => digsFor(m));
   if (!S.jobs.length) return connected || everConnected ? `<div class="card jfirst"><h4>Set up your first job</h4><p>A job keeps trucks going round by themselves: loaded at one place, tipped at another.</p>
     <ol><li style="--c:${PLACE_COLOR.dig}"><b>Dig</b> where the loader takes from the pile</li><li style="--c:${PLACE_COLOR.load}"><b>Load spot</b> where trucks stand to be loaded</li><li style="--c:${PLACE_COLOR.dump}"><b>Dump spot</b> where they tip</li><li style="--c:var(--ink)"><b>Trucks</b> and then Start</li></ol>
     <button class="btn pri jstart" data-newjob="1">+ New job</button><div class="muted" style="margin-top:8px">It takes you through it step by step. Nothing drives until you press Start.</div></div>` : `<div class="empty">Waiting for the game…</div>`;
@@ -3204,7 +3217,7 @@ function placesHtml() {
   let h = "";
   if (!S.places.length) {
     h += `<h3>Put the first place on the map</h3>`;
-    for (const [k, , say] of tools) if (k !== "dig" || S.machines.some((m) => m.kind === "loader")) h += `<button class="start3" data-add3="${k}">${MARK3(k)}<span><b>${k === "road" ? "Draw a road" : k === "dig" ? "Dig here" : KIND3[k]}</b><span class="t">${k === "dig" ? "The board makes the job and a load spot beside the dig" : say}</span></span></button>`;
+    for (const [k, , say] of tools) if (k !== "dig" || S.machines.some((m) => digsFor(m))) h += `<button class="start3" data-add3="${k}">${MARK3(k)}<span><b>${k === "road" ? "Draw a road" : k === "dig" ? "Dig here" : KIND3[k]}</b><span class="t">${k === "dig" ? "The board makes the job and a load spot beside the dig" : say}</span></span></button>`;
     h += `<div class="muted" style="padding:2px 4px 6px">Or right-click the map where you want it.</div>`;
   } else h += `<div class="addrow3" role="group" aria-label="Add to the map">${tools.map(([k, t, say]) => `<button data-add3="${k}" title="${say}" aria-label="Add: ${t}">${MARK3(k)}+ ${t}</button>`).join("")}</div>`;
   const key = sel ? sel.type + sel.id : "", fresh = key !== listSel3; listSel3 = key;   // a fresh choice opens its group; after that the group can be folded again
@@ -3237,7 +3250,7 @@ function showRoad(r) {
 }
 function addFrom3(k, el) {   // the same as the tool in the top bar
   if (k !== "dig") { setTool(k); return; }
-  ui.digLoader = null; const r = el.getBoundingClientRect(), ls = S.machines.filter((m) => m.kind === "loader"); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(r.left, r.bottom + 4, () => {});
+  ui.digLoader = null; const r = el.getBoundingClientRect(), ls = S.machines.filter((m) => digsFor(m)); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(r.left, r.bottom + 4, () => {});
 }
 let cardShown3 = "";
 function bindPlaces3(P) {
@@ -3397,12 +3410,14 @@ function bindSide() {
     const r = await api("regrade.set", d); if (!r.ok) return;
     if ((await api("regrade.start", { id: r.id })).ok) toast("Regrading… the log says how it goes");
   }));
+  P.querySelectorAll("[data-digsetup]").forEach((el) => (el.onclick = () => api("digger.setup", { name: ui.sel.id })));
+  P.querySelectorAll("[data-digforget]").forEach((el) => (el.onclick = () => api("digger.forget", { name: ui.sel.id })));
   P.querySelectorAll("[data-bladeok]").forEach((el) => (el.onclick = () => api("lab.bladeok", { name: ui.sel.id, ok: el.dataset.bladeok === "1" })));
   P.querySelectorAll("[data-rgstop]").forEach((el) => (el.onclick = () => api("regrade.stop", { id: +el.dataset.rgstop })));
   P.querySelectorAll("[data-rgdel]").forEach((el) => (el.onclick = () => api("regrade.del", { id: +el.dataset.rgdel })));
   P.querySelectorAll("[data-gojob]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); setTab("jobs"); }));
   P.querySelectorAll("[data-newjob]").forEach((el) => (el.onclick = newJob));
-  P.querySelectorAll("[data-digtool]").forEach((el) => (el.onclick = (e) => { ui.digLoader = null; const r = el.getBoundingClientRect(); const ls = S.machines.filter((m) => m.kind === "loader"); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(r.left, r.bottom + 4, () => {}); }));
+  P.querySelectorAll("[data-digtool]").forEach((el) => (el.onclick = (e) => { ui.digLoader = null; const r = el.getBoundingClientRect(); const ls = S.machines.filter((m) => digsFor(m)); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(r.left, r.bottom + 4, () => {}); }));
   P.querySelectorAll(".card[data-job]").forEach((card) => {
     const id = +card.dataset.job;
     card.querySelectorAll("[data-jname]").forEach((el) => (el.onchange = () => api("job.set", { id, name: el.value })));
@@ -3540,7 +3555,7 @@ function openHelp(at) {
   const on = $("modalBox").querySelector(".hp-nav .on"); on.scrollIntoView({ block: "nearest", inline: "center" });
 }
 function openWelcome() {
-  const ms = S.machines.filter(movable), can = ms.filter(canGo).length, loaders = S.machines.some((m) => m.kind === "loader"), j = guideJob();
+  const ms = S.machines.filter(movable), can = ms.filter(canGo).length, loaders = S.machines.some((m) => digsFor(m)), j = guideJob();
   const card = (id, icon, color, title, text, key, no) => `<button class="wel-c" data-hp="${id}" style="--wc:${color}" ${no ? "disabled" : ""}><span>${icon}</span><span><b>${title}</b><small>${no || text}</small></span>${key ? KEY(key) : ""}</button>`;
   helpShow("welcome", `${helpTop(S.host ? "Welcome to Fleet Board" : "Welcome: you are watching")}<div class="wel-in">
   <p>${S.host ? `This is your site, live.${can ? ` The board can drive ${can} of its ${ms.length} machine${ms.length === 1 ? "" : "s"}.` : ""} How would you like to start?` : "This is the site, live. Only the host's game drives machines, so here you look on."}</p>
@@ -3591,7 +3606,7 @@ function guideTruck(j) {   // the nearest truck that is free
 }
 function guideSteps() {
   const j = guideJob(), jn = j ? esc(j.name) : "", free = j && guideTruck(j), dug = !!j && jobHas(j, "load") && (!j.loader || jobHas(j, "dig")), dump = !!j && jobHas(j, "dump"), crew = !!j && j.trucks.length > 0, ready = dug && dump && crew;
-  const loader = S.machines.some((m) => m.kind === "loader"), btn = (a, t, cls = "pri") => `<button class="btn sm ${cls}" data-g="${a}">${t}</button>`;
+  const loader = S.machines.some((m) => digsFor(m)), btn = (a, t, cls = "pri") => `<button class="btn sm ${cls}" data-g="${a}">${t}</button>`;
   return [
     { ok: !!guide.sent, t: "Send a machine somewhere", d: "Pick a machine, then click where it should go.", b: btn("send", "Pick a machine") },
     { ok: dug, t: "Show a loader where to dig", d: loader ? "Press where the bucket should meet the pile and drag towards the pile. The board adds a job and a load spot." : "There is no loader on the site. A job can do without: make a load spot, and choose it in a new job's Setup.", b: loader ? btn("dig", "Dig here") : btn("load", "Make a load spot") + btn("newjob", "+ New job", "") },
@@ -3624,7 +3639,7 @@ function renderGuide() {
 function guideOpen() { guide.hidden = guide.shut = false; guideSave(); renderGuide(); }
 function guideShow() { guideOpen(); if (!connected || !S.host) toast("The list shows once this game drives the site"); }
 function guideDig() {
-  const b = document.querySelector('[data-tool="dig"]').getBoundingClientRect(), ls = S.machines.filter((m) => m.kind === "loader");
+  const b = document.querySelector('[data-tool="dig"]').getBoundingClientRect(), ls = S.machines.filter((m) => digsFor(m));
   if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(b.left, b.bottom + 8, () => {});
 }
 guideEl.addEventListener("pointerdown", () => { guideHeld = true; }); for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => setTimeout(() => { guideHeld = false; }, 0));
@@ -3721,14 +3736,14 @@ Object.assign(HINT3, {
 });
 function siteHint() {
   if (!ui.digLoader) return "Pick the loader that digs it: press anywhere on the map";
-  const n = ui.sitePts.length, more = S.machines.filter((m) => m.kind === "loader").length > 1 && !n;
+  const n = ui.sitePts.length, more = S.machines.filter((m) => digsFor(m)).length > 1 && !n;
   return stepHint(`${esc(nice(ui.digLoader))} digs out an ore site${n ? ` · ${n} corner${n > 1 ? "s" : ""}` : ""}`, ["Click a corner, or press and drag a rectangle", "click round it", "double-click the last corner"], n ? 1 : 0, n ? "" : "It is dug point by point, from the edge nearest the loader.")
     + hintButtons(n ? [["sfinish", "Finish", "Enter", "pri", n < 3], ["sback", "Undo corner", "Esc"]] : [...(more ? [["sloader", "Other loader"]] : []), ["cancel", "Cancel", "Esc"]]);
 }
 function siteTip(s) { return `<b>${esc(s.name)}</b> · ore site<br>${esc(siteProgress(s))}${s.job && jobById(s.job) ? "<br>dug by " + esc(jobById(s.job).name) : ""}`; }
 function siteRow3(s) { return `<div class="row p3" tabindex="0" data-s="${s.id}" title="Show it on the map">${MARK3("site")}<div class="grow"><div class="nm">${esc(s.name)}</div><div class="sub">${esc(siteProgress(s))}</div></div><div class="right">${Math.round(polyArea(s.pts))} m²</div></div>`; }
 function siteCard(s) {
-  const j = s.job && jobById(s.job), loaders = S.machines.filter((m) => m.kind === "loader" && !jobOfLoader(m.name));
+  const j = s.job && jobById(s.job), loaders = S.machines.filter((m) => digsFor(m) && !jobOfLoader(m.name));
   let h = `<div class="card p3" data-key3="s${s.id}"><h4>${MARK3("site")}<input value="${esc(s.name)}" data-sname="${s.id}" maxlength="40" aria-label="name of this ore site" title="Click to rename it"></h4>`;
   h += `<div class="muted">The loader digs this area out point by point, the row nearest it first. A point is done when the ground over it has come down ${s.grade != null ? `to ${s.grade} m` : `${s.depth} m`}, or after ${s.loads} truckload${s.loads === 1 ? "" : "s"} from it.</div><div class="kv">`;
   h += `<span>Dug by</span><span class="fx"><select data-sjob="${s.id}" aria-label="the job that digs it" style="max-width:100%"><option value="0">no job</option>${S.jobs.map((q) => `<option value="j${q.id}" ${j && q.id === j.id ? "selected" : ""}>${esc(q.name)}${q.loader ? " · " + esc(nice(q.loader)) : ""}</option>`).join("")}${loaders.map((m) => `<option value="l${esc(m.name)}">${esc(nice(m.name))} (a new job)</option>`).join("")}</select></span>`;

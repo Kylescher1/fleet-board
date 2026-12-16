@@ -56,7 +56,7 @@ Json Board::DiggerCommand(const std::string& op, const Json& c) {
         if (!host) return Err("only the host's game can run a setup");
         if (const Job* j = JobOfLoader(n); j && j->active && !j->paused) return Err("pause or stop " + j->name + " first");
         if (!IsDigger(n)) return Err(n + " is not an excavator the board knows");
-        DiggerCal& d = diggerCals[n]; d.s = FleetDiggerSetup(); d.s.version = FLEET_LINK_VERSION; d.s.state = FLEET_DIGGER_ASKED; snprintf(d.s.note, sizeof d.s.note, "asked: get out and stand clear (12 m); Steady Loader then moves each control a little"); d.askT = now;
+        DiggerCal& d = diggerCals[n]; d.s = FleetDiggerSetup(); d.s.version = FLEET_LINK_VERSION; d.s.state = FLEET_DIGGER_ASKED; snprintf(d.s.note, sizeof d.s.note, "asked: get out and stand 15 m clear; Steady Loader then moves each control a little"); d.askT = now;
         Log(1, "%s: excavator setup asked for", n.c_str()); Json o = Json::Obj(); o.Set("ok", true); return o;
     }
     if (op == "digger.forget") {

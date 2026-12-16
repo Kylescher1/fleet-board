@@ -38,6 +38,38 @@ Then park a hauler within 45 m of the loader. Keys and the other settings are in
 
 Don't let AutoDump and this mod run the same loader: AutoDump writes its controls later in the step and would win.
 
+## Excavators (not yet tried in the game)
+A job in Fleet Board may have an excavator as its loader. Steady Loader digs at the job's dig place, lifts clear, swings to the
+truck at the load place, empties the bucket over the middle of its body, swings back and counts the buckets. It goes round the way
+that keeps the bucket off the truck's cab, and lifts higher when it must. Anyone within its reach (plus 2.5 m) holds it still.
+
+It works the excavators that are mods built from parts, such as the DRM EX-55 and the Long Reach Excavator. Before it can work
+one, it learns which control moves the boom, the stick, the bucket and the swing, and how far the arm reaches. That is a setup run
+from Fleet Board, once for each excavator. The board keeps the result with its plan, and a job with an excavator that is not set up
+does not start.
+
+Whether it can work the game's own excavator is not known yet. When the game loads one, `modloader.log` has a line from Steady
+Loader saying so.
+
+What to do once in the game:
+1. Install both mods (Fleet Board and Steady Loader) and start the game.
+2. Place the mod excavator on flat open ground, with no truck near it. Get out of it.
+3. In Fleet Board, select the excavator, open **Controls lab**, and press **Set up the excavator**. Stand at least 15 m away.
+   It moves each control a little, then opens and curls the bucket. It takes a minute or two. The panel then says **Set up**
+   and lists the controls it found and the arm's reach. If it says the setup failed, the note says why. `modloader.log` lists
+   every control it tried.
+4. Watch it during the setup. If any part moves the wrong way, or something other than the arm moves, press **Forget it** and
+   say so.
+5. Make a job with **Dig here**, choosing the excavator, with the dig place in front of it and within its reach. The board
+   puts the load place beside the excavator, with the truck's front pointing away from the dig. Set the buckets per truck and
+   the dump place, add the trucks, and start the job.
+6. Watch the first loads from outside its reach. Pause the job if the bucket comes near a cab.
+
+Things it takes as given, which only the game can show:
+- The mod's bodies are named like the excavator's parts (boom, stick or arm, bucket, house or upper).
+- Writing a control works as a lever pushed that far.
+- A truck's cab stands at most 1.5 m above its body's rails.
+
 ## Building
 `build.bat none` builds `build\steady_loader.dll` (Visual Studio 2022). `build.bat` alone also installs it into the game's mods
 folder; close the game first.
