@@ -1054,7 +1054,7 @@ bool Board::Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, 
     }
     if (hinge) HingeRate(r, m, c);
     // its whole body against every other machine's (the checks above look only behind and ahead of it): a turn swings the body
-    // sideways, and one turning round at a dump swung into a truck that stood beside it. Closer than 0.6 m between bodies (3.6 m
+    // sideways, and one turning round at a dump swung into a truck that stood beside it. Closer than about 0.3 m between bodies (3.3 m
     // between their middle lines) and closing: it stops, and after 8 s works the rest out again from where it stands
     if (left >= 0.3 && (c.drive != 0)) {
         const std::vector<V2> mine = BodyAt(m.o, m.o.p, m.o.h, m.o.g); double dmin = 1e9; std::string who;
@@ -1064,7 +1064,7 @@ bool Board::Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, 
         }
         const bool closing = r.swingT >= 0 && now - r.swingT < 0.5 && dmin < r.swingD - 0.005;
         r.swingD = dmin; r.swingT = now;
-        if (dmin >= 3.8) r.swingHold = false; else if (dmin < 3.6 && closing) r.swingHold = true;   // (held till they are apart again)
+        if (dmin >= 3.5) r.swingHold = false; else if (dmin < 3.3 && closing) r.swingHold = true;   // (held till they are apart again)
         if (r.swingHold) {
             c.drive = 0; c.brake = 1; r.why = "waiting: " + who + " beside it"; r.lastMoveT = now;
             if (r.behindT <= 0) r.behindT = now;
