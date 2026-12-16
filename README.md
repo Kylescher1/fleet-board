@@ -229,6 +229,37 @@ Anyone who can open the board's page is a person on it: a page asks for a name o
 - **Guests in a multiplayer game:** a guest's own mod only watches; nothing is sent over the game's network. To manage, the host sets `allow other devices = true` in `mod_configs\fleet_board.ini` and restarts the game; **Settings → People** on the host's board then shows the address to share, such as `http://192.168.1.20:8787/`. The guest opens it in a browser. That works on the same home network, or across the internet over a VPN such as Tailscale or ZeroTier. Use the IP address, not a computer name: the board answers only to addresses. The first time, Windows may ask whether to let the game through its firewall: allow it on private networks.
 - Who may do what is kept in `mods\fleet_board\team.json`, beside the plan. Loading a plan does not change it.
 
+### The haul line: every truck between load and tip
+
+Under the top bar of the board page there is a line for each running haul job: the load place on the left, the tip on the right. Each truck sits on it by how far along its trip it is. A loaded truck is filled in and moves right; an empty one is outlined and moves left. A pause badge means it is waiting (point at it to read why), red with `!` means it is stuck. The ends show who is being loaded and how many are in line, and who is tipping and the dumps per hour. One-lane stretches are marked on the line. Click a truck to find it on the map.
+
+<http://127.0.0.1:8787/?strip=1> shows the line on its own, dark, sized for a small window.
+
+### The haul line over the game (Windows)
+
+The game can't draw the line itself, so a helper lays it over the top of the Dirt Town window, always on top. The two files are in the repo's `tools\` folder (`build.bat` doesn't copy them anywhere).
+
+1. Start the game (windowed or borderless: nothing shows over exclusive full screen) and load a site.
+2. Double-click `tools\strip-overlay.bat`. It opens the line in a Chrome (or Edge) window of its own, without borders, centred along the top of the game's picture, and keeps it there when the game window moves. It hides while the game is minimised and closes when the game closes. Your own board tab is not touched.
+3. While it runs: **Ctrl+Alt+T** click-through on or off (clicks go to the game), **Ctrl+Alt+H** hide or show, **Ctrl+Alt+Q** close. Closing its console window closes it too.
+
+Options go after the name, for example `strip-overlay.bat -ClickThrough -Opacity 0.7 -Width 900 -Top 40`. `-Width`/`-Height` are page pixels (1080 x 70 by default, scaled for the screen), `-Top` moves it down, `-Opacity` is 0.2 to 1 (0.85 by default), `-Browser` gives the path to `chrome.exe` or `msedge.exe`.
+
+### Digging ore with a wheel loader
+
+- **Ore first** (Settings → Digging, on by default). Where the map knows what the ground is made of, an ore site skips points with no ore on top and is done with a point once its ore is gone, and a grade is never cut below the bottom of the ore. The job card says what the loader is digging ("digging ironstone (1.5 m of it)"). On a plain job the board also moves a dig place that is on dirt onto ore within 25 m, and it moves the dig place to the nearest face when Steady Loader reports there is nothing to dig there (not for excavators). The log and the card say when and why.
+- **The dig place follows the face.** As the loader digs the face back, the dig place moves along its own line, never sideways: once the pile's foot has been more than 3 m further along for three digs in a row, it moves to 1 m short of the face and the loader goes on without stopping. It moves at most 8 m in all from where you put it, and it stays put on poor ground, where the ore ends, or where the load spot would be more than 8 m further away. After 8 m, move the dig place (and perhaps the load spot) yourself. The log says `moves Dig 1 N m along its line to the face`.
+- **Fuller buckets.** On a bed of ore the loader keeps pushing while the bucket fills, up to 92% or 9 m, and cuts a little deeper next time if a long push still came up short. A bucket under 85% gets another bite in the same lane (up to 4). A pile that keeps giving light buckets is reported as "the bucket comes up empty: move the dig place".
+- **The load place moves to level ground.** Steady Loader won't load a truck that leans more than 9°. A truck refused for its lean first moves on to a flatter stand nearby. If there is none, the board moves the load place itself, up to 40 m, behind the dig face and no further from it, and sends the trucks there. The log says `moves Load 1 N m to level ground (truck leaned N°)`. It also moves it before the next truck arrives when a fresh map shows the stand has become too steep.
+
+### Trucks at busy places and at the tip
+
+- A truck waiting its turn at a load or dump place stands clear of the way out of that place, and backs up out of it if needed, so the truck leaving is never stuck behind it. Where the place is at the end of a one-lane road, the next truck can wait at a stand beside the place instead of out on the lane. The loaded truck leaving always goes first.
+- Trucks wait their turn near the place, not hundreds of metres back, and they don't back out into a waiting truck.
+- Backing in to tip is planned over the flattest ground near the mark.
+- Trucks the board can't weigh tip for longer: 8 s at full raise (was 4), two shakes and a second raise (about 15 s more). Trucks it can weigh still tip until the weight says empty.
+- Loaded trucks go faster on haul roads: they take bends and sloped or rough ground faster than before.
+
 ## The map
 
 The ground is read live from the game: relief, contours (the closer you zoom, the finer: 5, 2, 1 and 0.5 m), water, every standing tree, ore lying open on the surface, your roads, and the sell site (the load-out's feeder). Dig somewhere and the map follows a few seconds later. The card at the top right switches each of these on and off. Point at the ground to read its height and what it is made of.
