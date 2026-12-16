@@ -73,7 +73,7 @@ static Truck2 Hauler(V2 bed, double h, int id) {   // as the loader's sim lays a
     k.rear = {k.p, h, 1.45, 2.6}; V2 hinge = k.p + d * 2.525; k.front = {hinge + d * 1.75, h, 1.45, 1.75}; k.ready = true; k.want = 4; return t;
 }
 
-struct Case { const char* what; bool named; unsigned seed; double digR, bedAz, bedR, truckH; bool person = false; double scale = 1; bool late = false; };
+struct Case { const char* what; bool named; unsigned seed; double digR, bedAz, bedR, truckH; bool person = false; double scale = 1; bool late = false; bool board = false; };
 static void Run(const Case& c) {
     std::mt19937 rng(c.seed); World w; w.base = std::uniform_real_distribution<double>(-PI, PI)(rng); w.at = {std::uniform_real_distribution<double>(-50, 50)(rng), 20};
     std::vector<int> perm(w.n); for (int i = 0; i < w.n; i++) perm[i] = i; std::shuffle(perm.begin(), perm.end(), rng);
@@ -100,8 +100,14 @@ static void Run(const Case& c) {
     CHECK(t < 40, "%s: setup took %.0f s", c.what, t);
     // the job: dig ahead of it, the truck to one side
     double yaw0 = w.base + w.th[SWING];
-    Digger d; d.cal = cal; d.log = &LogIt; d.digP = w.at + Dir(yaw0) * c.digR; d.digSet = true;
-    w.trucks.push_back(Hauler(w.at + Dir(yaw0 + c.bedAz) * c.bedR, yaw0 + c.truckH, 7));
+    Case c2 = c;
+    if (c.board) {   // where Fleet Board puts them (src/board_digger.cpp DiggerBand, DiggerLoadSpot): the dig place in the middle of the band
+        double drag = Cl(0.3 * cal.reachMax, 0.8, 4.0), lo = cal.reachMin + 0.5 * drag + 0.1, hi = cal.reachMax - 0.3 - 0.5 * drag - 0.1;   // it digs in, and the body's
+        c2.digR = 0.5 * (lo + hi); c2.bedR = std::max(cal.reachMin + 0.3, 0.5 * (cal.reachMin + cal.reachMax - 0.3)); c2.truckH = PI;   // middle beside it, front away
+        if (verbose) printf("   board: dig %.1f m out (band %.1f to %.1f), the body's middle %.1f m to the side\n", c2.digR, lo, hi, c2.bedR);
+    }
+    Digger d; d.cal = cal; d.log = &LogIt; d.digP = w.at + Dir(yaw0) * c2.digR; d.digSet = true;
+    w.trucks.push_back(Hauler(w.at + Dir(yaw0 + c2.bedAz) * c2.bedR, yaw0 + c2.truckH, 7));
     DIn in = w.See(); std::string why = d.Reachable(in, w.trucks[0].k); CHECK(why.empty(), "%s: %s", c.what, why.c_str());
     CHECK(d.Start(in), "%s: would not start: %s", c.what, d.why.c_str()); if (d.state == D_OFF) return;
     int done = 0; double tDone = -1, held = 0; t = 0;
@@ -140,6 +146,9 @@ int main(int argc, char** argv) {
     Run({"a person walks into its reach", true, 5, 3.8, 90 * DEG, 4.2, 0, true});
     Run({"the truck comes a minute late", false, 6, 3.8, -90 * DEG, 4.2, PI, false, 1, true});
     Run({"a long reach machine, twice the size", false, 7, 8.6, 95 * DEG, 8.8, 180 * DEG, false, 2.2});
+    Run({"as the board lays it out, truck left", true, 8, 0, 90 * DEG, 0, 0, false, 1, false, true});
+    Run({"as the board lays it out, truck right", false, 9, 0, -90 * DEG, 0, 0, false, 1, false, true});
+    Run({"as the board lays it out, long reach", false, 10, 0, 90 * DEG, 0, 0, false, 2.2, false, true});
     printf(fails ? "%d FAILED\n" : "all good\n", fails);
     return fails ? 1 : 0;
 }

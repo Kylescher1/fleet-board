@@ -23,6 +23,10 @@ static void TestExcavatorJob() {
     for (int k = 0; k < 4; k++) { s.input[k] = k + 2; s.sign[k] = k & 1 ? -1 : 1; s.rate[k] = 0.5 + 0.1 * k; } s.bucket_open = 0.7; s.bucket_curl = -1.9; s.reach_min = 2.8; s.reach_max = 5.5; s.tail = 1.8; snprintf(s.note, sizeof s.note, "reach 2.8 to 5.5 m");
     w.board.DiggerPut("excavator_2", &s);
     Json one = PersonOf(w.board, "excavator_2"); CHECK(one["digger"]["state"].Str() == "done", "the page sees it set up: %s", one["digger"].Dump().c_str());
+    // set up, a dig place beyond its reach is brought in to where it digs (3.7 to 4.3 m with this setup)
+    CHECK(Cmd(w.board, R"({"op":"dig.here","loader":"excavator_2","x":0,"z":9,"h":0})")["ok"].Bool(), "dig.here again");
+    { Json d0 = Find(StateOf(w.board)["places"], (int)StateOf(w.board)["jobs"][(size_t)0]["dig"].Num()); double r = std::hypot(d0["x"].Num(), d0["z"].Num());
+      printf("    a dig place 9 m out is moved to %.2f m\n", r); CHECK(r > 3.7 && r < 4.3, "the dig place is brought within its reach (%.2f m)", r); }
     Json s1 = Cmd(w.board, b); CHECK(s1["ok"].Bool(), "and once set up it starts: %s", s1.Dump().c_str());
     // a setup is not run while its job works
     CHECK(!Cmd(w.board, R"({"op":"digger.setup","name":"excavator_2"})")["ok"].Bool(), "no setup while its job runs");

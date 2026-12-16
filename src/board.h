@@ -546,6 +546,9 @@ private:
     void DiggersToPlan(Json& plan) const; void DiggersFromPlan(const Json& plan);
     bool DiggerLoadSpot(const std::string& n, V2 dig, Place& lp) const;   // where a truck stands to be loaded by it
     double DiggerKeep(const std::string& n) const;                    // m a truck coming to it keeps from its middle
+    bool DiggerBand(const std::string& n, double& lo, double& hi) const;   // how far from it it digs (set up: as digger.h's Start takes it)
+    void DiggerSnapDig(const std::string& n, V2& dig);                // a dig place too near or too far: moved into that
+    std::string DiggerDigOff(const std::string& n, V2 dig) const;     // "" or why it cannot dig there
     // fill sites (board_fill.cpp). A truck bound for one goes to one of its spots: the goal SPOT0 + site * 1024 + spot
     static constexpr int SPOT0 = 1 << 24;
     static bool IsSpot(int goal) { return goal >= SPOT0; }

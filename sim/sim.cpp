@@ -19,7 +19,7 @@ SimM& World::AddRoller(const std::string& name, V2 p, double hDeg, Obs::Steer st
 Snapshot World::Snap() const {
     Snapshot s; s.t = t; s.seated = seated;
     for (auto& x : m) {
-        Obs o; o.name = x.name; o.kind = x.kind; o.p = x.p; o.y = x.y; o.headingKnown = x.kind != Kind::Excavator; o.h = x.hf; o.g = x.g;   // (an excavator: as the game's glue reads a mod's, its middle only)
+        Obs o; o.name = x.name; o.kind = x.kind; o.p = x.p; o.y = x.y; o.headingKnown = true; o.h = x.hf; o.g = x.g;
         o.vKnown = true; o.v = x.v;
         o.drivable = x.kind == Kind::Hauler || x.kind == Kind::Loader || x.canDrive; if (!o.drivable) o.whyNot = "the simulator does not drive this kind";
         o.steer = x.steer; o.geomKnown = x.geomKnown; if (x.geomKnown) { o.lf = x.geom.lf; o.lr = x.geom.lr; o.maxSteer = x.geom.gmax; o.len = x.geom.len; }

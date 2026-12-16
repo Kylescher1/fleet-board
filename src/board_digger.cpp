@@ -44,6 +44,7 @@ Json Board::DiggerJ(const std::string& n) const {
         Json j = Json::Arr(); static const char* nm[] = {"swing", "boom", "stick", "bucket"};
         for (int k = 0; k < 4; k++) { Json x = Json::Obj(); x.Set("joint", nm[k]); x.Set("input", s.input[k]); x.Set("sign", s.sign[k]); x.Set("degS", std::round(s.rate[k] / DEG)); j.Push(x); }
         o.Set("joints", j); o.Set("reachMin", s.reach_min); o.Set("reachMax", s.reach_max); o.Set("tail", s.tail);
+        double lo, hi; if (DiggerBand(n, lo, hi)) { o.Set("digFrom", lo); o.Set("digTo", hi); }
     }
     // asked, and Steady Loader has not answered for a while: say so
     if (s.state == FLEET_DIGGER_ASKED && it->second.askT >= 0 && now - it->second.askT > 5 && it->second.putT < it->second.askT) o.Set("note", std::string("waiting for Steady Loader to start it: is the Steady Loader mod installed and on, and is nobody in the excavator?"));
@@ -76,7 +77,9 @@ void Board::DiggersToPlan(Json& plan) const {
     }
     plan.Set("excavators", a);
 }
+// (a setup belongs to the machine, not to the plan: a plan without any, or the plan cleared, keeps those the board has)
 void Board::DiggersFromPlan(const Json& plan) {
+    if (!plan.Has("excavators")) return;
     diggerCals.clear();
     for (size_t i = 0; i < plan["excavators"].Size(); i++) {
         const Json& x = plan["excavators"][i]; std::string n = x["name"].Str(); if (n.empty() || x["input"].Size() != 4) continue;
@@ -108,6 +111,24 @@ bool Board::DiggerLoadSpot(const std::string& n, V2 dig, Place& lp) const {
 double Board::DiggerKeep(const std::string& n) const {
     auto it = diggerCals.find(n); double tail = it != diggerCals.end() && it->second.s.state == FLEET_DIGGER_DONE && it->second.s.tail > 0.5 ? it->second.s.tail : 2.0;
     return tail + 0.6;
+}
+
+// (as steady-loader/src/digger.h Digger::Start: the bucket drags `drag` m in from the dig place, and must stay within its reach)
+bool Board::DiggerBand(const std::string& n, double& lo, double& hi) const {
+    auto it = diggerCals.find(n); if (it == diggerCals.end() || it->second.s.state != FLEET_DIGGER_DONE) return false;
+    const FleetDiggerSetup& s = it->second.s; double drag = Cl(0.3 * s.reach_max, 0.8, 4.0);
+    lo = s.reach_min + 0.5 * drag + 0.1; hi = s.reach_max - 0.3 - 0.5 * drag - 0.1; return hi > lo;
+}
+void Board::DiggerSnapDig(const std::string& n, V2& dig) {
+    double lo, hi; const MachineView* m = Mach(n); if (!m || !DiggerBand(n, lo, hi)) return;
+    V2 d = dig - m->o.p; double r = Len(d); if (r >= lo && r <= hi) return;
+    V2 u = r > 0.3 ? d * (1 / r) : Dir(m->o.h); dig = m->o.p + u * Cl(r, lo, hi);
+    Log(0, "%s: the dig place moved to %.1f m from it: it digs from %.1f to %.1f m out", n.c_str(), Cl(r, lo, hi), lo, hi);
+}
+std::string Board::DiggerDigOff(const std::string& n, V2 dig) const {
+    double lo, hi; const MachineView* m = Mach(n); if (!m || !DiggerBand(n, lo, hi)) return "";
+    double r = Len(dig - m->o.p); if (r >= lo - 0.3 && r <= hi + 0.3) return "";
+    char b[200]; snprintf(b, sizeof b, "the dig place is %.1f m from %s, which digs from %.1f to %.1f m out: move the dig place (or the excavator)", r, n.c_str(), lo, hi); return b;
 }
 
 }  // namespace fb

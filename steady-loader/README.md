@@ -45,11 +45,11 @@ that keeps the bucket off the truck's cab, and lifts higher when it must. Anyone
 
 It works the excavators that are mods built from parts, such as the DRM EX-55 and the Long Reach Excavator. Before it can work
 one, it learns which control moves the boom, the stick, the bucket and the swing, and how far the arm reaches. That is a setup run
-from Fleet Board, once for each excavator. The board keeps the result with its plan, and a job with an excavator that is not set up
-does not start.
+from Fleet Board, once for each excavator. The board keeps the result with its plan (clearing the plan keeps it), and a job with
+an excavator that is not set up does not start.
 
-Whether it can work the game's own excavator is not known yet. When the game loads one, `modloader.log` has a line from Steady
-Loader saying so.
+Whether it can work the game's own excavator is not known yet. If it cannot, `modloader.log` has a line from Steady Loader
+saying so, and a setup asked for it fails with that reason.
 
 What to do once in the game:
 1. Install both mods (Fleet Board and Steady Loader) and start the game.
@@ -60,8 +60,10 @@ What to do once in the game:
    every control it tried.
 4. Watch it during the setup. If any part moves the wrong way, or something other than the arm moves, press **Forget it** and
    say so.
-5. Make a job with **Dig here**, choosing the excavator, with the dig place in front of it and within its reach. The board
-   puts the load place beside the excavator, with the truck's front pointing away from the dig. Set the buckets per truck and
+5. Make a job with **Dig here**, choosing the excavator, with the dig place in front of it. It digs only in a band of its
+   reach (about 3.7 to 4.3 m out for a mini excavator), and the board moves the dig place into that band. Do **Dig here**
+   after the setup, so the board knows the band. The board puts the load place beside the excavator, with the truck's front
+   pointing away from the dig. Set the buckets per truck and
    the dump place, add the trucks, and start the job.
 6. Watch the first loads from outside its reach. Pause the job if the bucket comes near a cab.
 

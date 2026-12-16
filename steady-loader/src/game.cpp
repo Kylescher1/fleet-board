@@ -415,6 +415,7 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
 void StopAll() {
     bool any = false;
     for (auto& k : units) { Unit& u = *k.second; any |= u.go || u.own || u.ordered; u.stopped = true; u.own = false; Halt(u, "stopped by you"); }
+    any |= StopDiggers();   // excavators (digger_glue.inl): their next step lets every lever go
     if (any) ml->Toast("Steady Loader: stopped");
 }
 

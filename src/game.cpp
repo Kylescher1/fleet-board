@@ -414,8 +414,8 @@ void OnTick(uintptr_t site) {
                 else if (who != myPlayer) o.whyNot = who < 0 ? "in multiplayer, and it cannot be told whose game runs it" : snap.host ? "another player is using it" : "the host's game runs it";
                 else if (i >= nctl) o.whyNot = "its control inputs were not found"; else o.drivable = true;
             } else o.whyNot = "its place in the game could not be read";
-        } else if (mt && !mt->why.empty() && mt->bed >= 0) o.whyNot = mt->why;
-        else if (mt && DiggerAt(m)) { o.kind = Kind::Excavator; o.whyNot = "an excavator: the board does not drive it, but Steady Loader can work it as a job's loader once it is set up (Controls lab)"; }
+        } else if (mt && DiggerAt(m)) { o.kind = Kind::Excavator; o.whyNot = "an excavator: the board does not drive it, but Steady Loader can work it as a job's loader once it is set up (Controls lab)"; }
+        else if (mt && !mt->why.empty() && mt->bed >= 0) o.whyNot = mt->why;
         if (sp) {
             Pose f, r; const Frames at2 = build->*sp->at; bool two = at2.rear != 0;
             // the game's own answer for its place must be at one of the two frames, or these are not the frames

@@ -22,7 +22,7 @@ struct DigUnit {
     std::string NameOf(int id) const { for (auto& k : ids) if (k.second == id) return k.first; return ""; }
 };
 std::map<std::string, std::unique_ptr<DigUnit>> diggers;
-struct DigSeen { uintptr_t spec = 0; ModDigger md; bool probed = false; };
+struct DigSeen { uintptr_t spec = 0; ModDigger md; bool probed = false; unsigned askT = 0; };
 std::map<uintptr_t, DigSeen> digSeen;
 std::vector<std::pair<DigUnit*, int>> digNow;      // this step's excavators and their place in the machine list
 
@@ -82,6 +82,14 @@ bool SeeDigger(size_t i, uintptr_t m, const std::string& nm, bool mine) {
     DigSeen& s = digSeen[m];
     if (!data) {
         if (IsStock(nm, "excavator") && !s.probed) { s.probed = true; ml->Log(MOD, "%s: the game's own excavator is not of the class of machines that mods bring on this build (vtable exe+0x%llX): its joints cannot be read, so it cannot be worked", nm.c_str(), (unsigned long long)(vt - exeBase)); }
+        if (IsStock(nm, "excavator") && ++s.askT % 60 == 1) {   // a setup asked for one: it fails, and the board says why
+            static BoardLink link; FleetDiggerSetup q{};
+            if (link.DiggerGet(nm.c_str(), &q) && (q.state == FLEET_DIGGER_ASKED || q.state == FLEET_DIGGER_RUNNING)) {
+                FleetDiggerSetup f{}; f.version = FLEET_LINK_VERSION; f.state = FLEET_DIGGER_FAILED; for (int j = 0; j < 4; j++) f.input[j] = -1;
+                snprintf(f.note, sizeof f.note, "Steady Loader cannot read this excavator's arm (the game's own excavator is not built like the mods' machines): use a mod excavator");
+                link.DiggerPut(nm.c_str(), f);
+            }
+        }
         return false;
     }
     if (s.spec != spec) {
@@ -94,6 +102,16 @@ bool SeeDigger(size_t i, uintptr_t m, const std::string& nm, bool mine) {
     if (u->md.spec != s.md.spec) { u->md = s.md; u->kind = DigKind(nm, s.md.ctl.size()); u->calOk = false; std::array<std::vector<int>, dig::NJ> c; std::vector<int> r; DigCandidates(u->md.ctl, c, r, u->brake); }
     u->m = m; u->idx = (int)i; u->mine = mine; digNow.push_back({u.get(), (int)i});
     return true;
+}
+// Alt+End: every excavator stops (a setup fails, a job's cycle waits until its job is paused and resumed); the next TickDigger
+// writes its levers back to 0 once, since a mod's control holds the last value written
+bool StopDiggers() {
+    bool any = false;
+    for (auto& kv : diggers) { DigUnit& u = *kv.second;
+        if (u.setupOn) { u.setupOn = false; any = true; ml->Log(MOD, "%s: setup stopped by you", u.name.c_str()); u.link.DiggerPut(u.name.c_str(), DigPut(u, FLEET_DIGGER_FAILED, nullptr, "stopped by you (Alt+End)")); }
+        if (u.go) { u.core.Stop("stopped by you"); u.go = false; u.failed = true; u.problem = "stopped by you"; any = true; }
+    }
+    return any;
 }
 // before the step's scan: does an excavator need the whole site seen (trucks, people)?
 bool DiggersBusy() {
@@ -159,7 +177,7 @@ void TickDigger(DigUnit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool
         std::vector<double> v = u.core.Tick(in, (int)u.md.ctl.size()); DigWrite(u, row, v, true); run.push_back(u.idx); runSite = site;
         if (u.core.TakeHonk()) { std::string t = u.NameOf(u.core.doneTruck); ml->Log(MOD, "%s: %s is full", u.name.c_str(), t.c_str()); u.link.Done(t.c_str()); }
         if (u.core.state == dig::D_OFF) { u.go = false; u.failed = true; u.problem = u.core.why; }
-    } else if (u.writing && !seated && u.mine) { DigWrite(u, row, std::vector<double>(u.md.ctl.size(), 0.0), true); u.writing = false; }   // let go: everything held still
+    } else if (u.writing && u.mine) { DigWrite(u, row, std::vector<double>(u.md.ctl.size(), 0.0), !seated); u.writing = false; }   // let go once: everything held still (seated: the brake left off for you)
     // ---- what the board shows
     if (u.ordered && ++u.sayT >= 10) {
         u.sayT = 0;

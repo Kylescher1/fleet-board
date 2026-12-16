@@ -394,7 +394,7 @@ void Board::SpeedTo(TruckRun& r, double v, double want, Controls& c) {
 // a machine's body as a few points: its middle, and for a machine with a known shape its nose, hinge and tail too
 static std::vector<V2> BodyAt(const Obs& o, V2 p, double h, double g) {
     std::vector<V2> body{p};
-    if (o.kind == Kind::Person || o.kind == Kind::Other || (o.kind == Kind::Excavator && !o.headingKnown)) return body;
+    if (o.kind == Kind::Person || o.kind == Kind::Other || o.kind == Kind::Excavator) return body;   // (an excavator: it turns on the spot, so its middle)
     Geometry G = GeometryOf(o); double hr = h - g; V2 hinge = p - Dir(h) * G.lf;
     body.push_back(p + Dir(h) * 1.6);   // its nose
     body.push_back(hinge); body.push_back(hinge - Dir(hr) * (G.lr * 0.5 + 1)); body.push_back(hinge - Dir(hr) * (G.lr + 2.2));
@@ -2078,6 +2078,7 @@ Json Board::CommandLocked(const Json& c) {
             if (j->trucks.empty() && j->loader.empty()) return Err("add a truck or a loader first");
             if (!j->loader.empty() && !j->dig) return Err("set the loader's dig place first");
             if (std::string w = DiggerNotReady(j->loader); !w.empty()) return Err(w);   // (board_digger.cpp)
+            if (const Place* d = FindPlace(j->dig); d && !j->loader.empty()) if (std::string w = DiggerDigOff(j->loader, d->p); !w.empty()) return Err(w);
             if (const Place* f = FindPlace(j->dump); f && f->kind == PlaceKind::FillSite && !FillFull(*f).empty()) return Err(FillFull(*f) + ": mark more area, set a higher target or start it over");
             if (const DigSite* s = j->site ? FindSite(j->site) : nullptr) if (s->cur >= (int)s->cells.size()) return Err(s->name + " is dug out: press Start over on it, or take it off the job");
             bool fresh = !j->active;
@@ -2123,6 +2124,7 @@ Json Board::CommandLocked(const Json& c) {
         std::string l = c["loader"].Str(); V2 p;
         if (l.empty() || !readV(c, p)) return Err("loader, x and z are needed");
         double h = c["h"].Num() * DEG;
+        if (IsDigger(l)) DiggerSnapDig(l, p);   // an excavator digs only so far out from it (board_digger.cpp)
         Job* j = JobOfLoader(l);
         if (!j) { jobs.push_back(Job{nextId++}); j = &jobs.back(); j->loader = l; j->name = "Job " + std::to_string(j->id); Log(0, "%s: new job %s", l.c_str(), j->name.c_str()); }
         if (j->site) { Log(1, "%s: digs at one place now, no longer through its ore site", j->name.c_str()); j->site = 0; }   // (board_site.cpp)
