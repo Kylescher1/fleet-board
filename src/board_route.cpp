@@ -516,12 +516,11 @@ double Board::GoalHold(const TruckRun& r) const {
     if (r.path.sOffRoad > 0 && L - r.path.sOffRoad < (r.path.planned ? 200 : 80) && !(end > r.path.sOffRoad - 25 && hold > end + GeometryOf(Kind::Hauler).len + 4)) hold = std::min(hold, r.path.sOffRoad - 10);
     return hold;
 }
-// the place's last way out, if it still starts at the place (a load place moved since: its old way out is no guide)
+// the place's last way out, unless the place has been moved since (its old way out is no guide then)
 const Board::Claim* Board::ExitWay(int goal) const {
-    auto ew = exitWays.find(goal); Place pt; const Place* p = PlaceOrSpot(goal, pt);
+    auto ew = exitWays.find(goal); auto at = exitAt.find(goal); Place pt; const Place* p = PlaceOrSpot(goal, pt);
     if (ew == exitWays.end() || !p || ew->second.p.empty()) return nullptr;
-    double d = 1e9; for (size_t i = 0; i < ew->second.p.size() && i < 6; i++) d = std::min(d, Dist(ew->second.p[i], p->p));
-    return d < 15 ? &ew->second : nullptr;
+    return at == exitAt.end() || Dist(at->second, p->p) < 2 ? &ew->second : nullptr;
 }
 // where it waits its turn on its way in, kept clear of the place's way out (the one leaving backs out and drives off along the way
 // the next comes in by): no further back than `end` (-> no room on its way in past that point)
@@ -973,7 +972,7 @@ void Board::Coordinate() {
         const auto& B = t.path.backOut; for (size_t i = 0; i < B.size(); i++) add(B[i], UnitOf(i + 1 < B.size() ? B[i + 1] - B[i] : i ? B[i] - B[i - 1] : V2{0, 1}) * -1.0);
         double end = std::min(100.0, t.path.Length()); for (auto& sp : t.path.spans) { end = std::min(end, sp.s0); break; }
         size_t k = 0; for (double x = 0; x <= end; x += 2) { while (k + 1 < t.path.pts.size() && t.path.pts[k + 1].s <= x) k++; if (t.path.pts[k].road) break; add(t.path.At(x), UnitOf(t.path.At(x + 1) - t.path.At(x - 1))); }
-        if (E.p.size() >= 2) exitWays[t.leaving] = std::move(E);
+        if (E.p.size() >= 2) { exitWays[t.leaving] = std::move(E); Place pt; if (const Place* lp = PlaceOrSpot(t.leaving, pt)) exitAt[t.leaving] = lp->p; }
     }
     std::vector<std::string> who;
     for (auto& kv : runs) { const MachineView* m = Mach(kv.first); Claim c; if (m && now - m->seen <= 1 && ClaimOf(kv.second, *m, c)) { claims[kv.first] = std::move(c); who.push_back(kv.first); } }

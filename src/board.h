@@ -541,6 +541,7 @@ private:
     // claims meet at about the same time, one goes first: settled once for the pair (`firstOf`) and kept while they still meet, so the
     // two never change their minds in turn. The other stops short of where they meet, clear of the first's way, until it has gone by
     struct Claim { std::vector<V2> p, d; std::vector<float> s, tIn, tOut; std::vector<int> sec; double x0 = 1e300, z0 = 1e300, x1 = -1e300, z1 = -1e300; bool committed = false; };
+    std::map<int, V2> exitAt;          // where each place was when its way out was seen
     std::map<int, Claim> exitWays;   // each place's last way out (the one leaving it: its back-out and first 100 m off the road): those who wait their turn there wait clear of it
     std::map<std::string, Claim> claims; double claimsAt = -1; std::map<std::string, std::pair<double, std::string>> holdsNow;
     struct First { std::string who, why; double seen = 0, since = 0; };

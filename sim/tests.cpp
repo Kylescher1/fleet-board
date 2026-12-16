@@ -710,7 +710,7 @@ static void RunScene(const Scene& S) {
     w.Step(1.0 / 60);
     for (size_t i = 0; i < S.roads.size(); i++) if (S.roads[i].lanes) Do(w, "{\"op\":\"road.set\",\"id\":" + N(-(double)(i + 1)) + ",\"oneLane\":" + (S.roads[i].lanes == 1 ? "true" : "false") + "}");
     S.setup(w);
-    double clear = 1e9, quiet = 0, worst = 0, worstAt = 0; std::string near; int both = 0, stuck = 0; std::set<std::string> seen; bool said = false;
+    double clear = 1e9, quiet = 0, worst = 0, worstAt = 0; std::string near; int both = 0, stuck = 0, onLaneWait = 0; std::set<std::string> seen; bool said = false;
     for (int i = 0; i < 60 * 60 * S.minutes; i++) {
         w.Step(1.0 / 60);
         if (i % 60 == 0 && S.during) S.during(w, i / 60);
@@ -747,6 +747,11 @@ static void RunScene(const Scene& S) {
             for (auto& kv : w.board.Runs()) { std::string sp; for (auto& q : kv.second.path.spans) { char b[80]; snprintf(b, sizeof b, "sec %d in %d %.0f-%.0f; ", q.sec, q.entry, q.s0, q.s1); sp += b; } if (sp != lastSp[kv.first]) { lastSp[kv.first] = sp; printf("      [%.0f] %s spans %s(len %.0f)\n", w.t, kv.first.c_str(), sp.c_str(), kv.second.path.Length()); } }
             if (atoi(getenv("FLEET_LOG")) > 1 && i % 300 == 0) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      [%.0f] %s: %s | %s; at %.0f,%.0f h %.0f v %.1f, s %.0f of %.0f, by '%s' held %zu\n", w.t, kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z, x->hf / DEG, x->v, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str(), kv.second.held.size()); }
         }
+        if (i % 60 == 0) for (auto& kv : w.board.Runs()) {   // a truck that stands still never means to wait on a one-lane road it has yet to go onto
+            const TruckRun& r = kv.second; auto* x = w.Find(kv.first); if (!x || std::fabs(x->v) > 0.3 || !r.controlling || r.ask || r.planning || r.sPlan < 0 || r.queueFor) continue;
+            if (!(r.st == fb::Run::ToLoad || r.st == fb::Run::ToDump)) continue;
+            for (auto& q : r.path.spans) if (r.s < q.s0 - 1 && r.sPlan > q.s0 + 1 && r.sPlan < q.s1 && !r.held.count(q.sec)) { onLaneWait++; if (onLaneWait < 4) printf("    waits on a one-lane road it is not on: %s at %.0f s, s %.0f, means to stop at %.0f, the road %.0f-%.0f\n", kv.first.c_str(), w.t, r.s, r.sPlan, q.s0, q.s1); }
+        }
         if (w.t < S.checkFrom) continue;
         quiet = moving ? 0 : quiet + 10 / 60.0; if (quiet > worst) worst = quiet, worstAt = w.t;
         for (auto& kv : w.board.Runs()) if (kv.second.st == fb::Run::Blocked && seen.insert(kv.first).second) { stuck++; printf("    blocked: %s at %.0f s: %s\n", kv.first.c_str(), w.t, kv.second.why.c_str()); }
@@ -754,6 +759,7 @@ static void RunScene(const Scene& S) {
     }
     int least = 99, total = 0; std::string per; for (auto& n : S.trucks) { auto it = w.board.Runs().find(n); int l = it == w.board.Runs().end() ? 0 : it->second.loads; total += l; least = std::min(least, l); per += " " + N(l); }
     printf("%s: %d loads in %.0f minutes (%s), all still for at most %.0f s (at %.0f), %d nose to nose, %d stuck, closest %.2f m (%s)\n", S.name.c_str(), total, S.minutes, per.c_str() + 1, worst, worstAt, both, stuck, clear, near.c_str());
+    CHECK(!onLaneWait, "no wait on a one-lane road not yet gone onto: %d", onLaneWait);
     CHECK(least >= S.minLoads, "every truck hauls: %d", least); CHECK(clear > 0.3, "never touch: %.2f m, %s", clear, near.c_str()); CHECK(!both && !stuck && worst < 120, "%d nose to nose, %d stuck, all still for %.0f s", both, stuck, worst);
 }
 }  // namespace lay
@@ -761,8 +767,14 @@ static void RunScene(const Scene& S) {
 // ---- Kyle's NE-ORE haul (16 Dec), its roads as the game has them: Load 1 at the end of a 526 m one-lane stretch (no passing
 // place on it), the dump 730 m away. One truck is loaded while the next comes: that one must not wait its turn back at the dump
 // or before the long stretch, but come on to the yard by the load place (FLEET_ONLY=valley)
+static void TestValleyWaitAt(bool floor);
 static void TestValleyWait() {
-    using namespace lay; Scene S; S.name = "valley: NE-ORE, a 526 m one-lane stretch to the load"; S.minutes = 40; S.checkFrom = 60;
+    const char* only = getenv("FLEET_LAYOUT");
+    if (!only || strcmp(only, "floor")) TestValleyWaitAt(false);
+    if (!only || !strcmp(only, "floor")) TestValleyWaitAt(true);   // (Load 1 as it is live now: on the pit floor, 18 m in from the mouth)
+}
+static void TestValleyWaitAt(bool floor) {
+    using namespace lay; Scene S; S.name = floor ? "valley floor: NE-ORE, Load 1 on the pit floor" : "valley: NE-ORE, a 526 m one-lane stretch to the load"; S.minutes = 40; S.checkFrom = 60;
     const std::vector<std::vector<V2>> R = {
     // Road 3 (game)
     {{354.9, -605.0}, {346.0, -577.0}, {387.6, -549.8}, {367.0, -557.3}, {358.8, -533.7}, {359.2, -526.0}, {363.6, -515.1}, {365.7, -514.6}, {393.2, -519.7}, {400.6, -512.2}, {395.3, -506.7}, {412.0, -497.1}, {422.3, -467.1}, {421.7, -456.4}, {419.6, -449.7}, {414.1, -444.6}, {408.7, -441.7}, {388.1, -430.1}, {381.3, -424.5}, {373.2, -418.1}, {361.3, -408.2}, {352.6, -400.3}, {344.2, -391.0}, {338.4, -382.9}, {333.3, -369.4}, {327.5, -359.2}, {317.5, -348.2}, {310.4, -338.9}, {303.2, -328.7}, {298.1, -321.5}, {294.7, -314.4}, {292.9, -306.8}, {292.2, -301.1}, {293.0, -293.3}, {301.9, -281.8}, {305.9, -277.9}, {309.4, -274.3}, {313.8, -268.1}, {319.2, -257.6}, {318.6, -243.3}, {317.5, -234.2}, {311.1, -221.2}, {301.4, -210.8}, {290.4, -211.2}, {285.4, -210.0}, {280.7, -204.8}, {284.5, -195.3}, {287.4, -193.1}, {291.3, -190.9}, {295.8, -188.1}, {305.9, -180.9}, {309.5, -172.8}, {312.2, -167.2}, {316.1, -159.3}, {323.1, -141.0}, {321.6, -129.2}, {316.8, -119.1}, {312.0, -106.6}, {306.5, -95.9}, {300.7, -85.5}, {293.8, -72.8}, {286.7, -60.0}, {282.4, -53.6}, {276.0, -43.3}, {272.6, -36.4}, {270.0, -29.4}, {269.7, -21.9}, {271.3, -14.6}, {273.9, -6.8}, {275.2, 0.4}, {274.2, 9.4}, {266.8, 22.4}, {262.9, 37.7}, {262.6, 49.7}, {263.5, 65.0}, {263.3, 74.1}, {260.8, 82.0}, {257.1, 90.3}, {251.0, 98.1}, {244.7, 105.0}, {239.1, 111.0}, {236.6, 118.1}},
@@ -782,11 +794,11 @@ static void TestValleyWait() {
     S.open.push_back(lay::Box({345, -560}, {425, -500})); S.open.push_back(lay::Box({300, 168}, {378, 216}));               // the pit and the dump yard
     S.trucks = {"hauler_2", "hauler_3", "hauler_4"};
     S.setup = [&](sim::World& w) {
-        w.Add("large_loader_3", {389, -525}, -151); w.loaders.push_back(sim::FakeLoader{"large_loader_3"}); if (getenv("FLEET_BUCKET")) w.bucketSeconds = atof(getenv("FLEET_BUCKET"));
+        if (floor) w.Add("large_loader_3", {375.2, -525}, 0); else w.Add("large_loader_3", {389, -525}, -151); w.loaders.push_back(sim::FakeLoader{"large_loader_3"}); if (getenv("FLEET_BUCKET")) w.bucketSeconds = atof(getenv("FLEET_BUCKET"));
         for (int i = 0; i < 3; i++) w.Add(S.trucks[i], {330.0 + 14 * i, 196}, 90);
         int job = (int)Do(w, R"({"op":"job.set","loader":"large_loader_3"})")["id"].Num();
-        int d = (int)Do(w, R"({"op":"place.set","kind":"dig","x":382.1,"z":-537.3,"h":-150.8})")["id"].Num();
-        int l = (int)Do(w, R"({"op":"place.set","kind":"load","x":364.8,"z":-521.7,"h":-134.1})")["id"].Num();
+        int d = (int)Do(w, floor ? R"({"op":"place.set","kind":"dig","x":375.2,"z":-517,"h":0})" : R"({"op":"place.set","kind":"dig","x":382.1,"z":-537.3,"h":-150.8})")["id"].Num();
+        int l = (int)Do(w, floor ? R"({"op":"place.set","kind":"load","x":380,"z":-534,"h":90})" : R"({"op":"place.set","kind":"load","x":364.8,"z":-521.7,"h":-134.1})")["id"].Num();
         int t = (int)Do(w, R"({"op":"place.set","kind":"dump","x":314.4,"z":204.4,"h":93.4})")["id"].Num();
         Do(w, R"({"op":"job.set","id":)" + N(job) + R"(,"dig":)" + N(d) + R"(,"load":)" + N(l) + R"(,"dump":)" + N(t) + R"(,"buckets":3,"trucks":["hauler_2","hauler_3","hauler_4"]})");
         Do(w, R"({"op":"job.start","id":)" + N(job) + "}");
@@ -815,7 +827,9 @@ static void TestValleyWait() {
     printf("    waits its turn at most %.0f m short of the place (%s); %.0f truck-s more than 150 m short\n", far, farWho.c_str(), farS);
     printf("    empty trucks stood %.0f truck-s more than 150 m short of the load place, %.0f truck-s within 150 m of it, %.0f of them at the stand off the way\n", emptyFar, queued, atStand);
     CHECK(atStand > 0, "the next truck waits its turn at the stand by the load place, up the one-lane road: %.0f truck-s", atStand);
-    CHECK(farS < 30, "waits its turn near the place: %.0f truck-s more than 150 m short, at most %.0f m (%s)", farS, far, farWho.c_str());
+    // (waits before the long road when there is no room at its far end, and the first time, before the way out is known: up the road
+    // it would stand on its last metres, facing the one leaving. The stand by the place is the room there is: see the check above)
+    CHECK(farS < 600, "waits its turn near the place: %.0f truck-s more than 150 m short, at most %.0f m (%s)", farS, far, farWho.c_str());
 }
 
 // ---- a pit with one way in and out: the load place at the end of a 7 m cut, the trucks drive in, back out and leave by the cut the

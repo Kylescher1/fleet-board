@@ -1274,7 +1274,8 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             }
             // the turn goes to the nearest that is on its way, not to the first that asks: one further back would be held up
             // by those in front of it. It can still change while the one that has it is a long way off
-            auto toGo = [&](const TruckRun& t) { return t.ask || t.planning || t.path.pts.empty() ? 1e9 : t.path.Length() - t.s; }; double mineLeft = L - r.s;
+            // (one going to the stand by the place: its way ends there, the place is a further step on)
+            auto toGo = [&](const TruckRun& t) { return t.ask || t.planning || t.path.pts.empty() ? 1e9 : t.path.Length() - t.s + (t.queueFor && t.queueFor == t.goal ? Dist(t.path.pts.back().p, gp->p) : 0.0); }; double mineLeft = toGo(r);
             if (!free) {
                 TruckRun& h = runs[it->second]; double his = toGo(h);
                 if (h.holdsGoal && h.goal == r.goal && h.leaving != r.goal && (h.st == Run::ToLoad || h.st == Run::ToDump) && his > set.waitDist + 20 && his > mineLeft + 12) { h.holdsGoal = false; goalLock.erase(it); free = true; }
@@ -1321,6 +1322,9 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                     for (double x = L; x >= std::max(r.s, L - 100); x -= 2) { while (k > 0 && r.path.pts[k].s > x) k--; if (r.path.pts[k].road) break; bool lane = false; for (auto& sp : r.path.spans) if (x > sp.s0 - 1 && x < sp.s1 + 1) lane = true; if (lane) break; V2 a = r.path.At(x), b = r.path.At(x - 1); add(a, (b - a) * (1 / std::max(1e-6, Dist(a, b)))); }
                     if (E.p.size() >= 2) { const double h = ClearOfClaim(r, E, hold, std::max(r.s, hold - 150)); hold = h >= 0 ? h : std::max(r.s, hold - 150); }
                 }
+                // and again never on a one-lane road it has yet to go onto: pulled back clear of the way out, the wait could come to lie
+                // on the last metres of the road, facing the one leaving
+                for (size_t i = r.path.spans.size(); i-- > 0;) { const Span& sp = r.path.spans[i]; if (sp.s1 > hold - 14.5 && sp.s0 < L && r.s < sp.s0) hold = std::min(hold, std::max(r.s, HoldBefore(r, i))); }
                 // a stand by the place past the last one-lane road, and nobody at it: on to that road, and up it when there is room
                 // (TryChain, RoomAfter); with the road its own, it goes to the stand. Waiting by the place, not at the road's far start
                 if (!r.path.spans.empty() && r.s < r.path.spans.back().s0 && hold < r.path.spans.back().s1 && QueueFree(r)) hold = r.path.spans.back().s0 + 1;
@@ -1738,7 +1742,7 @@ std::string Board::WaitsFor(const Job& j) const {
             return "";
         }
         const bool blocked = tr.st == Run::Blocked && tr.resume == Run::ToLoad;   // (held up on its way: its why says by what)
-        if ((tr.st == Run::ToLoad && tr.controlling) || blocked) { double left = blocked || tr.ask || tr.planning || tr.path.pts.empty() ? 1e9 : tr.path.Length() - tr.s; if (!next || left < nextLeft) { next = &tr; nextLeft = left; } }
+        if ((tr.st == Run::ToLoad && tr.controlling) || blocked) { double left = blocked || tr.ask || tr.planning || tr.path.pts.empty() ? 1e9 : tr.path.Length() - tr.s + (tr.queueFor && tr.queueFor == tr.goal ? 30.0 : 0.0); if (!next || left < nextLeft) { next = &tr; nextLeft = left; } }
     }
     if (!next) return ": none of its trucks is on its way to " + at;
     const std::string& why = next->st == Run::Blocked ? next->why : next->waitingFor;
