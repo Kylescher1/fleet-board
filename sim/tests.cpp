@@ -2949,8 +2949,16 @@ static void TestManualPaths() {
         CHECK(e == Run::Parked && backing && vmin < -0.3, "backs along it");
         CHECK(worst < 1.2 && off < 1.5 && hd < 8, "follows it: %.2f m, %.2f m, %.1f deg", worst, off, hd);
         CHECK(mlog.find("once more") == std::string::npos, "straight in the first time");
+        // and out backing along a drawn line, then on forwards
+        snprintf(c, sizeof c, R"({"op":"place.set","id":%d,"exit":[[0,0],[0,-25],[20,-50]],"exitRev":true})", id); CHECK(Cmd(w.board, c)["ok"].Bool(), "a way out, backing");
+        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":100,"z":-120})");
+        std::vector<V2> X = SmoothLine({{0, 0}, {0, -25}, {20, -50}}, R * 1.15); double worstX = 0, nearEnd = 1e9; bool out = false; vmin = 0;
+        e = Drive(w, "hauler_2", 300, [&] { V2 rear = x.p - Dir(x.hf) * G.lf - Dir(x.HR()) * G.lr; double a; double d = OffLine(X, rear, &a); vmin = std::min(vmin, x.v);
+            nearEnd = std::min(nearEnd, Dist(rear, X.back())); if (Dist(rear, X.back()) < 1.5) out = true; if (!out && a > 4 && a < LineLen(X) - 1) worstX = std::max(worstX, d); });
+        printf("    backs out along its exit path: back axle %.2f m from the line at worst, passes its end %.2f m off, then %s\n", worstX, nearEnd, RunName(e));
+        CHECK(e == Run::Parked && vmin < -0.3 && out && worstX < 1.2, "backs out along it, then goes on");
     }
-    {   // a job's way to the dump through two waypoints, in order, one more way found half way (the ground changed)
+    for (int mode = 0; mode < 2; mode++) {   // a job's way to the dump through two waypoints, in order, one more way found half way (0: a pond on its way; 1: W2 flooded a while, so it stands blocked and tries again)
         sim::World w; auto& x = w.Add("hauler_2", {0, 30}, 0); MWorld(w);
         int load = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":0,"z":60,"h":0})")["id"].Num(), dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":0,"z":-60,"h":0})")["id"].Num();
         int w1 = (int)Cmd(w.board, R"({"op":"way.set","x":70,"z":20,"h":180})")["id"].Num(), w2 = (int)Cmd(w.board, R"({"op":"way.set","x":70,"z":-60})")["id"].Num();
@@ -2959,19 +2967,23 @@ static void TestManualPaths() {
         for (int k = 0; k < 60 * 60 && w.board.Runs().at("hauler_2").st != Run::Loading; k++) w.Step(1.0 / 60);
         CHECK(w.board.Runs().at("hauler_2").st == Run::Loading, "at the load place");
         Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
-        double n1 = 1e9, n2 = 1e9, t1 = -1, t2 = -1; int visits1 = 0; bool in1 = false, flooded = false;
+        double n1 = 1e9, n2 = 1e9, t1 = -1, t2 = -1, h1 = 0, dryAt = -1; int visits1 = 0; bool in1 = false, flooded = false, blocked = false;
         for (int k = 0; k < 60 * 240 && w.board.Runs().at("hauler_2").st != Run::Tipping; k++) {
             w.Step(1.0 / 60); double d1 = Dist(x.p, {70, 20}), d2 = Dist(x.p, {70, -60});
-            if (d1 < n1) { n1 = d1; t1 = w.t; } if (d2 < n2) { n2 = d2; t2 = w.t; }
+            if (d1 < n1) { n1 = d1; t1 = w.t; h1 = x.hf; } if (d2 < n2) { n2 = d2; t2 = w.t; }
+            blocked |= w.board.Runs().at("hauler_2").st == Run::Blocked;
+            if (mode == 1 && flooded && dryAt < 0 && w.board.Runs().at("hauler_2").st == Run::Blocked) { dryAt = w.t; NavData d; d.grid = Land(400, Flat); w.board.SetNav(d); }
             if (d1 < 4 && !in1) visits1++; in1 = d1 < 4;
             if (!flooded && w.board.Runs().at("hauler_2").viaDone >= 1 && d1 > 12) {   // past W1: a pond appears on its way to W2
-                flooded = true; NavData d; d.grid = Land(400, Flat, [](double X, double Z) { return std::hypot(X - 70, Z + 25) < 7 ? 3.0 : 0.0; }); w.board.SetNav(d);
+                flooded = true; NavData d; d.grid = mode ? Land(400, Flat, [](double X, double Z) { return std::hypot(X - 70, Z + 60) < 9 ? 3.0 : 0.0; }) : Land(400, Flat, [](double X, double Z) { return std::hypot(X - 70, Z + 25) < 7 ? 3.0 : 0.0; }); w.board.SetNav(d);
             }
         }
-        printf("    by W1 %.1f m (at %.0f s), W2 %.1f m (at %.0f s), W1 %d time(s), %s\n", n1, t1, n2, t2, visits1, flooded ? "a new way half way" : "no pond");
+        printf("    %s: by W1 %.1f m (at %.0f s, facing %.0f deg), W2 %.1f m (at %.0f s), W1 %d time(s)%s\n", mode ? "W2 flooded a while" : "a pond on the way", n1, t1, Wrap(h1) / DEG, n2, t2, visits1, blocked ? ", stood blocked" : "");
         CHECK(w.board.Runs().at("hauler_2").st == Run::Tipping, "gets to the dump: %s", w.board.Runs().at("hauler_2").why.c_str());
         CHECK(n1 < 2.5 && n2 < 2.5 && t1 < t2 && visits1 == 1 && flooded, "through W1, then W2, W1 once only");
-        CHECK(mlog.find("the way changed") != std::string::npos || mlog.find("again to") != std::string::npos, "it did find a new way half way");
+        CHECK(std::fabs(Wrap(h1 - PI)) < 20 * DEG, "facing the way W1 says as it passes: %.0f deg", Wrap(h1) / DEG);
+        if (mode) CHECK(blocked && dryAt > 0, "it stood blocked, and went on from there");
+        if (!mode) CHECK(mlog.find("the way changed") != std::string::npos || mlog.find("again to") != std::string::npos, "it did find a new way half way");
     }
     for (int exact = 0; exact < 2; exact++) {   // an exact road: on its line, whatever the wander; a plain one-lane road: its trips wander
         sim::World w; auto& x = w.Add("hauler_2", {-100, -140}, 0); MWorld(w);

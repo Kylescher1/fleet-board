@@ -107,7 +107,7 @@ void Board::SiteGo(Job& j, DigSite& s, const char* why) {
         V2 was = lp->p;
         if (!s.loadForSet || Len(d) > 40) fresh(*lp);
         else {
-            lp->p = p + Dir(h) * along + Left(h) * side; lp->h = Wrap(lp->h + h - s.loadForH);
+            V2 o = lp->p; double oh = lp->h; lp->p = p + Dir(h) * along + Left(h) * side; lp->h = Wrap(lp->h + h - s.loadForH); PlacePathsMoved(*lp, o, oh);
             if (ground && CheckSpot(*ground, PlaceKind::Load, lp->p, lp->h).level >= 2) fresh(*lp);   // it would stand on bad ground there
         }
         s.loadFor = p; s.loadForH = h; s.loadForSet = true;

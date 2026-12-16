@@ -367,7 +367,8 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
         r.goal = fullSite; r.resume = Run::ToDump; r.st = Run::Blocked; r.t0 = now; r.why = w; r.path = Path(); r.ask = r.planning = false; return;
     }
     if (!p && goal != -1) { r.st = Run::Idle; r.why = "no place to drive to"; return; }
-    if (goal != r.goal || st != r.st) { r.trips++; r.viaDone = 0; r.ticket = now - (st == Run::ToDump ? 60 : 0); }   // a new trip, a new line (the same leg again keeps its line, and its place in the queue)
+    if (goal != r.viaGoal || st != r.viaSt) { r.viaDone = 0; r.viaGoal = goal; r.viaSt = st; }   // (waypoints: counted per leg)
+    if (goal != r.goal || st != r.st) { r.trips++; r.ticket = now - (st == Run::ToDump ? 60 : 0); }   // a new trip, a new line (the same leg again keeps its line, and its place in the queue)
     r.sPlan = -1;
     r.goal = goal; Place gp; GoalOf(r, gp); r.s = 0; r.st = st; r.t0 = now; r.stuckT = 0; r.backing = r.backingIn = false; r.planning = false; r.legWhy = why; r.backTries = 0; r.freeing = false; r.pushT = -1; r.tryT = 0;
     if (ground || navGrid) {   // worked out away from the game's tick; it stands braked until the answer is there
@@ -1925,6 +1926,7 @@ Json Board::CommandLocked(const Json& c) {
         PlaceKind k; V2 p;
         Place* pl = c.Has("id") ? FindPlace((int)c["id"].Num()) : nullptr;
         if (pl) lipShort.erase(pl->id);
+        const Place before = pl ? *pl : Place();   // (a refused edit leaves it as it was)
         const V2 oldP = pl ? pl->p : V2{}; const double oldH = pl ? pl->h : 0; const bool isNew = !pl;   // (moved, maybe: where the hopper is from it is learned again)
         if (!pl) {
             if (!PlaceKindFrom(c["kind"].Str(), k)) return Err("kind must be dig, load, dump, park or fill");
@@ -1941,14 +1943,14 @@ Json Board::CommandLocked(const Json& c) {
         if (c.Has("gradeGroup")) pl->gradeGroup = c["gradeGroup"].t == Json::NUM ? (int)Cl(c["gradeGroup"].Num(), -1.0, 7.0) : -1;
         if (c.Has("gradeSlope") && std::isfinite(c["gradeSlope"].Num())) pl->gradeSlope = Cl(c["gradeSlope"].Num(), -12.0, 12.0);
         std::vector<std::string> warn; std::string bad = ManualPlaceRead(*pl, c, isNew ? pl->p : oldP, isNew ? pl->h : oldH, warn);   // its entry and exit paths (manual.cpp)
-        if (!bad.empty()) { if (isNew) places.pop_back(); return Err(bad); }
+        if (!bad.empty()) { if (isNew) places.pop_back(); else *pl = before; return Err(bad); }
         for (auto& j : jobs) if (j.dig == pl->id || j.load == pl->id || j.dump == pl->id) JobChanged(j);
         Json o = Ok(); o.Set("id", pl->id); if (!warn.empty()) { Json w = Json::Arr(); for (auto& x : warn) w.Push(x); o.Set("warnings", w); } return o;
     }
     if (op == "place.better") {   // to the better spot its ground check found
         Place* pl = FindPlace((int)c["id"].Num()); if (!pl) return Err("no such place"); if (!ground) return Err("the ground is not known yet");
         V2 at; double h; if (!Better(*pl, at, h)) return Err("no better spot close by");
-        Log(0, "%s moved %.0f m to better ground", pl->name.c_str(), Dist(at, pl->p)); pl->p = at; pl->h = h;
+        Log(0, "%s moved %.0f m to better ground", pl->name.c_str(), Dist(at, pl->p)); V2 o = pl->p; double oh = pl->h; pl->p = at; pl->h = h; PlacePathsMoved(*pl, o, oh);
         for (auto& j : jobs) if (j.dig == pl->id || j.load == pl->id || j.dump == pl->id) JobChanged(j);
         return Ok();
     }
@@ -2109,7 +2111,7 @@ Json Board::CommandLocked(const Json& c) {
         if (!FindPlace(j->load)) {
             // the truck stands across the dig line 15 m back, its body over the line: the loader backs out, turns, tips
             Place lp{nextId++, PlaceKind::Load, nameFree(PlaceKind::Load), p - Dir(h) * 17 + Left(h) * 4.8, Wrap(h + PI / 2)};
-            if (ground) { Spot s = PlanLoad(*ground, net.get(), p, h); lp.p = s.p; lp.h = s.h; if (s.level) Log(1, "%s: %s", lp.name.c_str(), s.notes[0].c_str()); }   // on the side with the better ground
+            if (ground) { Spot s = PlanLoad(*ground, net.get(), p, h); V2 o = lp.p; double oh = lp.h; lp.p = s.p; lp.h = s.h; PlacePathsMoved(lp, o, oh); if (s.level) Log(1, "%s: %s", lp.name.c_str(), s.notes[0].c_str()); }   // on the side with the better ground
             places.push_back(lp); j->load = lp.id;
         }
         JobChanged(*j);

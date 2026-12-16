@@ -248,6 +248,7 @@ struct TruckRun {
     int bucketsIn = 0, loads = 0; double kgAtLoad = 0;
     int trips = 0;                   // legs to a new place: each one's line wanders to another side (WanderOf)
     int viaDone = 0;                 // the leg's waypoints passed so far (manual.cpp): a new way on this leg starts at the next one
+    int viaGoal = 0; Run viaSt = Run::Idle;   // the leg they were counted on (a spell blocked in between is the same leg)
     std::map<int, V2> exits;         // and where it comes off each: a section stays its own until all of it is off, whatever way it takes from there
     std::set<int> held;              // section locks it holds
     bool holdsGoal = false;          // it has the load/dump place's turn
@@ -578,6 +579,7 @@ private:
     void ManualToPlan(Json& plan) const; void ManualFromPlan(const Json& plan); Json WaysJ() const;
     std::shared_ptr<const ManualAsk> ManualFor(const TruckRun& r, const MachineView& m, RouteAsk& q) const;   // what AskRoute hands the planner for this leg
     void ViaPassed(TruckRun& r) const;                            // the leg's waypoints it has driven past
+    static void PlacePathsMoved(Place& pl, V2 oldP, double oldH); // a place moved and turned some other way than place.set: its drawn ways go with it
     // fill sites (board_fill.cpp). A truck bound for one goes to one of its spots: the goal SPOT0 + site * 1024 + spot
     static constexpr int SPOT0 = 1 << 24;
     static bool IsSpot(int goal) { return goal >= SPOT0; }

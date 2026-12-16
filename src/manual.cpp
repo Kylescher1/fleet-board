@@ -85,13 +85,13 @@ LineCheck CheckLine(const std::vector<V2>& in, double R, const CostGrid* g, bool
     if (l.size() < 2) { c.ok = false; c.why = "a path needs two points or more"; return c; }
     for (size_t i = 1; i + 1 < l.size(); i++) {
         double th = Turn(l, i); if (th < 1e-3) continue;
-        if (th > 120 * DEG) { snprintf(b, sizeof b, "at point %d it turns back on itself (%.0f°): no truck turns like that", (int)i + 1, th / DEG);
+        if (th > 120 * DEG) { snprintf(b, sizeof b, "at point %d it turns back on itself (%.0f deg): no truck turns like that", (int)i + 1, th / DEG);
             if (c.ok) c.why = b;
             c.ok = false; continue;
         }
         double fit = Room(l, i) / std::tan(th / 2); c.minR = std::min(c.minR, fit);
         if (fit < R - 0.05) {
-            snprintf(b, sizeof b, "the bend at point %d (%.0f°) is too tight: there is room for a turn of %.1f m there, the trucks need %.1f m. Move its points further apart or make the bend gentler", (int)i + 1, th / DEG, fit, R);
+            snprintf(b, sizeof b, "the bend at point %d (%.0f deg) is too tight: there is room for a turn of %.1f m there, the trucks need %.1f m. Move its points further apart or make the bend gentler", (int)i + 1, th / DEG, fit, R);
             if (c.ok) c.why = b;
             c.ok = false;
         }
@@ -126,6 +126,7 @@ RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
     RouteAnswer A; A.name = q.name; A.id = q.id;
     auto fail = [&](const std::string& why) { A.ok = false; A.why = why; A.ms = Ms() - t0; return A; };
     const double Rmin = q.radius / 1.15, wb = std::max(2.5, q.wb);
+    if (!M.badEntry.empty()) return fail(M.badEntry);
     if (M.via.empty() && M.entry.size() < 2 && M.exit.size() < 2) {   // exact roads only
         A = PlanRoute(q, n, g); if (A.ok) { SnapExact(A.path, M.exact); MakeSpans(A.path, n); } A.ms = Ms() - t0; return A;
     }
@@ -239,6 +240,11 @@ static std::vector<V2> Moved(const std::vector<V2>& l, V2 o, double oh, V2 p, do
     return r;
 }
 
+void Board::PlacePathsMoved(Place& pl, V2 oldP, double oldH) {
+    if (Dist(oldP, pl.p) < 1e-6 && std::fabs(Wrap(oldH - pl.h)) < 1e-9) return;
+    if (!pl.entry.empty()) pl.entry = Moved(pl.entry, oldP, oldH, pl.p, pl.h);
+    if (!pl.exit.empty()) pl.exit = Moved(pl.exit, oldP, oldH, pl.p, pl.h);
+}
 std::string Board::ManualPlaceRead(Place& pl, const Json& c, V2 oldP, double oldH, std::vector<std::string>& warn) {
     const bool moved = Dist(oldP, pl.p) > 1e-6 || std::fabs(Wrap(oldH - pl.h)) > 1e-9;
     if (moved && !c.Has("entry") && !pl.entry.empty()) pl.entry = Moved(pl.entry, oldP, oldH, pl.p, pl.h);
@@ -375,7 +381,9 @@ std::shared_ptr<const ManualAsk> Board::ManualFor(const TruckRun& r, const Machi
         M->viaFrom = r.viaDone;
     }
     if (const Place* pl = r.goal > 0 ? FindPlace(r.goal) : nullptr; pl && pl->kind != PlaceKind::FillSite && pl->entry.size() >= 2) {
-        M->entry = pl->entry; M->entryRev = pl->entryRev; M->place = pl->name;
+        M->entry = pl->entry;
+        if (Dist(pl->entry.back(), pl->p) > 0.5) { M->entry.clear(); M->badEntry = "its entry path no longer ends on its mark (the place was moved): draw it again"; }
+        M->entryRev = pl->entryRev; M->place = pl->name;
         q.to = pl->p; q.toH = pl->h; q.hasH = true; q.backFirst = false;   // (the drawn way in, not the planner's: no staging of its own)
     }
     for (auto& pl : places) {   // a place it stands at, or on whose way out it is (PlanManual looks at which way it faces)

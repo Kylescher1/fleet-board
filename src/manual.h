@@ -17,7 +17,8 @@ struct ManualAsk {
     std::vector<V2> entry; bool entryRev = false; std::string place;
     std::vector<V2> exit; bool exitRev = false; std::string exitPlace;
     std::vector<std::vector<V2>> exact;                    // the lines of the exact roads
-    bool Any() const { return !via.empty() || entry.size() >= 2 || exit.size() >= 2 || !exact.empty(); }
+    std::string badEntry;                                  // the entry path cannot be used: why (the route is refused)
+    bool Any() const { return !via.empty() || entry.size() >= 2 || exit.size() >= 2 || !exact.empty() || !badEntry.empty(); }
 };
 
 // can a drawn line be driven? A corner of a polyline is rounded with an arc; that arc must fit between the corner's neighbours
