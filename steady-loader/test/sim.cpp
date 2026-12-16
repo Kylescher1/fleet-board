@@ -59,13 +59,13 @@ int main(int c, char** a) {
         if (one >= 0 && r != one) continue; rng.seed(1000 + r); verbose = one >= 0;
         World w; w.dig_h = U(-PI, PI); w.dig_p = {U(-50, 50), U(-50, 50)}; w.slope = U(-0.05, 0.05); w.kf = U(0.72, 1.02); w.kr = U(0.85, 1.12); w.lag = U(0.05, 0.25); for (auto& f : w.face) f = U(-0.4, 0.8);
         w.p = {w.dig_p, w.dig_h, 0}; w.gcmd = 0;
-        auto Park = [&]() { w.k.kg = 0; w.k.ready = true; w.k.id++; w.st = Stance(); w.st.stillN = w.st.settledN = 100; w.st.pitch = settle; w.lump = 0; for (int n = 0; n < 500; n++) { double ang = U(-75, 75) * DEG + PI, dist = U(15, 28); w.k.p = w.dig_p + Dir(w.dig_h + ang) * dist; w.k.h = U(-PI, PI); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
+        auto Park = [&]() { w.k.kg = 0; w.k.ready = true; w.k.id++; w.st = Stance(); w.st.stillN = 100; w.st.pitch = settle; w.lump = 0; for (int n = 0; n < 500; n++) { double ang = U(-75, 75) * DEG + PI, dist = U(15, 28); w.k.p = w.dig_p + Dir(w.dig_h + ang) * dist; w.k.h = U(-PI, PI); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
             bool ok = std::hypot(w.k.p.x - w.p.p.x, w.k.p.z - w.p.p.z) > 13; for (double q = -12; q < 3; q += 1) { V2 c = w.dig_p + Dir(w.dig_h) * q; if (Inside(w.k.rear, c, 3) || Inside(w.k.front, c, 3)) ok = false; } if (ok) break; } };
         w.k.id = 0; Core k; k.log = LogIt; k.dig = Core::Mark(w.See()); if (getenv("ONGRADE")) { k.onGrade = true; k.dig.slope = 0; k.dig.y -= atof(getenv("ONGRADE")); } w.p.p = w.p.p - Dir(w.dig_h) * 7; w.p.p = w.p.p + Left(w.dig_h) * U(-1.5, 1.5); w.p.h += U(-0.3, 0.3); Park();
         if (!k.Start(w.See())) continue; double t = 0, leave = -1, last = 0; St firstHit = OFF; double hitAt = 0, hitS = 0, hitZ = 0; int dn = 0; w.person = crowd;
         while (t < 1200 && k.state != OFF && k.st.dumps < 8) {
             if (settle > 0) {
-                w.st.stillN++; w.st.settledN++; if (w.k.kg - w.lump > 1000) { w.lump = w.k.kg; w.st.stillN = 0; w.st.pitch += 0.01; }
+                w.st.stillN++; w.st.drift = 0; if (w.k.kg - w.lump > 1000) { w.lump = w.k.kg; w.st.stillN = 0; w.st.pitch += 0.01; }
                 bool begun = !getenv("NOBEGUN") && k.loadTruck == w.k.id && (k.bucketsIn > 0 || k.state == TO_TRUCK || k.state == DUMP || k.state == LEAVE);   // as game.cpp has it (NOBEGUN: as it was before)
                 w.k.ready = Judge(w.st, begun).ready;
             }

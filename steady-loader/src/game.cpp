@@ -152,6 +152,7 @@ struct Unit {
     double ox = 0, oz = 0, oh = 0, gy = 0, gs = 0; bool hasGy = false, onGrade = false;           // the dig place as ordered
     std::string problem; int sayT = 0, rescans = 0;
     std::string vetoKey, veto; int vetoN = 0;      // full and waiting, while the truck the board says is ready is not taken: why (for the board)
+    std::string taken; V2 takenAt;                 // the truck it has taken, and where that stood then (ready.h: how far it has moved since)
     V2 leftAt; double leftH = 0; bool parked = false, holdRoll = false, lastMine = true; int still = 0;
     float wrote[5] = {}; bool writing = false;
     bool proven = false, waitsClear = false; int step = 0, stepT = 0, first = -1; double was = 0, aim = 0; V2 from; int way = 0;   // its controls check (Prove)
@@ -164,7 +165,7 @@ bool ownTick = false, broken = false;              // the step comes from this m
 uintptr_t lastSite = 0; bool canStart = false, saidLost = false;
 struct Figure { double x = 0, z = 0; bool moved = false; };
 std::map<uintptr_t, Figure> figures;
-struct Still { V2 p, q; int n = 0, m = 0; };   // within 5 cm of p for n ticks; within 0.3 m of q for m ticks
+struct Still { V2 p; int n = 0; };
 std::map<uintptr_t, Still> still;
 
 typedef void (*StepPart)(uintptr_t);
@@ -197,12 +198,11 @@ bool ReadLoader(uintptr_t m, In& in, std::string& bad) {
     if (!Rd(m + B->loaderSpeed, v) || !Rd(m + B->loaderKg, kg) || !std::isfinite(v) || !std::isfinite(kg) || fabs(v) > 40 || kg < -1 || kg > 1e5) { bad = "its speed or load cannot be read"; return false; }
     in.v = v; in.kg = kg; return true;
 }
-// how long it has stood: still to 5 cm (taken), or settled to 0.3 m (one being loaded sinks and rocks as each bucket lands)
+// how long it has stood still, to 5 cm
 void Stood(uintptr_t m, V2 p, Stance& st) {
     Still& s = still[m];
     if (Dist2(s.p, p) > 0.05 * 0.05) { s.p = p; s.n = 0; } else s.n = std::min(s.n + 1, 100000);
-    if (Dist2(s.q, p) > 0.3 * 0.3) { s.q = p; s.m = 0; } else s.m = std::min(s.m + 1, 100000);
-    st.stillN = s.n; st.settledN = s.m;
+    st.stillN = s.n;
 }
 bool ReadHauler(uintptr_t m, Truck& k, Stance& st) {
     Frame f, r, b; if (!ReadFrame(m, B->haulerFront, f) || !ReadFrame(m, B->haulerRear, r)) return false;
@@ -348,16 +348,21 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         const int hadB = first ? std::max(0, o.buckets_per_truck - first->buckets_wanted) : 0;
         const bool atIt = u.core.bucketsIn > 0 || u.core.state == TO_TRUCK || u.core.state == DUMP || u.core.state == LEAVE;   // (now: not one it gave up on earlier)
         std::string vetoKey, veto;
+        bool anyTaken = false;
         for (auto& h : sc.haulers) {
             Truck k = h.k; k.id = u.Id(h.name);
             const bool it = first && h.name == first->name;
             // the truck it has taken (from going to it, through all its buckets): judged more loosely, as each bucket settles it on its springs (ready.h)
-            Readiness rd = Judge(h.st, (h.name == now && atIt) || (it && hadB > 0)); k.ready = rd.ready;
+            const bool begun = (h.name == now && atIt) || (it && hadB > 0); Stance st = h.st;
+            if (begun) { anyTaken = true; if (u.taken != h.name) { u.taken = h.name; u.takenAt = k.p; } st.drift = hypot(k.p.x - u.takenAt.x, k.p.z - u.takenAt.z);
+                if (st.drift > 0.3 && h.st.stillN > 60) { u.takenAt = k.p; st.drift = 0; } }   // it moved, and stands again: from where it stands now
+            Readiness rd = Judge(st, begun); k.ready = rd.ready;
             if (u.ordered) { k.ready = k.ready && it; if (it) k.had = hadB; k.want = std::max(1, o.buckets_per_truck); }
             double d = hypot(k.p.x - in.org.x, k.p.z - in.org.z);
             if (it && (!rd.ready || d > u.core.cfg.truckRange)) { vetoKey = h.name + (rd.ready ? "/far" : "/" + std::to_string((int)rd.why)); veto = WhyNotTaken(h.name, rd, true, d, u.core.cfg.truckRange); }
             if (d < 80) in.trucks.push_back(k);
         }
+        if (!anyTaken) u.taken.clear();
         if (first && vetoKey.empty()) { bool seen = false; for (auto& h : sc.haulers) seen |= h.name == first->name; if (!seen) { vetoKey = std::string(first->name) + "/unseen"; veto = WhyNotTaken(first->name, Readiness(), false, 0, 0); } }
         // full and waiting while the board has a truck standing for it: say why it is not taken, once it has lasted two seconds
         if (u.core.state != WAIT || vetoKey.empty()) { u.vetoN = 0; if (!u.veto.empty()) ml->Log(MOD, "%s: that wait is over", u.name.c_str()); u.vetoKey.clear(); u.veto.clear(); }

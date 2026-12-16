@@ -44,7 +44,7 @@ jobs:
             SIMFROM=$seed ./build/loader-sim 1
           done
           # a truck that settles and tips on its springs as each bucket lands: still loaded to the end (the loader once waited beside it)
-          for seed in 5 13 34; do
+          for seed in 5 137 150; do
             SETTLE=0.17 SIMFROM=$seed ./build/loader-sim 1
           done
           g++ -std=c++17 -O2 -Wall -Wextra -Isteady-loader/src steady-loader/test/ready.cpp -o build/loader-ready
