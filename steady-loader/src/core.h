@@ -325,7 +325,7 @@ struct WayKeeper {
         std::vector<Line> to = ClearSpots(dig, s, in, obs(), ground, asked, left);   // (asked: it moves for sure, even where it thinks it is clear)
         char b[200];
         if (asked) { yieldSaid = in.waiter; yieldAt = t - in.waited; }
-        if (to.empty()) { cool = t + 20; snprintf(b, sizeof b, "stands on the trucks' way (%.1f m), but finds no place beside the pile clear of it", -gap); say = b; return to; }
+        if (to.empty()) { cool = t + 20; if (gap < 1.0) snprintf(b, sizeof b, "stands on the trucks' way (%.1f m), but finds no place beside the pile clear of it", -gap); else snprintf(b, sizeof b, "%s waits for it, but it finds no other place beside the pile to wait at", in.waiter.c_str()); say = b; return to; }
         if (asked && fresh) snprintf(b, sizeof b, "%s has stood %.0f s waiting for it, and it waits for a truck: it moves clear", in.waiter.c_str(), in.waited);
         else if (asked) snprintf(b, sizeof b, "%s still waits for it: it moves clear again", in.waiter.c_str());
         else snprintf(b, sizeof b, "stands %s the trucks' way in: moves %.0f m clear of it", gap < 0 ? "on" : "close to", Dist(to[0].p, s.p));

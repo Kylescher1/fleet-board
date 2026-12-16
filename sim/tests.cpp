@@ -345,16 +345,21 @@ static void TestLoaderWaits() {
 // 7 m back from the pile, right on the drawn way in. Before (it does not make way): the truck stands there for good. After (it
 // keeps off the way in the board publishes, FleetBoardLoadWay, with Steady Loader's own rule, core.h): the truck gets in and is loaded
 static void TestLoaderClearsWay() {
-    printf("the loader waits on the trucks' way in to the load place: it makes way\n");
-    for (int clears = 0; clears < 3; clears++) {   // (2: it does not know the way in, only that the truck waits for it)
-        sim::World w; w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(400, Flat); w.board.SetNav(d); w.bucketSeconds = 3;
+    printf("the loader waits on the trucks' way in to the load place, or behind a truck that has to back out: it makes way\n");
+    // layout 0: the drawn way in to Load 1 runs right through where it waits. Layout 1 (no drawn way: the board's own planning, and
+    // the per-place way it keeps): a truck nose to a bank has to back out first, straight, and the loader waits right behind it
+    for (int lay = 0; lay < 2; lay++) for (int clears = 0; clears < 3; clears++) {   // (2: it does not know the way in, only that the truck waits for it)
+        sim::World w; w.board.PlanOnOwnThread(false); NavData d; w.bucketSeconds = 3;
+        if (lay == 0) d.grid = Land(400, Flat); else d.grid = Land(200, [](double x, double z) { double o = std::max({-60 - x, x - 60, -60 - z, z - 22}); return Cl(o * 2, 0.0, 12.0); });
+        w.board.SetNav(d);
         static sim::World* lw; lw = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* l) { printf("      [%.0f] %s\n", lw->t, l); });
-        w.Add("hauler_2", {-70, -30}, 90); w.Add("large_loader_2", {0, -7}, 0);
+        if (lay == 0) { w.Add("hauler_2", {-70, -30}, 90); w.Add("large_loader_2", {0, -7}, 0); }
+        else { w.Add("hauler_2", {12, 19}, 0); w.Add("large_loader_2", {12, -2}, 180); }   // (its nose a metre from the bank; the loader at the pile, waits 7 m back: right behind the truck)
         sim::FakeLoader L{"large_loader_2"}; L.waits = true; L.clears = clears; w.loaders.push_back(L); w.Step(1.0 / 60);
         int job = (int)Cmd(w.board, R"({"op":"job.set","loader":"large_loader_2"})")["id"].Num();
-        int dg = (int)Cmd(w.board, R"({"op":"place.set","kind":"dig","x":0,"z":0,"h":0})")["id"].Num();
-        int lp = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":8,"z":-9,"h":90,"entry":[[-40,-9],[8,-9]]})")["id"].Num();
-        int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":-80,"z":60,"h":0})")["id"].Num();
+        int dg = (int)Cmd(w.board, lay == 0 ? R"({"op":"place.set","kind":"dig","x":0,"z":0,"h":0})" : R"({"op":"place.set","kind":"dig","x":12,"z":-2,"h":180})")["id"].Num();
+        int lp = (int)Cmd(w.board, lay == 0 ? R"({"op":"place.set","kind":"load","x":8,"z":-9,"h":90,"entry":[[-40,-9],[8,-9]]})" : R"({"op":"place.set","kind":"load","x":-25,"z":-30,"h":0})")["id"].Num();
+        int dump = (int)Cmd(w.board, lay == 0 ? R"({"op":"place.set","kind":"dump","x":-80,"z":60,"h":0})" : R"({"op":"place.set","kind":"dump","x":-40,"z":10,"h":0})")["id"].Num();
         char c[240]; snprintf(c, sizeof c, R"({"op":"job.set","id":%d,"dig":%d,"load":%d,"dump":%d,"buckets":2,"trucks":["hauler_2"]})", job, dg, lp, dump); Cmd(w.board, c);
         snprintf(c, sizeof c, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(w.board, c)["ok"].Bool(), "start");
         double held = 0, mostHeld = 0;
@@ -363,7 +368,8 @@ static void TestLoaderClearsWay() {
             held = r.heldBy == "large_loader_2" && w.t - r.heldAt < 0.5 ? w.t - r.heldSince : 0; mostHeld = std::max(mostHeld, held);
         }
         const TruckRun& r = w.board.Runs().at("hauler_2");
-        printf("    %s: %d loads in 5 min, the truck stood for the loader %.0f s at most, the loader made way %d time(s); truck: %s\n", clears == 2 ? "makes way for the truck that waits" : clears ? "makes way" : "as before", r.loads, mostHeld, w.loaders[0].madeWay, r.why.c_str());
+        printf("    %s, %s: %d loads in 5 min, the truck stood for the loader %.0f s at most, the loader made way %d time(s); truck: %s\n", lay ? "behind a truck backing out" : "on the drawn way in",
+               clears == 2 ? "makes way for the truck that waits" : clears ? "makes way" : "as before", r.loads, mostHeld, w.loaders[0].madeWay, r.why.c_str());
         if (!clears) CHECK(r.loads == 0 && mostHeld > 60, "before: the stand-off this is about (%d loads, held %.0f s)", r.loads, mostHeld);
         // (knowing nothing of where the truck goes, it tries a place 5 m off, away from the truck, every 25 s or so until it is clear)
         else if (clears == 2) CHECK(r.loads >= 1 && w.loaders[0].madeWay >= 1 && mostHeld < 120, "the truck says it waits, the loader moves clear for it and it is loaded (%d loads, held %.0f s at most)", r.loads, mostHeld);
