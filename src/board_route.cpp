@@ -644,7 +644,8 @@ int Board::RoomAfter(const TruckRun& r, size_t last) const {
 double Board::HoldBefore(const TruckRun& r, size_t idx) const {
     const Span& sp = r.path.spans[idx]; const double at = sp.s0 - set.holdDist, len = GeometryOf(Kind::Hauler).len; double best = std::max(r.s, at);
     if (r.s > at) return best;
-    const double from = std::max(r.s, idx ? r.path.spans[idx - 1].s1 + len + 4.5 : 0.0);   // (its tail well off the stretch it came by: that road is given up 3 m past its end, ReleaseLocks, and it stops a little short)
+    const bool bay = idx && sp.s0 - r.path.spans[idx - 1].s1 >= set.holdDist + len + 3;   // (a passing place it can wait in; a shorter one is driven through with both its roads taken, as before)
+    const double from = std::max(r.s, idx ? r.path.spans[idx - 1].s1 + len + (bay ? 4.5 : 2) : 0.0);   // (its tail well off the stretch it came by: that road is given up 3 m past its end, ReleaseLocks, and it stops a little short)
     std::vector<V2> theirs;   // where those who come out of it go
     Box box;   // (speed only: a point further than 4.2 m from the box round theirs is further from every one of them)
     for (auto& kv : runs) if (kv.first != r.name) for (auto& q : kv.second.path.spans) if (q.sec == sp.sec && q.entry != sp.entry && kv.second.s < q.s1 + 60) {
@@ -668,7 +669,14 @@ bool Board::TryChain(TruckRun& r, size_t idx) {
     // RoomAfter wants its tail 3 m off the first: a shorter passing place has no room, and nobody went on. A lay-by of 26 m is
     // enough: there the two lanes lie side by side from end to end, and the one waiting is clear of the one that comes out)
     size_t k = idx; const double gap = set.holdDist + GeometryOf(Kind::Hauler).len + 3;
-    while (k + 1 < sp.size() && sp[k + 1].s0 - sp[k].s1 < gap) k++;
+    // (how far apart they are is the road's own, end to end, where it can be told: by its own line one truck made it a metre or
+    // two more than another, one took two sections together, the other went on to wait between them, and neither could pass)
+    auto apart = [&](size_t i) {
+        double d = sp[i + 1].s0 - sp[i].s1; const int e = sp[i + 1].entry;
+        if (net && e >= 0 && e < (int)net->nodes.size()) { V2 x = EndOf(r.path, sp[i]); if (Dist(x, r.path.At(sp[i].s1)) < 12 && Dist(net->nodes[e].p, r.path.At(sp[i + 1].s0)) < 12) d = Dist(x, net->nodes[e].p); }
+        return d;
+    };
+    while (k + 1 < sp.size() && apart(k) < gap) k++;
     auto drop = [&] { for (size_t i = idx; i <= k; i++) locks[sp[i].sec].waiting.erase(r.name); };
     // one queue, in the order they stand: nobody takes the road from behind another that has yet to go in, and one that did gives it back
     const double mineLeft = sp[idx].s0 - r.s;
