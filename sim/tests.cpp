@@ -2818,6 +2818,83 @@ static void TestSureTip() {
     }
 }
 
+// lining up on a feeder (LineUp): backed in off the mark's line or crooked, it pulls forward along the line and backs in again until its
+// tail is within 0.2 m of the line and its back half within 3 deg (three times at most); no room ahead: it tips where it stands, counted
+struct LineRound { bool tipped = false; double side = 99, turn = 99, straight = 0; int lineups = -1, misses = -1; };
+static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}) {
+    // mode 0: knocked 1 m to the side and 15 deg round as it comes onto the mark; 1: the same with a machine parked on the mark's line ahead
+    // of it (no room to pull forward); 2: nothing done to it (how straight it comes in by itself)
+    LineRound out; sim::World w; w.board.PlanOnOwnThread(false); static sim::World* lw; lw = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* s) { printf("      [%.0f] %s\n", lw->t, s); });
+    NavData d; d.grid = Land(300, Flat); w.board.SetNav(d);
+    w.Add("hauler_2", {0, 130}, 180); w.Add("feeder", {0.4, 60 - 5.68 - 3}, 0); w.Add("hauler_9", {80, -40}, 90); w.Step(1.0 / 60);
+    auto* x = w.Find("hauler_2"); if (geom.lf > 0) { x->geomKnown = true; x->geom = geom; }
+    int load = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":0,"z":110,"h":180})")["id"].Num();
+    int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":0,"z":60,"h":0})")["id"].Num();
+    char b[200]; snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump); int job = (int)Cmd(w.board, b)["id"].Num();
+    snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", job); Cmd(w.board, b);
+    if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; })) return out;
+    x->kg = 10000; for (int k = 0; k < 60; k++) w.Step(1.0 / 60); Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
+    const Geometry G = x->G(); const V2 mark{0, 60};
+    auto pose = [&](double& side, double& turn) { V2 rear = x->p - Dir(x->hf) * G.lf - Dir(x->HR()) * G.lr, tail = rear - Dir(x->HR()) * 2.2; side = Dot(tail - mark, Left(0)); turn = Wrap(x->HR()) / DEG; };
+    bool knocked = false, seen = false;
+    std::function<void()> each = [&] {
+        const TruckRun& r = w.board.Runs().at("hauler_2");
+        if (r.backingIn && !seen) {   // the straight its planned way in ends with, along the mark's heading (front axle's points and the rear axle's)
+            seen = true; const auto& L = r.path.backIn; double len = 0;
+            for (size_t i = L.size(); i-- > 1;) { if (std::fabs(L[i - 1].x) > 0.05 || std::fabs(L[i].x) > 0.05) break; len += Dist(L[i], L[i - 1]); }
+            out.straight = len;
+        }
+        if (mode < 2 && !knocked && r.backingIn && Dist(x->p, mark) < 2.5) {
+            knocked = true; double turn = 15 * DEG; V2 rear = x->p - Dir(x->hf) * G.lf - Dir(x->HR()) * G.lr;
+            x->hf = Wrap(x->hf + turn); x->p = rear + Dir(x->HR()) * G.lr + Dir(x->hf) * G.lf + V2{1.0, 0}; x->v = 0;   // round its rear axle, and a metre to the side
+            if (mode == 1) { auto* o = w.Find("hauler_9"); o->p = {0.5, 80}; o->hf = 0; o->v = 0; x = w.Find("hauler_2"); }
+        }
+    };
+    bool at = StepUntil(w, 300, [&] { return StateOfTruck(w) == Run::Tipping; }, each);
+    if (!at) return out;
+    StepUntil(w, 20, [&] { const TruckRun& r = w.board.Runs().at("hauler_2"); return r.tipPh == 1 || r.st != Run::Tipping; });
+    pose(out.side, out.turn);
+    out.tipped = StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::ToLoad; });
+    Json t = StateOf(w.board)["machines"]; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") { out.lineups = (int)t[i]["run"]["tip"]["lineups"].Num(); out.misses = (int)t[i]["run"]["tip"]["misses"].Num(); }
+    Json jobs = StateOf(w.board)["jobs"]; if (getenv("FLEET_LOG")) printf("      job tips: %s\n", jobs[(size_t)0]["tips"].Dump().c_str());
+    return out;
+}
+static void TestLineUp() {
+    printf("lining up on a feeder: off the line or crooked, it pulls forward along it and backs in again\n");
+    {
+        LineRound r = LineUpRound(2);
+        printf("    straight in: tail %.2f m off the line, %.1f deg; the planned way in ends with %.1f m straight\n", r.side, r.turn, r.straight);
+        CHECK(r.tipped && std::fabs(r.side) < 0.2 && std::fabs(r.turn) < 3, "on the line by itself (%.2f m, %.1f deg)", r.side, r.turn);
+        CHECK(r.straight >= 4.9 + 6 + 4.9 - 1.6, "the way in ends straight along the mark's heading: %.1f m", r.straight);
+    }
+    {
+        LineRound r = LineUpRound(0);
+        printf("    knocked 1 m aside and 15 deg round at the mark: then %.2f m off, %.1f deg, after %d line-ups\n", r.side, r.turn, r.lineups);
+        CHECK(r.tipped && r.lineups >= 1 && r.lineups <= 3, "lined up again, bounded (%d)", r.lineups);
+        CHECK(std::fabs(r.side) < 0.2 && std::fabs(r.turn) < 3, "within 0.2 m and 3 deg: %.2f m, %.1f deg", r.side, r.turn);
+    }
+    {   // a long articulated hauler (rear axle some 7 m behind the front one, as the modded l40d)
+        LineRound r = LineUpRound(0, Geometry{2.6, 4.4, 40 * DEG, 13.5});
+        printf("    a long articulated one, knocked the same: %.2f m off, %.1f deg, after %d line-ups; its way in ends with %.1f m straight\n", r.side, r.turn, r.lineups, r.straight);
+        CHECK(r.tipped && r.lineups >= 1 && r.lineups <= 3, "lined up again (%d)", r.lineups);
+        CHECK(std::fabs(r.side) < 0.2 && std::fabs(r.turn) < 3, "within 0.2 m and 3 deg: %.2f m, %.1f deg", r.side, r.turn);
+    }
+    {
+        sim::World* none = nullptr; (void)none; LineRound r = LineUpRound(1);
+        printf("    knocked, a machine parked on its line ahead: %.2f m off, %.1f deg, %d line-ups, %d misses\n", r.side, r.turn, r.lineups, r.misses);
+        CHECK(r.tipped && r.lineups == 0 && r.misses >= 1, "no room to pull forward: tips where it stands, counted as a miss (%d line-ups, %d misses)", r.lineups, r.misses);
+    }
+    {   // "Line up with feeder": the dump place's line through the feeder's anchor, its heading kept
+        sim::World w; w.Add("feeder", {1.3, 110}, 0); w.Step(1.0 / 60);
+        int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":0,"z":120,"h":0})")["id"].Num();
+        char b[80]; snprintf(b, sizeof b, R"({"op":"place.lineup","id":%d})", dump); Json r = Cmd(w.board, b);
+        Json ps = StateOf(w.board)["places"]; Json p; for (size_t i = 0; i < ps.Size(); i++) if ((int)ps[i]["id"].Num() == dump) p = ps[i];
+        CHECK(r["ok"].Bool() && std::fabs(p["x"].Num() - 1.3) < 0.01 && std::fabs(p["z"].Num() - 120) < 0.01 && std::fabs(p["h"].Num()) < 0.01, "moved onto the feeder's line: %s", p.Dump().c_str());
+        int load = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":0,"z":40,"h":0})")["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"place.lineup","id":%d})", load); CHECK(!Cmd(w.board, b)["ok"].Bool(), "only a dump place");
+    }
+}
+
 // ---- scale: the board's Tick runs on the game's main thread every frame, so it must stay short with many machines and
 // pages polling State(). FLEET_ONLY=perf: 4, 10 and 20 haulers on three jobs, people about, roads with one-lane stretches,
 // three pages each asking for the state four times a second (full every 2.5 s) and for the trails every 4 s.
@@ -2883,8 +2960,8 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") TestSureTip(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
-    TestJson(); TestCommands(); TestHandLoading(); TestSureTip(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestOldSpotterPlan(); TestTeam();
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    TestJson(); TestCommands(); TestHandLoading(); TestSureTip(); TestLineUp(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestOldSpotterPlan(); TestTeam();
     TestStakedRoads(); TestGoto(); TestLoaderFar(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
     if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
     if (!quick && !smoke) TestLongLane();
