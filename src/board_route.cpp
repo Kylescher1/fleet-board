@@ -238,6 +238,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     // the loaders' working ground, at every job that runs: not through it while there is any other way (a full truck turned round right
     // in front of the bucket, and loader and truck planned round each other until both stood)
     for (auto& x : jobs) if (const Place* dig = &x == j || (x.active && !x.loader.empty()) ? FindPlace(x.dig) : nullptr) { V2 c = dig->p - Dir(dig->h) * 5; double d = std::min(Dist(c, q.from), Dist(c, q.to)); q.avoid.push_back({c, 11, x.loader.empty() ? -1 : Cl(d - 4, 0, 8)}); }
+    for (auto& lk : loaders) if (lk.second.planAt >= 0 && now - lk.second.planAt < 2 && lk.second.zoneR > 0) q.avoid.push_back({lk.second.zoneP, lk.second.zoneR + 6});   // the ground a loader says it works on (FleetBoardPutPlan): round it where there is another way
     if (from) q.noBackOut = true;   // (on its way: from a point ahead of it, forwards)
     else { std::string what; q.noBackOut = now < r.noBackUntil || BehindLimit(m, what) < 1.0; }
     if (r.mustBack && !from) { q.mustBack = q.canBack; r.mustBack = false; }
@@ -713,7 +714,14 @@ void Board::Coordinate() {
     claimsAt = now; holdsNow.clear(); claims.clear();
     std::vector<std::string> who;
     for (auto& kv : runs) { const MachineView* m = Mach(kv.first); Claim c; if (m && now - m->seen <= 1 && ClaimOf(kv.second, *m, c)) { claims[kv.first] = std::move(c); who.push_back(kv.first); } }
-    for (auto it = firstOf.begin(); it != firstOf.end();) if (now - it->second.seen > 3 || it->second.seen > now + 1) it = firstOf.erase(it); else ++it;
+    // (a pair's word is kept while they still meet; and while one of the two looks for a new way close to the other, so that it is
+    // not settled afresh, and otherwise, the moment it has one)
+    for (auto it = firstOf.begin(); it != firstOf.end();) {
+        auto a = runs.find(it->first.first), b = runs.find(it->first.second); const MachineView *ma = Mach(it->first.first), *mb = Mach(it->first.second);
+        const bool replans = a != runs.end() && b != runs.end() && ma && mb && (a->second.ask || a->second.planning || b->second.ask || b->second.planning) && Dist(ma->o.p, mb->o.p) < 40 && now - it->second.seen < 20;
+        if (replans) it->second.seen = std::max(it->second.seen, now - 2.5);
+        if (now - it->second.seen > 3 || it->second.seen > now + 1) it = firstOf.erase(it); else ++it;
+    }
     struct Meet { size_t i0 = SIZE_MAX, j0 = SIZE_MAX, j1 = 0; };
     // where A's claim first meets B's, and the stretch of B's that it meets
     auto meet = [&](const Claim& A, const Claim& B) {
@@ -761,6 +769,7 @@ void Board::Coordinate() {
             else if (std::fabs(ta - tb) > 2.5) { f.who = ta < tb ? a : b; f.why = "it gets there first"; }
             else if (std::fabs(ra.ticket - rb.ticket) > 0.01) { f.who = ra.ticket < rb.ticket ? a : b; f.why = "it set off first"; }
             else { f.who = a < b ? a : b; f.why = "by name"; }
+            auto& last = lastFirst[key]; if (!last.first.empty() && last.first != f.who && now - last.second < 60) flips++;
         }
         f.seen = now;
         // the first is held up by the other's body all the same (its nose right at it, say): then the other goes first, once; and if
@@ -770,7 +779,7 @@ void Board::Coordinate() {
         bool heldUp = false;
         if (!fresh && f.why.rfind("held up", 0) != 0) {
             const std::string lo = f.who == a ? b : a; const TruckRun& W = f.who == a ? ra : rb;
-            if (W.blockedBy == lo && now - W.blockedSince > 4) { Log(0, "%s goes first after all: %s is held up by it", lo.c_str(), f.who.c_str()); f.who = lo; f.why = "held up by the other"; heldUp = true; }
+            if (W.blockedBy == lo && now - W.blockedSince > 4) { Log(0, "%s goes first after all: %s is held up by it", lo.c_str(), f.who.c_str()); f.who = lo; f.why = "held up by the other"; heldUp = true; flips++; }
         }
         // the other stops clear of the first's way; if it cannot (it is in its way already), it goes first instead
         bool held = false;
@@ -783,9 +792,9 @@ void Board::Coordinate() {
                 held = true; break;
             }
             if (pass == 0 && (heldUp || f.why.rfind("held up", 0) == 0)) { f.who = "-"; f.why = "neither can stand clear"; held = true; break; }
-            if (pass == 0) { f.who = aFirst ? b : a; f.why = "the other is in its way already"; }
+            if (pass == 0) { f.who = aFirst ? b : a; f.why = "the other is in its way already"; if (!fresh) flips++; }
         }
-        if (!held) firstOf.erase(key);   // neither can stand clear of the other's way: no say here (they are nose to nose: StepTruck's rules)
+        if (!held) firstOf.erase(key); else if (f.who != "-") lastFirst[key] = {f.who, now};   // neither can stand clear of the other's way: no say here (they are nose to nose: StepTruck's rules)
     }
     // the loaders' plans (Steady Loader, FleetBoardPutPlan): a truck whose way meets one at about the same time gives way to it, always
     // (the loader reads the trucks' plans as they stand after that, and keeps out of their way where it can)
@@ -833,13 +842,15 @@ int Board::TruckPlan(const char* loader, int i, FleetPlan* out) {
     const MachineView* lm = Mach(loader); if (!lm) return 0;
     int k = 0;
     for (auto& kv : claims) {
-        const Claim& c = kv.second; auto r = runs.find(kv.first); if (r == runs.end() || c.p.empty()) continue;
+        const Claim& c = kv.second; auto r = runs.find(kv.first); if (r == runs.end() || c.p.empty() || r->second.blockedBy == loader) continue;   // (not one that waits for the loader itself)
         bool near = false; for (V2 q : c.p) if (Dist(q, lm->o.p) < 60) { near = true; break; } if (!near) continue;
         if (k++ != i) continue;
-        std::memset(out, 0, sizeof *out); out->size = sizeof *out; snprintf(out->name, sizeof out->name, "%s", kv.first.c_str()); out->half_width = 1.5f;
-        const double hold = r->second.resvHold; int n = 0;
-        for (size_t j = 0; j < c.p.size() && n < FLEET_PLAN_PTS; j++) { if (c.s[j] >= 0 && c.s[j] > hold + 0.5) break; out->pts[n++] = {(float)c.p[j].x, (float)c.p[j].z, c.tIn[j]}; }
-        out->count = n; return 1;
+        // (the caller says how big its FleetPlan is in out->size: no more than that is written)
+        const size_t cap = out->size > 0 ? std::min(sizeof(FleetPlan), (size_t)out->size) : offsetof(FleetPlan, pts);
+        FleetPlan pl; std::memset(&pl, 0, sizeof pl); pl.size = sizeof pl; snprintf(pl.name, sizeof pl.name, "%s", kv.first.c_str()); pl.half_width = 1.5f;
+        const double hold = r->second.resvHold; int n = 0; const int most = (int)std::min<size_t>(FLEET_PLAN_PTS, cap > offsetof(FleetPlan, pts) ? (cap - offsetof(FleetPlan, pts)) / sizeof(FleetPlanPt) : 0);
+        for (size_t j = 0; j < c.p.size() && n < most; j++) { if (c.s[j] >= 0 && c.s[j] > hold + 0.5) break; pl.pts[n++] = {(float)c.p[j].x, (float)c.p[j].z, c.tIn[j]}; }
+        pl.count = n; std::memcpy(out, &pl, cap); return 1;
     }
     return 0;
 }

@@ -50,7 +50,7 @@ public:
     template <class F> void TruckPlans(const char* loader, F each) {
         if (!get_ || !loader) return;
         for (int i = 0; i < 16; i++) {
-            FleetPlan p; std::memset(&p, 0, sizeof p); if (get_(loader, i, &p) != 1) break;
+            FleetPlan p; std::memset(&p, 0, sizeof p); p.size = sizeof p; if (get_(loader, i, &p) != 1) break;
             const int n = p.count < 0 ? 0 : p.count > FLEET_PLAN_PTS ? FLEET_PLAN_PTS : p.count; each(p.pts, n);
         }
     }

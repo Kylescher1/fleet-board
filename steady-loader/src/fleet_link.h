@@ -66,8 +66,9 @@ typedef int (*FleetBoardDigGradeFn)(const char* loader, double* slope);
  *                                        The board's trucks give way to it.
  *   FleetBoardGetPlan(loader, i, &plan)  the i-th (0, 1...) truck plan near that loader: the line its front will drive before it
  *                                        next stops (where it gives way to the loader, say), with times. 0: there is no i-th.
- * A reader reads only min(plan.size, its own sizeof(FleetPlan)) bytes and takes count no larger than its own FLEET_PLAN_PTS,
- * so either side may grow FleetPlan later. */
+ * A reader reads only min(plan.size, its own sizeof(FleetPlan)) bytes and takes count no larger than its own FLEET_PLAN_PTS;
+ * the loader sets out->size to its own sizeof(FleetPlan) before FleetBoardGetPlan, and the board writes no more than that. So
+ * either side may grow FleetPlan later. */
 #define FLEET_PLAN_PTS 48
 typedef struct FleetPlanPt { float x, z, t; } FleetPlanPt;
 typedef struct FleetPlan {

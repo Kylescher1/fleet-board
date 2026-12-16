@@ -370,6 +370,7 @@ public:
     // (tests) routes worked out inside Tick reach the truck this many seconds later, as from the game's thread; and the time spent planning in Tick
     void PlanDelay(double s) { std::lock_guard<std::mutex> l(mu); planDelay = s; }
     double PlanCpuMs() const { return planCpu; }
+    int Flips() const { return flips; }   // (tests) how often two trucks' word on who goes first changed
     // ---- the game side (main thread)
     std::vector<Controls> Tick(const Snapshot& snap);
     void SetNav(NavData d);          // new ground or new grade-stick roads (any thread)
@@ -470,6 +471,7 @@ private:
     std::map<std::string, Claim> claims; double claimsAt = -1; std::map<std::string, std::pair<double, std::string>> holdsNow;
     struct First { std::string who, why; double seen = 0; };
     std::map<std::pair<std::string, std::string>, First> firstOf;
+    std::map<std::pair<std::string, std::string>, std::pair<std::string, double>> lastFirst; int flips = 0;   // the last word for each pair, and how often a pair's word changed (the benchmark)
     void Coordinate();
     bool ClaimOf(const TruckRun& r, const MachineView& m, Claim& c) const;
     bool GoesFirst(const std::string& a, const std::string& b) const;   // a and b meet, and a goes first

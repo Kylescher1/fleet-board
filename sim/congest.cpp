@@ -61,7 +61,7 @@ void OnLog(const char* s) { if (showLog) printf("      [%.0f] %s\n", logW ? logW
 // wording changes nothing here. Stood-still time on the way is split three ways: waiting for a one-lane road (yielding, or no
 // room past it), queueing for the load or dump place (without its turn there), and the rest (traffic)
 struct Res {
-    int loads = 0, touch = 0, near = 0, standoffs = 0, reroutes = 0, pingPong = 0, long2x = 0, parkFlips = 0;
+    int loads = 0, touch = 0, near = 0, standoffs = 0, reroutes = 0, moving = 0, pingPong = 0, long2x = 0, parkFlips = 0, flips = 0;
     double queue = 0, lane = 0, traffic = 0, clear = 1e9, longest = 0, still = 0, worstRatio = 0, truckMin = 0, tickP99 = 0, tickMean = 0; std::string closest;
 };
 Res RunScene(const Scene& S, double minutes, double slip, double planDelay) {
@@ -79,7 +79,7 @@ Res RunScene(const Scene& S, double minutes, double slip, double planDelay) {
             const TruckRun& t = kv.second; Leg& L = legs[kv.first]; const bool on = t.st == Run::ToLoad || t.st == Run::ToDump || t.st == Run::ToPark;
             if (!on || t.path.pts.empty()) { if (t.st != L.st) L = Leg(); L.st = t.st; L.goal = t.goal; continue; }
             if (t.st == L.st && t.goal == L.goal && L.len >= 0 && (std::fabs(t.path.Length() - L.len) > 0.01 || t.path.pts.size() != L.n)) {
-                r.reroutes++; const sim::SimM* x = w.Find(kv.first); Place gp; double straight = 1;
+                r.reroutes++; const sim::SimM* x = w.Find(kv.first); if (x && std::fabs(x->v) > 0.5) r.moving++; double straight = 1;   // (moving: taken while it drove on, a look ahead)
                 if (x && !t.path.pts.empty()) straight = std::max(20.0, Dist(x->p, t.path.pts.back().p));
                 double ratio = (t.path.Length() - t.s) / straight; r.worstRatio = std::max(r.worstRatio, ratio); if (ratio > 2 && t.path.Length() > 60) r.long2x++;
                 if (!L.by.empty()) { auto o = lastRound.find(L.by); if (o != lastRound.end() && o->second.first == kv.first && w.t - o->second.second < 90) r.pingPong++; lastRound[kv.first] = {L.by, w.t}; }
@@ -109,6 +109,7 @@ Res RunScene(const Scene& S, double minutes, double slip, double planDelay) {
     }
     for (auto& kv : prog) if (kv.second.in) r.standoffs++;
     for (auto& kv : w.board.Runs()) r.loads += kv.second.loads;
+    r.flips = w.board.Flips();
     std::sort(tick.begin(), tick.end()); double sum = 0; for (double t : tick) sum += t; r.tickMean = sum / std::max<size_t>(1, tick.size()); r.tickP99 = tick.empty() ? 0 : tick[tick.size() * 99 / 100];
     if (showLog) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      end %s: %s | %s at %.0f,%.0f\n", kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z); }
     return r;
@@ -168,22 +169,22 @@ int main(int argc, char** argv) {
     // each scene `runs` times, with the tyres slipping more or less (the board is not told): the routes come out a little different
     const double slips[] = {0.88, 0.80, 0.95};
     printf("%d min each, %d runs (slip 0.88 / 0.80 / 0.95), routes reach the trucks %.1f s after they are asked for; sums over the runs, loads/h the mean\n", (int)minutes, runs, delay);
-    printf("%-8s %5s %7s %6s %6s %8s %7s %5s %5s %6s %7s %7s %6s %5s %6s %8s %7s %11s\n", "scene", "loads", "loads/h", "queue", "lane", "traffic", "closest", "touch", "near", "stndf", "longest", "still", "rerte", "ping", "worstx", "longx2", "park/tm", "tick ms");
-    printf("%-8s %5s %7s %6s %6s %8s %7s %5s %5s %6s %7s %7s %6s %5s %6s %8s %7s %11s\n", "", "", "", "t-s", "t-s", "t-s", "m", "smpl", "smpl", "", "s", "s", "", "", "", "", "", "mean/p99");
+    printf("%-8s %5s %7s %6s %6s %8s %7s %5s %5s %6s %7s %7s %9s %5s %5s %6s %8s %7s %11s\n", "scene", "loads", "loads/h", "queue", "lane", "traffic", "closest", "touch", "near", "stndf", "longest", "still", "rerte", "flip", "ping", "worstx", "longx2", "park/tm", "tick ms");
+    printf("%-8s %5s %7s %6s %6s %8s %7s %5s %5s %6s %7s %7s %9s %5s %5s %6s %8s %7s %11s\n", "", "", "", "t-s", "t-s", "t-s", "m", "smpl", "smpl", "", "s", "s", "all/moving", "", "", "", "", "", "mean/p99");
     Res tot; tot.clear = 1e9;
     for (auto& S : Scenes()) {
         if (!only.empty() && S.name.rfind(only, 0) != 0) continue;
         Res a; a.clear = 1e9; std::string per;
         for (int k = 0; k < runs; k++) {
             Res r = RunScene(S, minutes, slips[k % 3], delay); per += (per.empty() ? "" : " ") + N(r.loads);
-            a.loads += r.loads; a.queue += r.queue; a.lane += r.lane; a.traffic += r.traffic; a.touch += r.touch; a.near += r.near; a.standoffs += r.standoffs; a.reroutes += r.reroutes; a.pingPong += r.pingPong; a.long2x += r.long2x;
+            a.loads += r.loads; a.queue += r.queue; a.lane += r.lane; a.traffic += r.traffic; a.touch += r.touch; a.near += r.near; a.standoffs += r.standoffs; a.reroutes += r.reroutes; a.moving += r.moving; a.flips += r.flips; a.pingPong += r.pingPong; a.long2x += r.long2x;
             a.parkFlips += r.parkFlips; a.truckMin += r.truckMin; a.longest = std::max(a.longest, r.longest); a.still = std::max(a.still, r.still); a.worstRatio = std::max(a.worstRatio, r.worstRatio);
             a.tickMean += r.tickMean / runs; a.tickP99 = std::max(a.tickP99, r.tickP99); if (r.clear < a.clear) { a.clear = r.clear; a.closest = r.closest; }
         }
-        printf("%-8s %5d %7.1f %6.0f %6.0f %8.0f %7.2f %5d %5d %6d %7.0f %7.0f %6d %5d %6.1f %8d %7.2f %5.3f/%.3f   (loads %s)\n", S.name.c_str(), a.loads, a.loads * 60 / minutes / runs, a.queue, a.lane, a.traffic, a.clear, a.touch, a.near, a.standoffs, a.longest, a.still, a.reroutes, a.pingPong, a.worstRatio, a.long2x, a.parkFlips / std::max(1e-9, a.truckMin), a.tickMean, a.tickP99, per.c_str());
+        printf("%-8s %5d %7.1f %6.0f %6.0f %8.0f %7.2f %5d %5d %6d %7.0f %7.0f %5d/%-3d %5d %5d %6.1f %8d %7.2f %5.3f/%.3f   (loads %s)\n", S.name.c_str(), a.loads, a.loads * 60 / minutes / runs, a.queue, a.lane, a.traffic, a.clear, a.touch, a.near, a.standoffs, a.longest, a.still, a.reroutes, a.moving, a.flips, a.pingPong, a.worstRatio, a.long2x, a.parkFlips / std::max(1e-9, a.truckMin), a.tickMean, a.tickP99, per.c_str());
         if (a.clear < 0.5) printf("         closest: %s\n", a.closest.c_str());
-        tot.loads += a.loads; tot.queue += a.queue; tot.lane += a.lane; tot.traffic += a.traffic; tot.touch += a.touch; tot.near += a.near; tot.standoffs += a.standoffs; tot.reroutes += a.reroutes; tot.pingPong += a.pingPong; tot.long2x += a.long2x;
+        tot.loads += a.loads; tot.queue += a.queue; tot.lane += a.lane; tot.traffic += a.traffic; tot.touch += a.touch; tot.near += a.near; tot.standoffs += a.standoffs; tot.reroutes += a.reroutes; tot.moving += a.moving; tot.flips += a.flips; tot.pingPong += a.pingPong; tot.long2x += a.long2x;
     }
-    printf("%-8s %5d %7s %6.0f %6.0f %8.0f %7s %5d %5d %6d %7s %7s %6d %5d %6s %8d\n", "total", tot.loads, "", tot.queue, tot.lane, tot.traffic, "", tot.touch, tot.near, tot.standoffs, "", "", tot.reroutes, tot.pingPong, "", tot.long2x);
+    printf("%-8s %5d %7s %6.0f %6.0f %8.0f %7s %5d %5d %6d %7s %7s %5d/%-3d %5d %5d %6s %8d\n", "total", tot.loads, "", tot.queue, tot.lane, tot.traffic, "", tot.touch, tot.near, tot.standoffs, "", "", tot.reroutes, tot.moving, tot.flips, tot.pingPong, "", tot.long2x);
     return 0;
 }
