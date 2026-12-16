@@ -763,6 +763,15 @@ void Board::Coordinate() {
             else { f.who = a < b ? a : b; f.why = "by name"; }
         }
         f.seen = now;
+        // the first is held up by the other's body all the same (its nose right at it, say): then the other goes first, once; and if
+        // the first cannot then stand clear either, neither gives way to the other's plan while they meet (who = "-": the rules for
+        // two nose to nose settle it, StepTruck's). Kept, so that it is not settled the same way again in a moment
+        if (f.who == "-") continue;
+        bool heldUp = false;
+        if (!fresh && f.why.rfind("held up", 0) != 0) {
+            const std::string lo = f.who == a ? b : a; const TruckRun& W = f.who == a ? ra : rb;
+            if (W.blockedBy == lo && now - W.blockedSince > 4) { Log(0, "%s goes first after all: %s is held up by it", lo.c_str(), f.who.c_str()); f.who = lo; f.why = "held up by the other"; heldUp = true; }
+        }
         // the other stops clear of the first's way; if it cannot (it is in its way already), it goes first instead
         bool held = false;
         for (int pass = 0; pass < 2; pass++) {
@@ -773,6 +782,7 @@ void Board::Coordinate() {
                 auto& H = holdsNow[lo.name]; if (H.second.empty() || h < H.first) { H = {h, f.who}; edge[lo.name] = f.who; }
                 held = true; break;
             }
+            if (pass == 0 && (heldUp || f.why.rfind("held up", 0) == 0)) { f.who = "-"; f.why = "neither can stand clear"; held = true; break; }
             if (pass == 0) { f.who = aFirst ? b : a; f.why = "the other is in its way already"; }
         }
         if (!held) firstOf.erase(key);   // neither can stand clear of the other's way: no say here (they are nose to nose: StepTruck's rules)
