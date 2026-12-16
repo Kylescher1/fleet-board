@@ -56,7 +56,7 @@ struct ManualAsk;                                      // manual.h: drawn ways i
 struct RouteAsk {
     std::string name; int id = 0;
     V2 from; double h = 0; V2 to; double toH = 0; bool hasH = true;
-    double radius = 8; double laneOffset = 2.2; bool canBack = true; double wb = 4.9;   // wb: front axle to rear axle
+    double radius = 8; double laneOffset = 2.2; bool canBack = true, noBackStraight = false; double wb = 4.9;   // wb: front axle to rear axle
     double lr = 0;                                         // an articulated machine: hinge to rear axle (0: rigid, its front wheels steer)
     bool loaded = false;                                   // with a full body: gentle climbs, little side slope, firm ground
     // machines standing about (points along their bodies): keep `second` metres from them where it can, and never nearer than `hard`

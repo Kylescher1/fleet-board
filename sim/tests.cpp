@@ -430,6 +430,31 @@ static void TestChanges() {
     CHECK(std::fabs(x->v) < 0.05 && !w.board.Runs().count("hauler_2"), "machine.stop ends it");
 }
 
+// A truck nose to a bank that must back out first, straight, and a machine stands right behind it (the job's loader, full and
+// waiting for a truck, in the game): it waited there for ever and said nothing (live, 15 Dec: Load 1 handed on to a truck that
+// never got there). Now: it looks for a way forwards from where it stands, or says it cannot get there
+static void TestHeldBehind() {
+    for (int who = 0; who < 3; who++) {   // (2: a loader behind it, and room enough ahead to turn round in a few goes)
+        sim::World w; w.board.PlanOnOwnThread(false);
+        NavData d; d.grid = Land(200, [](double x, double z) { double o = std::max({-40 - x, x - 40, -45 - z, z - 22}); return Cl(o * 2, 0.0, 12.0); }); w.board.SetNav(d);
+        w.Add("large_loader_2", {-20, 8.5}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"}); w.loaders[0].still = true;
+        w.Add("hauler_2", {12, who == 2 ? 10.0 : 16.5}, 0);   // its nose a metre or two from the bank (or 8 m)
+        w.Add(who ? "large_loader_3" : "truck_9", {12, who == 2 ? -3.5 : 3.0}, 0);   // right behind it
+        w.Step(1.0 / 60); static sim::World* lw; lw = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* l) { printf("      [%.0f] %s\n", lw->t, l); });
+        int job = (int)Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_2","x":-20,"z":12,"h":0})")["job"].Num(), dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":20,"z":-30,"h":180})")["id"].Num();
+        char c[200]; snprintf(c, sizeof c, R"({"op":"job.set","id":%d,"dump":%d,"trucks":["hauler_2"]})", job, dump); Cmd(w.board, c); snprintf(c, sizeof c, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(w.board, c)["ok"].Bool(), "start");
+        double still = 0, worst = 0; std::string why;
+        for (int i = 0; i < 60 * 240; i++) {
+            w.Step(1.0 / 60); auto& r = w.board.Runs().at("hauler_2"); auto* x = w.Find("hauler_2");
+            still = (r.st == Run::ToLoad || r.st == Run::ToDump) && std::fabs(x->v) < 0.05 ? still + 1.0 / 60 : 0; if (still > worst) worst = still, why = r.why;
+        }
+        auto& r = w.board.Runs().at("hauler_2");
+        printf("held behind (%s): %d loads, stood at most %.0f s (%s), now %s: %s\n", who == 2 ? "a loader, room ahead" : who ? "a loader" : "a parked truck", r.loads, worst, why.c_str(), RunName(r.st), r.why.c_str());
+        CHECK(worst < 60 && (r.loads > 0 || r.st == Run::Blocked), "does not stand for ever with something behind it, saying nothing: %.0f s (%s)", worst, why.c_str());
+        if (who == 2) CHECK(r.loads > 0, "with room ahead it goes forwards: %d loads", r.loads);
+    }
+}
+
 // two trucks, a loader, a dump close by and no roads: they used to meet head-on and each wait for the other
 static void TestTwoTrucks() {
     for (int ground = 0; ground < 2; ground++) for (int order = 0; order < 2; order++) for (double slip : {0.88, 1.0}) for (int still1 = 0; still1 < 3; still1++) {
@@ -686,6 +711,16 @@ static void TestLaneLayouts() {
         RunScene(S);
     }
     // 4. the one-lane road ends right at the load place: a small pit, the truck at the load place stands where the road comes in
+    // 4b. the same, the loader standing still beside the load place the whole time (Steady Loader full and waiting for a truck, as in
+    // the game on 15 Dec when Load 1 was handed on to a truck at the road's end that never got there): each truck is handed the
+    // place by the one leaving it and gets there
+    if (want("loadendstill")) {
+        const double X0 = -420; Scene S; S.name = "loadendstill: a one-lane road that ends at the load place, the loader standing beside it"; S.minutes = 30;
+        S.open = {Strip({{5, -13}}, 21), lay::Box({X0 - 100, -70}, {X0, 50}), Strip({{-10, -17}, {X0 - 5, -17}}, 4.2)};
+        S.roads = {{Line({-12, -17}, {X0, -17})}}; S.lanes = {Line({-18, -17}, {X0 + 15, -17})}; S.trucks = names(2, 3);
+        S.setup = [=](sim::World& w) { trucksIn(w, 2, 3, {X0 - 20, -45}, 90, {-16, 0}); w.Step(1.0 / 60); StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 50, 25}, 0, names(2, 3)); w.loaders.back().still = true; w.bucketSeconds = 2; w.Find("large_loader_2")->p = {-2, 1}; };   // (at the pile, clear of the place: right on it, the truck waits and says so)
+        RunScene(S);
+    }
     if (want("loadend")) {
         const double X0 = -420; Scene S; S.name = "loadend: a 400 m one-lane road that ends right at the load place"; S.minutes = 30;
         S.open = {Strip({{5, -13}}, 21), lay::Box({X0 - 100, -70}, {X0, 50}), Strip({{-10, -17}, {X0 - 5, -17}}, 4.2)};
@@ -2250,7 +2285,7 @@ static void TestRoll() {
             for (auto& kv : w.board.Runs()) {   // a truck on its way that stands
                 const TruckRun& t = kv.second; const sim::SimM* x = w.Find(kv.first); if (!x || x->kind != Kind::Hauler) continue;
                 bool onWay = t.st == Run::ToLoad || t.st == Run::ToDump; double& s = still[kv.first];
-                s = onWay && std::fabs(x->v) < 0.1 ? s + 0.1 : 0; if (s > worstStill) { worstStill = s; worstWhy = kv.first + ": " + t.why + " at " + std::to_string((int)w.t) + " s"; }
+                s = onWay && std::fabs(x->v) < 0.1 ? s + 0.1 : 0; if (getenv("FLEET_RDBG") && s > 30 && k % 600 == 0) printf("   [%.0f] %s still %.0f: %s | %s | by '%s' resv %.0f for '%s' s %.0f/%.0f at %.0f,%.0f held %zu\n", w.t, kv.first.c_str(), s, t.why.c_str(), t.waitingFor.c_str(), t.blockedBy.c_str(), t.resvHold > 1e17 ? -1.0 : t.resvHold, t.resvFor.c_str(), t.s, t.path.Length(), x->p.x, x->p.z, t.held.size()); if (s > worstStill) { worstStill = s; worstWhy = kv.first + ": " + t.why + " at " + std::to_string((int)w.t) + " s"; }
             }
             int fwd = 0, back = 0; for (auto& x : w.m) if (x.kind == Kind::Hauler || x.kind == Kind::Roller) { int d; if (std::fabs(x.v) > 0.2 && inCut(x.p, x.hf, d) && x.kind == Kind::Hauler) (d > 0 ? fwd : back)++; }
             if (fwd && back) conflicts++;
@@ -3128,9 +3163,9 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") TestExcavatorJob(); if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") TestExcavatorJob(); if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestSureTip(); TestLineUp(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestOldSpotterPlan(); TestTeam();
-    TestStakedRoads(); TestGoto(); TestLoaderFar(); TestExcavatorJob(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestLoaderWaits(); TestManualPaths();
+    TestStakedRoads(); TestGoto(); TestLoaderFar(); TestExcavatorJob(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestLoaderWaits(); TestManualPaths(); TestHeldBehind();
     if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
     if (!quick && !smoke) TestLongLane();
     if (!quick && !smoke) TestHaul();

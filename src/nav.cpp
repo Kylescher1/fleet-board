@@ -746,7 +746,7 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
         return false; };
     for (bool over : {false, true}) for (double b : {0.0, 4.0, 8.0, 12.0, 18.0, 26.0, 34.0}) {
         if (on.ok) break; if (over != (b > 0 && lip(b))) continue;
-        if (b > 0) { if (!q.canBack) break; bool ok = true; for (double s = 0; s <= b + 8; s += 1) if (f.Mul(q.from - Dir(q.h) * s, Dir(q.h)) < 0) ok = false; if (!ok) break; }
+        if (b > 0) { if (!q.canBack || q.noBackStraight) break; bool ok = true; for (double s = 0; s <= b + 8; s += 1) if (f.Mul(q.from - Dir(q.h) * s, Dir(q.h)) < 0) ok = false; if (!ok) break; }
         V2 p0 = q.from - Dir(q.h) * b; back = b; bool net = onNet;
         if (net) { road.s0 = rejoin; road.s1 = std::min(L, std::max(70.0, rejoin + 45)); on = Arcs(f, p0, q.h, q.radius, road, rejoin > 0 ? 150000 : 60000); }
         if (!net || !on.ok) { net = false; on = Arcs(f, p0, q.h, q.radius, in, 250000); }
