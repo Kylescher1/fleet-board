@@ -60,3 +60,8 @@ help = "true if the blade goes up when the board means down."
 name = "hauler load"
 default = "none"
 help = "Where a hauler keeps its load in kg (a float offset in the machine, e.g. +1A40), if you have found it. none: the board counts buckets instead."
+
+[[setting]]
+name = "mod truck load"
+default = "true"
+help = "Weigh a mod's dump truck by the game's own figure for its body, once that figure has been seen to change. false: such trucks are tipped by time and loaded by the bucket, as before."
