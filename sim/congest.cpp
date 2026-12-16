@@ -91,6 +91,7 @@ Res RunScene(const Scene& S, double minutes, double slip, double planDelay) {
         const double dt = 10 / 60.0; std::string who; double cl = w.MinClearance(&who);
         if (cl < r.clear) { r.clear = cl; r.closest = who + " at " + N(std::floor(w.t)) + " s"; }
         if (cl < 0) r.touch++; else if (cl < 1) r.near++;
+        if (showLog && cl < 0.5) { printf("      [%.0f] close %.2f m: %s\n", w.t, cl, who.c_str()); for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("        %s %s v %.1f at %.1f,%.1f h %.0f s %.0f/%.0f | %s | by '%s'\n", kv.first.c_str(), RunName(kv.second.st), x->v, x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length(), kv.second.why.c_str(), kv.second.blockedBy.c_str()); } }
         bool any = false;
         for (auto& kv : w.board.Runs()) {
             const TruckRun& t = kv.second; const sim::SimM* x = w.Find(kv.first); if (!x || !t.controlling) continue;

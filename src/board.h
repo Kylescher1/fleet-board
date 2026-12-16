@@ -248,7 +248,10 @@ struct TruckRun {
     Dest dest;                       // where it goes when goal is -1 (machine.goto)
     Run resume = Run::Idle;          // blocked: what it was doing
     double personT = -100;           // when it last stood for a person: it waits until they are clear, it does not creep at them
-    std::string giveWay;             // the truck it lets go first where their routes cross: settled once, so that the two do not change their minds in turn
+    // coordination (board_route.cpp, Coordinate): every truck's plan ahead is seen by the others, and where two plans meet one goes first
+    double ticket = 0;               // when this leg began (a loaded truck: a minute earlier): all else equal, the older goes first
+    double sPlan = -1;               // where it means to stop on its route this tick, before it gives way to another's plan (-1: to its end)
+    double resvHold = 1e18; std::string resvFor;   // where it stops to let resvFor through first (1e18: nowhere)
     double dodgeAt = 0;              // no new way round a standing machine before this
     // looking ahead while it drives: something that stands on its route further on. A way round it from a little ahead is asked for,
     // and taken only if it is clear and not much longer; meanwhile it drives on along the old one
@@ -427,6 +430,17 @@ private:
     double BehindLimit(const MachineView& m, std::string& what) const;
     std::string FreeRoadName() const; void RoadsChanged();
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
+    // Coordination: each truck's claim is the way it will sweep in the next minute or so (a turn in several goes, backing out, its
+    // route up to where it means to stop, backing in), every 2 m with when its nose gets there and when its tail has gone. Where two
+    // claims meet at about the same time, one goes first: settled once for the pair (`firstOf`) and kept while they still meet, so the
+    // two never change their minds in turn. The other stops short of where they meet, clear of the first's way, until it has gone by
+    struct Claim { std::vector<V2> p, d; std::vector<float> s, tIn, tOut; std::vector<int> sec; double x0 = 1e300, z0 = 1e300, x1 = -1e300, z1 = -1e300; bool committed = false; };
+    std::map<std::string, Claim> claims; double claimsAt = -1; std::map<std::string, std::pair<double, std::string>> holdsNow;
+    struct First { std::string who, why; double seen = 0; };
+    std::map<std::pair<std::string, std::string>, First> firstOf;
+    void Coordinate();
+    bool ClaimOf(const TruckRun& r, const MachineView& m, Claim& c) const;
+    bool GoesFirst(const std::string& a, const std::string& b) const;   // a and b meet, and a goes first
     // people the trucks pass by for a while, at the host's word: only one that has not moved at all for a long time (a figure
     // the game left behind, it may be), and only while it stays exactly where it was (it moves: it counts again at once)
     struct Ignore { double until = 0; V2 at; };
