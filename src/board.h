@@ -115,7 +115,7 @@ struct Road {
     bool exact = false;              // an exact line (manual.cpp): driven as drawn, no keeping right or wandering; always one lane
 };
 // a point a job's legs pass through (manual.cpp), facing h when hasH
-struct Waypoint { int id = 0; std::string name; V2 p; bool hasH = false; double h = 0; };
+struct Waypoint { int id = 0; std::string name; V2 p; bool hasH = false; double h = 0; bool bay = false; };   // bay: a passing place, the road by it is two lanes for 36 m
 struct OreLook { bool known = false; int n = 0; double frac = 0, thick = 0, floor = NAN, y = NAN; std::string top; bool deep = false; double cutVol = 0, onTop = 0; };   // deep: the ore goes deeper than is read (thick is then "or more"); cutVol > 0: frac is the ore's share BY VOLUME of what the loader cuts first there (m3 looked at), and onTop the share of the samples with ore on top   // frac: of the samples, those with ore on top; thick: their mean ore; floor: the ore's bottom, mean; y: the ground, mean; top: the most common top (ore, when frac >= 0.2)
 struct DigSpot { V2 p; double h = 0; OreLook ore; int level = 0; bool face = false, isOre = false; };   // a dig place found for a job (Board::FindDigSpot)
 struct Job {
@@ -523,6 +523,7 @@ private:
     std::string StartTest(const std::string& name, const std::string& what);
     // road graph (rebuilt when roads change)
     struct SecLock { int entry = -1; std::set<std::string> users; struct Wait { int entry; double since, asked; }; std::map<std::string, Wait> waiting; double lastEnter = -1; };
+    std::set<std::string> hintSaid;   // passing places proposed in the log already
     std::shared_ptr<const Net> net; bool graphDirty = true;   // graphDirty: the roads changed, the net is out of date
     // the ground and the grade-stick roads (SetNav). With them, nets and routes are made on the worker's thread
     struct StakedRoad { std::string key, name; int id = 0; std::vector<V2> pts; std::vector<double> grade; };

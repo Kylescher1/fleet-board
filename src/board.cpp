@@ -2171,6 +2171,11 @@ std::string Board::State(bool full) {
         auto add = [&](Json x) {
             Json secs = Json::Arr(); bool known = net && k < net->info.size() && net->info[k].secs.size() + 1 == x["pts"].Size() && !graphDirty;
             if (known) { for (int s : net->info[k].secs) secs.Push(s); x.Set("bad", net->info[k].bad); if (x["src"].Str() == "game") x.Set("oneLane", net->info[k].oneLane); }
+            if (known) for (auto& h : net->hints) if (h.road == (int)k) {   // where a passing place would help most (the longest such stretch of this road)
+                if (x.Has("bayHint") && x["bayHint"]["len"].Num() >= h.len) continue;
+                Json q = Json::Obj(); q.Set("x", std::round(h.p.x * 10) / 10); q.Set("z", std::round(h.p.z * 10) / 10); q.Set("roadX", std::round(h.at.x * 10) / 10); q.Set("roadZ", std::round(h.at.z * 10) / 10);
+                q.Set("len", std::round(h.len)); q.Set("a", std::round(h.a)); q.Set("b", std::round(h.b)); q.Set("work", std::round(h.work * 100) / 100); x.Set("bayHint", q);
+            }
             else for (size_t i = 0; i + 1 < x["pts"].Size(); i++) secs.Push(-1);
             x.Set("secs", std::move(secs)); ver(x, "road:" + std::to_string((int)x["id"].Num())); b.Push(std::move(x)); k++;
         };
