@@ -1277,10 +1277,16 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 // and behind the others that wait for it, not up alongside them: on open ground each comes its own way
                 if (r.path.planned) for (auto& kv : runs) {
                     const TruckRun& t = kv.second; const MachineView* tm = kv.first == r.name || t.goal != r.goal || t.st != r.st || t.holdsGoal || !t.controlling ? nullptr : Mach(kv.first); if (!tm || toGo(t) >= mineLeft) continue;
-                    // (only behind one that stands and waits: one that drives on ahead of it is followed like any other, and on a one-lane
-                    // road it goes in behind it. Counted where that one stood, it was held back off the road for as long as the other was on it)
-                    if (std::fabs(tm->o.v) > 0.5) continue;
-                    for (const PathPt& q : r.path.pts) if (q.s > r.s - 1 && q.s < hold && Dist(q.p, tm->o.p) < 17) { hold = q.s; break; }
+                    // (not behind one that drives on along a one-lane road ahead of it: it goes in behind that one, as any follows another.
+                    // Counted where that one was, the wait came onto the road and so back before it: the follower stood off the road for as
+                    // long as the other was on it, on a 526 m stretch for minutes. On open ground it still comes in behind, not alongside)
+                    // (only when that one's own plan has it stop off the lane: one that will stand on it, for a roller say, is waited for
+                    // before the road as ever)
+                    bool clears = t.sPlan >= 0; for (auto& sp : t.path.spans) if (t.sPlan > sp.s0 - 2 && t.sPlan < sp.s1 + 2) clears = false;
+                    const bool drives = std::fabs(tm->o.v) > 0.5 && clears;
+                    for (const PathPt& q : r.path.pts) if (q.s > r.s - 1 && q.s < hold && Dist(q.p, tm->o.p) < 17) {
+                        bool lane = false; for (auto& sp : r.path.spans) if (q.s > sp.s0 - 2 && q.s < sp.s1 + 2) lane = true;
+                        if (!(drives && lane)) hold = q.s; break; }
                 }
                 for (size_t i = r.path.spans.size(); i-- > 0;) { const Span& sp = r.path.spans[i]; if (sp.s1 > hold - 14.5 && sp.s0 < L && r.s < sp.s0) hold = std::min(hold, HoldBefore(r, i)); }   // never on a one-lane road (and clear of those who come off it); one already on it drives on
                 if (hold < sStop) { sStop = std::max(hold, r.s); { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (w == goalLock.end() ? (fillBy.empty() ? " (one nearer goes first)" : " (" + fillBy + " tips close by)") : " (" + w->second + " is there)"); } }
