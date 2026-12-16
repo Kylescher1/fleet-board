@@ -362,7 +362,7 @@ public:
     }
     // FULL: a bucket this full goes to the truck; short of that, another bite, MAXB bites at most (then half full will do). LOW: a bite
     // that brings less than this share (or half the room there was) is a light one; EMPTY_MAX of them in a row: no material here
-    static constexpr double FULL = 0.8, LOW = 0.15; static constexpr int MAXB = 4, EMPTY_MAX = 5;
+    static constexpr double FULL = 0.85, LOW = 0.15; static constexpr int MAXB = 4, EMPTY_MAX = 5;
     int emptyN = 0, nB = 0;                               // light bites in a row, whatever lane; bites into this bucket
     void Stop(const char* w) { if (state != OFF) { why = w; Go(OFF, w); } }
     // the place, from where the loader stands: bucket at the pile's foot, facing in
