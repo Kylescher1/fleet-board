@@ -1139,7 +1139,7 @@ double Board::Follow(TruckRun& r, const MachineView& m, double sStop, Controls& 
         g = Cl(std::atan(G.lf * k), -G.gmax, G.gmax); c.steer = Cl(-g / G.gmax, -1, 1);
     } else { turn = std::atan2(ly, lx); c.steer = Cl(-turn / (30 * DEG), -1, 1); }   // tracks: steer is how fast it turns
     double left = sStop - r.s;
-    double vCurve = std::sqrt(1.3 / std::max(std::fabs(k), 1e-3));
+    double vCurve = std::sqrt(1.7 / std::max(std::fabs(k), 1e-3));
     double vStop = std::sqrt(2 * 0.9 * std::max(0.0, left - 0.4));
     if (P.planned) {
         auto it = std::upper_bound(P.pts.begin(), P.pts.end(), r.s - 6, [](double at, const PathPt& pt) { return at < pt.s; });
