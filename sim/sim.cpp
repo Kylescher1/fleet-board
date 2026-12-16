@@ -168,6 +168,7 @@ void World::Step(double dt) {
         SimM* lm = Find(L.name); if (!lm) continue;
         FleetLoaderOrder o; FleetLoaderReport r{}; r.version = FLEET_LINK_VERSION;
         int have = board.LoaderOrder(L.name.c_str(), &o);
+        L.goingTo = lm->p;
         if (!have || !o.active) { L.state = have ? "stopped" : "no job"; }
         else {
             V2 dig{o.dig_x, o.dig_z}; L.dig_h = o.dig_heading;
@@ -177,7 +178,7 @@ void World::Step(double dt) {
             if (!ready) {
                 // dig: in and out at the pile, the bucket fills
                 double ph = std::fmod(t, 14.0); V2 target = ph < 7 ? dig : dig - Dir(o.dig_heading) * 7;
-                V2 d = target - lm->p; double l = Len(d); if (l > 0.05 && !L.still) lm->p = lm->p + d * (std::min(l, 2.0 * dt) / l);
+                V2 d = target - lm->p; double l = Len(d); L.goingTo = L.still ? lm->p : target; if (l > 0.05 && !L.still) lm->p = lm->p + d * (std::min(l, 2.0 * dt) / l);
                 lm->hf = o.dig_heading; lm->kg = ph > 6 ? 5200 : lm->kg;
                 L.state = lm->kg > 4000 ? "full, waiting for a truck" : "digging";
             } else {
@@ -186,7 +187,7 @@ void World::Step(double dt) {
                 // stand beside the truck's body, facing it, and drop a bucket every bucketSeconds
                 V2 bed = tr ? tr->p - Dir(tr->HR()) * 4.8 : dig;
                 V2 spot = tr ? bed + Left(tr->HR()) * 5.2 : dig;
-                V2 d = spot - lm->p; double l = Len(d); if (l > 0.05 && !L.still) lm->p = lm->p + d * (std::min(l, 2.5 * dt) / l);
+                V2 d = spot - lm->p; double l = Len(d); L.goingTo = L.still ? lm->p : spot; if (l > 0.05 && !L.still) lm->p = lm->p + d * (std::min(l, 2.5 * dt) / l);
                 if (tr) lm->hf = HeadingOf(bed - lm->p);
                 if (t - L.t0 > bucketSeconds) {
                     L.t0 = t; L.bucketsIn++; if (tr) tr->kg += 5200; lm->kg = 0;
@@ -194,6 +195,13 @@ void World::Step(double dt) {
                 }
                 L.state = "loading";
             }
+        }
+        {   // its plan, as Steady Loader publishes it (FleetBoardPutPlan): the line to where it goes now, at its speed, and the ground it digs on
+            FleetPlan pl; memset(&pl, 0, sizeof pl); pl.size = sizeof pl; snprintf(pl.name, sizeof pl.name, "%s", L.name.c_str()); pl.half_width = 1.6f;
+            if (have && o.active) { pl.zone_x = (float)o.dig_x; pl.zone_z = (float)o.dig_z; pl.zone_r = 9; }
+            V2 to = L.goingTo; double l = Dist(lm->p, to);
+            if (l > 0.5) for (double d = 0; d <= l + 1e-6 && pl.count < FLEET_PLAN_PTS; d += std::max(1.0, l / 20)) { V2 q = lm->p + (to - lm->p) * (d / l); pl.pts[pl.count++] = {(float)q.x, (float)q.z, (float)(d / 2.0)}; }
+            board.LoaderPlan(L.name.c_str(), &pl);
         }
         snprintf(r.state, sizeof r.state, "%s", L.state.c_str());
         snprintf(r.loading, sizeof r.loading, "%s", L.loading.c_str());

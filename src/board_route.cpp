@@ -12,6 +12,8 @@
 #include <cfloat>
 #include <chrono>
 #include <queue>
+#include <cstddef>
+#include <cstring>
 
 namespace fb {
 
@@ -731,10 +733,14 @@ void Board::Coordinate() {
     auto holdAt = [&](const TruckRun& r, const Claim& A, size_t i0, const Claim& B, const Meet& M) {
         if (A.s[i0] < 0) return -1.0;   // it meets them turning or backing: it cannot stop for them there
         // (clear of all of the first's way, not only where they meet: it must not stand in it anywhere)
-        (void)M; auto clear = [&](V2 p) { if (p.x < B.x0 - 5 || p.x > B.x1 + 5 || p.z < B.z0 - 5 || p.z > B.z1 + 5) return true; for (size_t j = 0; j < B.p.size(); j++) if (Dist(p, B.p[j]) < 4.6) return false; return true; };
+        // (one that passes it the other way in its own lane, 4 m off or more, is no matter)
+        (void)M; auto clear = [&](V2 p, V2 d) {
+            if (p.x < B.x0 - 5 || p.x > B.x1 + 5 || p.z < B.z0 - 5 || p.z > B.z1 + 5) return true;
+            for (size_t j = 0; j < B.p.size(); j++) { double e = Dist(p, B.p[j]); if (e < 4.6 && !(e > 4.0 && Dot(d, B.d[j]) < -0.85)) return false; }
+            return true; };
         for (double s = A.s[i0] - 1; s >= r.s - 0.01; s -= 1) {
-            V2 a = r.path.At(s), b = r.path.At(s - 4), c = r.path.At(s - 8);
-            if (clear(a) && clear(b) && clear(c)) return s;
+            V2 a = r.path.At(s), b = r.path.At(s - 4), c = r.path.At(s - 8), d = UnitOf(r.path.At(s + 1) - r.path.At(s - 1)), e = UnitOf(b - c);
+            if (clear(a, d) && clear(b, e) && clear(c, e)) return s;
         }
         return -1.0;
     };
@@ -771,6 +777,22 @@ void Board::Coordinate() {
         }
         if (!held) firstOf.erase(key);   // neither can stand clear of the other's way: no say here (they are nose to nose: StepTruck's rules)
     }
+    // the loaders' plans (Steady Loader, FleetBoardPutPlan): a truck whose way meets one at about the same time gives way to it, always
+    // (the loader reads the trucks' plans as they stand after that, and keeps out of their way where it can)
+    for (auto& lk : loaders) {
+        const LoaderRun& lr = lk.second; if (lr.planAt < 0 || now - lr.planAt > 1.0 || lr.planP.size() < 2) continue;
+        Claim C; const double age = now - lr.planAt;
+        for (size_t i = 0; i < lr.planP.size(); i++) {
+            V2 d = UnitOf(i + 1 < lr.planP.size() ? lr.planP[i + 1] - lr.planP[i] : lr.planP[i] - lr.planP[i - 1]); double t = std::max(0.0, lr.planT[i] - age);
+            C.p.push_back(lr.planP[i]); C.d.push_back(d); C.s.push_back(-1); C.tIn.push_back((float)t); C.tOut.push_back((float)(t + 5)); C.sec.push_back(-1);
+            C.x0 = std::min(C.x0, lr.planP[i].x); C.x1 = std::max(C.x1, lr.planP[i].x); C.z0 = std::min(C.z0, lr.planP[i].z); C.z1 = std::max(C.z1, lr.planP[i].z);
+        }
+        for (auto& n : who) {
+            Claim& A = claims[n]; Meet M = meet(A, C); if (M.i0 == SIZE_MAX) continue;
+            TruckRun& r = runs[n]; const double h = holdAt(r, A, M.i0, C, M); if (h < 0) continue;
+            auto& H = holdsNow[n]; if (H.second.empty() || h < H.first) H = {h, lk.first};
+        }
+    }
     // a ring of waits: the oldest leg in it goes first
     for (auto& kv : edge) {
         std::vector<std::string> path{kv.first}; std::string at = kv.second;
@@ -782,6 +804,34 @@ void Board::Coordinate() {
         f.who = best; f.why = "a ring of waits"; f.seen = now; holdsNow.erase(best); edge.erase(best); break;
     }
     for (auto& kv : runs) if (auto it = holdsNow.find(kv.first); it != holdsNow.end()) { kv.second.resvHold = it->second.first; kv.second.resvFor = it->second.second; } else kv.second.resvFor.clear();
+}
+
+// ---- the link with Steady Loader (fleet_link.h): plans both ways
+void Board::LoaderPlan(const char* loader, const FleetPlan* plan) {
+    if (!loader || !plan || plan->size < (int)offsetof(FleetPlan, pts)) return;
+    FleetPlan p; std::memset(&p, 0, sizeof p); std::memcpy(&p, plan, std::min<size_t>(sizeof p, (size_t)plan->size));
+    std::lock_guard<std::mutex> l(mu);
+    LoaderRun& lr = loaders[loader]; lr.name = loader; lr.planP.clear(); lr.planT.clear();
+    const int n = std::max(0, std::min(p.count, FLEET_PLAN_PTS));
+    for (int i = 0; i < n; i++) if (std::isfinite(p.pts[i].x) && std::isfinite(p.pts[i].z) && std::isfinite(p.pts[i].t)) { lr.planP.push_back({p.pts[i].x, p.pts[i].z}); lr.planT.push_back(p.pts[i].t); }
+    lr.zoneP = {p.zone_x, p.zone_z}; lr.zoneR = std::isfinite(p.zone_r) ? Cl(p.zone_r, 0, 40) : 0; lr.planAt = now;
+}
+// the i-th truck near the loader that has a plan: its claim up to where it next stops (giving way included)
+int Board::TruckPlan(const char* loader, int i, FleetPlan* out) {
+    if (!loader || !out || i < 0) return 0;
+    std::lock_guard<std::mutex> l(mu);
+    const MachineView* lm = Mach(loader); if (!lm) return 0;
+    int k = 0;
+    for (auto& kv : claims) {
+        const Claim& c = kv.second; auto r = runs.find(kv.first); if (r == runs.end() || c.p.empty()) continue;
+        bool near = false; for (V2 q : c.p) if (Dist(q, lm->o.p) < 60) { near = true; break; } if (!near) continue;
+        if (k++ != i) continue;
+        std::memset(out, 0, sizeof *out); out->size = sizeof *out; snprintf(out->name, sizeof out->name, "%s", kv.first.c_str()); out->half_width = 1.5f;
+        const double hold = r->second.resvHold; int n = 0;
+        for (size_t j = 0; j < c.p.size() && n < FLEET_PLAN_PTS; j++) { if (c.s[j] >= 0 && c.s[j] > hold + 0.5) break; out->pts[n++] = {(float)c.p[j].x, (float)c.p[j].z, c.tIn[j]}; }
+        out->count = n; return 1;
+    }
+    return 0;
 }
 
 }  // namespace fb

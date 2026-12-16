@@ -37,7 +37,7 @@ struct SimM {
 // the stand-in for Steady Loader
 struct FakeLoader {
     std::string name; std::string state = "idle"; std::string loading; int bucketsIn = 0; double t0 = 0; double kg = 0;
-    std::string done; bool still = false; int phase = 0; V2 home, spot; double dig_h = 0;
+    std::string done; bool still = false; int phase = 0; V2 home, spot, goingTo; double dig_h = 0;
 };
 
 class World {

@@ -275,6 +275,8 @@ struct LoaderRun {
     std::string name; int job = 0;
     FleetLoaderReport rep{}; double repT = -1;   // the last report from Steady Loader (fleet_link.h)
     uint32_t orderVersion = 1;
+    // its plan (FleetBoardPutPlan): the line it will drive, with when it gets to each point, and the ground it works on
+    std::vector<V2> planP; std::vector<float> planT; V2 zoneP; double zoneR = 0, planAt = -1;
 };
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
@@ -372,6 +374,8 @@ public:
     bool GradeOf(const Place& d, double& y, double& slope, int* n = nullptr) const;
     std::vector<GradeStick> gradeSticks;
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
+    void LoaderPlan(const char* loader, const FleetPlan* plan);   // the loader's plan, and the trucks' near it (fleet_link.h)
+    int TruckPlan(const char* loader, int i, FleetPlan* out);
     // ---- road condition (roadcond.h), any thread
     std::shared_ptr<const RoadConds> RoadCond();      // the latest, worked out off the tick when the ground or the roads change (null: not yet)
     std::vector<std::vector<V2>> RoadLines();          // every road's line (staked and drawn): where the survey reads the fine ground
