@@ -2,6 +2,7 @@
 //   ./build/fleet_sim [--port 8787] [--speed 1] [--trucks 3] [--empty] [--nojob] [--lan]
 // --lan: other devices on the network can open it too (as "allow other devices" in the game)
 // --empty: machines only, no places, roads or job (to try setting a site up from the page).
+// --excavator: also a mod excavator (its setup answered as Steady Loader would: 40 s after Start or Set up) and the game's own one (which cannot load)
 // --surface: flat ground under the quarry, with a pothole, ruts and a heap on the Pit road (the Road surface layer).
 #include "../sim/sim.h"
 #include "../src/web.h"
@@ -45,7 +46,7 @@ static void OnSig(int) { g_run = false; }
 static void Say(const char* s) { printf("%s\n", s); fflush(stdout); }
 
 int main(int argc, char** argv) {
-    int port = 8787, trucks = 3; double speed = 1; bool empty = false, nojob = false, lan = false, surface = false; const char *real = nullptr, *state = nullptr;
+    int port = 8787, trucks = 3; double speed = 1; bool empty = false, nojob = false, lan = false, surface = false, exc = false; const char *real = nullptr, *state = nullptr;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--speed") && i + 1 < argc) speed = atof(argv[++i]);
@@ -54,6 +55,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--nojob")) nojob = true;
         else if (!strcmp(argv[i], "--lan")) lan = true;
         else if (!strcmp(argv[i], "--surface")) surface = true;
+        else if (!strcmp(argv[i], "--excavator")) exc = true;
         else if (!strcmp(argv[i], "--real") && i + 2 < argc) real = argv[++i], state = argv[++i];
     }
     signal(SIGINT, OnSig); signal(SIGTERM, OnSig);
@@ -70,6 +72,10 @@ int main(int argc, char** argv) {
         w.AddRoller("compactor", {-50, 40}, 0);
     } else { w.Quarry(trucks, !nojob); w.AddRoller("compactor", {-182, -124}, -60); }   // a roller, parked beside the dump road
     if (surface && !real) Surface(w);
+    if (exc) {
+        w.Add("excavator_2", {30, 20}, 0); sim::FakeLoader L{"excavator_2"}; L.still = true; L.digger = true; w.loaders.push_back(L);
+        w.Add("excavator_9", {50, 20}, 0).digWhyNot = "it is the game's own excavator, and Steady Loader cannot read its arm. Use a mod excavator (such as the DRM EX-55 or the Long Reach Excavator)";
+    }
     fb::WebServer web; fb::WebConfig cfg; cfg.port = port; cfg.lan = lan; cfg.log = Say;
     // the page from disk when run from the source folder, so it can be edited and reloaded
     if (FILE* f = fopen("web/index.html", "rb")) { fclose(f); cfg.pageFile = "web/index.html"; }

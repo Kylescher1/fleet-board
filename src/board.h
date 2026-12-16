@@ -44,6 +44,7 @@ struct Obs {
     double axleBack = 0;             // a truck that tips: its rearmost axle, metres behind its place when it stands straight (0: not known)
     bool geomKnown = false; double lf = 0, lr = 0, maxSteer = 0, len = 0;   // Wheels: lf = wheelbase, lr = 0, maxSteer rad. Else as Geometry
     std::string whyNot;              // not drivable: why, in words for the page ("" when it is)
+    std::string digWhyNot;           // an excavator Steady Loader cannot work as a job's loader: why ("" when it can, or is not known not to)
     bool remote = false;             // multiplayer: another player's game runs it, so its place comes over the network (late, in steps, or not at all)
 };
 struct Snapshot {
@@ -112,6 +113,7 @@ struct Job {
     double activeS = 0;              // total seconds the job has been actively running (not paused)
     int site = 0;                    // an ore site the loader works through (DigSite): the board moves the dig place from point to point
     std::vector<int> viaLoad, viaDump;   // waypoints the way to the load place, and to the dump, passes through, in order (manual.cpp)
+    bool startAfterSetup = false;    // (not saved) Start was pressed with an excavator not set up: its setup runs, then the job starts (board_digger.cpp)
 };
 // an ore site: an area the loader digs out one dig point after another (board_site.cpp). The points are made from the outline:
 // rows across the way it digs, the row at the edge it comes from first, each row walked from one end to the other and back
@@ -608,10 +610,15 @@ private:
     Json SiteCommand(const std::string& op, const Json& c);       // site.set, site.del, site.skip, site.reset
     void SitesToPlan(Json& plan) const; void SitesFromPlan(const Json& plan);
     // excavators (board_digger.cpp): each one's setup, kept with the plan
-    struct DiggerCal { FleetDiggerSetup s{}; double askT = -1, putT = -1; };
+    struct DiggerCal { FleetDiggerSetup s{}; double askT = -1, putT = -1, runT = -1; bool fresh = false; };   // runT: it began; fresh: a setup just done, not yet acted on (DiggerTick)
     std::map<std::string, DiggerCal> diggerCals;
     bool IsDigger(const std::string& n) const;
     std::string DiggerNotReady(const std::string& n) const;           // "" or why a job may not start with it as its loader
+    std::string DiggerWaits(const std::string& n) const;              // asked and not begun: what the board sees holding it ("" when nothing)
+    std::string DiggerCannot(const std::string& n) const;             // "" or why it can never be a job's loader (not an excavator Steady Loader can read)
+    std::string DiggerAsk(const std::string& n);                      // ask for its setup run: "" or why not now (seated, a slope, no host...)
+    void DiggerWithdraw(Job& j, const char* why);                     // a job that waited for its excavator's setup no longer does: the ask is taken back
+    void DiggerTick();                                                // each tick: a setup that finished starts the job that waited for it
     Json DiggerJ(const std::string& n) const; Json DiggerCommand(const std::string& op, const Json& c);   // digger.setup, digger.forget
     void DiggersToPlan(Json& plan) const; void DiggersFromPlan(const Json& plan);
     bool DiggerLoadSpot(const std::string& n, V2 dig, Place& lp) const;   // where a truck stands to be loaded by it

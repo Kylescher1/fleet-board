@@ -119,6 +119,7 @@ select { max-width: 100%; cursor: pointer; }
 .field { display: flex; gap: 6px; align-items: center; }
 .field select { flex: 1; }
 .muted { color: var(--ink3); font-size: var(--fs-s); line-height: 1.45; } .small { font-size: var(--fs-s); }
+.loaderline.light { background: var(--warn-soft); } .loaderline .fl-bar { max-width: 220px; }
 .loaderline { font-size: var(--fs-s); color: var(--ink2); background: var(--paper); border-radius: var(--r-m); padding: 7px 9px; margin-top: 8px; }
 .empty { color: var(--ink3); text-align: center; padding: 28px 12px; line-height: 1.5; }
 .stat { display: flex; gap: 14px; margin-top: 6px; } .stat div { font-size: var(--fs-s); color: var(--ink3); } .stat b { display: block; font-size: 18px; color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -129,6 +130,7 @@ select { max-width: 100%; cursor: pointer; }
 .sum div { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-m); padding: 7px 10px; font-size: var(--fs-s); color: var(--ink2); line-height: 1.25; }
 .sum b { display: block; font-size: var(--fs-xl); color: var(--ink); font-variant-numeric: tabular-nums; } .sum .hot { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn-ink); } .sum .hot b { color: var(--warn-ink); }
 .need { background: var(--warn-soft); border: 1px solid var(--warn-line); border-left: 4px solid var(--warn); border-radius: var(--r-m); padding: 9px 10px; margin: 8px 0; font-size: var(--fs-m); line-height: 1.4; }
+.need .for { font-weight: 400; color: var(--ink2); margin-left: 6px; font-size: var(--fs-s); }
 .need.bad { background: var(--bad-soft); border-color: var(--bad-line); border-left-color: var(--bad); } .need b { display: block; } .need .btns { margin-top: 8px; }
 .row { min-height: 46px; } .row .qs { opacity: 0; } .row:hover .qs, .row:focus-within .qs, .row.sel .qs { opacity: 1; } @media (hover: none) { .row .qs { opacity: 1; } }
 .row .pil, .tr .pil { font-size: var(--fs-s); color: var(--ink2); } .pil { display: inline-flex; align-items: baseline; gap: 6px; } .pil::before { content: ""; flex: none; position: relative; top: -1px; width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
@@ -312,6 +314,9 @@ canvas#map { touch-action: none; }
 .fl-row .sub .pil { display: flex; } .fl-row { gap: 8px; padding: 6px 8px; }
 .row .fl-way { min-width: 54px; font-size: var(--fs-s); line-height: 1.35; color: var(--ink2); font-variant-numeric: tabular-nums; } .fl-way b { display: block; font-size: var(--fs-s); color: var(--ink); }
 .fl-bar { height: 4px; border-radius: 2px; background: var(--paper2); overflow: hidden; margin-top: 5px; } .fl-bar i { display: block; height: 100%; border-radius: 2px; background: var(--ok); transition: width .9s linear; }
+.fl-bar.bucket i { background: var(--dirt, #9a6b3c); } .fl-bar.bucket.wait i { background: var(--warn); }
+.fl-stood b { color: var(--warn-ink); } .fl-stood b::before { content: "\275A\275A"; font-size: 8px; letter-spacing: -1px; margin-right: 4px; position: relative; top: -1px; } .fl-stood.long b { font-size: 13px; }
+.fl-row .sub { white-space: normal; } .fl-row .sub .pil { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; } .fl-row .sub .pil::before { display: inline-block; margin-right: 6px; }
 .fl-bar.wait i { background: var(--warn); } .fl-bar.bad i { background: var(--bad); } .trip .fl-bar { background: var(--accent-line); height: 5px; margin-top: 6px; }
 .fl-send { color: var(--ink2); } .fl-row:hover .fl-send { color: var(--ink); } .fl-stop { color: var(--bad); } .fl-send, .fl-stop { min-width: 48px; text-align: center; }
 .fl-card { border-color: var(--accent-line); box-shadow: inset 3px 0 0 var(--accent), var(--shadow); } .fl-name { flex: 1; min-width: 0; overflow-wrap: anywhere; } .fl-card .say .pil { flex: 1; align-items: baseline; }
@@ -370,7 +375,12 @@ body.viewer #tools .tool:not([data-tool=select]) { opacity: .35; pointer-events:
 .st-t[aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--ink); }
 .st-tip { grid-column: 1 / -1; justify-self: start; border: 0; background: none; padding: 2px 2px 0; cursor: pointer; font-size: var(--fs-s); color: var(--ink2); }
 .st-tip .pil { font-size: var(--fs-s); } .st-tip:hover .pil { text-decoration: underline; } .st-tip.bad { color: var(--bad-ink); font-weight: 600; }
-.st-t:focus-visible, .st-tip:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.st-stood { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; }
+.st-s { display: flex; align-items: baseline; gap: 7px; min-width: 0; text-align: left; border: 1px solid var(--warn-line); background: var(--warn-soft); color: var(--warn-ink); border-radius: 8px; padding: 3px 9px; cursor: pointer; font-size: var(--fs-s); white-space: nowrap; }
+.st-s b { flex: none; color: var(--ink); } .st-s .t { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; } .st-s .t::before { content: "\275A\275A"; font-size: 8px; letter-spacing: -1px; margin-right: 3px; position: relative; top: -1px; }
+.st-s .w { overflow: hidden; text-overflow: ellipsis; color: var(--ink2); } .st-s:hover { filter: brightness(.97); } .st-s.bad { border-color: var(--bad-line); background: var(--bad-soft); color: var(--bad-ink); }
+.st-s.more { justify-content: center; color: var(--ink2); }
+.st-t:focus-visible, .st-tip:focus-visible, .st-s:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 #tabs { padding: 0 6px; } .tab { white-space: nowrap; }
 #pane { flex: 1 1 auto; min-height: 120px; }
 #insp { display: none; position: relative; flex: 0 1 auto; max-height: 60%; overflow: auto; background: var(--surface); border-top: 2px solid var(--accent); box-shadow: 0 -8px 16px -8px rgba(40,30,10,.18); }
@@ -882,7 +892,7 @@ function tellAlerts(keys) {
   const b = $("alertBtn"); b.classList.remove("new"); void b.offsetWidth; b.classList.add("new"); alertBeep();
   if (alertsOpen) { $("sayNow").textContent = keys.map((k) => alerts.get(k).title).join(". "); return; }   // the list is open: it shows there
   if (keys.length > 2) { toast(`${keys.length} more need you`, true, { key: "al:many", act: { text: "Show them", fn: () => openAlerts(true) } }); return; }
-  for (const k of keys) { const a = alerts.get(k); toast(a.title + ". " + a.why, true, { key: "al:" + k, ms: 10000, act: { text: a.job ? "Show the job" : "Show it", fn: () => showAlert(k) } }); }
+  for (const k of keys) { const a = alerts.get(k); toast(a.title + "." + ((a.title + a.why).length < 140 ? " " + a.why : ""), true, { key: "al:" + k, ms: 10000, act: { text: a.job ? "Show the job" : "Show it", fn: () => showAlert(k) } }); }
 }
 function showAlert(key) {
   const a = alerts.get(key), [t, id] = a ? [a.job ? "j" : "m", a.job || a.machine] : [key[0], key.slice(2)];
@@ -1766,7 +1776,7 @@ function runColor(m) {
   if (!m.run) return null;
   const st = m.run.st;
   if (st === "blocked") return "#c0392b";
-  if (m.run.why && /waiting|giving way|you are driving|paused/.test(m.run.why)) return "#c98a12";
+  if (m.run.why && /waiting|giving way|you are driving|paused/.test(m.run.why) && !(Math.abs(m.v || 0) > 0.3 && !/you are driving/.test(m.run.why))) return "#c98a12";
   if (m.run.driving && st !== "idle") return "#2e8b57";
   return null;
 }
@@ -1779,7 +1789,7 @@ function mapTell(m) {
   const q = m.kind === "person" ? {} : stateOf(m), { cls, need } = q, st = m.run && m.run.st !== "idle" ? m.run.st : "", COL = { go: "#2e8b57", wait: "#c98a12", bad: "#c0392b", you: "#2f6fb3" };
   const c = q.working ? COL[cls] || null : runColor(m);
   const mark = (need && need.bad) || (q.working && cls === "bad") ? "bad" : need ? "need" : q.working ? (cls === "wait" ? "wait" : "") : c === "#c98a12" ? "wait" : "";
-  const word = S.seated === m.name ? "you drive it" : mark === "bad" && st !== "blocked" && !q.tag ? "can't go" : q.working && q.tag ? q.tag : mark ? "waiting" : st;
+  const stood = m.kind === "person" ? 0 : stoodFor(m, q), word = (S.seated === m.name ? "you drive it" : mark === "bad" && st !== "blocked" && !q.tag ? "can't go" : q.working && q.tag ? q.tag : mark ? "waiting" : st) + (stood >= 30 ? " " + fleetAgo(stood) : "");
   t = { c, mark, word, go: c === "#2e8b57", load: loadShown(m), known: m.h != null }; tellOf.set(m, t); return t;
 }
 // how full it is, 0 to 1: by weight if the game says it, else by what it is doing
@@ -2298,9 +2308,9 @@ function showTip(hit, px, py) {
     const m = machine(hit.id); if (!m) { tip.style.display = "none"; return; }
     if (isSell(m)) { tip.style.display = "none"; return; }
     html = `<b>${esc(nice(m.name))}</b> · ${m.kind}<br>${kmh(m.v)} km/h${m.kg != null ? " · " + Math.round(m.kg) + " kg" : ""}${m.bed != null && m.bed > 1 ? " · body " + m.bed.toFixed(0) + "°" : ""}`;
-    if (m.run) html += `<br>${esc(whyText(m.run))}`;
-    if (onTrip(m)) html += `<br>${wayText(m)}`;
-    if (m.loaderRun) html += `<br>${esc(m.loaderRun.status)}`;
+    const q = stateOf(m), stood = stoodFor(m, q);
+    if (m.run || m.loaderRun) html += `<br>${esc(q.need ? q.need.title : fleetCap(q.full || q.text))}${stood >= 10 ? ` · <b>${q.code === "loader" ? "waiting" : "stopped"} ${fleetAgo(stood)}</b>` : ""}`;
+    if (onTrip(m) || (q.code === "drive" && m.run && m.run.path)) html += `<br>${wayText(m)}`;
   } else if (hit.type === "place") {
     const p = placeById(hit.id); if (!p) return;
     html = `<b>${esc(p.name)}</b> · ${p.kind === "fill" ? "fill site" : p.kind + " place"}<br>${p.kind === "fill" && p.fill ? `${p.fill.tipped} of ${(p.spots || []).length} spots tipped${p.fill.full ? " · full" : ""}<br>` : ""}${hit.part === "turn" ? "drag to turn it" : "drag to move it"}`;
@@ -2322,8 +2332,8 @@ function setTool(t) {
   if (t !== "send") ui.sendWho = null;
   if ((t === "dig" || t === "site") && !ui.digLoader) {
     const sel = ui.sel && ui.sel.type === "machine" && machine(ui.sel.id);
-    const loaders = S.machines.filter((m) => digsFor(m));
-    if (sel && digsFor(sel)) ui.digLoader = sel.name;
+    const loaders = S.machines.filter((m) => canLoad(m));
+    if (sel && canLoad(sel)) ui.digLoader = sel.name;
     else if (loaders.length === 1) ui.digLoader = loaders[0].name;
   }
   if (t !== "road" && ui.roadPts.length > 1) { const pts = ui.roadPts; offerUndo("The road you were drawing is put away", () => { setTool("road"); ui.roadPts = pts; setHint(); }); }
@@ -2361,7 +2371,7 @@ function setHint(extra) {
     s = pickHint();
   } else if (ui.tool === "dig" && !ui.digLoader) s = "Pick the loader first: press anywhere on the map";
   else if (STEPS3[ui.tool]) {
-    const held = drag && drag.kind === "new", more = ui.tool === "dig" && S.machines.filter((m) => digsFor(m)).length > 1 && !held;
+    const held = drag && drag.kind === "new", more = ui.tool === "dig" && S.machines.filter((m) => canLoad(m)).length > 1 && !held;
     s = stepHint((ui.tool === "dig" ? `${esc(nice(ui.digLoader))} digs here` : KIND3[ui.tool]) + forJob, STEPS3[ui.tool], held ? 1 : 0, ui.tool === "dump" ? "The load goes out behind it." : "") + hintButtons([...(more ? [["loader", "Other loader"]] : []), ["cancel", "Cancel", "Esc"]]);
   }
   else if (ui.tool === "fill") s = fillHint(forJob);
@@ -2753,12 +2763,12 @@ function openMenu(x, y, items) {
 document.addEventListener("pointerdown", (e) => { if (!$("menu").contains(e.target) && e.target !== cv) hideMenu(); });
 function pickLoaderThen(x, y, then) {
   const loaders = S.machines.filter((m) => digsFor(m));
-  if (!loaders.length) { toast("No loader on the site", true); setTool("select"); return; }
-  openMenu(x, y, [{ head: "Which loader digs?" }, ...loaders.map((m) => ({ html: `<span class="dot" style="background:${hueOf(m)}"></span><span class="lt"><b>${esc(nice(m.name))}</b><small>${esc(jobOfLoader(m.name) ? "on " + jobOfLoader(m.name).name : m.kind === "excavator" ? "excavator, free" : "free")}</small></span>`, fn: () => { ui.digLoader = m.name; setTool("dig"); then(); } }))]);
+  if (!loaders.some(canLoad)) { toast(loaders.length ? `No loader on the site: ${nice(loaders[0].name)} can't load (${loaders[0].digger.cannot})` : "No loader on the site", true); setTool("select"); return; }
+  openMenu(x, y, [{ head: "Which loader digs?" }, ...loaders.map((m) => (!canLoad(m) ? { no: `${nice(m.name)}: ${digSub(m)}` } : { html: `<span class="dot" style="background:${hueOf(m)}"></span><span class="lt"><b>${esc(nice(m.name))}</b><small>${esc((jobOfLoader(m.name) ? "on " + jobOfLoader(m.name).name : "free") + (m.digger ? " · " + digSub(m) : ""))}</small></span>`, fn: () => { ui.digLoader = m.name; setTool("dig"); then(); } }))]);
 }
 function openMapMenu(x, y, w) {
   if (manualMenu(x, y, w)) return;
-  const loaders = S.machines.filter((m) => digsFor(m)), items = [];
+  const loaders = S.machines.filter((m) => canLoad(m)), items = [];
   const hit = hitTest(x - cv.getBoundingClientRect().left, y - cv.getBoundingClientRect().top);
   const who = ui.sel && ui.sel.type === "machine" && movable(machine(ui.sel.id)) ? machine(ui.sel.id) : null;   // the machine a right-click sends
   const sendItem = (what, go, to) => {
@@ -2817,9 +2827,12 @@ function machineActions(m) {
   if (isSell(m)) { A("centre", "Centre the map on it", () => centerOn(m.x, m.z)); return a; }
   if (m.run && m.run.st === "loading") A("tip", "Loaded, go tip", () => api("truck.send", { name: m.name }), { pri: true });
   if (canGo(m)) { A("send", "Send… (pick the point)", () => startSend(m.name), { pri: true }); A("sendto", "Send to…", () => setTimeout(() => sendMenu(...menuAt, m))); }
-  if (digsFor(m)) {
-    A("dig", "Dig here… (pick the spot)", () => { ui.digLoader = m.name; setTool("dig"); }); A("site", "Dig out an area… (ore site)", () => { ui.digLoader = m.name; setTool("site"); });
-    const j = jobOfLoader(m.name); if (j) A("job", `Open ${j.name}`, () => openJob(j.id));
+  if (canLoad(m)) {
+    const j = jobOfLoader(m.name);
+    if (m.digger && !j && fleetMine()) A("loadtrucks", "Load trucks with it (makes the job)", () => excavatorJob(m), { pri: true });   // it never drives: it digs in front of it
+    A("dig", m.digger ? "Dig here… (pick the spot in front of it)" : "Dig here… (pick the spot)", () => { ui.digLoader = m.name; setTool("dig"); });
+    if (!m.digger) A("site", "Dig out an area… (ore site)", () => { ui.digLoader = m.name; setTool("site"); });
+    if (j) A("job", `Open ${j.name}`, () => openJob(j.id));
   }
   if (m.kind === "dozer") { const w = (S.regrades || []).find((x) => x.machine === m.name && x.active) || ((S.works || {}).jobs || []).find((x) => x.dozer === m.name && (x.active || x.st !== "done")); if (w) A("work", w.active ? "Open its road work" : "Its road work", () => openRoadWork(w)); }
   if (isTruck(m)) {
@@ -2923,16 +2936,20 @@ function inspHtml() {
 // the strip: needs you, working, ready (each a filter of the Fleet list), and how the tipping goes
 function renderStrip() {
   const el = $("strip"); if (!connected && !everConnected) { if (el._html !== "") { el.innerHTML = ""; el._html = ""; } return; }
-  const { of } = fleetSort(), tip = tipHealth();
+  const { of, st } = fleetSort(), tip = tipHealth();
   const tile = (k, n, text) => `<button class="st-t ${k === "need" && n ? "hot" : ""}" data-fonly="${k}" aria-pressed="${fleetOnly === k && ui.tab === "fleet"}" title="${fleetOnly === k ? "Show every machine" : "Show only these in Fleet"}"><b>${n}</b><span>${text}</span></button>`;
   let h = tile("need", of.need.length, of.need.length === 1 ? "needs you" : "need you") + tile("work", of.work.length, "working") + tile("idle", of.idle.length, "ready");
+  // who has stood still on the job for a minute or more, longest first: what holds them, at a glance
+  const stood = [...of.need, ...of.work].map((m) => [m, st.get(m), stoodFor(m, st.get(m))]).filter((x) => x[2] >= 60).sort((a, b) => b[2] - a[2]);
+  if (stood.length) h += `<div class="st-stood" data-k="stood">` + stood.slice(0, 3).map(([m, q, t]) => `<button class="st-s ${q.need && q.need.bad ? "bad" : ""}" data-sshow="${esc(m.name)}" title="${esc(nice(m.name) + ": " + (q.need ? q.need.title : q.full || q.text))}"><b>${esc(nice(m.name))}</b><span class="t">${fleetAgo(t)}</span><span class="w">${esc(q.need ? q.need.title.replace(nice(m.name) + " ", "") : q.short || q.text)}</span></button>`).join("") + (stood.length > 3 ? `<button class="st-s more" data-fonly="work">+${stood.length - 3} more</button>` : "") + `</div>`;
   if (tip) h += `<button class="st-tip ${tip.cls}" data-striptip="1" title="${esc(tip.title)}"><span class="pil ${tip.cls}">${esc(tip.text)}</span></button>`;
   if (el._html === h) return; el._html = h;
   const t = document.createElement("template"); t.innerHTML = h; if (el.childNodes.length && el.children.length === t.content.children.length) keyedPatch(el, t.content); else el.innerHTML = h;
 }
 $("strip").onclick = (e) => {
-  const b = e.target.closest("[data-fonly], [data-striptip]"); if (!b) return;
+  const b = e.target.closest("[data-fonly], [data-striptip], [data-sshow]"); if (!b) return;
   if (b.dataset.striptip) { setTab("jobs"); return; }
+  if (b.dataset.sshow) { showMachine(b.dataset.sshow); return; }
   const k = b.dataset.fonly; fleetOnly = fleetOnly === k && ui.tab === "fleet" ? "" : k; fleetFind = ""; setTab("fleet");
 };
 // tips over all jobs: how many, how many left load in the body; a truck that drove off still loaded counts at once
@@ -2974,8 +2991,8 @@ function runStatus(m) {
     let q;
     if ((q = w.match(/^waiting its turn at (.+?) \((.+?) is there\)/))) return o("queue", "wait", `In line at ${q[1]}`, `Waits its turn at ${q[1]}: ${who(q[2])} is there`, "in line", machine(q[2]) ? q[2] : null);
     if ((q = w.match(/^waiting its turn at (.+?) \((.+)\)/))) return o("queue", "wait", `In line at ${q[1]}`, `Waits its turn at ${q[1]} (${fleetNames(q[2])})`, "in line");
-    if ((q = w.match(/^giving way on a one-lane road \((.+?) coming\)/))) return o("lane", "wait", "Waits for a one-lane road", `Waits before a one-lane road: ${who(q[1].split(", ")[0])} is coming the other way`, "one-lane wait", q[1].split(", ")[0]);
-    if ((q = w.match(/^in line for a one-lane road behind (.+)/))) return o("lane", "wait", "Waits for a one-lane road", `In line for a one-lane road, behind ${who(q[1])}`, "one-lane wait", q[1]);
+    if ((q = w.match(/^giving way on a one-lane road \((.+?) coming\)/))) return o("lane", "wait", `One-lane road: ${who(q[1].split(", ")[0])} is coming`, `Waits before a one-lane road: ${who(q[1].split(", ")[0])} is coming the other way`, "one-lane wait", q[1].split(", ")[0]);
+    if ((q = w.match(/^in line for a one-lane road behind (.+)/))) return o("lane", "wait", `One-lane road: in line behind ${who(q[1])}`, `In line for a one-lane road, behind ${who(q[1])}`, "one-lane wait", q[1]);
     if (/one-lane road/.test(w)) return o("lane", "wait", "Waits for a one-lane road", fleetCap(fleetNames(w)), "one-lane wait");
     if ((q = w.match(/^giving way to (.+?) \(/))) return o("yield", "wait", `Lets ${who(q[1])} go first`, `Their ways cross: ${who(q[1])} goes first`, `lets ${who(q[1])} by`, q[1]);
     if (r.waitFor || /in the way|^waiting: /.test(w)) { const s = fleetSay(m); return o("held", "wait", s.short, s.full, "waiting", r.waitFor || personIn(w)); }
@@ -2989,7 +3006,10 @@ function runStatus(m) {
 const statusText = (m, len) => { const q = stateOf(m); return len === "short" ? q.short || q.text : q.full || q.text; };
 // what a machine is doing, in a few words: cls go / wait / bad / you / "", and what the player has to do about it, if anything
 const folds = {};   // which folded parts of the panel are open
-function stateOf(m) {
+// once for each answer from the game and each second of the watchers: the strip, the list, the map and the alerts all ask
+const stateMemo = new WeakMap(); let stateTick = 0;
+function stateOf(m) { const k = S.t + "|" + stateTick + "|" + S.seated, c = stateMemo.get(m); if (c && c.k === k) return c.q; const q = stateNow(m); stateMemo.set(m, { k, q }); return q; }
+function stateNow(m) {
   const r = m.run, j = jobOfTruck(m.name), jobOn = j && j.active && !j.paused;
   if (S.seated === m.name) return { cls: "you", text: "You are driving", tag: "you drive it", working: true };
   if (r && r.st === "loading" && (/waiting for Send/.test(r.why || "") || (j && !j.loader))) return { cls: "wait", code: "handload", text: "Waiting for its load", tag: "load it", working: true, need: { title: `${nice(m.name)} is at the load spot`, why: "Load it, then send it off to tip.", go: true } };
@@ -3005,7 +3025,7 @@ function stateOf(m) {
   if (digsFor(m) && jobOfLoader(m.name)) {
     const q = jobOfLoader(m.name), on = q.active && !q.paused, st = m.loaderRun && m.loaderRun.status;
     if (noLoaderMod(st) || !m.loaderRun || /not installed/.test(st)) return { cls: on ? "go" : "", text: `On ${q.name} · you drive it`, working: on };
-    return { cls: on ? "go" : "", text: on ? (/^full/.test(st) ? "Bucket " + fleetNames(st) : fleetCap(fleetNames(st))) : q.paused ? `Paused · on ${q.name}` : `Ready · on ${q.name}`, working: on };
+    return loaderState(m, q);
   }
   if (canGo(m)) return { cls: "", text: r && r.st === "parked" ? "Parked" : j ? `Ready · on ${j.name}` : "Ready" };
   return { cls: "", text: whyNot(m), cannot: true };
@@ -3057,19 +3077,96 @@ function fleetWatch() {
   }
   try { sessionStorage.fbFleetLogs = JSON.stringify(fleetLogs); } catch (e) {}
 }
-setInterval(fleetWatch, 1000);
+setInterval(() => { fleetWatch(); stateTick++; }, 1000);
 const fleetWaited = (m) => { const g = fleetLogs[m.name]; return g ? Math.max(0, S.t - g.since) : 0; };
 // something has stood in its way for over a minute (it looks for another way now and then: that does not count as moving)
 const fleetHeld = (m) => { const g = fleetLogs[m.name]; return g && g.held && fleetWaited(m) > 60 && S.t - g.heldAt < 20 ? g.held : null; };
 const fleetAgo = (t) => (t < 60 ? `${Math.max(5, Math.floor(t / 5) * 5)} s` : t < 3600 ? `${Math.floor(t / 60)} min` : `${Math.floor(t / 3600)} h`);
 const fleetBar = (m, cls) => { const g = fleetLogs[m.name], p = Math.round((g ? g.pct : 0) * 100); return `<div class="fl-bar ${cls}" role="progressbar" aria-label="way driven" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}"><i style="width:${p}%"></i></div>`; };
 const fleetMine = () => S.host !== false;   // a guest's board only watches
+// ---- the loader: how full its bucket really is, how long it has waited, and what holds it up (Steady Loader's words, in its status)
+// The bucket's size is not in the state (it is Steady Loader's setting, and an excavator's is another): the most this loader's
+// bucket has held, kept in this browser, stands for it. Under 1.5 t (Steady Loader's least full bucket) it is not known yet.
+let bucketPeaks = {}; try { bucketPeaks = JSON.parse(localStorage.fbBucketPeak || "{}") || {}; } catch (e) {}
+function bucketOf(m) {   // {kg, cap (0: not known), pct (null: not known)}, or null: the game does not say
+  const kg = m && m.loaderRun && m.loaderRun.bucketKg; if (kg == null || !isFinite(kg) || kg < 0 || kg > 1e5) return null;
+  const cap = (bucketPeaks[m.name] || 0) >= 1500 ? bucketPeaks[m.name] : 0;
+  return { kg, cap, pct: cap ? Math.min(1, kg / cap) : null };
+}
+const tons = (kg) => (kg < 950 ? Math.round(kg / 10) * 10 + " kg" : (kg / 1000).toFixed(1) + " t");
+// "full" by Steady Loader, but it came up with far less than this bucket holds (a thin pile, or ground it cannot dig)
+const bucketLight = (m, b = bucketOf(m)) => !!(b && /^full/.test(m.loaderRun.status || "") && (b.cap ? b.kg < 0.5 * b.cap : b.kg < 800));
+// what Steady Loader (or the board) says keeps the loader from loading: [pattern, kind, seconds before it needs you]
+const LOADER_SNAGS = [
+  [/(\w+) leans (\d+) deg sideways, too much to load \((\d+) at most\)/, "lean", 20],
+  [/(\w+) stands (\d+) deg nose up or down, too steep to load \((\d+) at most\)/, "nose", 20],
+  [/(\w+) stands (\d+) m off, more than (\d+) m from the loader/, "far", 20],
+  [/(\w+) is not seen within (\d+) m of the loader/, "unseen", 20],
+  [/(\w+) has its body up (\d+) deg/, "body", 30],
+  [/(\w+) stands at .+ with its body up (\d+) deg/, "body", 30],
+  [/(\w+) has stood ready at .+ for \d+ s, but Steady Loader does not take it/, "untaken", 0],
+  [/^waits: somebody or something is in the way/, "held", 60],
+  [/^(?:stopped|cannot work)\b/, "stopped", 5],
+];
+function loaderSnag(m) {
+  const st = (m.loaderRun && m.loaderRun.status) || ""; if (noLoaderMod(st)) return null;
+  for (const [re, kind, wait] of LOADER_SNAGS) { const q = re.exec(st); if (q) return { kind, wait, truck: kind === "held" || kind === "stopped" ? "" : q[1], n: +q[2] || 0, max: +q[3] || 0 }; }
+  return null;
+}
+const loaderLogs = {};   // name: {key, since}: the snag it has now and since when; {full}: since when it has waited, full
+function loaderWatch() {
+  if (!connected) return; let saved = false;
+  for (const m of S.machines) {
+    if (!m.loaderRun) { delete loaderLogs[m.name]; continue; }
+    const g = loaderLogs[m.name] || (loaderLogs[m.name] = {}), sn = loaderSnag(m), key = sn ? sn.kind + "|" + sn.truck : "";
+    if (g.key !== key || g.since > S.t) { g.key = key; g.since = S.t; }
+    const full = /^full, waiting/.test(m.loaderRun.status || ""); if (!full) g.full = null; else if (g.full == null || g.full > S.t) g.full = S.t;
+    const kg = m.loaderRun.bucketKg; if (kg > (bucketPeaks[m.name] || 0) && kg < 1e5) { bucketPeaks[m.name] = Math.round(kg); saved = true; }
+  }
+  if (saved) try { localStorage.fbBucketPeak = JSON.stringify(bucketPeaks); } catch (e) {}
+}
+setInterval(loaderWatch, 1000);
+// what holds a loader on a running job, once it has lasted: a need, as a stuck truck's ({bad, title, why, job, place})
+function loaderNeed(m, j) {
+  const sn = loaderSnag(m), g = loaderLogs[m.name]; if (!sn || !g || g.key !== sn.kind + "|" + sn.truck || S.t - g.since < sn.wait) return null;
+  const L = nice(m.name), T = sn.truck ? fleetWho(sn.truck) : "", lp = placeById(j.load), dp = placeById(j.dig), at = lp ? lp.name : "the load spot", dig = dp ? dp.name : "the dig";
+  const n = (title, why, bad = true) => ({ bad, title, why, job: j, place: lp && /lean|nose|far|unseen/.test(sn.kind) ? lp.id : 0, since: g.since, loader: true });
+  if (sn.kind === "lean") return n(`${L} won't load ${T}: it leans ${sn.n}°`, `${T} stands ${sn.n}° on its side at ${at}, and ${L} loads only up to ${sn.max}° of lean. Move ${at} onto flatter ground (drag it on the map), or drive ${T} so it stands level.`);
+  if (sn.kind === "nose") return n(`${L} won't load ${T}: too steep`, `${T} stands ${sn.n}° nose up or down at ${at}, and ${L} loads ${sn.max}° at most. Move ${at} onto flatter ground (drag it on the map).`);
+  if (sn.kind === "far") return n(`${T} stands too far from ${L}`, `It stands ${sn.n} m from the loader at ${at}, and ${L} reaches ${sn.max} m. Move ${at} closer to ${dig}.`);
+  if (sn.kind === "unseen") return n(`${L} can't see ${T}`, `${T} is not within ${sn.n} m of the loader. Move ${at} closer to ${dig}.`);
+  if (sn.kind === "body") return n(`${T}'s body is still up`, `${L} loads it once the body is down (it is up ${sn.n}°).`, false);
+  if (sn.kind === "untaken") return n(`${L} doesn't take ${T}`, `${T} stands ready at ${at}, but Steady Loader does not go to it. Look at the loader in the game, or pause and resume ${j.name}.`);
+  if (sn.kind === "held") return n(`${L} is held up`, "Somebody or something is in its way. It goes on once the way is clear.", false);
+  return n(`${L} has stopped`, jobWords(fleetNames(m.loaderRun.status)).replace(/\.?$/, "."));
+}
+// the board's words for a loader that waits, made true to what is seen: "next is hauler_2, 670 m off (waiting its turn at ...)"
+// says why that truck waits; once it drives again that is old news
+function loaderWords(st) {
+  return String(st || "").replace(/(next is (\w+)(?:, \d+ m off)?) \((.+)\)$/, (all, a, n, why) => (machine(n) && Math.abs(machine(n).v || 0) > 0.3 ? a : `${a} (${why})`));
+}
+// a loader on a job, as stateOf tells it
+function loaderState(m, j) {
+  const on = j.active && !j.paused, st = loaderWords(m.loaderRun.status), b = bucketOf(m), light = bucketLight(m, b), need = on ? loaderNeed(m, j) : null, g = loaderLogs[m.name];
+  if (!on) return { cls: "", text: j.paused ? `Paused · on ${j.name}` : `Ready · on ${j.name}`, working: false };
+  let short, full;
+  const q = /^full, waiting for a truck(?:: (.+))?$/.exec(st);
+  if (q) {
+    const what = b ? (light ? `Bucket only ${tons(b.kg)}${b.cap ? ` of ${tons(b.cap)}` : ""}` : `Bucket full${b.kg > 200 ? ` (${tons(b.kg)})` : ""}`) : "Bucket full", rest = q[1] ? fleetNames(q[1]) : "";
+    short = `${what} · waiting for a truck${rest && !need ? ": " + rest : ""}`; full = `${what}, waiting for a truck${rest ? ": " + rest : ""}`;
+  } else short = full = fleetCap(fleetNames(st));
+  if (need) short = need.title;
+  return { cls: need ? (need.bad ? "bad" : "wait") : light || (g && g.full != null && S.t - g.full > 60) ? "wait" : "go", code: "loader", short, full, text: full, tag: need ? (need.bad ? "can't load" : "waiting") : q ? (light ? "light bucket" : "waits for a truck") : "", working: true, need, stood: g ? Math.max(0, S.t - Math.min(g.full ?? S.t, need ? need.since : S.t)) : 0, light, bucket: b };
+}
+// how long a working machine has stood still for something (0: it has not, or it is meant to stand: loading, tipping)
+const stoodFor = (m, q) => (!q || !q.working ? 0 : q.code === "loader" ? q.stood || 0 : q.cls === "wait" || q.cls === "bad" ? fleetWaited(m) : 0);
+const bucketBar = (b, light) => `<div class="fl-bar bucket ${light ? "wait" : ""}" role="progressbar" aria-label="bucket fill" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(b.pct * 100)}" title="${tons(b.kg)} in the bucket, of about ${tons(b.cap)}"><i style="width:${Math.round(b.pct * 100)}%"></i></div>`;
 function machineRow(m, q0) {
   const sell = isSell(m), q = sell ? null : q0 || stateOf(m), j = isTruck(m) ? jobOfTruck(m.name) : jobOfLoader(m.name), moving = q && q.leg && q.code === "drive" && m.run && m.run.path, busy = q && q.working;
-  const stood = busy && q.cls === "wait" ? fleetWaited(m) : 0, way = moving ? wayText(m).split(" to go · about ") : stood >= 10 ? ["waits", fleetAgo(stood)] : null, trip = !sell && onTrip(m), go = !sell && fleetMine() && S.seated !== m.name;
+  const stood = stoodFor(m, q), left = stood && m.run && (m.run.path || m.run.dest) ? wayLeft(m) : 0, trip = !sell && onTrip(m), go = !sell && fleetMine() && S.seated !== m.name;
   return `<div class="row fl-row ${q && q.cannot ? "dim" : ""} ${ui.sel && ui.sel.type === "machine" && ui.sel.id === m.name ? "sel" : ""}" tabindex="0" data-k="m:${esc(m.name)}" data-m="${esc(m.name)}" aria-current="${!!(ui.sel && ui.sel.id === m.name)}"><span class="dot" style="background:${sell ? "#1c7a4c" : hueOf(m)}"></span>
-    <div class="grow"><div class="nm">${esc(sell ? "Sell site" : nice(m.name))}${busy && j ? `<span class="fl-tag">${esc(j.name)}</span>` : ""}${m.kg > 300 ? `<span class="fl-tag">${(m.kg / 1000).toFixed(1)} t</span>` : ""}</div><div class="sub" title="${esc(sell ? "" : q.full || q.text)}">${sell ? "Tip ore into its hopper" : q.cannot ? esc(fleetCap(q.text)) : `<span class="pil ${q.cls}">${esc(q.short || q.text)}</span>`}</div>${moving ? fleetBar(m, q.cls) : ""}</div>
-    ${way ? `<div class="right fl-way"><b>${way[0]}</b>${way[1]}</div>` : ""}${trip && go ? `<button class="btn sm fl-stop" data-fstop="${esc(m.name)}" title="Stop it where it is" aria-label="Stop ${esc(nice(m.name))}">Stop</button>` : go && canGo(m) && !busy ? `<button class="btn sm fl-send" data-quick="${esc(m.name)}" title="Pick a point on the map for it">Send</button>` : ""}</div>`;
+    <div class="grow"><div class="nm">${esc(sell ? "Sell site" : nice(m.name))}${busy && j ? `<span class="fl-tag">${esc(j.name)}</span>` : ""}${m.kg > 300 && !(q && q.bucket) ? `<span class="fl-tag">${(m.kg / 1000).toFixed(1)} t</span>` : ""}</div><div class="sub" title="${esc(sell ? "" : q.full || q.text)}">${sell ? "Tip ore into its hopper" : q.cannot ? esc(fleetCap(q.text)) : `<span class="pil ${q.cls}">${esc(q.short || q.text)}</span>`}</div>${moving ? fleetBar(m, q.cls) : q && q.bucket && q.bucket.cap ? bucketBar(q.bucket, q.light) : ""}</div>
+    ${moving ? `<div class="right fl-way"><b>${wayText(m).split(" to go · about ").join("</b>")}</div>` : stood >= 10 ? `<div class="right fl-way fl-stood ${stood >= 60 ? "long" : ""}" title="Has stood still for ${fleetAgo(stood)}"><b>${fleetAgo(stood)}</b>${left > 30 ? `${Math.round(left / 10) * 10} m to go` : q.code === "loader" ? "waiting" : "stopped"}</div>` : ""}${trip && go ? `<button class="btn sm fl-stop" data-fstop="${esc(m.name)}" title="Stop it where it is" aria-label="Stop ${esc(nice(m.name))}">Stop</button>` : go && canGo(m) && !busy ? `<button class="btn sm fl-send" data-quick="${esc(m.name)}" title="Pick a point on the map for it">Send</button>` : ""}</div>`;
 }
 const fold = (key, text, right) => `<button class="fold" data-fold="${key}" data-k="fold:${key}" aria-expanded="${!!folds[key]}">${text}${right ? `<span class="r">${right}</span>` : ""}</button>`;
 let fleetOnly = "", fleetFind = "";   // the filter (from the strip) and the search
@@ -3110,9 +3207,11 @@ function fleetNeed(m, n) {   // a machine that needs you: its row, and under it 
     if (n.stop) b.push(`<button class="btn sm danger" data-fstop="${a}">Stop</button>`);
     if (n.send) b.push(`<button class="btn sm" data-quick="${a}" title="Pick another point on the map for it">Send elsewhere</button>`);
   }
+  const p = n.place && placeById(n.place); if (p) b.push(`<button class="btn sm ${fleetMine() ? "pri" : ""}" data-p="${p.id}" title="Select it on the map: drag it to move it">Show ${esc(p.name)}</button>`);
   if (n.job) b.push(`<button class="btn sm" data-gojob="${n.job.id}">Open ${esc(n.job.name)}</button>`);
   if (!(ui.sel && ui.sel.id === m.name)) b.push(`<button class="btn sm" data-show="${a}">Show on map</button>`);
-  return `<div class="need ${n.bad ? "bad" : ""} ${ui.sel && ui.sel.type === "machine" && ui.sel.id === m.name ? "sel" : ""}" data-k="n:${a}"><b>${esc(n.title)}</b>${esc(n.why)}<div class="btns">${b.join("")}</div></div>`;
+  const t = n.since != null ? S.t - n.since : 0;
+  return `<div class="need ${n.bad ? "bad" : ""} ${ui.sel && ui.sel.type === "machine" && ui.sel.id === m.name ? "sel" : ""}" data-k="n:${a}"><b>${esc(n.title)}${t >= 30 ? `<span class="for">for ${fleetAgo(t)}</span>` : ""}</b>${esc(n.why)}<div class="btns">${b.join("")}</div></div>`;
 }
 function fleetBind(P) {
   const on = (q, fn) => P.querySelectorAll(q).forEach((el) => (el.onclick = (e) => { e.stopPropagation(); fn(el); }));
@@ -3140,7 +3239,9 @@ function machineCard(m) {
   const j = isTruck(m) ? jobOfTruck(m.name) : jobOfLoader(m.name), sell = isSell(m), q = sell ? null : stateOf(m), trip = onTrip(m);
   let h = `<div class="card fl-card" data-k="c:${esc(m.name)}"><h4><span class="dot" style="background:${sell ? "#1c7a4c" : hueOf(m)}"></span><span class="fl-name">${esc(sell ? "Sell site" : nice(m.name))} <span class="muted" style="font-weight:400">${sell ? "" : m.kind}</span></span></h4>`;
   if (sell) h += `<div class="say">Tip ore into its hopper</div>`;
-  else if (!q.cannot && !(q.need && !q.need.go)) h += `<div class="say"><span class="pil ${q.cls}">${esc(q.full || q.text)}</span></div>`;
+  else if (q.need && !q.need.go) h += `<div class="say"><span class="pil ${q.need.bad ? "bad" : "wait"}">${esc(q.need.title)}</span></div>`;   // (what to do about it: in the list above, and in the alerts)
+  else if (!q.cannot) h += `<div class="say"><span class="pil ${q.cls}">${esc(q.full || q.text)}</span></div>`;
+  { const st = q ? stoodFor(m, q) : 0; if (st >= 10 && !q.leg) h += `<div class="small fl-stood ${st >= 60 ? "long" : ""}"><b>${q.code === "loader" ? "Waiting" : "Stopped"} for ${fleetAgo(st)}</b></div>`; }
   if (q && q.leg) { const d = m.run.dest, w = !(m.run.path || trip) ? "" : q.code === "drive" ? wayText(m) : `${Math.round(wayLeft(m))} m to go · ${esc(q.short.toLowerCase())}`; h += `<div class="trip"><div class="grow"><b>&#x2691; ${d && d.name ? "To " + esc(d.name) : d ? `To x ${d.x.toFixed(0)} · z ${d.z.toFixed(0)}` : "On its way"}</b>${w}${fleetBar(m, q.cls)}</div>${trip && fleetMine() ? `<button class="btn danger" data-stop="1">&#x25A0; Stop</button>` : ""}</div>`; }
   if (m.kind === "person") {   // who waits for them, and whether they may be a figure left behind
     const by = S.machines.filter((t) => t.run && personIn(t.run.why) === m.name).map((t) => nice(t.name));
@@ -3150,18 +3251,22 @@ function machineCard(m) {
   }
   if (movable(m) && !canGo(m)) h += `<div class="note"><b>Can't be sent:</b> ${esc(whyNot(m))}.</div>`;
   const t = []; if (!sell) t.push([kmh(m.v) + " <small>km/h</small>", "speed"]);
-  if (m.kg != null) t.push(m.kg > 50 ? [(m.kg / 1000).toFixed(1) + " <small>t</small>", "load"] : ["0 <small>t</small>", "empty"]);
+  const bk = q && q.bucket;
+  if (bk) t.push([tons(bk.kg).replace(/ (\w+)$/, " <small>$1</small>"), bk.cap ? `in the bucket, of ${tons(bk.cap)}` : "in the bucket"]);
+  else if (m.kg != null) t.push(m.kg > 50 ? [(m.kg / 1000).toFixed(1) + " <small>t</small>", "load"] : ["0 <small>t</small>", "empty"]);
   if (j && m.run) t.push([m.run.loads, "loads done"]); if (j && m.run && m.run.cycle) t.push([fmtT(m.run.cycle), "last round"]);
   if (t.length > 1 || (t.length && canGo(m))) h += `<div class="tiles">${t.map(([v, l]) => `<div><b>${v}</b>${l}</div>`).join("")}</div>`;
   { const tl = tipLine(m); if (tl) h += leftLoaded(m) ? `<div class="need bad"><b>Left the dump still loaded</b>${esc(fleetCap(m.run.tipFlag))}. Last tip: ${esc(tl.text)}</div>` : `<div class="tipl ${tl.cls}" data-k="tip"><b>Last tip</b> ${esc(tl.text)}${tl.ago != null ? ` <span class="muted">· ${fleetAgo(tl.ago)} ago</span>` : ""}</div>`; }
   if (j) h += `<div class="small">On <a href="#" data-gojob="${j.id}">${esc(j.name)}</a>${j.active ? (j.paused ? ", paused" : ", running") : ", stopped"}</div>`;
   if (m.loaderRun && noLoaderMod(m.loaderRun.status)) h += LOAD_YOURSELF("it for the job");
+  else if (q && q.light && j) { const d = placeById(j.dig); h += `<div class="note"><b>Its bucket came up light</b> (${tons(q.bucket.kg)}${q.bucket.cap ? ` of about ${tons(q.bucket.cap)}` : ""}). The pile may be thin or used up at ${d ? esc(d.name) : "the dig"}: move the dig onto the pile, or dig out an area so it moves on by itself.</div>`; }
   const acts = machineActions(m).filter((a) => fleetMine() || /^(job|work|centre)$/.test(a.id)), more = (a) => a.grp === "more" && !sell;
   const tip = (a) => (!j || !/^(stop|send|sendto)$/.test(a.id) ? "" : isTruck(m) ? `This takes it off ${j.name}` : a.id === "stop" && j.active ? `This stops ${j.name} too` : ""), b = (a) => `<button class="btn sm ${a.pri ? "pri" : ""}" data-act="${esc(a.id)}" title="${esc(tip(a))}">${esc(a.text)}</button>`;
   h += `<div class="btns">${acts.filter((a) => a.grp === "main" || (sell && a.grp !== "menu")).map(b).join("")}</div>`;
   const lab = `<button class="btn sm" data-lab="1">${ui.lab === m.name ? "Close the controls lab" : "Controls lab"}</button>`;
   if (ui.lab === m.name) h += `<div class="btns">${lab}</div>` + diggerHtml(m) + labHtml(m);
-  else if (m.digger && m.digger.state !== "done" && fleetMine()) h += `<div class="small">An excavator: set it up in its Controls lab before a job uses it as its loader.</div>`;
+  else if (m.digger && m.digger.cannot) h += `<div class="note"><b>Can't be a job's loader:</b> ${esc(m.digger.cannot)}.</div>`;
+  else if (m.digger && m.digger.state !== "done" && fleetMine()) h += `<div class="small">An excavator: press <b>Load trucks with it</b>, or choose it as a job's loader. ${m.digger.state === "asked" || m.digger.state === "running" ? "It is being set up now: " + esc(m.digger.note || "") : "The first Start sets it up by itself (about a minute: get out of it and stand 15 m clear)."}</div>`;
   if (m.kind === "dozer" && fleetMine()) h += regradeHtml(m);
   if (!sell) {
     h += fold("more", "More");
@@ -3177,13 +3282,47 @@ function machineCard(m) {
   return h + `</div>`;
 }
 const labSeen = {};
-// a machine a job may have as its loader: a wheel loader, or an excavator Steady Loader works once it is set up (board_digger.cpp)
+// a machine offered as a job's loader: a wheel loader, or an excavator (board_digger.cpp). canLoad: one that can be chosen (an excavator
+// Steady Loader cannot read, such as the game's own, is listed with the reason: m.digger.cannot)
 function digsFor(m) { return m.kind === "loader" || !!m.digger; }
+function canLoad(m) { return digsFor(m) && !(m.digger && m.digger.cannot); }
+// its loader is an excavator that is not set up: Start sets it up first
+function digNeedsSetup(j) { const m = j.loader && machine(j.loader); return !!(m && m.digger && !m.digger.cannot && m.digger.state !== "done"); }
+// an excavator's setup in a few words: for the loader pickers
+function digSub(m, short) {
+  const d = m.digger; if (!d) return "";
+  if (d.cannot) return short ? "can't load: why below" : "can't load: " + d.cannot;
+  if (short) return { done: "set up", asked: "setting up", running: "setting up", failed: "setup failed" }[d.state] || "set up at Start";
+  return { done: "excavator, set up", asked: "excavator, setting up", running: "excavator, setting up", failed: "excavator, its setup failed: Start tries again" }[d.state] || "excavator: sets itself up at Start (about 1 min)";
+}
+// "Excavator 2 loads the trucks": a job with it digging in front of it, and a load spot beside it, in one press
+async function excavatorJob(m) {
+  if (m.h == null) { ui.digLoader = m.name; setTool("dig"); toast(`The board can't tell which way ${nice(m.name)} faces: press on the map where its bucket should dig, a few metres in front of it, and drag away from it`); return; }
+  const d = m.digger || {}, r0 = d.digFrom != null ? (d.digFrom + d.digTo) / 2 : 4.5, h = m.h, x = m.x + Math.sin(h * DEG) * r0, z = m.z + Math.cos(h * DEG) * r0;
+  const r = await api("dig.here", { loader: m.name, x, z, h }); if (!r.ok) return;
+  toast(`${nice(m.name)} digs in front of it and loads at the new load spot. Next: a dump spot and trucks, then Start`); folds["setup" + r.job] = true; openJob(r.job);
+}
+// a job whose loader is an excavator: its setup, as the card shows it (progress, why it waits, why it failed) with the one button it needs
+function diggerJobHtml(j) {
+  const m = j.loader && machine(j.loader), d = m && m.digger; if (!d) return "";
+  const n = esc(nice(m.name));
+  if (d.cannot) return `<div class="need bad"><b>${n} can't be this job's loader</b>${esc(fleetCap(d.cannot))}. Choose another loader in Setup.</div>`;
+  const mine = fleetMine(), btn = (a, t, cls = "") => (mine ? `<button class="btn sm ${cls}" data-${a}="1">${t}</button>` : "");
+  if (d.state === "asked" || d.state === "running" || j.settingUp) {
+    const order = ["boom", "stick", "bucket", "swing"], k = d.state === "running" ? Math.max(0, order.findIndex((w) => (d.note || "").includes(w))) : -1;
+    const steps = order.map((w, i) => `<i class="${i < k ? "past" : i === k ? "on wait" : ""}" title="${w}"></i>`).join("");
+    return `<div class="need" data-k="digsetup"><b>Setting up ${n}${d.for != null ? ` · ${fmtT(d.for)}` : ""}</b>${d.state === "running" ? `<span class="legs" title="boom, stick, bucket, swing">${steps}</span> ` : ""}${esc(fleetCap(d.note || "asked for"))}.
+      <div class="small">It moves each control a little to learn which one moves the boom, the stick, the bucket and the swing, and how far the arm reaches: about a minute. Get out of it and keep everybody 15 m away.${j.settingUp ? ` ${esc(j.name)} starts by itself when it is done.` : ""}</div><div class="btns">${btn("digcancel", "Cancel the setup")}</div></div>`;
+  }
+  if (d.state === "failed") return `<div class="need bad" data-k="digsetup"><b>${n}'s setup failed</b>${esc(fleetCap(d.note || "no reason given"))}. Park it on flat open ground, get out, stand 15 m clear, and try again. Its log in mods\modloader.log lists each control it tried.<div class="btns">${btn("digsetupj", "Try the setup again", "pri")}</div></div>`;
+  if (d.state !== "done") return `<div class="need" data-k="digsetup"><b>${n} is not set up yet</b>Start sets it up first, then the job starts by itself. It takes about a minute: it stands on flat ground, nobody in it, everybody 15 m clear.<div class="btns">${btn("digsetupj", "Set up this excavator now: about 1 min, stand clear")}</div></div>`;
+  return "";
+}
 function diggerHtml(m) {
   const d = m.digger; if (!d) return "";
   const j = jobOfLoader(m.name), busy = S.seated === m.name ? "Get out of it first." : j && j.active && !j.paused ? `It is running ${j.name}: pause or stop that first.` : "";
-  const say = { none: "Not set up yet: a job with it as its loader will not start.", asked: "Asked for: get out, stand 15 m clear, and wait.", running: "Running: keep clear, it moves each control.", done: "Set up.", failed: "The setup failed." }[d.state] || d.state;
-  let h = `<div class="muted" style="margin-top:8px"><b>Excavator setup</b>. Steady Loader learns which control moves the boom, the stick, the bucket and the swing by moving each a little, and how far the arm reaches. Park it on flat open ground, get out, keep 15 m clear (it holds still while anyone is closer), and press the button. It takes a minute or two.</div>
+  const say = { none: "Not set up yet: its job's Start sets it up first.", asked: "Asked for: get out, stand 15 m clear, and wait.", running: "Running: keep clear, it moves each control.", done: "Set up.", failed: "The setup failed." }[d.state] || d.state;
+  let h = `<div class="muted" style="margin-top:8px"><b>Excavator setup</b>. Steady Loader learns which control moves the boom, the stick, the bucket and the swing by moving each a little, and how far the arm reaches. A job's Start does this by itself the first time; here it can be run (or run again) by hand. Park it on flat open ground, get out, keep 15 m clear (it holds still while anyone is closer), and press the button. It takes a minute or two.</div>
     <div class="note"><b>${esc(say)}</b>${d.note ? " " + esc(d.note) : ""}</div>`;
   if (d.state === "done" && d.joints) h += `<div class="small">${d.joints.map((x) => `${esc(x.joint)}: input +${String(x.input).padStart(2, "0")}${x.sign < 0 ? " (reversed)" : ""}, ${x.degS}°/s`).join(" · ")} · reach ${(+d.reachMin).toFixed(1)} to ${(+d.reachMax).toFixed(1)} m${d.digFrom != null ? ` · it digs ${(+d.digFrom).toFixed(1)} to ${(+d.digTo).toFixed(1)} m out (Dig here puts the dig place there)` : ""}</div>`;
   if (fleetMine()) h += `<div class="btns"><button class="btn sm pri" data-digsetup="1" ${busy ? `disabled title="${esc(busy)}"` : ""}>${d.state === "done" ? "Set it up again" : "Set up the excavator"}</button>${d.state !== "none" ? `<button class="btn sm" data-digforget="1" ${busy ? "disabled" : ""}>Forget it</button>` : ""}</div>`;
@@ -3286,7 +3425,9 @@ function jobHolds(j) {
   const words = (m) => jobWords(m.run.why.replace(/^waiting: /, "")), mins = (s) => (s < 60 ? "" : ` for ${Math.floor(s / 60)} min`);
   if (long.length && !roots.length && !out.length) out.push({ bad: true, trucks: long.map((q) => q[0]), title: `${joinNames(long.map((q) => nice(q[0])))} wait for each other`, why: long.map((q) => nice(q[0]) + ": " + words(q[1]).replace(/^./, (c) => c.toLowerCase())).join(". ") + ". Take one of them off the job, or drive it clear yourself.", what: "waiting" });
   for (const q of roots) { const n = long.filter((o) => behind(o) === q).map((o) => nice(o[0])); put(false, [q[0]], q[2] < 60 ? "standing still" : "stopped" + mins(q[2]), words(q[1]) + "." + (n.length ? ` ${joinNames(n)} wait${n.length > 1 ? "" : "s"} for it.` : "")); }
-  if (j.active && !j.paused && j.loader && !noLoaderMod(j.loaderStatus) && /can ?not|can't|stuck|stopped|not installed/.test(j.loaderStatus || "")) out.push({ bad: true, trucks: [], title: `${nice(j.loader)} is held up`, why: jobWords(j.loaderStatus) + ".", show: j.loader });
+  const lm = j.active && !j.paused && j.loader && machine(j.loader), ln = lm && lm.loaderRun && loaderNeed(lm, j);
+  if (ln) out.push({ bad: ln.bad, trucks: [], title: ln.title, why: ln.why, show: j.loader, place: ln.place });
+  else if (j.active && !j.paused && j.loader && !noLoaderMod(j.loaderStatus) && /can ?not|can't|stuck|stopped|not installed/.test(j.loaderStatus || "")) out.push({ bad: true, trucks: [], title: `${nice(j.loader)} is held up`, why: jobWords(j.loaderStatus) + ".", show: j.loader });
   if (j.active && !j.paused && !j.trucks.length) out.push({ bad: false, trucks: [], title: "No trucks on this job", why: "Put one or more on it below.", add: true });
   for (const o of out) { if (!o.title) o.title = `${joinNames(o.trucks.map(nice))} ${/^stopped/.test(o.what) ? "has" : o.trucks.length > 1 ? "are" : "is"} ${o.what}`; }
   return out.sort((a, b) => b.bad - a.bad);
@@ -3294,12 +3435,13 @@ function jobHolds(j) {
 let freshJob = 0;   // the job made last on this page: first in the list while it is being set up
 const handLoad = new Set();   // jobs where the player said: I load the trucks myself
 async function newJob() {
-  const ls = S.machines.filter((m) => digsFor(m)), free = ls.filter((m) => !jobOfLoader(m.name));
+  const ls = S.machines.filter((m) => canLoad(m)), free = ls.filter((m) => !jobOfLoader(m.name));
   const r = await api("job.set", ls.length === 1 && free.length === 1 ? { loader: free[0].name } : {}); if (!r.ok) return;
   freshJob = r.id; folds["setup" + r.id] = true; $("pane").scrollTop = 0;
 }
 async function jobAct(id, op) {
   const r = await api(op, { id }); if (!r.ok) return;
+  if (op === "job.start" && r.settingUp) { const j = jobById(id); toast(`${j ? nice(j.loader) : "The excavator"} is being set up first (about a minute: get out of it and stand 15 m clear). The job starts by itself after`); return; }
   if (op === "job.start") { folds["setup" + id] = false; folds["trk" + id] = false; if (ui.pick && ui.pick.job === id) cancelPick(); }
 }
 // trucks as buttons that stay where they are: press to put one on the job, press again to take it off
@@ -3318,7 +3460,7 @@ function truckChips(j) {
 }
 // the way to a job that can start: loader, dig, load spot, dump spot, trucks, Start
 function jobSteps(j, loaders) {
-  const pl = (f) => S.places.find((p) => p.id === j[f]), hand = !j.loader && (handLoad.has(j.id) || !!pl("load") || j.trucks.length > 0 || j.active || !loaders.length);
+  const pl = (f) => S.places.find((p) => p.id === j[f]), hand = !j.loader && (handLoad.has(j.id) || !!pl("load") || j.trucks.length > 0 || j.active || !loaders.some(canLoad));
   return [
     { f: "loader", name: "Loader", done: !!j.loader || hand, val: j.loader ? nice(j.loader) : "none, you load by hand" },
     { f: "dig", name: "Dig", skip: !j.loader, done: !!pl("dig"), val: (pl("dig") || {}).name },
@@ -3328,7 +3470,7 @@ function jobSteps(j, loaders) {
   ].filter((s) => !s.skip);
 }
 const STEP_HELP = {
-  loader: "Which loader digs and fills the trucks?",
+  loader: "Which loader digs and fills the trucks? An excavator works too: it digs in front of where it stands, and the first Start sets it up (about a minute).",
   dig: "Press where the bucket meets the pile, then drag towards the pile. The board puts a load spot beside it.",
   load: "Where a truck stands to be loaded: press at its front, drag the way it drives in.",
   dump: "Where a truck tips: press where its front stops, drag the way it drives in. The load goes out behind it.",
@@ -3345,7 +3487,7 @@ function jobSetupHtml(j, loaders, missing) {
       h += `<div class="bd">`;
       if (s.f === "loader") {
         const gone = j.loader && !loaders.some((m) => m.name === j.loader);
-        h += `<div class="muted">${STEP_HELP.loader}</div><div class="jchips">${loaders.map((m) => { const o = jobOfLoader(m.name); return `<button class="jchip" data-jloader="${esc(m.name)}" aria-pressed="${m.name === j.loader}"><span class="dot" style="background:${KIND_COLOR.loader}"></span><span class="t"><b>${esc(nice(m.name))}</b>${m.name === j.loader ? "on this job" : o ? "on " + esc(o.name) : "free"}</span></button>`; }).join("")}${gone ? `<button class="jchip no" aria-pressed="true" disabled><span class="t"><b>${esc(nice(j.loader))}</b>not here now</span></button>` : ""}<button class="jchip" data-jloader="" aria-pressed="${!j.loader && s.done}"><span class="t"><b>No loader</b>I load them myself</span></button></div>`;
+        h += `<div class="muted">${STEP_HELP.loader}</div><div class="jchips">${loaders.map((m) => { const o = jobOfLoader(m.name), no = !canLoad(m), sub = (m.name === j.loader ? "on this job" : o ? "on " + o.name : "free") + (m.digger ? " · " + digSub(m, true) : ""); return `<button class="jchip ${no ? "no" : ""}" data-jloader="${esc(m.name)}" aria-pressed="${m.name === j.loader}" ${no ? "disabled" : ""} title="${esc(no ? "Can't load: " + m.digger.cannot : m.digger ? "An excavator: it digs in front of it and swings to the truck beside it. The first Start sets it up (about a minute)" : "")}"><span class="dot" style="background:${hueOf(m)}"></span><span class="t"><b>${esc(nice(m.name))}</b>${esc(no ? digSub(m, true) : sub)}</span></button>`; }).join("")}${gone ? `<button class="jchip no" aria-pressed="true" disabled><span class="t"><b>${esc(nice(j.loader))}</b>not here now</span></button>` : ""}<button class="jchip" data-jloader="" aria-pressed="${!j.loader && s.done}"><span class="t"><b>No loader</b>I load them myself</span></button></div>${loaders.filter((m) => !canLoad(m)).map((m) => `<div class="muted small">${esc(nice(m.name))} can't load: ${esc(m.digger.cannot)}.</div>`).join("")}`;
       } else if (s.f === "truck") h += `<div class="muted">${STEP_HELP.truck}</div>` + truckChips(j);
       else {
         const from = s.f === "load" ? pl("dig") : s.f === "dump" ? pl("load") : null, have = S.places.filter((p) => p.kind === s.f || (s.f === "dump" && p.kind === "fill")).length, sell = s.f === "dump" && S.machines.some(isSell);
@@ -3359,7 +3501,7 @@ function jobSetupHtml(j, loaders, missing) {
     if (pl(s.f)) h += groundNote(pl(s.f));
     h += `</div></li>`;
   });
-  if (!j.active) h += `<li class="${missing.length ? "" : "now"}"><span class="n">${steps.length + 1}</span><div class="b"><div class="hd"><b>Start</b><span class="v">${missing.length ? (missing.length > 1 ? "once the steps above are done" : "needs " + missing[0]) : j.trucks.length ? "all set" : "trucks can come later"}</span></div>${missing.length ? "" : `<div class="bd"><button class="btn go jstart" data-jact="job.start">&#x25B6; Start ${esc(j.name)}</button></div>`}</div></li>`;
+  if (!j.active) h += `<li class="${missing.length ? "" : "now"}"><span class="n">${steps.length + 1}</span><div class="b"><div class="hd"><b>Start</b><span class="v">${missing.length ? (missing.length > 1 ? "once the steps above are done" : "needs " + missing[0]) : j.trucks.length ? "all set" : "trucks can come later"}</span></div>${missing.length || j.settingUp ? "" : `<div class="bd"><button class="btn go jstart" data-jact="job.start">&#x25B6; ${digNeedsSetup(j) ? "Set up " + esc(nice(j.loader)) + ", then start" : "Start " + esc(j.name)}</button></div>`}</div></li>`;
   h += `</ol>`;
   if (j.loader) h += `<div class="field small" style="margin-top:8px"><span>Fill each truck with</span><input type="number" min="1" max="20" value="${j.buckets}" data-jf="buckets" aria-label="Buckets per truck" style="width:56px"><span>buckets</span></div>`;
   h += manualJobHtml(j);
@@ -3400,28 +3542,28 @@ function jobsHtml() {
   if (!S.jobs.length) return connected || everConnected ? `<div class="card jfirst"><h4>Set up your first job</h4><p>A job keeps trucks going round by themselves: loaded at one place, tipped at another.</p>
     <ol><li style="--c:${PLACE_COLOR.dig}"><b>Dig</b> where the loader takes from the pile</li><li style="--c:${PLACE_COLOR.load}"><b>Load spot</b> where trucks stand to be loaded</li><li style="--c:${PLACE_COLOR.dump}"><b>Dump spot</b> where they tip</li><li style="--c:var(--ink)"><b>Trucks</b> and then Start</li></ol>
     <button class="btn pri jstart" data-newjob="1">+ New job</button><div class="muted" style="margin-top:8px">It takes you through it step by step. Nothing drives until you press Start.</div></div>` : `<div class="empty">Waiting for the game…</div>`;
-  let h = `<div class="btns" style="margin:2px 0 6px"><button class="btn pri" data-newjob="1">+ New job</button>${loaders.length ? `<button class="btn" data-digtool="1" title="Drag on the map towards the pile: the board makes the job and a load spot beside the dig">Dig here…</button>` : ""}</div>`;
+  let h = `<div class="btns" style="margin:2px 0 6px"><button class="btn pri" data-newjob="1">+ New job</button>${loaders.some(canLoad) ? `<button class="btn" data-digtool="1" title="Drag on the map towards the pile: the board makes the job and a load spot beside the dig">Dig here…</button>` : ""}</div>`;
   const rank = (j) => (j.active ? (j.paused ? 1 : 0) : j.id === freshJob ? -1 : 2);
   for (const j of [...S.jobs].sort((a, b) => rank(a) - rank(b) || a.id - b.id)) {
     const run = j.active && !j.paused, pl = (f) => S.places.find((p) => p.id === j[f]);
     const missing = [!pl("load") && "a load spot", !pl("dump") && "a dump spot", j.loader && !pl("dig") && "a dig place", !j.trucks.length && !j.loader && "a truck"].filter(Boolean);
     const key = "setup" + j.id; if (folds[key] === undefined && !j.active && (missing.length || !j.trucks.length)) folds[key] = true;   // and it stays open until Start, or until it is closed
     const setup = !!folds[key], holds = jobHolds(j), bad = holds.some((o) => o.bad), steps = jobSteps(j, loaders), left = steps.filter((s) => !s.done).length;
-    const chip = `<span class="chip ${run ? (bad ? "bad" : holds.length ? "wait" : "go") : j.paused ? "wait" : ""}">${run ? (holds.length ? "held up" : "running") : j.paused ? "paused" : left ? "setting up" : j.loads ? "stopped" : "ready"}</span>`;
+    const chip = `<span class="chip ${run ? (bad ? "bad" : holds.length ? "wait" : "go") : j.paused ? "wait" : ""}">${run ? (holds.length ? "held up" : "running") : j.settingUp ? "setting up the excavator" : j.paused ? "paused" : left ? "setting up" : j.loads ? "stopped" : "ready"}</span>`;
     // its buttons stay where they are: first the one that starts or pauses it, then Finish & park, then Stop
     const go = (a, t, cls = "", tt = "") => `<button class="btn sm ${cls}" data-jact="${a}" ${tt ? `title="${tt}"` : ""}>${t}</button>`, off = (t) => `<button class="btn sm" disabled>${t}</button>`;
-    const acts = !j.active ? (missing.length ? "" : go("job.start", "&#x25B6; Start", "go"))
+    const acts = !j.active ? (j.settingUp ? go("job.stop", "&#x25A0; Don't start", "", "Cancel the excavator's setup; the job does not start") : missing.length ? "" : go("job.start", digNeedsSetup(j) ? "&#x25B6; Set up, then start" : "&#x25B6; Start", "go", digNeedsSetup(j) ? `${nice(j.loader)} is set up first (about a minute), then the job starts by itself` : ""))
       : j.paused ? go("job.resume", "&#x25B6; Go on", "go") + off("Finish &amp; park") + go("job.stop", "&#x25A0; Stop")
       : j.draining ? go("job.start", "&#x25B6; Keep going", "go", "Keep running instead of parking") + off("Parking…") + go("job.stop", "&#x25A0; Stop now")
       : go("job.pause", "&#x275A;&#x275A; Pause") + go("job.drain", "Finish &amp; park", "", "Let loaded trucks finish dumping, then park the fleet") + go("job.stop", "&#x25A0; Stop");
-    h += `<div class="card jcard ${run ? "active" : ""}" data-job="${j.id}" data-k="j:${j.id}"><h4><input value="${esc(j.name)}" data-jname="${j.id}" aria-label="job name">${chip}</h4>${acts ? `<div class="btns jacts" data-k="acts">${acts}</div>` : ""}`;
+    h += `<div class="card jcard ${run ? "active" : ""}" data-job="${j.id}" data-k="j:${j.id}"><h4><input value="${esc(j.name)}" data-jname="${j.id}" aria-label="job name">${chip}</h4>${acts ? `<div class="btns jacts" data-k="acts">${acts}</div>` : ""}` + (j.active && !j.paused ? "" : diggerJobHtml(j));
     if (!setup || j.active) {
       h += jobFlowHtml(j);
       if (j.draining) h += `<div class="loaderline"><b>Finishing shift:</b> trucks are dumping their current loads and parking.</div>`;
-      for (const o of holds) h += `<div class="need ${o.bad ? "bad" : ""}"><b>${esc(o.title)}</b>${esc(o.why)}${o.trucks.length || o.show || o.add ? `<div class="btns">${o.add ? `<button class="btn sm pri" data-jadd="1">Add trucks</button>` : ""}${o.trucks.length || o.show ? `<button class="btn sm" data-jshow="${esc(o.show || o.trucks[0])}">Show it</button>` : ""}${o.trucks.length === 1 ? `<button class="btn sm" data-rm="${esc(o.trucks[0])}">Take it off the job</button>` : ""}</div>` : ""}</div>`;
+      for (const o of holds) h += `<div class="need ${o.bad ? "bad" : ""}"><b>${esc(o.title)}</b>${esc(o.why)}${o.trucks.length || o.show || o.add ? `<div class="btns">${o.add ? `<button class="btn sm pri" data-jadd="1">Add trucks</button>` : ""}${o.place && placeById(o.place) ? `<button class="btn sm pri" data-p="${o.place}">Show ${esc(placeById(o.place).name)}</button>` : ""}${o.trucks.length || o.show ? `<button class="btn sm" data-jshow="${esc(o.show || o.trucks[0])}">Show it</button>` : ""}${o.trucks.length === 1 ? `<button class="btn sm" data-rm="${esc(o.trucks[0])}">Take it off the job</button>` : ""}</div>` : ""}</div>`;
       for (const t of j.trucks) h += jobTruckRow(j, t, holds);
       if (j.loader && j.active && noLoaderMod(j.loaderStatus)) h += LOAD_YOURSELF(esc(nice(j.loader)));
-      else if (j.loader && j.active) h += `<div class="loaderline"><b>${esc(nice(j.loader))}:</b> ${esc(jobWords(j.loaderStatus))}</div>`;
+      else if (j.loader && j.active) { const lm = machine(j.loader), ls = lm && lm.loaderRun && digsFor(lm) ? stateOf(lm) : null, b = ls && ls.bucket; h += `<div class="loaderline ${ls && ls.light ? "light" : ""}"><b>${esc(nice(j.loader))}:</b> ${esc(ls && ls.full ? ls.full : jobWords(loaderWords(j.loaderStatus)))}${b && b.cap ? bucketBar(b, ls.light) : ""}</div>`; }
       if (!setup) for (const f of ["dig", "load", "dump"]) if (pl(f)) h += groundNote(pl(f));
       if (missing.length && !j.active) h += `<div class="muted" style="margin-top:6px">Needs ${missing.join(", ")} before it can start.</div>`;
       // how it goes: loads, the rate, where the time went, how the tips went, and the CSV
@@ -3558,6 +3700,8 @@ function bindJobCard(card, id) {
   on("[data-jcancel]", cancelPick);
   on("[data-jedit]", (el) => { folds["jed" + id + el.dataset.jedit] = el.getAttribute("aria-expanded") !== "true"; renderSide(true); });
   on("[data-jloader]", (el) => { const n = el.dataset.jloader; if (n) handLoad.delete(id); else handLoad.add(id); delete folds["jed" + id + "loader"]; if (ui.pick && ui.pick.field === "dig") cancelPick(); api("job.set", { id, loader: n }); });
+  on("[data-digsetupj]", (el, j) => api("digger.setup", { name: j.loader }));
+  on("[data-digcancel]", (el, j) => api("digger.cancel", { name: j.loader }));
   on("[data-jtruck]", (el, j) => setJobTruck(id, el.dataset.jtruck, !j.trucks.includes(el.dataset.jtruck)));
   on("[data-rm]", (el) => setJobTruck(id, el.dataset.rm, false));
   on("[data-jall]", async (el, j) => { let room = 8 - j.trucks.length; for (const m of S.machines.filter((q) => q.kind === "hauler" && q.drivable !== false && !jobOfTruck(q.name))) if (room-- > 0 && !(await setJobTruck(id, m.name, true)).ok) break; });
@@ -3578,7 +3722,7 @@ function placesHtml() {
   let h = "";
   if (!S.places.length) {
     h += `<h3>Put the first place on the map</h3>`;
-    for (const [k, , say] of tools) if (k !== "dig" || S.machines.some((m) => digsFor(m))) h += `<button class="start3" data-add3="${k}">${MARK3(k)}<span><b>${k === "road" ? "Draw a road" : k === "dig" ? "Dig here" : KIND3[k]}</b><span class="t">${k === "dig" ? "The board makes the job and a load spot beside the dig" : say}</span></span></button>`;
+    for (const [k, , say] of tools) if (k !== "dig" || S.machines.some((m) => canLoad(m))) h += `<button class="start3" data-add3="${k}">${MARK3(k)}<span><b>${k === "road" ? "Draw a road" : k === "dig" ? "Dig here" : KIND3[k]}</b><span class="t">${k === "dig" ? "The board makes the job and a load spot beside the dig" : say}</span></span></button>`;
     h += `<div class="muted" style="padding:2px 4px 6px">Or right-click the map where you want it.</div>`;
   } else h += `<div class="addrow3" role="group" aria-label="Add to the map">${tools.map(([k, t, say]) => `<button data-add3="${k}" title="${say}" aria-label="Add: ${t}">${MARK3(k)}+ ${t}</button>`).join("")}</div>`;
   const key = sel ? sel.type + sel.id : "", fresh = key !== listSel3; listSel3 = key;   // a fresh choice opens its group; after that the group can be folded again
@@ -3612,7 +3756,7 @@ function showRoad(r) {
 }
 function addFrom3(k, el) {   // the same as the tool in the top bar
   if (k !== "dig") { setTool(k); return; }
-  ui.digLoader = null; const r = el.getBoundingClientRect(), ls = S.machines.filter((m) => digsFor(m)); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(r.left, r.bottom + 4, () => {});
+  ui.digLoader = null; const r = el.getBoundingClientRect(), ls = S.machines.filter((m) => canLoad(m)); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(r.left, r.bottom + 4, () => {});
 }
 function bindPlaces3(P) {
   bindManual(P);
@@ -3892,7 +4036,7 @@ function bindIn(P) {
   P.querySelectorAll("[data-rgdel]").forEach((el) => (el.onclick = () => api("regrade.del", { id: +el.dataset.rgdel })));
   P.querySelectorAll("[data-gojob]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); openJob(+el.dataset.gojob); }));
   P.querySelectorAll("[data-newjob]").forEach((el) => (el.onclick = newJob));
-  P.querySelectorAll("[data-digtool]").forEach((el) => (el.onclick = (e) => { ui.digLoader = null; const r = el.getBoundingClientRect(); const ls = S.machines.filter((m) => digsFor(m)); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(r.left, r.bottom + 4, () => {}); }));
+  P.querySelectorAll("[data-digtool]").forEach((el) => (el.onclick = (e) => { ui.digLoader = null; const r = el.getBoundingClientRect(); const ls = S.machines.filter((m) => canLoad(m)); if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(r.left, r.bottom + 4, () => {}); }));
   P.querySelectorAll(".card[data-job]").forEach((card) => {
     const id = +card.dataset.job;
     card.querySelectorAll("[data-jname]").forEach((el) => (el.onchange = () => api("job.set", { id, name: el.value })));
@@ -3985,6 +4129,7 @@ const HELP = [
     <li><b>Dump spot</b> ${KEY("U")}: press where a truck's front should stop to tip, drag the way it drives in. The load goes out behind it. Choose it in the job's <b>Setup</b>.</li>
     <li>In <b>Jobs</b>, add trucks and press <b>Start</b>.</li></ol>
     <h4>A whole area: an ore site</h4><p><b>Ore site</b> ${KEY("A")}: press and drag a rectangle over the ore, or click round it and double-click. The loader digs it out point by point, the row nearest it first, and the load spot follows. A point is done when the ground there has come down (1.5 m, or to the height you set), or after 8 truckloads where the ground can't be read. Its card in <b>Places</b> shows how far it has got.</p>
+    <h4>An excavator loads the trucks</h4><p>A mod excavator (such as the DRM EX-55 or the Long Reach Excavator) can be a job's loader: right-click it and press <b>Load trucks with it</b>, or choose it in a job's <b>Setup</b> like a wheel loader. It digs in front of where it stands and swings to a truck at the load spot beside it. The first time a job with it starts, the board sets it up (about a minute): it must stand on flat ground with nobody in it, and everybody 15 m away while it moves each control a little. The job card shows how far it has got, and starts the job when it is done. The setup is kept for that excavator. The game's own excavator can't be used: the pickers say why.</p>
     <h4>Who loads the trucks</h4><p><b>Steady Loader</b>, a separate mod, drives the loader. Without it, load each hauler yourself when it stands at the load spot, and press <b>Loaded, go tip</b> on it.</p>
     <h4>Change it later</h4><p>Drag a place on the map to move it, drag its round handle to turn it. <b>Setup</b> has the job's loader, its places and the number of buckets per truck. <b>Pause</b> holds the trucks where they are.</p>`],
   ["roads", "Roads", () => `<p>Trucks find their own way along every road on the map, whether you staked it in the game with grade sticks or drew it here ${KEY("R")}, and across gaps between roads.</p>
@@ -4022,7 +4167,7 @@ function openHelp(at) {
   const on = $("modalBox").querySelector(".hp-nav .on"); on.scrollIntoView({ block: "nearest", inline: "center" });
 }
 function openWelcome() {
-  const ms = S.machines.filter(movable), can = ms.filter(canGo).length, loaders = S.machines.some((m) => digsFor(m)), j = guideJob();
+  const ms = S.machines.filter(movable), can = ms.filter(canGo).length, loaders = S.machines.some((m) => canLoad(m)), j = guideJob();
   const card = (id, icon, color, title, text, key, no) => `<button class="wel-c" data-hp="${id}" style="--wc:${color}" ${no ? "disabled" : ""}><span>${icon}</span><span><b>${title}</b><small>${no || text}</small></span>${key ? KEY(key) : ""}</button>`;
   helpShow("welcome", `${helpTop(S.host ? "Welcome to Fleet Board" : "Welcome: you are watching")}<div class="wel-in">
   <p>${S.host ? `This is your site, live.${can ? ` The board can drive ${can} of its ${ms.length} machine${ms.length === 1 ? "" : "s"}.` : ""} How would you like to start?` : "This is the site, live. Only the host's game drives machines, so here you look on."}</p>
@@ -4075,7 +4220,7 @@ function guideTruck(j) {   // the nearest truck that is free
 }
 function guideSteps() {
   const j = guideJob(), jn = j ? esc(j.name) : "", free = j && guideTruck(j), dug = !!j && jobHas(j, "load") && (!j.loader || jobHas(j, "dig")), dump = !!j && jobHas(j, "dump"), crew = !!j && j.trucks.length > 0, ready = dug && dump && crew;
-  const loader = S.machines.some((m) => digsFor(m)), btn = (a, t, cls = "pri") => `<button class="btn sm ${cls}" data-g="${a}">${t}</button>`;
+  const loader = S.machines.some((m) => canLoad(m)), btn = (a, t, cls = "pri") => `<button class="btn sm ${cls}" data-g="${a}">${t}</button>`;
   return [
     { ok: !!guide.sent, t: "Send a machine somewhere", d: "Pick a machine, then click where it should go.", b: btn("send", "Pick a machine") },
     { ok: dug, t: "Show a loader where to dig", d: loader ? "Press where the bucket should meet the pile and drag towards the pile. The board adds a job and a load spot." : "There is no loader on the site. A job can do without: make a load spot, and choose it in a new job's Setup.", b: loader ? btn("dig", "Dig here") : btn("load", "Make a load spot") + btn("newjob", "+ New job", "") },
@@ -4111,7 +4256,7 @@ function renderGuide() {
 function guideOpen() { guide.hidden = guide.shut = false; guideSave(); renderGuide(); }
 function guideShow() { guideOpen(); if (!connected || !S.host) toast("The list shows once this game drives the site"); }
 function guideDig() {
-  const b = toolRect("dig"), ls = S.machines.filter((m) => digsFor(m));
+  const b = toolRect("dig"), ls = S.machines.filter((m) => canLoad(m));
   if (ls.length === 1) { ui.digLoader = ls[0].name; setTool("dig"); } else pickLoaderThen(b.left, b.bottom + 8, () => {});
 }
 guideEl.addEventListener("pointerdown", () => { guideHeld = true; }); for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => setTimeout(() => { guideHeld = false; }, 0));
@@ -4206,14 +4351,14 @@ Object.assign(HINT3, {
 });
 function siteHint() {
   if (!ui.digLoader) return "Pick the loader that digs it: press anywhere on the map";
-  const n = ui.sitePts.length, more = S.machines.filter((m) => digsFor(m)).length > 1 && !n;
+  const n = ui.sitePts.length, more = S.machines.filter((m) => canLoad(m)).length > 1 && !n;
   return stepHint(`${esc(nice(ui.digLoader))} digs out an ore site${n ? ` · ${n} corner${n > 1 ? "s" : ""}` : ""}`, ["Click a corner, or press and drag a rectangle", "click round it", "double-click the last corner"], n ? 1 : 0, n ? "" : "It is dug point by point, from the edge nearest the loader.")
     + hintButtons(n ? [["sfinish", "Finish", "Enter", "pri", n < 3], ["sback", "Undo corner", "Esc"]] : [...(more ? [["sloader", "Other loader"]] : []), ["cancel", "Cancel", "Esc"]]);
 }
 function siteTip(s) { return `<b>${esc(s.name)}</b> · ore site<br>${esc(siteProgress(s))}${s.job && jobById(s.job) ? "<br>dug by " + esc(jobById(s.job).name) : ""}`; }
 function siteRow3(s) { return `<div class="row p3" tabindex="0" data-s="${s.id}" title="Show it on the map">${MARK3("site")}<div class="grow"><div class="nm">${esc(s.name)}</div><div class="sub">${esc(siteProgress(s))}</div></div><div class="right">${Math.round(polyArea(s.pts))} m²</div></div>`; }
 function siteCard(s) {
-  const j = s.job && jobById(s.job), loaders = S.machines.filter((m) => digsFor(m) && !jobOfLoader(m.name));
+  const j = s.job && jobById(s.job), loaders = S.machines.filter((m) => canLoad(m) && !jobOfLoader(m.name));
   let h = `<div class="card p3" data-key3="s${s.id}"><h4>${MARK3("site")}<input value="${esc(s.name)}" data-sname="${s.id}" maxlength="40" aria-label="name of this ore site" title="Click to rename it"></h4>`;
   h += `<div class="muted">The loader digs this area out point by point, the row nearest it first. A point is done when the ground over it has come down ${s.grade != null ? `to ${s.grade} m` : `${s.depth} m`}, or after ${s.loads} truckload${s.loads === 1 ? "" : "s"} from it.</div><div class="kv">`;
   h += `<span>Dug by</span><span class="fx"><select data-sjob="${s.id}" aria-label="the job that digs it" style="max-width:100%"><option value="0">no job</option>${S.jobs.map((q) => `<option value="j${q.id}" ${j && q.id === j.id ? "selected" : ""}>${esc(q.name)}${q.loader ? " · " + esc(nice(q.loader)) : ""}</option>`).join("")}${loaders.map((m) => `<option value="l${esc(m.name)}">${esc(nice(m.name))} (a new job)</option>`).join("")}</select></span>`;
