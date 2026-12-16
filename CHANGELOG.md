@@ -1,0 +1,25 @@
+# Changelog
+
+## 1.7.4 (16 December 2026)
+
+Loading and hauling ore, from a day of live runs on an ore pit.
+
+**Digging**
+- Ore first (Settings → Digging, on by default): ore sites skip points with no ore and stop at the ore's bottom. A plain job's dig place on dirt moves onto ore within 25 m. When the loader reports nothing to dig, its dig place moves to the nearest face (#47).
+- The dig place follows the face as it is dug back, along its own line only, 8 m at most (#54).
+- Steady Loader: a bucket under 85% gets another bite; no false faces; it stops and says so on an empty pile (#41). Longer pushes and a slightly deeper cut on a bed of ore, about one bite a bucket instead of three; no rocking back and forth on its way to the truck (#49).
+- Excavators: choose one, press **Load trucks with it**, then **Set up, then start**. It sets itself up (#44).
+
+**Loading**
+- A truck that leans too far to be loaded moves on to a flatter stand (#43). If there is none, the load place moves itself to level ground up to 40 m away (#53).
+
+**Hauling and tipping**
+- Faster loaded hauls: higher speed caps in bends and on sloped or rough ground (#48).
+- Trucks wait their turn near the place and never back out into a waiting truck (#46). Waiting trucks keep a place's way out clear and make way for the truck leaving (#51). At a load place at the end of a one-lane road, the next truck waits at a stand beside it, and the loaded truck leaving always goes first (#56).
+- Backing in to tip prefers flat ground. A stuck spot near the mark no longer closes the tip (#45).
+- Trucks the board can't weigh tip longer: 8 s up, two shakes, a second raise (#52).
+
+**Board page**
+- The haul line: each truck between load and tip, with waits and stuck trucks marked; `/?strip=1` shows only the line (#50).
+- `tools/strip-overlay.bat` lays the haul line over the top of the game window, always on top, with optional click-through.
+- The loader's bucket fill, loud loader refusals, and who has stood still and for how long (#42).
