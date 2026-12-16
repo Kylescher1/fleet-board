@@ -35,11 +35,11 @@ themeDark.addEventListener("change", () => setTheme()); addEventListener("storag
   --warn: #c98a12; --warn-ink: #6b4b00; --warn-soft: #fff5dd; --warn-line: #ecd59f;
   --bad: #c0392b; --bad-ink: #a52d20; --bad-soft: #fcedea; --bad-line: #eab9b1; --bad-fill: #c0392b; --bad-fill2: #a52d20;
   --dig: #8a5a2b; --load: #2f6fb3; --dump: #d0702a; --park: #6b6f76; --fill: #a8762e;
-  --loader: #f2b705; --hauler: #e8702a; --truck: #2a9d8f; --dozer: #d9a400; --excavator: #b5651d; --other: #9aa0a6; --person: #2b2b2b;
+  --loader: #f2b705; --hauler: #e8702a; --truck: #2a9d8f; --dozer: #8a9a1e; --excavator: #b5651d; --other: #9aa0a6; --person: #2b2b2b;
   --bar: #26231d; --bar2: #3a362e; --bar3: #4b463c; --bar-line: #5a5447; --bar-ink: #f3efe6; --bar-ink2: #c9c0ae; --pop: rgba(38,35,29,.95); --pop-line: rgba(255,255,255,.12);
   --idle: #a89f8d; --edge: rgba(0,0,0,.25); --scroll: #cbc2b0; --veil: rgba(30,25,15,.4);
   --shadow-s: 0 1px 2px rgba(40,30,10,.06); --shadow: 0 1px 2px rgba(40,30,10,.08), 0 4px 14px rgba(40,30,10,.09); --shadow-l: 0 2px 6px rgba(40,30,10,.1), 0 12px 36px rgba(40,30,10,.2);
-  --fs-xs: 11px; --fs-s: 12px; --fs-m: 13px; --fs-l: 15px; --fs-xl: 20px; --r-s: 6px; --r-m: 8px; --r-l: 12px; --r-full: 99px;
+  --fs-xs: 12px; --fs-s: 13px; --fs-m: 14px; --fs-l: 15.5px; --fs-xl: 20px; --r-s: 6px; --r-m: 8px; --r-l: 12px; --r-full: 99px;
   --sp1: 4px; --sp2: 8px; --sp3: 12px; --sp4: 16px; --ease: .12s ease-out;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 14px; line-height: 1.35; color: var(--ink);
 }
@@ -74,7 +74,7 @@ input[type=checkbox] { accent-color: var(--ink); cursor: pointer; }
 #tools { display: flex; gap: 2px; background: var(--bar2); border-radius: 10px; padding: 3px; }
 .tool { border: 0; background: transparent; color: #e9e3d6; padding: 6px 10px; border-radius: 7px; cursor: pointer; display: flex; gap: 6px; align-items: center; white-space: nowrap; transition: background var(--ease), color var(--ease); }
 .tool:hover { background: var(--bar3); color: #fff; } .tool:active { background: var(--bar-line); } .tool.on { background: #f3efe6; color: #26231d; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
-.tool kbd { font: 600 10px/1.4 system-ui, sans-serif; opacity: .75; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
+.tool kbd { font: 600 11px/1.4 system-ui, sans-serif; opacity: .75; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
 .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 #tools .sw { box-shadow: 0 0 0 1px rgba(255,255,255,.2); }
 #topright { margin-left: auto; display: flex; gap: 8px; align-items: center; }
@@ -127,8 +127,8 @@ select { max-width: 100%; cursor: pointer; }
 .empty { color: var(--ink3); text-align: center; padding: 28px 12px; line-height: 1.5; }
 .stat { display: flex; gap: 14px; margin-top: 6px; } .stat div { font-size: var(--fs-s); color: var(--ink3); } .stat b { display: block; font-size: 18px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .trip { border: 1px solid var(--accent-line); background: var(--accent2); border-radius: var(--r-m); padding: 8px 10px; margin: 8px 0 2px; display: flex; align-items: center; gap: 10px; font-size: var(--fs-m); } .trip .grow { flex: 1; min-width: 0; } .trip b { display: block; overflow: hidden; text-overflow: ellipsis; } .trip .btn { flex: none; }
-.note { font-size: 12.5)FBPAGE",
-    R"FBPAGE(px; line-height: 1.45; color: var(--warn-ink); background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: var(--r-m); padding: 8px 10px; margin-top: 8px; }
+.note { font-size: va)FBPAGE",
+    R"FBPAGE(r(--fs-s); line-height: 1.45; color: var(--warn-ink); background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: var(--r-m); padding: 8px 10px; margin-top: 8px; }
 /* sidebar, second look */
 .sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 0 12px; }
 .sum div { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-m); padding: 7px 10px; font-size: var(--fs-s); color: var(--ink2); line-height: 1.25; }
@@ -139,10 +139,10 @@ select { max-width: 100%; cursor: pointer; }
 .row .pil, .tr .pil { font-size: var(--fs-s); color: var(--ink2); } .pil { display: inline-flex; align-items: baseline; gap: 6px; } .pil::before { content: ""; flex: none; position: relative; top: -1px; width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
 .row .sub .pil { display: block; overflow: hidden; text-overflow: ellipsis; } .row .sub .pil::before { display: inline-block; margin-right: 6px; }
 .pil.go::before { background: var(--ok); } .pil.wait::before { background: var(--warn); } .pil.bad::before { background: var(--bad); } .pil.you::before { background: var(--accent); }
-.fold { width: 100%; border: 0; background: none; text-align: left; cursor: pointer; padding: 9px 4px; margin-top: 10px; border-top: 1px solid var(--rule); color: var(--ink2); font-size: 12.5px; font-weight: 600; display: flex; gap: 6px; }
+.fold { width: 100%; border: 0; background: none; text-align: left; cursor: pointer; padding: 9px 4px; margin-top: 10px; border-top: 1px solid var(--rule); color: var(--ink2); font-size: var(--fs-s); font-weight: 600; display: flex; gap: 6px; }
 .fold::before { content: "\25B8"; color: var(--ink3); } .fold[aria-expanded=true]::before { content: "\25BE"; } .fold .r { margin-left: auto; font-weight: 400; color: var(--ink3); font-variant-numeric: tabular-nums; } .fold:hover { color: var(--ink); }
 .card .fold { margin: 10px 0 0; padding: 8px 2px 4px; } .dim .nm { font-weight: 500; color: var(--ink2); }
-.say { font-size: 13.5px; line-height: 1.4; margin: 2px 0 8px; display: flex; gap: 8px; align-items: baseline; } .say .pil { flex: none; font-weight: 600; font-size: 12.5px; color: var(--ink); }
+.say { font-size: 13.5px; line-height: 1.4; margin: 2px 0 8px; display: flex; gap: 8px; align-items: baseline; } .say .pil { flex: none; font-weight: 600; font-size: var(--fs-s); color: var(--ink); }
 .tiles { display: flex; gap: 6px; margin: 8px 0; } .tiles div { flex: 1; background: var(--paper); border-radius: var(--r-m); padding: 6px 9px; font-size: var(--fs-s); color: var(--ink2); } .tiles b { display: block; font-size: 16px; color: var(--ink); font-variant-numeric: tabular-nums; } .tiles b small { font-size: var(--fs-s); font-weight: 500; color: var(--ink2); }
 .flow { display: grid; grid-template-columns: 1fr 22px 1fr; align-items: stretch; margin: 10px 0; } .flow .arr { align-self: center; text-align: center; color: var(--ink3); }
 .flow .st { border: 1px solid var(--rule); border-top: 3px solid var(--c); border-radius: var(--r-m); padding: 7px 9px; min-width: 0; font-size: var(--fs-s); color: var(--ink2); } .flow .st b { display: block; font-size: 13.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .flow .st.none { border-style: dashed; border-color: var(--rule2); } .flow .st.none b { color: var(--ink3); font-weight: 500; }
@@ -151,13 +151,13 @@ select { max-width: 100%; cursor: pointer; }
 /* map */
 #mapwrap { position: relative; min-width: 0; min-height: 0; }
 canvas#ground { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
-#layers { position: absolute; top: 12px; right: 12px; width: 206px; background: var(--float); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow); font-size: 12.5px; overflow: hidden; }
+#layers { position: absolute; top: 12px; right: 12px; width: 206px; background: var(--float); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow); font-size: var(--fs-s); overflow: hidden; }
 #layerHead { width: 100%; border: 0; background: none; text-align: left; font-weight: 700; padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; transition: background var(--ease); } #layerHead:hover { background: var(--paper2); } #layerHead:focus-visible { outline-offset: -2px; } #layerHead::after { content: "\25B4"; color: var(--ink3); } .shut #layerHead::after { content: "\25BE"; }
 #layers.shut { width: 96px; } #layers.shut #layerList { display: none; }
 #layerList { padding: 2px 12px 10px; } #layerList label { display: flex; align-items: center; gap: 7px; padding: 3px 0; cursor: pointer; } #layerList input { margin: 0; accent-color: var(--ink); }
 #layerList em { margin-left: auto; font-style: normal; color: var(--ink3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .k { width: 16px; height: 11px; border-radius: 3px; flex: none; border: 1px solid var(--edge); } .k-relief { background: linear-gradient(135deg,#efe3c0,#8d7a63); } .k-contours { background: repeating-linear-gradient(0deg,#f3ead4 0 2px,#8a5c32 2px 3px); } .k-trees { background: #4d7547; } .k-water { background: #5c9dbf; }
-.k-ore { background: linear-gradient(90deg,#b8401c 50%,#1f5fc4 50%); } .k-built, .rd { background: #f6d27a; border-color: #4a2c10; } .rd { width: 16px; height: 9px; border-radius: 3px; flex: none; border: 1px solid #4a2c10; display: inline-block; position: relative; } .rd.two { height: 12px; } .rd.two::after { content: ""; position: absolute; left: 2px; right: 2px; top: 4.5px; border-top: 1px dashed #4a2c10; } .k-sell { background: #1d7a46; } .k-machines { background: #9aa0a6; } .k-grid { background: #fff; }
+.k-ore { background: linear-gradient(90deg,#b8401c 50%,#1f5fc4 50%); } .k-built, .rd { background: #f6d27a; border-color: #4a2c10; } .rd { width: 16px; height: 9px; border-radius: 3px; flex: none; border: 1px solid #4a2c10; display: inline-block; position: relative; } .rd.two { height: 12px; } .rd.two::after { content: ""; position: absolute; left: 2px; right: 2px; top: 4.5px; border-top: 1px dashed #4a2c10; } .k-sell { background: #1d7a46; } .k-machines { background: #9aa0a6; } .k-grid { background: var(--surface); }
 .ores { border-top: 1px solid var(--rule); margin-top: 6px; padding-top: 6px; } .ores span { display: flex; align-items: center; gap: 7px; padding: 2px 0; } .ores i { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--edge); }
 .ramp { height: 8px; border-radius: 4px; margin-top: 8px; background: linear-gradient(90deg,#99b98b,#b8cc99,#dadcaa,#ead7a4,#debc8a,#c8a27c,#e8e0d6); } .rampt { display: flex; justify-content: space-between; color: var(--ink3); font-size: var(--fs-xs); margin-top: 3px; font-variant-numeric: tabular-nums; }
 #north { position: absolute; left: 14px; top: 14px; width: 38px; height: 38px; border-radius: 50%; background: var(--float); border: 1px solid var(--rule); box-shadow: var(--shadow); pointer-events: none; } #banner.show ~ #north, #banner.show ~ #layers { top: 70px; }
@@ -175,7 +175,7 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
 #log .l1 { color: var(--warn-ink); } #log .l2 { color: var(--bad-ink); font-weight: 600; }
 #mapctl { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
 #mapctl .grp { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-m); box-shadow: var(--shadow); overflow: hidden; }
-#mapctl .grp button { border: 0; background: var(--surface); width: 34px; height: 32px; cursor: pointer; font-size: 16px; transition: background var(--ease), color var(--ease); } #mapctl .grp button + button { border-top: 1px solid var(--rule); }
+#mapctl .grp button { border: 0; background: var(--surface); color: var(--ink); width: 34px; height: 32px; cursor: pointer; font-size: 16px; transition: background var(--ease), color var(--ease); } #mapctl .grp button + button { border-top: 1px solid var(--rule); }
 #mapctl .grp button:hover { background: var(--paper2); } #mapctl .grp button:active { background: var(--press); } #mapctl .grp button.on { background: var(--accent2); color: var(--accent); } #mapctl .grp button:focus-visible { outline-offset: -2px; }
 #scale { font-size: var(--fs-xs); color: var(--ink2); background: var(--float); padding: 2px 7px; border-radius: var(--r-s); font-variant-numeric: tabular-nums; } #scale span { border-color: currentColor !important; }
 #coords:empty { display: none; }
@@ -191,7 +191,7 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
 #menu { position: fixed; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow-l); padding: 5px; z-index: 40; display: none; min-width: 210px; }
 #menu .mi { padding: 7px 10px; border-radius: var(--r-s); cursor: pointer; display: flex; align-items: center; gap: 8px; }
 #menu { max-height: calc(100vh - 16px); overflow: auto; max-width: min(340px, 94vw); } #menu .mi.pri { font-weight: 700; } #menu .mi .r { margin-left: auto; padding-left: 14px; color: var(--ink3); font-size: var(--fs-s); font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
-#menu .no { padding: 7px 10px; color: var(--ink2); font-size: 12.5px; line-height: 1.4; } #menu .mi:hover { background: var(--paper2); } #menu .mi:active { background: var(--press); } #menu .sep { height: 1px; background: var(--rule); margin: 5px 4px; } #menu .mh { font-size: var(--fs-xs); font-weight: 600; color: var(--ink3); padding: 5px 10px 3px; text-transform: uppercase; letter-spacing: .6px; }
+#menu .no { padding: 7px 10px; color: var(--ink2); font-size: var(--fs-s); line-height: 1.4; } #menu .mi:hover { background: var(--paper2); } #menu .mi:active { background: var(--press); } #menu .sep { height: 1px; background: var(--rule); margin: 5px 4px; } #menu .mh { font-size: var(--fs-xs); font-weight: 600; color: var(--ink3); padding: 5px 10px 3px; text-transform: uppercase; letter-spacing: .6px; }
 #modal { position: fixed; inset: 0; background: var(--veil); display: none; z-index: 50; align-items: center; justify-content: center; }
 #modal.show { display: flex; }
 #modal .box { background: var(--panel); border-radius: 14px; width: min(620px, 92vw); max-height: 86vh; overflow: auto; padding: 22px 26px; box-shadow: var(--shadow-l), 0 0 0 1px var(--pop-line); line-height: 1.5; }
@@ -201,64 +201,64 @@ canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbi
 .lab .bar i { position: absolute; top: 0; bottom: 0; background: var(--accent); }
 .lab .hot { color: var(--bad-ink); font-weight: 700; }
 @media (max-width: 1320px) { .tool kbd { display: none; } #brand { min-width: 0; } .tool { padding: 6px 8px; } }
-@media (max-width: 1080px) { #brand span, #connText { display: none; } .tool .lbl { font-size: 12.5px; } }
+@media (max-width: 1080px) { #brand span, #connText { display: none; } .tool .lbl { font-size: var(--fs-s); } }
 @media (max-width: 980px) { .tool .lbl { display: none; } .tool { padding: 6px 11px; } }
 @media (max-width: 860px) {
   #app { grid-template-columns: 1fr; grid-template-rows: 52px 1fr 42%; }
   #side { grid-row: 3; border-right: 0; border-top: 1px solid var(--rule); }
   #mapwrap { grid-row: 2; } #brand, .tool kbd, .tool .lbl, #status, #coords { display: none; }
-  #top { gap: 6px; padding: 0 6px; } .tool { padding: 6px 8px; } #stopall { padding: 8px 10px; } #hint { max-width: none; width: calc(100% - 180px); min-width: 190px; padding: 7px 9px; font-size: 12.5px; box-sizing: border-box; } #log { width: calc(100% - 70px); bottom: 40px; }
+  #top { gap: 6px; padding: 0 6px; } .tool { padding: 6px 8px; } #stopall { padding: 8px 10px; } #hint { max-width: none; width: calc(100% - 180px); min-width: 190px; padding: 7px 9px; font-size: var(--fs-s); box-sizing: border-box; } #log { width: calc(100% - 70px); bottom: 40px; }
 }
 /* ---- area 7: first use, help, settings and special states */
-#banner { line-height: 1.45; } #banner.show { display: flex; gap: 12px; align-items: flex-start; } #banner .grow { flex: 1; min-width: 0; } #banner.lost { background: #fdf0ee; border-color: #ecb8b0; color: #7a2318; }
+#banner { line-height: 1.45; } #banner.show { display: flex; gap: 12px; align-items: flex-start; } #banner .grow { flex: 1; min-width: 0; } #banner.lost { background: var(--bad-soft); border-color: var(--bad-line); color: var(--bad-ink); }
 #banner a { color: inherit; } #banner button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 4px; opacity: .65; } #banner button:hover { opacity: 1; }
 #banner.show ~ #north, #banner.show ~ #layers, #banner.show ~ #hint { top: var(--bannerend, 70px); }
-#guide { flex: none; display: none; border-top: 1px solid var(--rule); background: #fff; max-height: 60%; overflow: auto; } #guide.show { display: block; }
-#guide .gh { display)FBPAGE",
-    R"FBPAGE(: flex; align-items: center; gap: 4px; padding: 2px 6px 2px 0; } #guide .gt { flex: 1; min-width: 0; border: 0; background: none; text-align: left; cursor: pointer; padding: 9px 4px 9px 14px; font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+#guide { flex: none; display: none; border-top: 1px solid var(--rule); background: var()FBPAGE",
+    R"FBPAGE(--surface); max-height: 60%; overflow: auto; } #guide.show { display: block; }
+#guide .gh { display: flex; align-items: center; gap: 4px; padding: 2px 6px 2px 0; } #guide .gt { flex: 1; min-width: 0; border: 0; background: none; text-align: left; cursor: pointer; padding: 9px 4px 9px 14px; font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 #guide .gt::before { content: "\25B8"; color: var(--ink3); font-weight: 400; } #guide .gt[aria-expanded=true]::before { content: "\25BE"; }
-#guide .gn { margin-left: auto; font-weight: 500; font-size: 12px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; } #guide .gx { border: 0; background: none; cursor: pointer; color: var(--ink2); font-size: 16px; padding: 5px 8px; border-radius: 6px; } #guide .gx:hover { background: var(--paper2); }
+#guide .gn { margin-left: auto; font-weight: 500; font-size: var(--fs-s); color: var(--ink2); overflow: hidden; text-overflow: ellipsis; } #guide .gx { border: 0; background: none; cursor: pointer; color: var(--ink2); font-size: 16px; padding: 5px 8px; border-radius: 6px; } #guide .gx:hover { background: var(--paper2); }
 #guide .gb { height: 3px; background: var(--paper2); } #guide .gb i { display: block; height: 100%; background: var(--ok); }
 #guide ol { list-style: none; margin: 0; padding: 5px 14px 12px; } #guide li { display: flex; gap: 9px; padding: 4px 0; font-size: 13px; line-height: 1.4; color: var(--ink2); }
-#guide li > i { flex: none; width: 18px; height: 18px; border: 1.5px solid #b9b09f; border-radius: 50%; font: 700 10.5px/15px system-ui, sans-serif; text-align: center; color: var(--ink2); }
-#guide li.ok > i { background: var(--ok); border-color: var(--ok); color: #fff; } #guide li.now { color: var(--ink); } #guide li.now > i { border-color: var(--ink); background: var(--ink); color: #fff; } #guide li.now b { display: block; } #guide li .btns { margin: 6px 0 2px; }
+#guide li > i { flex: none; width: 18px; height: 18px; border: 1.5px solid var(--rule2); border-radius: 50%; font: 700 12px/15px system-ui, sans-serif; text-align: center; color: var(--ink2); }
+#guide li.ok > i { background: var(--ok); border-color: var(--ok); color: #fff; } #guide li.now { color: var(--ink); } #guide li.now > i { border-color: var(--ink); background: var(--ink); color: var(--on-ink); } #guide li.now b { display: block; } #guide li .btns { margin: 6px 0 2px; }
 #modal .box.hp { width: min(780px, 94vw); padding: 0; display: flex; flex-direction: column; overflow: hidden; max-height: 92%; line-height: 1.5; outline: none; } #modal .box.hp.wel { width: min(600px, 94vw); }
 .hp-top { display: flex; align-items: flex-start; gap: 12px; padding: 18px 16px 12px 24px; } #modal .hp-top h2 { margin: 0; font-size: 20px; line-height: 1.35; flex: 1; } .hp-x { border: 0; background: none; font-size: 22px; line-height: 1; cursor: pointer; color: var(--ink2); padding: 3px 8px; border-radius: 7px; } .hp-x:hover { background: var(--paper2); }
 .hp-body { display: grid; grid-template-columns: 178px 1fr; min-height: 0; border-top: 1px solid var(--rule); height: 480px; } .hp-nav { background: var(--paper); border-right: 1px solid var(--rule); padding: 10px 8px; overflow: auto; }
-.hp-nav button { display: block; width: 100%; border: 0; background: none; text-align: left; padding: 8px 11px; border-radius: 8px; cursor: pointer; font-size: 13.5px; color: var(--ink2); } .hp-nav button:hover { background: var(--paper2); } .hp-nav button.on { background: var(--ink); color: #fff; font-weight: 600; }
+.hp-nav button { display: block; width: 100%; border: 0; background: none; text-align: left; padding: 8px 11px; border-radius: 8px; cursor: pointer; font-size: 13.5px; color: var(--ink2); } .hp-nav button:hover { background: var(--paper2); } .hp-nav button.on { background: var(--ink); color: var(--on-ink); font-weight: 600; }
 .hp-main { overflow: auto; padding: 16px 24px 22px; min-width: 0; min-height: 0; outline: none; } #modal .hp-main h2 { font-size: 17px; margin: 0 0 8px; } .hp-main h4 { margin: 16px 0 4px; font-size: 14px; } .hp-main p { margin: 0 0 10px; } .hp-main dl { margin: 0; } .hp-main dt { font-weight: 700; margin-top: 12px; } .hp-main dt:first-child { margin-top: 0; } .hp-main dd { margin: 2px 0 0; color: var(--ink2); }
-.hp-keys { width: 100%; border-collapse: collapse; font-size: 13.5px; } .hp-keys th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--ink2); padding: 16px 0 5px; } .hp-keys tr:first-child th { padding-top: 0; } .hp-keys td { padding: 5px 0; border-top: 1px solid var(--rule); vertical-align: top; } .hp-keys td:first-child { width: 178px; padding-right: 12px; }
-.hp kbd { font: 600 11.5px system-ui, sans-serif; background: #fff; border: 1px solid #cbc1ad; border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--ink); white-space: nowrap; }
-.wel-in { padding: 0 24px 20px; overflow: auto; } .wel-in > p { margin: 0 0 12px; } .wel-c { display: flex; width: 100%; gap: 14px; align-items: center; text-align: left; border: 1px solid var(--rule); background: #fff; border-radius: 11px; padding: 12px 14px; margin: 8px 0; cursor: pointer; line-height: 1.4; }
+.hp-keys { width: 100%; border-collapse: collapse; font-size: 13.5px; } .hp-keys th { text-align: left; font-size: var(--fs-s); text-transform: uppercase; letter-spacing: .8px; color: var(--ink2); padding: 16px 0 5px; } .hp-keys tr:first-child th { padding-top: 0; } .hp-keys td { padding: 5px 0; border-top: 1px solid var(--rule); vertical-align: top; } .hp-keys td:first-child { width: 178px; padding-right: 12px; }
+.hp kbd { font: 600 12px system-ui, sans-serif; background: var(--surface); border: 1px solid var(--rule2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--ink); white-space: nowrap; }
+.wel-in { padding: 0 24px 20px; overflow: auto; } .wel-in > p { margin: 0 0 12px; } .wel-c { display: flex; width: 100%; gap: 14px; align-items: center; text-align: left; border: 1px solid var(--rule); background: var(--surface); border-radius: 11px; padding: 12px 14px; margin: 8px 0; cursor: pointer; line-height: 1.4; }
 .wel-c:hover:not(:disabled) { border-color: var(--ink); box-shadow: var(--shadow); } .wel-c:disabled { cursor: default; background: none; color: var(--ink2); } .wel-c > span:first-child { flex: none; width: 36px; height: 36px; border-radius: 9px; display: grid; place-items: center; font-size: 18px; color: #fff; background: var(--wc); } .wel-c:disabled > span:first-child { opacity: .4; }
 .wel-c b { display: block; font-size: 15px; } .wel-c small { font-size: 13px; color: var(--ink2); } .wel-c kbd { margin-left: auto; } .wel-f { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; font-size: 13px; color: var(--ink2); } .wel-f .grow { flex: 1; min-width: 200px; }
 .hp button:focus-visible, #guide button:focus-visible, #banner button:focus-visible, .set-g button:focus-visible, .set-g label:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.set-g { background: #fff; border: 1px solid var(--rule); border-radius: 11px; padding: 2px 12px; font-size: 13px; } .set-r { padding: 9px 0; } .set-r + .set-r { border-top: 1px solid var(--rule); } .set-l { display: flex; align-items: center; gap: 8px; min-height: 26px; } .set-l > label { flex: 1; font-weight: 600; }
-.set-l input[type=number] { width: 68px; text-align: right; font-variant-numeric: tabular-nums; } .set-l .u { width: 30px; color: var(--ink2); font-size: 12px; } .set-l input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--ink); flex: none; }
-.set-r p { margin: 2px 0 0; font-size: 12px; line-height: 1.42; color: var(--ink2); } .set-r .rng { color: #776e5f; } .set-r .lnk { border: 0; background: none; padding: 0; font-size: 12px; color: var(--accent); text-decoration: underline; cursor: pointer; } .set-r .btns { margin: 6px 0 4px; } .set-r.ch input[type=number] { border-color: var(--warn); background: #fffaf0; }
+.set-g { background: var(--surface); border: 1px solid var(--rule); border-radius: 11px; padding: 2px 12px; font-size: 13px; } .set-r { padding: 9px 0; } .set-r + .set-r { border-top: 1px solid var(--rule); } .set-l { display: flex; align-items: center; gap: 8px; min-height: 26px; } .set-l > label { flex: 1; font-weight: 600; }
+.set-l input[type=number] { width: 68px; text-align: right; font-variant-numeric: tabular-nums; } .set-l .u { width: 30px; color: var(--ink2); font-size: var(--fs-s); } .set-l input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--ink); flex: none; }
+.set-r p { margin: 2px 0 0; font-size: var(--fs-s); line-height: 1.42; color: var(--ink2); } .set-r .rng { color: var(--ink3); } .set-r .lnk { border: 0; background: none; padding: 0; font-size: var(--fs-s); color: var(--accent); text-decoration: underline; cursor: pointer; } .set-r .btns { margin: 6px 0 4px; } .set-r.ch input[type=number] { border-color: var(--warn); background: var(--warn-soft); }
 @media (max-width: 860px) {
   #guide { max-height: 70%; } .hp-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } .hp-nav { display: flex; gap: 4px; border-right: 0; border-bottom: 1px solid var(--rule); padding: 7px 8px; min-width: 0; } .hp-nav button { width: auto; flex: none; white-space: nowrap; padding: 7px 10px; }
   .hp-main { padding: 14px 16px; } .hp-top { padding: 14px 10px 10px 16px; } .wel-in { padding: 0 16px 16px; } .hp-keys td:first-child { width: 128px; } .wel-c kbd { display: none; }
 }
 /* ---- area 5: map controls, layers and the ground */
 canvas#map { touch-action: none; }
-#layers { width: 212px; max-height: calc(100% - 24px); overflow: hidden auto; scrollbar-width: thin; z-index: 3; } #layerHead { position: sticky; top: 0; background: #fbf9f4; z-index: 1; }
+#layers { width: 212px; max-height: calc(100% - 24px); overflow: hidden auto; scrollbar-width: thin; z-index: 3; } #layerHead { position: sticky; top: 0; background: var(--panel); z-index: 1; }
 #layers.shut { width: 92px; } #layerHead:hover { background: var(--paper2); } #layerHead:focus-visible, .spots button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.spots { display: flex; gap: 4px; margin: 1px 0 7px; } .spots button { flex: 1 1 auto; border: 1px solid var(--rule); background: #fff; border-radius: 7px; padding: 4px 5px; font-size: 12px; cursor: pointer; white-space: nowrap; } .spots button:hover { background: var(--paper2); }
+.spots { display: flex; gap: 4px; margin: 1px 0 7px; } .spots button { flex: 1 1 auto; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); border-radius: 7px; padding: 4px 5px; font-size: var(--fs-s); cursor: pointer; white-space: nowrap; } .spots button:hover { background: var(--paper2); }
 .k-slope { background: linear-gradient(90deg,#f0ad2e 50%,#cf3a22 50%); }
 .k-surface { background: linear-gradient(90deg,#3f9b4f,#e0b83a,#e57b2c,#c92f1c); }
-.rclist { padding: 2px 0 6px 23px; font-size: 11.5px; color: var(--ink2); } .rclist .rcn { padding: 2px 0 4px; } .rclist .rcs { display: flex; align-items: center; gap: 5px; padding: 2px 0; }
-.rclist .rcs i { width: 9px; height: 9px; border-radius: 50%; flex: none; border: 1px solid rgba(0,0,0,.35); } .rclist .rcs span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rclist button { border: 1px solid var(--rule); background: var(--paper2, #f4f1ea); border-radius: 5px; font-size: 11px; padding: 1px 5px; cursor: pointer; } .rclist button:hover { background: var(--paper, #fff); } .rclist .rcs.on span { font-weight: 700; color: var(--ink); }
-.stkey { display: flex; gap: 12px; padding: 1px 0 4px 43px; font-size: 11px; color: var(--ink2); } .stkey span { display: flex; align-items: center; gap: 5px; } .stkey i { width: 10px; height: 10px; border-radius: 2px; } .stkey .s1 { background: #f0ad2e; } .stkey .s2 { background: repeating-linear-gradient(135deg,#c92f1c 0 2px,#ea6a4a 2px 4px); }
+.rclist { padding: 2px 0 6px 23px; font-size: var(--fs-s); color: var(--ink2); } .rclist .rcn { padding: 2px 0 4px; } .rclist .rcs { display: flex; align-items: center; gap: 5px; padding: 2px 0; }
+.rclist .rcs i { width: 9px; height: 9px; border-radius: 50%; flex: none; border: 1px solid var(--edge); } .rclist .rcs span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rclist button { border: 1px solid var(--rule); background: var(--paper2, #f4f1ea); border-radius: 5px; font-size: var(--fs-s); padding: 1px 5px; cursor: pointer; } .rclist button:hover { background: var(--paper, #fff); } .rclist .rcs.on span { font-weight: 700; color: var(--ink); }
+.stkey { display: flex; gap: 12px; padding: 1px 0 4px 43px; font-size: var(--fs-s); color: var(--ink2); } .stkey span { display: flex; align-items: center; gap: 5px; } .stkey i { width: 10px; height: 10px; border-radius: 2px; } .stkey .s1 { background: #f0ad2e; } .stkey .s2 { background: repeating-linear-gradient(135deg,#c92f1c 0 2px,#ea6a4a 2px 4px); }
 .ramp { position: relative; } #rampAt { display: none; position: absolute; top: -3px; width: 3px; height: 14px; margin-left: -1.5px; border-radius: 2px; background: var(--ink); box-shadow: 0 0 0 1.5px #fff; pointer-events: none; }
 #mapctl { z-index: 2; pointer-events: none; } #mapctl .grp { overflow: visible; pointer-events: auto; }
 #mapctl .grp button { position: relative; width: 36px; height: 34px; display: grid; place-items: center; padding: 0; } #mapctl .grp button:first-child { border-radius: 8px 8px 0 0; } #mapctl .grp button:last-child { border-radius: 0 0 8px 8px; }
 #mapctl svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; } #mapctl .grp button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; } #mapctl .grp button:active { background: var(--rule); }
 #mapctl button::after { content: attr(data-tip) "\2002" attr(data-key); position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%); background: rgba(38,35,29,.94); color: #f3efe6; font: 12px system-ui, sans-serif; padding: 6px 9px; border-radius: 7px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s .15s; }
 #mapctl button:focus-visible::after { opacity: 1; } @media (hover: hover) { #mapctl button:hover::after { opacity: 1; } }
-#coords, #scale { background: rgba(251,249,244,.92); box-shadow: 0 1px 2px rgba(40,30,10,.12); padding: 3px 8px; border-radius: 6px; white-space: nowrap; } #coords:empty { display: block; visibility: hidden; } #coords:empty::before { content: "\200b"; } #coords b { color: var(--ink); } #coords .xz { color: var(--ink3); }
-.stp { font-weight: 700; } #coords .s1 { color: #8a5d00; } #coords .s2 { color: var(--bad); } #tip .s1 { color: #ffc95c; } #tip .s2 { color: #ff9c8a; } #tip .wet { color: #a9dcf2; }
+#coords, #scale { background: var(--float); box-shadow: 0 1px 2px rgba(40,30,10,.12); padding: 3px 8px; border-radius: 6px; white-space: nowrap; } #coords:empty { display: block; visibility: hidden; } #coords:empty::before { content: "\200b"; } #coords b { color: var(--ink); } #coords .xz { color: var(--ink3); }
+.stp { font-weight: 700; } #coords .s1 { color: var(--warn-ink); } #coords .s2 { color: var(--bad); } #tip .s1 { color: #ffc95c; } #tip .s2 { color: #ff9c8a; } #tip .wet { color: #a9dcf2; }
 @media (min-width: 861px) { #layers { max-height: calc(100% - 212px); } #banner.show ~ #layers { max-height: calc(100% - 270px); } }   /* it ends above the zoom buttons */
 @media (max-width: 860px) { #coords, #coords:empty { display: none; } #layers:not(.shut) { right: 58px; } #layerList label { padding: 6px 0; } .spots button { padding: 8px 6px; } #mapctl .grp button { width: 40px; height: 38px; } }
 @media (hover: none) { #coords, #coords:empty { display: none; } }
@@ -275,21 +275,21 @@ canvas#map { touch-action: none; }
 #alertBtn.new { animation: alnew .7s ease-in-out 4; } @keyframes alnew { 50% { box-shadow: 0 0 0 6px rgba(255,212,121,.4); } }
 #alerts { position: fixed; top: 56px; right: 12px; width: min(350px, calc(100vw - 16px)); max-height: calc(100vh - 80px); overflow: auto; z-index: 45; display: none; background: var(--panel); color: var(--ink); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.22); padding: 10px; }
 #alerts.show { display: block; } #alerts h2 { font-size: 14px; margin: 2px 4px 8px; } #alerts .none { color: var(--ink2); font-size: 13px; margin: 0 4px 10px; line-height: 1.45; }
-.al { display: flex; align-items: flex-start; gap: 4px; background: var(--warn-soft, #fff6e0); border: 1px solid #f0d9a4; border-left: 4px solid var(--warn); border-radius: 10px; margin: 0 0 6px; } .al.bad { background: var(--bad-soft, #fdf0ee); border-color: #ecb8b0; border-left-color: var(--bad); }
-.al .go { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 9px 8px; cursor: pointer; font-size: 13px; line-height: 1.4; border-radius: 8px; } .al .go:hover b { text-decoration: underline; } .al .go b { display: block; } .al .go em { white-space: nowrap; font-style: normal; color: var(--ink2); font-size: 12px; }
-.al .btn { flex: none; margin: 9px 8px 0 0; } .al .x { flex: none; border: 0; background: none; cursor: pointer; color: var(--ink2); font-size: 17px; line-height: 1; width: 30px; height: 30px; margin: 3px 3px 0 0; border-radius: 7px; } .al .x:hover { background: rgba(0,0,0,.07); }
+.al { display: flex; align-items: flex-start; gap: 4px; background: var(--warn-soft); border: 1px solid var(--warn-line); border-left: 4px solid var(--warn); border-radius: 10px; margin: 0 0 6px; } .al.bad { background: var(--bad-soft); border-color: var(--bad-line); border-left-color: var(--bad); }
+.al .go { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 9px 8px; cursor: pointer; font-size: 13px; line-height: 1.4; border-radius: 8px; } .al .go:hover b { text-decoration: underline; } .al .go b { display: block; } .al .go em { white-space: nowrap; font-style: normal; color: var(--ink2); font-size: var(--fs-s); }
+.al .btn { flex: none; margin: 9px 8px 0 0; } .al .x { flex: none; border: 0; background: none; cursor: pointer; color: var(--ink2); font-size: 17px; line-height: 1; width: 30px; height: 30px; margin: 3px 3px 0 0; border-radius: 7px; } .al .x:hover { background: var(--press); }
 .al button:focus-visible, #alerts input:focus-visible, #log button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-#alerts .snd { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink2); padding: 8px 4px 2px; border-top: 1px solid var(--rule); cursor: pointer; } #alerts .snd input { margin: 0; accent-color: var(--ink); }
+#alerts .snd { display: flex; align-items: center; gap: 7px; font-size: var(--fs-s); color: var(--ink2); padding: 8px 4px 2px; border-top: 1px solid var(--rule); cursor: pointer; } #alerts .snd input { margin: 0; accent-color: var(--ink); }
 #toasts { z-index: 55; pointer-events: none; width: max-content; }
-.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: 100%; padding: 4px 4px 4px 14px; line-height: 1.4; overflow-wrap: anywhere; } .toast > span { padding: 5px 0; }
-.toast.ok { background: #24734a; font-weight: 600; } .toast .act { flex: none; border: 1px solid rgba(255,255,255,.6); background: none; col)FBPAGE",
-    R"FBPAGE(or: #fff; font-weight: 600; border-radius: 7px; padding: 4px 9px; cursor: pointer; white-space: nowrap; } .toast .act:hover { background: rgba(255,255,255,.16); }
-.toast .n { flex: none; background: rgba(255,255,255,.22); border-radius: 20px; padding: 1px 7px; font-size: 12px; font-weight: 700; } .toast .x { flex: none; align-self: flex-start; border: 0; background: none; color: #fff; opacity: .75; cursor: pointer; font-size: 18px; line-height: 1; width: 30px; height: 30px; border-radius: 7px; } .toast .x:hover { opacity: 1; background: rgba(255,255,255,.16); } .toast button:focus-visible { outline: 2px solid #ffd479; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px;)FBPAGE",
+    R"FBPAGE( max-width: 100%; padding: 4px 4px 4px 14px; line-height: 1.4; overflow-wrap: anywhere; } .toast > span { padding: 5px 0; }
+.toast.ok { background: #24734a; font-weight: 600; } .toast .act { flex: none; border: 1px solid rgba(255,255,255,.6); background: none; color: #fff; font-weight: 600; border-radius: 7px; padding: 4px 9px; cursor: pointer; white-space: nowrap; } .toast .act:hover { background: rgba(255,255,255,.16); }
+.toast .n { flex: none; background: rgba(255,255,255,.22); border-radius: 20px; padding: 1px 7px; font-size: var(--fs-s); font-weight: 700; } .toast .x { flex: none; align-self: flex-start; border: 0; background: none; color: #fff; opacity: .75; cursor: pointer; font-size: 18px; line-height: 1; width: 30px; height: 30px; border-radius: 7px; } .toast .x:hover { opacity: 1; background: rgba(255,255,255,.16); } .toast button:focus-visible { outline: 2px solid #ffd479; }
 #log header { min-height: 30px; user-select: none; } #log header .last.prob { color: var(--bad); } #logArrow { border: 0; background: none; cursor: pointer; padding: 2px 6px; margin-left: auto; color: inherit; } #log:not(.open) #logArrow { margin-left: 0; }
-#logFilter { display: none; gap: 3px; } #log.open #logFilter { display: flex; } #logFilter button { border: 1px solid transparent; background: none; border-radius: 20px; padding: 1px 9px; font-size: 12px; font-weight: 500; cursor: pointer; color: var(--ink2); } #logFilter button:hover { background: var(--paper2); } #logFilter button[aria-pressed=true] { background: var(--ink); color: #fff; }
-#log .lines { max-height: min(240px, 34vh); overscroll-behavior: contain; } #log .ln { display: grid; grid-template-columns: 66px 1fr auto; gap: 0 8px; white-space: normal; padding: 2.5px 0; line-height: 1.4; border-top: 1px solid rgba(217,209,193,.5); } #log .ln:first-child { border-top: 0; } #log .ln .t { margin: 0; text-align: right; white-space: nowrap; }
-#log .l1 { color: var(--ink); font-weight: 600; } #log .ln.prob { color: #8a5d00; } #log .ln.prob.l2 { color: var(--bad); } #log .ln .n { align-self: start; background: var(--paper2); color: var(--ink2); border-radius: 20px; padding: 0 7px; font-size: 11px; font-weight: 700; }
-#log .ln .who { border: 0; background: none; padding: 0; color: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-decoration-color: rgba(0,0,0,.25); text-underline-offset: 2px; } #log .ln .who:hover { text-decoration-color: currentColor; }
+#logFilter { display: none; gap: 3px; } #log.open #logFilter { display: flex; } #logFilter button { border: 1px solid transparent; background: none; border-radius: 20px; padding: 1px 9px; font-size: var(--fs-s); font-weight: 500; cursor: pointer; color: var(--ink2); } #logFilter button:hover { background: var(--paper2); } #logFilter button[aria-pressed=true] { background: var(--ink); color: var(--on-ink); }
+#log .lines { max-height: min(240px, 34vh); overscroll-behavior: contain; } #log .ln { display: grid; grid-template-columns: 66px 1fr auto; gap: 0 8px; white-space: normal; padding: 2.5px 0; line-height: 1.4; border-top: 1px solid var(--rule); } #log .ln:first-child { border-top: 0; } #log .ln .t { margin: 0; text-align: right; white-space: nowrap; }
+#log .l1 { color: var(--ink); font-weight: 600; } #log .ln.prob { color: var(--warn-ink); } #log .ln.prob.l2 { color: var(--bad); } #log .ln .n { align-self: start; background: var(--paper2); color: var(--ink2); border-radius: 20px; padding: 0 7px; font-size: var(--fs-s); font-weight: 700; }
+#log .ln .who { border: 0; background: none; padding: 0; color: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule2); text-underline-offset: 2px; } #log .ln .who:hover { text-decoration-color: currentColor; }
 @media (max-width: 1500px) { #siteClock { display: none; } } @media (max-width: 1180px) { #alertBtn .w { display: none; } }
 @media (max-width: 860px) { #top { grid-column: 1; min-width: 0; } #app { grid-template-columns: minmax(0, 1fr); } #topright { gap: 5px; } #stopall { min-width: 0; padding: 8px 9px; } #stopall i { display: none; } #alerts { right: 8px; } #log .ln { grid-template-columns: 50px 1fr auto; } }
 @media (max-width: 480px) { #top #helpBtn { display: none; } #top .tool { padding: 6px 6px; } #alertBtn { padding: 6px 7px; gap: 4px; } }
@@ -297,31 +297,31 @@ canvas#map { touch-action: none; }
 /* ---- area 3: places, roads and the map tools */
 @media (min-width: 861px) { #hint:has(.st3) { width: max-content; max-width: min(640px, calc(100% - 470px)); } }
 .st3 { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 3px 8px; line-height: 1.4; } .st3 .s { opacity: .6; } .st3 .s.on { opacity: 1; } .st3 .s.on i { background: #ffd479; color: #26231d; }
-.st3 .s i { font-style: normal; font-weight: 700; font-size: 11px; display: inline-block; width: 17px; line-height: 17px; text-align: center; border-radius: 50%; background: #5a5447; margin-right: 5px; }
+.st3 .s i { font-style: normal; font-weight: 700; font-size: var(--fs-s); display: inline-block; width: 17px; line-height: 17px; text-align: center; border-radius: 50%; background: #5a5447; margin-right: 5px; }
 .hb3 { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 7px; } .hb3:empty { display: none; }
-.hb3 button { pointer-events: auto; border: 1px solid #6b6455; background: #3a362e; color: #f3efe6; border-radius: 7px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; } .hb3 button:hover { background: #4b463c; } .hb3 button:disabled { opacity: .4; cursor: default; }
-.hb3 button.pri { background: #ffd479; border-color: #ffd479; color: #26231d; font-weight: 700; } .hb3 button:focus-visible, .toast button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; } .hb3 kbd { font: inherit; font-size: 11px; opacity: .6; margin-left: 3px; }
+.hb3 button { pointer-events: auto; border: 1px solid #6b6455; background: #3a362e; color: #f3efe6; border-radius: 7px; padding: 4px 10px; font-size: var(--fs-s); cursor: pointer; } .hb3 button:hover { background: #4b463c; } .hb3 button:disabled { opacity: .4; cursor: default; }
+.hb3 button.pri { background: #ffd479; border-color: #ffd479; color: #26231d; font-weight: 700; } .hb3 button:focus-visible, .toast button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; } .hb3 kbd { font: inherit; font-size: var(--fs-s); opacity: .6; margin-left: 3px; }
 @media (max-width: 860px) { .st3 .s:not(.on), .hb3 kbd { display: none; } .hb3 button { padding: 6px 9px; } .hb3 { margin-top: 5px; gap: 5px; } }
-#draftTip { position: absolute; left: 0; top: 0; pointer-events: none; background: rgba(38,35,29,.94); color: #f3efe6; font-size: 12px; line-height: 1.5; padding: 6px 10px; border-radius: 8px; max-width: 250px; z-index: 4; display: none; box-shadow: var(--shadow); } #draftTip b { color: #fff; font-size: 13px; } #draftTip .pil { display: flex; align-items: baseline; } #draftTip .pil::before { align-self: center; } #draftTip .pil.bad { color: #ffb4a8; } #draftTip .pil.wait { color: #ffd479; }
-.addrow3 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin: 2px 0 8px; } .addrow3 button { border: 1px solid var(--rule); background: #fff; border-radius: 8px; padding: 7px 2px 6px; cursor: pointer; font-size: 12px; display: flex; flex-direction: column; align-items: center; gap: 5px; } .addrow3 button:hover { background: var(--paper2); } .addrow3 button:focus-visible { outline: 2px solid var(--accent); }
-.start3 { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; border: 1px solid var(--rule); background: #fff; border-radius: 10px; padding: 10px 11px; margin: 6px 0; cursor: pointer; } .start3:hover { background: var(--paper2); } .start3:focus-visible { outline: 2px solid var(--accent); } .start3 b { display: block; } .start3 span.t { font-size: 12.5px; color: var(--ink2); line-height: 1.35; }
+#draftTip { position: absolute; left: 0; top: 0; pointer-events: none; background: rgba(38,35,29,.94); color: #f3efe6; font-size: var(--fs-s); line-height: 1.5; padding: 6px 10px; border-radius: 8px; max-width: 250px; z-index: 4; display: none; box-shadow: var(--shadow); } #draftTip b { color: #fff; font-size: 13px; } #draftTip .pil { display: flex; align-items: baseline; } #draftTip .pil::before { align-self: center; } #draftTip .pil.bad { color: #ffb4a8; } #draftTip .pil.wait { color: #ffd479; }
+.addrow3 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin: 2px 0 8px; } .addrow3 button { border: 1px solid var(--rule); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 7px 2px 6px; cursor: pointer; font-size: var(--fs-s); display: flex; flex-direction: column; align-items: center; gap: 5px; } .addrow3 button:hover { background: var(--paper2); } .addrow3 button:focus-visible { outline: 2px solid var(--accent); }
+.start3 { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); border-radius: 10px; padding: 10px 11px; margin: 6px 0; cursor: pointer; } .start3:hover { background: var(--paper2); } .start3:focus-visible { outline: 2px solid var(--accent); } .start3 b { display: block; } .start3 span.t { font-size: var(--fs-s); color: var(--ink2); line-height: 1.35; }
 .fold.grp3 { margin-top: 6px; align-items: baseline; color: var(--ink); } .row.p3 { position: relative; } .row.p3 .qs { flex: none; } @media (hover: hover) { .row.p3 .qs { position: absolute; right: 6px; } .row.p3:has(.qs):hover .right, .row.p3:has(.qs):focus-within .right { visibility: hidden; } }
-.card.p3 { border-color: #a9c4e2; box-shadow: 0 0 0 2px var(--accent2), var(--shadow); } .card.p3 h4 input { border-color: var(--rule); } .card.p3 a { color: var(--accent); } .card.p3 .fx { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.card.p3 { border-color: var(--accent-line); box-shadow: 0 0 0 2px var(--accent2), var(--shadow); } .card.p3 h4 input { border-color: var(--rule); } .card.p3 a { color: var(--accent); } .card.p3 .fx { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
 .toast.undo3 { display: flex; align-items: center; gap: 12px; padding: 7px 8px 7px 14px; max-width: min(480px, 92vw); } .toast.undo3 button { border: 0; background: #ffd479; color: #26231d; font-weight: 700; border-radius: 6px; padding: 5px 12px; cursor: pointer; flex: none; }
 /* ---- area 1: fleet tab */
 .fl-sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 2px 0 10px; }
-.fl-row { min-height: 52px; } .fl-sum button { text-align: left; cursor: pointer; background: #fff; border: 1px solid var(--rule); border-radius: 10px; padding: 7px 10px; font-size: 11.5px; color: var(--ink2); line-height: 1.25; }
+.fl-row { min-height: 52px; } .fl-sum button { text-align: left; cursor: pointer; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 7px 10px; font-size: var(--fs-s); color: var(--ink2); line-height: 1.25; }
 .fl-sum button:hover { background: var(--paper2); } .fl-sum b { display: block; font-size: 20px; color: var(--ink); font-variant-numeric: tabular-nums; }
-.fl-sum .hot, .fl-sum .hot:hover { background: #fff6e0; border-color: #f0d9a4; } .fl-sum .hot b { color: #8a5d00; } .fl-sum button[aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--ink); }
-.fl-find { width: 100%; font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid var(--rule); border-radius: 8px; background: #fff; color: var(--ink); }
+.fl-sum .hot, .fl-sum .hot:hover { background: var(--warn-soft); border-color: var(--warn-line); } .fl-sum .hot b { color: var(--warn-ink); } .fl-sum button[aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--ink); }
+.fl-find { width: 100%; font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); color: var(--ink); }
 .fl-sum button:focus-visible, .fl-find:focus-visible, .fl-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.fl-tag { font-weight: 400; font-size: 11.5px; color: var(--ink2); margin-left: 7px; } .fl-row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-tag { font-weight: 400; font-size: var(--fs-s); color: var(--ink2); margin-left: 7px; } .fl-row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fl-row .sub .pil { display: flex; } .fl-row { gap: 8px; padding: 6px 8px; }
-.row .fl-way { min-width: 54px; font-size: 11.5px; line-height: 1.35; color: var(--ink2); font-variant-numeric: tabular-nums; } .fl-way b { display: block; font-size: 12.5px; color: var(--ink); }
+.row .fl-way { min-width: 54px; font-size: var(--fs-s); line-height: 1.35; color: var(--ink2); font-variant-numeric: tabular-nums; } .fl-way b { display: block; font-size: var(--fs-s); color: var(--ink); }
 .fl-bar { height: 4px; border-radius: 2px; background: var(--paper2); overflow: hidden; margin-top: 5px; } .fl-bar i { display: block; height: 100%; border-radius: 2px; background: var(--ok); transition: width .9s linear; }
-.fl-bar.wait i { background: var(--warn); } .fl-bar.bad i { background: var(--bad); } .trip .fl-bar { background: #d3dfee; height: 5px; margin-top: 6px; }
+.fl-bar.wait i { background: var(--warn); } .fl-bar.bad i { background: var(--bad); } .trip .fl-bar { background: var(--accent-line); height: 5px; margin-top: 6px; }
 .fl-send { color: var(--ink2); } .fl-row:hover .fl-send { color: var(--ink); } .fl-stop { color: var(--bad); } .fl-send, .fl-stop { min-width: 48px; text-align: center; }
-.fl-card { border-color: #b9cde4; box-shadow: inset 3px 0 0 var(--accent), var(--shadow); } .fl-name { flex: 1; min-width: 0; overflow-wrap: anywhere; } .fl-card .say .pil { flex: 1; align-items: baseline; }
+.fl-card { border-color: var(--accent-line); box-shadow: inset 3px 0 0 var(--accent), var(--shadow); } .fl-name { flex: 1; min-width: 0; overflow-wrap: anywhere; } .fl-card .say .pil { flex: 1; align-items: baseline; }
 .fl-x { border: 0; background: none; cursor: pointer; font-size: 19px; line-height: 1; width: 28px; height: 28px; margin: -5px -6px -5px 0; border-radius: 7px; color: var(--ink2); } .fl-x:hover { background: var(--paper2); color: var(--ink); }
 @media (hover: none) { .fl-row .btn { padding: 8px 10px; } .fl-x { width: 38px; height: 38px; } }
 @media (prefers-reduced-motion: reduce) { .fl-bar i { transition: none; } }
@@ -329,35 +329,35 @@ canvas#map { touch-action: none; }
 #mapwrap:has(#pickEnd)::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--accent); pointer-events: none; }
 .jg { list-style: none; margin: 4px 0 0; padding: 0; } .jg > li { display: flex; gap: 9px; position: relative; padding: 5px 0; }
 .jg > li:not(:last-child)::before { content: ""; position: absolute; left: 10.5px; top: 29px; bottom: -5px; width: 1px; background: var(--rule); }
-.jg .n { flex: none; width: 22px; height: 22px; margin-top: 2px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--paper2); color: var(--ink2); border: 1px solid var(--rule); }
-.jg .done > .n { background: var(--ok); border-color: var(--ok); color: #fff; } .jg .now > .n { background: var(--ink); border-color: var(--ink); color: #fff; } .jg .picking > .n { background: var(--accent); border-color: var(--accent); color: #fff; }
+.jg .n { flex: none; width: 22px; height: 22px; margin-top: 2px; border-radius: 50%; display: grid; place-items: center; font-size: var(--fs-s); font-weight: 700; background: var(--paper2); color: var(--ink2); border: 1px solid var(--rule); }
+.jg .done > .n { background: var(--ok); border-color: var(--ok); color: #fff; } .jg .now > .n { background: var(--ink); border-color: var(--ink); color: var(--on-ink); } .jg .picking > .n { background: var(--accent); border-color: var(--accent); color: #fff; }
 .jg .b { flex: 1; min-width: 0; } .jg .hd { display: flex; align-items: center; gap: 7px; min-height: 26px; } .jg .hd b { white-space: nowrap; } .jg li:not(.done):not(.now) .hd b { color: var(--ink2); font-weight: 600; }
-.jg .hd .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--ink2); } .jg .bd { padding: 2px 0 6px; } .jg .bd .muted { color: var(--ink2); line-height: 1.4; } .jg .bd select { flex: 1; }
-.jpick { margin-top: 6px; padding: 8px 10px; border-radius: 9px; background: var(--accent2); border: 1px solid #bfd3ea; font-size: 12.5px; line-height: 1.4; }
+.jg .hd .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-s); color: var(--ink2); } .jg .bd { padding: 2px 0 6px; } .jg .bd .muted { color: var(--ink2); line-height: 1.4; } .jg .bd select { flex: 1; }
+.jpick { margin-top: 6px; padding: 8px 10px; border-radius: 9px; background: var(--accent2); border: 1px solid var(--accent-line); font-size: var(--fs-s); line-height: 1.4; }
 .jstart { width: 100%; padding: 9px 12px; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
 .jchips { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 6px; }
-.jchip { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 40px; text-align: left; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 9px; background: #fff; cursor: pointer; font-size: 11.5px; color: var(--ink2); line-height: 1.25; }
+.jchip { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 40px; text-align: left; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 9px; background: var(--surface); color: var(--ink2); cursor: pointer; font-size: var(--fs-s); color: var(--ink2); line-height: 1.25; }
 .jchip:hover:not(:disabled) { background: var(--paper2); } .jchip .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .jchip b { display: block; font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
-.jchip[aria-pressed=true] { background: #e3f3ea; border-color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); } .jchip.no:not([aria-pressed=true]) { opacity: .6; } .jchip:disabled { cursor: default; opacity: .5; }
-.jflow { display: grid; grid-template-columns: 1fr 14px 1fr 14px 1fr; align-items: stretch; margin: 8px 0; } .jflow.two { grid-template-columns: 1fr 22px 1fr; } .jflow .arr { align-self: center; text-align: center; color: var(--ink3); font-size: 12px; }
-.jflow .st { display: block; text-align: left; background: #fff; border: 1px solid var(--rule); border-top: 3px solid var(--c); border-radius: 9px; padding: 6px 7px; min-width: 0; font-size: 11.5px; line-height: 1.3; color: var(--ink2); overflow-wrap: break-word; }
+.jchip[aria-pressed=true] { background: var(--ok-soft); border-color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); } .jchip.no:not([aria-pressed=true]) { opacity: .6; } .jchip:disabled { cursor: default; opacity: .5; }
+.jflow { display: grid; grid-template-columns: 1fr 14px 1fr 14px 1fr; align-items: stretch; margin: 8px 0; } .jflow.two { grid-template-columns: 1fr 22px 1fr; } .jflow .arr { align-self: center; text-align: center; color: var(--ink3); font-size: var(--fs-s); }
+.jflow .st { display: block; text-align: left; background: var(--surface); border: 1px solid var(--rule); border-top: 3px solid var(--c); border-radius: 9px; padding: 6px 7px; min-width: 0; font-size: var(--fs-s); line-height: 1.3; color: var(--ink2); overflow-wrap: break-word; }
 .jflow button.st { cursor: pointer; } .jflow button.st:hover { background: var(--paper); } .jflow .st b { display: block; font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .jflow .none { border-style: dashed; } .jflow .none b { color: var(--ink3); font-weight: 600; white-space: normal; }
-.jt .jgo { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: none; text-align: left; padding: 2px; border-radius: 6px; cursor: pointer; } .jt .jgo:hover { background: var(--paper2); } .jt .sub { display: block; } .jt .ld { flex: none; font-size: 11.5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
-.legs { display: inline-flex; gap: 3px; margin-left: 8px; vertical-align: 2px; } .legs i { width: 13px; height: 5px; border-radius: 3px; background: var(--rule); } .legs .past { background: #a9cdb8; } .legs .on { background: var(--ok); } .legs .on.wait { background: var(--warn); } .legs .on.bad { background: var(--bad); }
+.jt .jgo { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: none; text-align: left; padding: 2px; border-radius: 6px; cursor: pointer; } .jt .jgo:hover { background: var(--paper2); } .jt .sub { display: block; } .jt .ld { flex: none; font-size: var(--fs-s); color: var(--ink2); font-variant-numeric: tabular-nums; }
+.legs { display: inline-flex; gap: 3px; margin-left: 8px; vertical-align: 2px; } .legs i { width: 13px; height: 5px; border-radius: 3px; background: var(--rule); } .legs .past { background: var(--ok-line); } .legs .on { background: var(--ok); } .legs .on.wait { background: var(--warn); } .legs .on.bad { background: var(--bad); }
 .jfirst p { margin: 0 0 8px; line-height: 1.45; color: var(--ink2); font-size: 13px; } .jfirst ol { list-style: none; margin: 0 0 12px; padding: 0; font-size: 13px; color: var(--ink2); } .jfirst li { border-left: 3px solid var(--c); padding: 3px 0 3px 9px; margin: 5px 0; } .jfirst li b { color: var(--ink); }
 .jchip:focus-visible, .jgo:focus-visible, .jflow button.st:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* several people on one board */
-#people { border: 0; background: var(--bar2); color: #e9e3d6; border-radius: 8px; padding: 4px 9px; cursor: pointer; font: inherit; font-size: 12.5px; display: none; align-items: center; gap: 4px; white-space: nowrap; }
+#people { border: 0; background: var(--bar2); color: #e9e3d6; border-radius: 8px; padding: 4px 9px; cursor: pointer; font: inherit; font-size: var(--fs-s); display: none; align-items: center; gap: 4px; white-space: nowrap; }
 #people.show { display: flex; } #people:hover { background: var(--bar3); color: #fff; } #people .dot { width: 8px; height: 8px; border-radius: 50%; background: #6bbf59; } #people.watch .dot { background: #d9a400; }
 body.viewer #tools .tool:not([data-tool=select]) { opacity: .35; pointer-events: none; }
 .ppl { list-style: none; margin: 0; padding: 0; } .ppl li { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--rule); font-size: var(--fs-m); } .ppl li:last-child { border-bottom: 0; }
-.ppl .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .ppl .away { opacity: .55; } .ppl .tag { font-size: 11.5px; color: var(--ink2); } .ppl select { font: inherit; font-size: 12.5px; }
-.share code { user-select: all; font-size: 13px; } #log .by { color: var(--ink2); font-size: 11.5px; margin-left: 6px; white-space: nowrap; }
-#whoami { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 60; background: var(--surface); color: var(--ink); border: 1px solid var(--rule2); border-radius: var(--r-l); box-shadow: var(--shadow-s); padding: 10px 12px; display: none; gap: 8px; align-items: center;)FBPAGE",
-    R"FBPAGE( font-size: var(--fs-m); max-width: 94vw; flex-wrap: wrap; }
+.ppl .nm { flex: 1; min-width: 0; overflow: )FBPAGE",
+    R"FBPAGE(hidden; text-overflow: ellipsis; } .ppl .away { opacity: .55; } .ppl .tag { font-size: var(--fs-s); color: var(--ink2); } .ppl select { font: inherit; font-size: var(--fs-s); }
+.share code { user-select: all; font-size: 13px; } #log .by { color: var(--ink2); font-size: var(--fs-s); margin-left: 6px; white-space: nowrap; }
+#whoami { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 60; background: var(--surface); color: var(--ink); border: 1px solid var(--rule2); border-radius: var(--r-l); box-shadow: var(--shadow-s); padding: 10px 12px; display: none; gap: 8px; align-items: center; font-size: var(--fs-m); max-width: 94vw; flex-wrap: wrap; }
 #whoami.show { display: flex; } #whoami input { font: inherit; padding: 4px 6px; width: 12em; }
 #join { position: fixed; inset: 0; z-index: 90; background: rgba(30,28,24,.86); display: none; align-items: center; justify-content: center; }
-#join.show { display: flex; } #join .box { background: var(--surface); color: var(--ink); border-radius: var(--r-l); padding: 18px 20px; max-width: 360px; width: 92vw; } #join input { font: inherit; padding: 5px 7px; width: 100%; box-sizing: border-box; margin: 4px 0 10px; } #join .err { color: #c0392b; min-height: 1.3em; font-size: var(--fs-m); }
+#join.show { display: flex; } #join .box { background: var(--surface); color: var(--ink); border-radius: var(--r-l); padding: 18px 20px; max-width: 360px; width: 92vw; } #join input { font: inherit; padding: 5px 7px; width: 100%; box-sizing: border-box; margin: 4px 0 10px; } #join .err { color: var(--bad-ink); min-height: 1.3em; font-size: var(--fs-m); }
 </style>
 </head>
 <body>
@@ -438,7 +438,7 @@ const ui = {
   labels: localStorage.fbLabels !== "0", lab: null, hover: null, logOpen: false,
 };
 const view = { cx: 0, cz: 0, s: 2.2, fitted: false };
-const KIND_COLOR = { roller: "#7b6fd0", loader: "#f2b705", hauler: "#e8702a", truck: "#2a9d8f", dozer: "#d9a400", excavator: "#b5651d", other: "#9aa0a6", person: "#2b2b2b" };
+const KIND_COLOR = { roller: "#7b6fd0", loader: "#f2b705", hauler: "#e8702a", truck: "#2a9d8f", dozer: "#8a9a1e", excavator: "#b5651d", other: "#9aa0a6", person: "#2b2b2b" };
 const PLACE_COLOR = { dig: "#8a5a2b", load: "#2f6fb3", dump: "#d0702a", park: "#6b6f76", fill: "#a8762e" };
 const GEO = { loader: { lf: 1.76, lr: 1.76, w: 2.6, nose: 3.6, tail: 3.0 }, hauler: { lf: 1.9, lr: 3.0, w: 2.9, nose: 1.6, tail: 4.6 },
               truck: { lf: 4.2, lr: 0, w: 2.5, nose: 1.5, tail: 3.8 }, dozer: { lf: 0, lr: 0, w: 3.6, nose: 3.2, tail: 3.2 },
@@ -504,7 +504,8 @@ async function poll() {
     const now = performance.now();
     const prevByName = new Map(S.machines.map((m) => [m.name, m]));
     let anyMoved = false, anyRec = false;
-    const liveNames = new Set();
+    const)FBPAGE",
+    R"FBPAGE( liveNames = new Set();
     for (const m of j.machines || []) {
       liveNames.add(m.name);
       if (m.rec) anyRec = true;
@@ -515,8 +516,7 @@ async function poll() {
       } else anyMoved = true;
     }
     for (const k of prev.keys()) if (!liveNames.has(k)) prev.delete(k);
-    for (const k of mGlide.keys()) if (!liveNames.has(k)) mGlide.delete()FBPAGE",
-    R"FBPAGE(k);
+    for (const k of mGlide.keys()) if (!liveNames.has(k)) mGlide.delete(k);
     if (drag && /^(move|turn|roadpt)$/.test(drag.kind)) { delete j.places; delete j.roads; }   // being dragged right now: ours is newer
     Object.assign(S, j);
     if (full) fullAt = now;
@@ -660,7 +660,8 @@ function bannerRoom() { const b = $("banner"); $("mapwrap").style.setProperty("-
 addEventListener("resize", bannerRoom);
 $("banner").onclick = (e) => {
   const x = e.target.closest("[data-bshut]"), a = e.target.closest("[data-bhelp]");
-  if (x) { bannerShut = x.dataset.bshut; bannerUpdate(); } else if (a) { e.preventDefault(); openHelp(a.dataset.bhelp); }
+  if (x) { bannerShut = x.dataset.bshut; bannerUpdate(); })FBPAGE",
+    R"FBPAGE( else if (a) { e.preventDefault(); openHelp(a.dataset.bhelp); }
 };
 async function askGround() {   // no ground on the map: find out why, to say so
   if (!connected || ground.ok) { groundSays = ""; groundSince = 0; return; }
@@ -670,8 +671,7 @@ async function askGround() {   // no ground on the map: find out why, to say so
   try { const r = await fetch("/api/features", { cache: "no-store" }); groundSays = r.status === 404 ? "old" : performance.now() - groundSince > 8000 ? "reading" : ""; } catch (e) {}
 }
 setInterval(askGround, 2000);
-// messages: under the hint, the banner and an)FBPAGE",
-    R"FBPAGE( open list, in the middle of the free part of the map, never over them
+// messages: under the hint, the banner and an open list, in the middle of the free part of the map, never over them
 function placeToasts() {
   const T = $("toasts"), map = $("mapwrap").getBoundingClientRect(), low = (el, on) => (on ? el.getBoundingClientRect().bottom + 8 : 0);
   const hintOn = !!$("hint").textContent, pop = $("alerts").classList.contains("show") && $("alerts").getBoundingClientRect();
@@ -811,15 +811,15 @@ function fitNow() {
   const [sx, sy] = toS(view.cx, view.cz), [tx, ty] = [padL + (W - padL - padR) / 2, padT + (H - padT - padB) / 2];
   view.cx -= MX() * (tx - sx) / view.s; view.cz -= (ty - sy) / view.s; fitAt = [view.cx, view.cz, view.s];
 }
-// the view glides to where it is sent; a drag, the wheel or anything else that moves it takes over at once
+// )FBPAGE",
+    R"FBPAGE(the view glides to where it is sent; a drag, the wheel or anything else that moves it takes over at once
 const calmView = matchMedia("(prefers-reduced-motion: reduce)");
 let glide = null, coast = null, viewWas = "";   // glide: {a, b: [cx, cz, s], t0, ms}; coast: {vx, vy, at} px/s after a flick
 const viewKey = () => view.cx + "," + view.cz + "," + view.s;
 function glideTo(cx, cz, s, ms = 420) {
   coast = null; const b = [cx, cz, s];
   if (calmView.matches || document.hidden) { glide = null; [view.cx, view.cz, view.s] = b; markDirty(); return; }
-  glide = { a: [view.cx, view.cz, view.s], b, t0: performance.now(), ms };)FBPAGE",
-    R"FBPAGE( viewWas = viewKey(); markDirty();
+  glide = { a: [view.cx, view.cz, view.s], b, t0: performance.now(), ms }; viewWas = viewKey(); markDirty();
 }
 function fit() {   // everything, gliding there
   const a = [view.cx, view.cz, view.s]; glide = coast = null; fitNow();
@@ -985,7 +985,8 @@ void main() {
 function program(vs, fs) {
   const p = gl.createProgram();
   for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); gl.attachShader(p, o); }
-  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  gl.linkProgram(p); if (!gl.g)FBPAGE",
+    R"FBPAGE(etProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
   const u = {}; for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); }
   return { p, u };
 }
@@ -993,8 +994,7 @@ function glReset() {   // new textures for a site of this size
   if (!gl) return;
   if (!G) G = { land: program(VS, FS), tree: program(TVS, TFS), vao: gl.createVertexArray(), tvao: gl.createVertexArray(), tbuf: gl.createBuffer(), tex: null, n: 0 };
   if (G.tex) Object.values(G.tex).forEach((t) => gl.deleteTexture(t));
-  G.tex = {}; G.lev =)FBPAGE",
-    R"FBPAGE( [];
+  G.tex = {}; G.lev = [];
   const tex = (fmt, levels, min, mag) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, levels, fmt, ground.w, ground.h); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, min], [gl.TEXTURE_MAG_FILTER, mag], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); return t; };
   G.tex.h = tex(gl.R32F, LV, gl.NEAREST_MIPMAP_NEAREST, gl.NEAREST);
   for (const k of ["tint", "ore", "wat"]) G.tex[k] = tex(gl.RGBA8, 6, gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
@@ -1181,12 +1181,12 @@ function drawRoads() {
   const isOn = (o, r) => o && o.type === "road" && o.id === r.id, see = Math.max(.26, Math.min(1, 1.45 - view.s * .12));   // closer in, the real ground shows through
   const each = (f) => { for (const l of links) f(l, true); for (const r of all) f(r, false); };
   cx.lineCap = cx.lineJoin = "round";
-  each((r, link) => { const sel = !link && isOn(ui.sel, r), hov = !link && isOn(ui.hover, r); smoothLine(r.pts); cx.strokeStyle = sel ? "#2f6fb3" : hov ? "#2b1806" : link ? "rgba(74,44,16,.5)" : "rgba(74,44,16,.9)"; cx.lineWidth = roadW(r) + (sel || hov ? 5 : 2.6); cx.stroke(); });
+  each((r, link) => { const sel = !link && isOn(ui.sel, r), hov = !link && isOn(ui.hover, r); smoothLine(r.pts); cx.strokeStyle = sel ? "#2f6fb3" : hov ? "#2b1806" : link ? "rgba(74,44,16,.5)" : "rgba(74,44,16,.9)"; cx.lineWidth = roadW(r) + (sel ||)FBPAGE",
+    R"FBPAGE( hov ? 5 : 2.6); cx.stroke(); });
   if (view.s > 3.7) { cx.globalCompositeOperation = "destination-out"; cx.strokeStyle = "#000"; each((r) => { smoothLine(r.pts); cx.lineWidth = roadW(r); cx.stroke(); }); cx.globalCompositeOperation = "source-over"; }
   each((r, link) => { smoothLine(r.pts); cx.strokeStyle = link ? `rgba(252,232,178,${(see * .8).toFixed(2)})` : `rgba(246,210,122,${see.toFixed(2)})`; cx.lineWidth = roadW(r); cx.stroke(); });
   // two lanes: a thin broken line down the middle
-  cx.setLineDash([7, 7]); cx.lineCap = "butt"; cx.lineWidth = Math.max(1, Math.min(2, view.s * .4)); cx.strokeStyle = "rgba(74,44)FBPAGE",
-    R"FBPAGE(,16,.6)";
+  cx.setLineDash([7, 7]); cx.lineCap = "butt"; cx.lineWidth = Math.max(1, Math.min(2, view.s * .4)); cx.strokeStyle = "rgba(74,44,16,.6)";
   for (const r of all) if (r.oneLane === false) { smoothLine(r.pts); cx.stroke(); }
   cx.setLineDash([]); cx.lineCap = "round";
   // a one-lane stretch trucks hold or wait for: tinted
@@ -1345,14 +1345,14 @@ function drawSurface() {
   }
 }
 // the layers card
-const LAYERS = [["relief", "Relief"], ["contours", "Contours"], ["slope", "Steep ground"], ["trees", "Trees"], ["water", "Water"], ["ore", "Ore on the surface"], ["built", "Roads"], ["surface", "Road surface"], ["sell", "Sell site"], ["machines", "Other machines"], ["grid", "Grid"]];
+const LAYERS = [["relief", "Relief"], ["contours", "Contours"], ["slope", "Steep ground"], ["trees", "Trees"], ["water", "Water"], ["ore", "Ore on the surface"], ["built", "Roads"], ["surface", "Road surface"], ["sell", "Sell site"], ["machines", "Other ma)FBPAGE",
+    R"FBPAGE(chines"], ["grid", "Grid"]];
 let legendHtml = "";
 function renderLegend() {
   const len = allRoads().reduce((a, r) => a + runLen(r.pts), 0), ore = {}; for (const o of ground.ores) ore[o.name] = (ore[o.name] || 0) + o.area;
   const sub = { built: len ? (len / 1000).toFixed(1) + " km" : "", trees: ground.trees ? (ground.trees.length / 2).toLocaleString("en") : "" };
   const rcAll = surfaceSpots(); sub.surface = S.roadCond ? (rcAll.length ? `${rcAll.length} bad spot${rcAll.length > 1 ? "s" : ""}` : "no bad spots") : "";
-  const spots = viewSpots(); sub.contours = ground.ok && layers.contours ? `every ${contourStep()} m` )FBPAGE",
-    R"FBPAGE(: "";
+  const spots = viewSpots(); sub.contours = ground.ok && layers.contours ? `every ${contourStep()} m` : "";
   let h = `<div class="spots"><button type="button" data-spot="site">Whole site</button>${spots.map((v) => `<button type="button" data-spot="${v.k}" title="${v.tip}">${v.t}</button>`).join("")}</div>`;
   h += LAYERS.filter(([k]) => ground.ok || !/^(relief|contours|slope|trees|water|ore|grid)$/.test(k)).map(([k, t]) => `<label${k === "slope" ? ' title="Ground too steep for trucks"' : ""}><input type="checkbox" data-layer="${k}" ${layers[k] ? "checked" : ""}><i class="k k-${k}"></i>${t}<em>${sub[k] || ""}</em></label>${k === "slope" && layers.slope ? '<div class="stkey"><span><i class="s1"></i>over 18%</span><span><i class="s2"></i>over 32%</span></div>' : ""}${k === "surface" && layers.surface ? surfaceList(rcAll) : ""}`).join("");
   if (ground.ok) {
@@ -1508,12 +1508,12 @@ function drawPlaces() {
     } else {
       const L = 9 * view.s, w = Math.max(1.45 * view.s, 3), mx = sx - dx * L / 2, my = sy - dy * L / 2, bx = sx - dx * L, by = sy - dy * L; box = [mx, my, Math.abs(dx) * L / 2 + Math.abs(dy) * w + 4, Math.abs(dy) * L / 2 + Math.abs(dx) * w + 4];
       if (sel) selRing(mx, my, L / 2 + 10);
-      if (p.kind === "dump") for (const [a, b, q] of [[2.2, 0, 1.5], [3.6, 1.3, 1], [3.4, -1.5, .9]]) { cx.fillStyle = col; cx.strokeStyle = "rgba(255,252,243,.8)"; cx.lineWidth = 1.5; cx.beginPath(); cx.arc(bx - (dx * a + dy * b) * view.s, by - (dy * a - dx * b) * view.s, Math.max(2.2, Math.min(12, q * view.s * .6)), 0, 7); cx.stroke(); cx.fill(); }   // the heap it tips behind it
+      if (p.kind === "dump") for (const [a, b, q] of [[2.2, 0, 1.5], [3.6, 1.3, 1], [3.4, -1.5, .9]]) { cx.fillStyle = col; cx.strokeStyle = "rgba(255,252,243,.8)"; cx.lineWidth = 1.5; cx.beg)FBPAGE",
+    R"FBPAGE(inPath(); cx.arc(bx - (dx * a + dy * b) * view.s, by - (dy * a - dx * b) * view.s, Math.max(2.2, Math.min(12, q * view.s * .6)), 0, 7); cx.stroke(); cx.fill(); }   // the heap it tips behind it
       ghostTruck(p.x, p.z, p.h, col, true); arrow(sx, sy, dx, dy, 10, col, 2.5);
       if (view.s > 3) { const r = Math.min(12, 1.2 * view.s), gx = mx - dx * view.s, gy = my - dy * view.s; cx.fillStyle = col; cx.beginPath(); cx.arc(gx, gy, r * 1.15, 0, 7); cx.fill(); placeGlyph(p.kind, gx, gy, r * .85); }
     }
-    const bad = p.ground && p.ground.level; if (bad) mapMark(sx + (far ? 9 : 12), sy - (far ? 9 : 12), bad > 1 ? "#c03)FBPAGE",
-    R"FBPAGE(92b" : "#c98a12", "bad", 6.5);   // the ground is bad there
+    const bad = p.ground && p.ground.level; if (bad) mapMark(sx + (far ? 9 : 12), sy - (far ? 9 : 12), bad > 1 ? "#c0392b" : "#c98a12", "bad", 6.5);   // the ground is bad there
     if (sel || hov) {   // the turn handle
       const L = handleLen(), [hx, hy] = [sx + dx * L, sy + dy * L], stem = () => { cx.beginPath(); cx.moveTo(sx, sy); cx.lineTo(hx, hy); cx.stroke(); };
       cx.strokeStyle = "rgba(255,255,255,.8)"; cx.lineWidth = 4; stem(); cx.strokeStyle = "#2f6fb3"; cx.lineWidth = 1.5; cx.setLineDash([3, 3]); stem(); cx.setLineDash([]);
@@ -1663,7 +1663,8 @@ function machineFar(m, x, y, f, col, t, z) {
   if (!t.known) {   // the game does not say which way it points
     cx.beginPath(); cx.arc(0, 0, 7.5 * z, 0, 7); edge(1.8); cx.fillStyle = INK; cx.font = `800 ${Math.round(9.5 * z)}px system-ui`; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.fillText(m.kind === "other" ? "•" : m.kind[0].toUpperCase(), 0, .5); cx.restore(); return;
   }
-  cx.rotate(Math.atan2(f[1], f[0])); cx.scale(z, z);
+  cx.rotate(Math.atan2(f[1], f[0])); cx.s)FBPAGE",
+    R"FBPAGE(cale(z, z);
   if (m.kind === "loader") {
     tool(5, 10, -6.5, 10, 6.5); if (t.load) { cx.strokeStyle = "#b5733f"; cx.lineWidth = 2.4; cx.stroke(); }
     body(-12, 2, 5.5, 5); edge(2); cx.fillStyle = INK; cx.fillRect(-6, -3, 4.5, 6);
@@ -1671,8 +1672,7 @@ function machineFar(m, x, y, f, col, t, z) {
     body(-13, 5, 5.8, 8); edge(2); cx.fillStyle = INK; cx.fillRect(3, -5, 1.8, 10);
     if (m.kind === "hauler") { cx.fillStyle = t.load ? DIRT : "rgba(255,255,255,.65)"; cx.fillRect(-11, -3.6, m.bed > 2 ? 6 : 12.5, 7.2); }
   } else if (m.kind === "dozer") { tool(4, 9, -8, 9, 8); body(-9, 4, 6.5, 2); edge(2); }
-  else if (m.kind ==)FBPAGE",
-    R"FBPAGE(= "excavator") { body(-9, 3, 6.5, 2); edge(2); tool(3.4, -2, 0, 13, 0); }
+  else if (m.kind === "excavator") { body(-9, 3, 6.5, 2); edge(2); tool(3.4, -2, 0, 13, 0); }
   else { body(-7, 5, 5, 3); edge(1.8); }
   cx.restore();
 }
@@ -1808,12 +1808,12 @@ function placeDraft(kind, x, z, h, held, look) {
 let hintStep = "";
 function drawDraft() {
   let tip = "", left = false; const step = ui.tool + (drag && drag.kind === "new" ? (drag.turned ? 2 : 1) : 0); if (step !== hintStep) { hintStep = step; if (STEPS3[ui.tool]) setHint(); }
-  if (drag && drag.kind === "new" && ui.tool === "send") {
+  if (drag && drag.kind === "new" && ui.tool === "s)FBPAGE",
+    R"FBPAGE(end") {
     const [x, z] = drag.w0, h = drag.h;
     if (ui.tool === "send") { const m = machine(ui.sendWho), c = KIND_COLOR[m ? m.kind : "other"]; if (drag.turned) ghostTruck(x, z, h, c, true); flag(x, z, drag.turned ? h : null, c, m ? nice(m.name) : ""); }
   }
-  if (ui.tool === "send" && !drag && mouse.w && mouse.over) { const m = machine(ui.sendWho); if (m) { const [a, b] = toS(m.x, m.z), [c, d] = toS(...mouse.w); cx.setLineDash([3, 6]); cx.strokeStyle = "rgba(38,35,29,.55)"; cx.lineWidth = 1.6; cx.beginPath(); cx.moveTo(a, b); cx.lineTo(c, d); cx.stroke(); cx.setLineDash([]); flag(mouse.w[0], mouse.w[1], null, KIND)FBPAGE",
-    R"FBPAGE(_COLOR[m.kind], ""); } }
+  if (ui.tool === "send" && !drag && mouse.w && mouse.over) { const m = machine(ui.sendWho); if (m) { const [a, b] = toS(m.x, m.z), [c, d] = toS(...mouse.w); cx.setLineDash([3, 6]); cx.strokeStyle = "rgba(38,35,29,.55)"; cx.lineWidth = 1.6; cx.beginPath(); cx.moveTo(a, b); cx.lineTo(c, d); cx.stroke(); cx.setLineDash([]); flag(mouse.w[0], mouse.w[1], null, KIND_COLOR[m.kind], ""); } }
   const laying = STEPS3[ui.tool] && (drag ? drag.kind === "new" : mouse.w && mouse.over) && (ui.tool !== "dig" || ui.digLoader);
   if (laying) {
     const [x, z] = drag ? drag.w0 : mouse.w, h = drag ? drag.h : defaultHeading(mouse.w), look = standLook(ui.tool, x, z, h); let extra = "";
@@ -1926,7 +1926,7 @@ function hitTest(px, py) {
     const w = roadW(r) / 2 + 4;
     for (let i = 0; i + 1 < r.pts.length; i++) if (segDistPx(px, py, r.pts[i], r.pts[i + 1]) < w) return { type: "road", id: r.id, part: "line" };
   }
-  for (const s of S.sites || []) if (inPoly(toW(px, py), s.pts)) return { type: "site", id: s.id };   // an ore site: anywhere inside it, last of all
+  for (const s of S.sites || []) if (inPoly(s.pts, toW(px, py))) return { type: "site", id: s.id };   // an ore site: anywhere inside it, last of all
   return null;
 }
 
@@ -1978,13 +1978,13 @@ cv.addEventListener("pointermove", (e) => {
   if (drag) {
     if (drag.kind === "pan") { if (Math.hypot(px - drag.px, py - drag.py) > 3) { drag.moved = true; ui.follow = false; $("bFollow").classList.remove("on"); } view.cx = drag.cx - MX() * (px - drag.px) / view.s; view.cz = drag.cz - (py - drag.py) / view.s; cv.className = "grabbing"; markDirty(); return; }
     if (drag.kind === "new") { if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.turned = true; if (drag.turned) drag.h = headingFrom(mouse.w[0] - drag.w0[0], mouse.w[1] - drag.w0[1]); markDirty(); return; }
-    if (drag.kind === "siterect") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.moved = true; markDirty(); return; }
+    if (drag.kind === "siterect") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) >)FBPAGE",
+    R"FBPAGE( 6) drag.moved = true; markDirty(); return; }
     if (drag.kind.startsWith("mp-")) { manualMove(drag, e); return; }
     if (drag.kind === "fillbox") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 8) drag.moved = true; markDirty(); return; }
     const p = placeById(drag.id);
     if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; markDirty(); return; }
-    if (drag.kind === "turn" && p) { drag.moved = true; p.h = headingFrom(mouse.w[0] - p.x, mouse.w[1] - p.z); if (e.shiftKey) p.h = Math.round(p.h / 15) * 15; markDirty()FBPAGE",
-    R"FBPAGE(); return; }
+    if (drag.kind === "turn" && p) { drag.moved = true; p.h = headingFrom(mouse.w[0] - p.x, mouse.w[1] - p.z); if (e.shiftKey) p.h = Math.round(p.h / 15) * 15; markDirty(); return; }
     if (drag.kind === "roadpt") { const rd = S.roads.find((x) => x.id === drag.id); if (rd) { drag.moved = true; const sp = snapPoint(mouse.w, rd.id); drag.sp = sp; rd.pts[drag.i] = [sp[0], sp[1]]; markDirty(); } return; }
   }
   const hit = ui.tool === "select" || ui.pick ? hitTest(px, py) : null;
@@ -2139,7 +2139,8 @@ function stepHint(title, steps, at, note) {
 function hintButtons(list) { return `<div class="hb3">${list.map(([id, text, key, cls, off]) => `<button data-h3="${id}" class="${cls || ""}" ${off ? "disabled" : ""}>${text}${key ? ` <kbd>${key}</kbd>` : ""}</button>`).join("")}</div>`; }
 const HINT3 = {   // what the buttons in the hint do
   cancel: () => setTool("select"), finish: () => finishRoad(), ffinish: () => finishFill(), fback: () => { ui.fillPts.pop(); setHint(); markDirty(); }, back: () => { ui.roadPts.pop(); setHint(); markDirty(); }, lane: () => { ui.oneLane = !ui.oneLane; setHint(); markDirty(); },
-  loader: (e) => { const r = e.currentTarget.getBoundingClientRect(); pickLoaderThen(r.left, r.bottom + 4, () => {}); },
+  loader: (e) => { const )FBPAGE",
+    R"FBPAGE(r = e.currentTarget.getBoundingClientRect(); pickLoaderThen(r.left, r.bottom + 4, () => {}); },
 };
 function setHint(extra) {
   const h = $("hint"); let s = "";
@@ -2149,8 +2150,7 @@ function setHint(extra) {
   } else if (ui.tool === "dig" && !ui.digLoader) s = "Pick the loader first: press anywhere on the map";
   else if (STEPS3[ui.tool]) {
     const held = drag && drag.kind === "new", more = ui.tool === "dig" && S.machines.filter((m) => m.kind === "loader").length > 1 && !held;
-    s = stepHint((ui.tool === "dig" ? `${esc)FBPAGE",
-    R"FBPAGE((nice(ui.digLoader))} digs here` : KIND3[ui.tool]) + forJob, STEPS3[ui.tool], held ? 1 : 0, ui.tool === "dump" ? "The load goes out behind it." : "") + hintButtons([...(more ? [["loader", "Other loader"]] : []), ["cancel", "Cancel", "Esc"]]);
+    s = stepHint((ui.tool === "dig" ? `${esc(nice(ui.digLoader))} digs here` : KIND3[ui.tool]) + forJob, STEPS3[ui.tool], held ? 1 : 0, ui.tool === "dump" ? "The load goes out behind it." : "") + hintButtons([...(more ? [["loader", "Other loader"]] : []), ["cancel", "Cancel", "Esc"]]);
   }
   else if (ui.tool === "fill") s = fillHint(forJob);
   else if (ui.tool === "send") { const m = machine(ui.sendWho), j = m && jobOfTruck(m.name); s = m ? `Send <b>${esc(nice(m.name))}</b>: click where it should go, or press and drag to set the way it faces.${j ? ` This takes it off ${esc(j.name)}.` : ""} <a href="#" id="chgSend" style="color:#ffd479">other machine</a> · Esc to cancel` : "Pick the machine to send"; }
@@ -2304,18 +2304,18 @@ async function createFill(pts) {
   select({ type: "place", id: r.id }); setTool("select"); setTab("places");
 }
 function fillCard(p) {
-  const users = jobsAt(p), free = S.jobs.filter((j) => !users.includes(j)), f = p.fill || {}, n = (p.spots || []).length, nx = f.next >= 0 ? f.next + 1 : 0;
+  const users = jobsAt(p), free = S.jobs.filter((j) => !users.includ)FBPAGE",
+    R"FBPAGE(es(j)), f = p.fill || {}, n = (p.spots || []).length, nx = f.next >= 0 ? f.next + 1 : 0;
   let h = `<div class="card p3" data-key3="p${p.id}"><h4>${MARK3("fill")}<input value="${esc(p.name)}" data-pname="${p.id}" maxlength="40" aria-label="name of this fill site" title="Click to rename it"></h4>`;
   h += `<div class="muted">Trucks back up to one spot after another and tip there, the far side first${S.groundKnown ? " and the lowest ground first" : ""}. <b style="color:${FILL_COL[2]}">Green</b>: the next one; <b style="color:${FILL_COL[1]}">brown</b>: it has its load.</div><div class="kv">`;
-  h += `<span>Used by</span>)FBPAGE",
-    R"FBPAGE(<span class="fx">${users.map((j) => `<a href="#" data-gojob="1">${esc(j.name)}</a>`).join(", ") || "<span class='muted'>no job</span>"}${!users.length && free.length ? `<select data-use3="1" aria-label="Use it in a job"><option value="0">use it in…</option>${free.map((j) => `<option value="${j.id}">${esc(j.name)}${j.dump && placeById(j.dump) ? ` (instead of ${esc(placeById(j.dump).name)})` : ""}</option>`).join("")}</select>` : ""}</span>`;
+  h += `<span>Used by</span><span class="fx">${users.map((j) => `<a href="#" data-gojob="1">${esc(j.name)}</a>`).join(", ") || "<span class='muted'>no job</span>"}${!users.length && free.length ? `<select data-use3="1" aria-label="Use it in a job"><option value="0">use it in…</option>${free.map((j) => `<option value="${j.id}">${esc(j.name)}${j.dump && placeById(j.dump) ? ` (instead of ${esc(placeById(j.dump).name)})` : ""}</option>`).join("")}</select>` : ""}</span>`;
   h += `<span>Spots</span><span>${f.tipped ?? 0} of ${n} tipped · ${f.loads ?? 0} load${f.loads === 1 ? "" : "s"}${nx ? ` · next: ${nx}` : ""}${(f.busy || []).length ? ` · ${f.busy.map((b) => `${esc(nice(b.truck))} at ${b.i + 1}`).join(", ")}` : ""}</span>`;
   h += `<span>Apart</span><span class="field"><input type="number" min="4" max="40" step="1" value="${p.step}" data-fspace="${p.id}" style="width:62px" aria-label="metres between spots"> <span class="muted">m between spots</span></span>`;
   h += `<span>Fill to</span><span class="field"><input type="number" step="0.1" placeholder="once" value="${p.target ?? ""}" data-ftarget="${p.id}" style="width:84px" aria-label="height to fill to"> <span class="muted">m height; empty: one load on each spot${p.target != null && !S.groundKnown ? " (the ground is not known yet: one load each)" : ""}</span></span>`;
   h += `<span>Trucks face</span><span class="fx"><input type="number" step="5" value="${p.h.toFixed(0)}" data-ph="${p.id}" style="width:62px" aria-label="the way trucks face, degrees">° <span class="muted">${facing(p.h)}${p.autoH ? ", towards the load spot" : ""}</span>${p.autoH ? "" : `<button class="btn sm" data-fauto="${p.id}" title="Face the load spot of the job that uses it">Auto</button>`}</span>`;
   h += `<span>Area</span><span>${Math.round(polyArea(p.pts || [])).toLocaleString()} m² · x ${p.x.toFixed(0)} · z ${p.z.toFixed(0)}</span></div>`;
   if (f.full) h += `<div class="need"><b>${esc(f.full)}</b>Trucks that come with a load wait. Mark more area, set a higher target, or start it over.</div>`;
-  h += `<div class="muted">Drag it on the map to move it, drag its round handle to turn the way trucks face. Changing the area or the spacing lays the spots again (what was tipped stays tipped).</div><div class="btns"><button class="btn sm" data-center="1">Show on the map</button><button class="btn sm" data-freset="${p.id}">Start over</button>${p.kind === "dump" ? `<button class="btn sm" data-lineup="${p.id}" title="Move it to the side so that its line runs through the feeder or crusher behind it (the way it faces is kept)">Line up with feeder</button>` : ""}<button class="btn danger sm" data-del="1">Delete</button></div></div>`;
+  h += `<div class="muted">Drag it on the map to move it, drag its round handle to turn the way trucks face. Changing the area or the spacing lays the spots again (what was tipped stays tipped).</div><div class="btns"><button class="btn sm" data-center="1">Show on the map</button><button class="btn sm" data-freset="${p.id}">Start over</button><button class="btn danger sm" data-del="1">Delete</button></div></div>`;
   return h;
 }
 function select(hit) {
@@ -2453,15 +2453,15 @@ function pickHint() {
   const j = jobById(ui.pick.job), f = ui.pick.field, name = `<b>${esc(j ? j.name : "the job")}</b>`, end = (t) => `<a href="#" id="pickEnd" style="color:#ffd479">${t}</a> (Esc)`;
   if (f === "truck") return `Click trucks to put them on ${name}, click again to take one off · ${j ? j.trucks.length : 0} on it · ${end("Done")}`;
   const how = { dig: "press where the bucket meets the pile, drag towards the pile", load: "press where the truck's front stops, drag the way it drives in", dump: "press where the truck's front stops, drag the way it drives in (the load goes out behind)" }[f];
-  return `<b>${PICK_NAME[f][0].toUpperCase() + PICK_NAME[f].slice(1)}</b> for ${name}: ${how}.${S.places.some((p) => p.kind === f) ? ` Or click one that is there.` : ""} ${end("Cancel")}`;
+  return `<b>${PICK_NAME[f][0].toUpperCase() + PICK_NAME[f].slice(1)}</b> for ${name}: ${how}.${S.places.some((p) => p.kind === f) ? )FBPAGE",
+    R"FBPAGE(` Or click one that is there.` : ""} ${end("Cancel")}`;
 }
 // the part of the map the pick is about, when it is out of sight or too small to aim at
 function pickLook(j, field) {
   if (field !== "dig" && field !== "load") return;
   const at = (field === "load" && placeById(j.dig)) || machine(j.loader); if (!at) return;
   const [x, y] = toS(at.x, at.z);
-  if (view.s < 2.5 || x < 60 || y < 60 || x > W - 60)FBPAGE",
-    R"FBPAGE( || y > H - 60) { view.s = Math.max(view.s, 5); centerOn(at.x, at.z); }
+  if (view.s < 2.5 || x < 60 || y < 60 || x > W - 60 || y > H - 60) { view.s = Math.max(view.s, 5); centerOn(at.x, at.z); }
 }
 // a press on the map while a pick is on: true when it is dealt with here, false when it starts a new place
 function pickPress(px, py) {
@@ -2634,10 +2634,10 @@ function stateOf(m) {
   if (S.seated === m.name) return { cls: "you", text: "You are driving", working: true };
   if (r && r.st === "loading" && (/waiting for Send/.test(r.why || "") || (j && !j.loader))) return { cls: "wait", text: "Waiting for its load", working: true, need: { title: `${nice(m.name)} is at the load spot`, why: "Load it, then send it off to tip.", go: true } };
   if (jobOn && !canGo(m)) return { cls: "bad", text: "Can't be driven", working: true, need: { bad: true, job: j, title: `${nice(m.name)} can't work on ${j.name}`, why: fleetCap(whyNot(m)) + "." } };
-  if (r && ((r.st !== "idle" && r.st !== "parked") || (jobOn && r.st === "idle" && /waiting/.test(r.why || "")))) {
+  if)FBPAGE",
+    R"FBPAGE( (r && ((r.st !== "idle" && r.st !== "parked") || (jobOn && r.st === "idle" && /waiting/.test(r.why || "")))) {
     const c = runColor(m), cls = c === "#c0392b" ? "bad" : c === "#c98a12" ? "wait" : "go", say = fleetSay(m), trip = onTrip(m), held = fleetHeld(m);
-    const q = { cls, short: say.short, full: say.full, text: trip && cls === "go" ? `${say.short} · ${wayText(m)}` : say.full, working: true, )FBPAGE",
-    R"FBPAGE(leg: !!(r.dest || r.path), need: null };
+    const q = { cls, short: say.short, full: say.full, text: trip && cls === "go" ? `${say.short} · ${wayText(m)}` : say.full, working: true, leg: !!(r.dest || r.path), need: null };
     if (cls === "bad") q.need = { bad: true, ...fleetStuck(m), retry: trip ? "trip" : j && fleetToLoad(m, j) ? "job" : null, stop: trip };
     else if (held) { q.cls = "wait"; q.short = held.short; q.need = { title: `${nice(m.name)} has not moved for ${fleetAgo(fleetWaited(m))}`, why: held.full + ".", stop: trip, send: trip }; }
     return q;
@@ -2761,13 +2761,13 @@ function fleetKeep(html) {
   return html;
 }
 function fleetFocused(P) {
-  const el = document.activeElement, d = el && el !== P && P.contains(el) && Object.entries(el.dataset).find(([k]) => k !== "k");
+  const el = document.activeElement, d = el && el !== P && P.contains(el) && Object.entries(el.dataset).find(([k]) => k !== "k");)FBPAGE",
+    R"FBPAGE(
   return d ? { el, q: `[data-${d[0]}="${CSS.escape(d[1])}"]`, at: el.matches("input") ? [el.selectionStart, el.selectionEnd] : null } : null;
 }
 function fleetPatch(old, now) {
   const key = (n) => (n.nodeType === 1 && n.dataset.k) || "", mine = new Map(), want = new Set([...now.childNodes].map(key));
-  for (const n of [...old.childNodes]) if (key(n)) { if (want.has(key(n))) mine.set(key(n), n); else n)FBPAGE",
-    R"FBPAGE(.remove(); }
+  for (const n of [...old.childNodes]) if (key(n)) { if (want.has(key(n))) mine.set(key(n), n); else n.remove(); }
   let at = old.firstChild;
   for (const n of [...now.childNodes]) {
     const k = key(n), o = k ? mine.get(k) : at && !key(at) && at.nodeName === n.nodeName ? at : null;
@@ -2892,10 +2892,10 @@ function regradeHtml(m) {
     h += `<div class="kv"><span>Road</span><span><select data-rg="road">${opts || "<option value='0'>draw a road first</option>"}</select></span>
       <span>From, to</span><span><input type="number" data-rg="s0" min="0" step="1" value="${cur.s0 || 0}" style="width:5em"> – <input type="number" data-rg="s1" min="0" step="1" value="${cur.s1 > 0 ? cur.s1 : ""}" placeholder="its end" style="width:5em"> m along it</span>
       <span>Grade to</span><span><select data-rg="group" aria-label="what grade is"><option value="-1">the road's own line</option>${STICK_COLOURS.map((c, i) => `<option value="${i}" ${cur.gradeGroup === i ? "selected" : ""} ${rgSticks(i) || cur.gradeGroup === i ? "" : "disabled"}>${c} grade sticks (${rgSticks(i)})</option>`).join("")}</select></span>
-      <span>Depth to grade</span><span><input type="number" data-rg="depth" min="-2" max="3" step="0.05" value="${cur.depth || 0}" style="width:5em"> m <span class="muted">below grade; negative: above it</span></span>
+      <span>Depth to gr)FBPAGE",
+    R"FBPAGE(ade</span><span><input type="number" data-rg="depth" min="-2" max="3" step="0.05" value="${cur.depth || 0}" style="width:5em"> m <span class="muted">below grade; negative: above it</span></span>
       <span>Across</span><span><label><input type="checkbox" data-rg="crown" ${cur.crown ? "checked" : ""}> crowned, 2% to each side</label></span>
-      <span>Within</span><span><input type="number" data-rg="t)FBPAGE",
-    R"FBPAGE(ol" min="2" max="50" step="1" value="${Math.round((cur.tol || 0.08) * 100)}" style="width:4em"> cm, at most <input type="number" data-rg="rounds" min="1" max="20" step="1" value="${cur.maxRounds || 5}" style="width:3.5em"> rounds</span></div>
+      <span>Within</span><span><input type="number" data-rg="tol" min="2" max="50" step="1" value="${Math.round((cur.tol || 0.08) * 100)}" style="width:4em"> cm, at most <input type="number" data-rg="rounds" min="1" max="20" step="1" value="${cur.maxRounds || 5}" style="width:3.5em"> rounds</span></div>
       <div class="btns"><button class="btn sm pri" data-rgo="${g ? g.id : 0}">Regrade it</button>${g ? `<button class="btn sm" data-rgdel="${g.id}">Forget this job</button>` : ""}</div>
       <div class="note">The blade's input must be found in the Controls lab and set in the mod's settings first: the board will not grade with a blade it cannot work.</div>`;
   }
@@ -3039,10 +3039,10 @@ function jobSetupHtml(j, loaders, missing) {
     if (pl(s.f)) h += groundNote(pl(s.f));
     h += `</div></li>`;
   });
-  if (!j.active) h += `<li class="${missing.length ? "" : "now"}"><span class="n">${steps.length + 1}</span><div class="b"><div class="hd"><b>Start</b><span class="v">${missing.length ? (missing.length > 1 ? "once the steps above are done" : "needs " + missing[0]) : j.trucks.length ? "all set" : "trucks can come later"}</span></div>${missing.length ? "" : `<div class="bd"><button class="btn go jstart" data-jact="job.start">&#x25B6; Start ${esc(j.name)}</button></div>`}</div></li>`;
+  if (!j.active) h += `<li class="${missing.length ? "" : "now"}"><span class="n">${steps.length + 1}</span><div class="b"><div class="h)FBPAGE",
+    R"FBPAGE(d"><b>Start</b><span class="v">${missing.length ? (missing.length > 1 ? "once the steps above are done" : "needs " + missing[0]) : j.trucks.length ? "all set" : "trucks can come later"}</span></div>${missing.length ? "" : `<div class="bd"><button class="btn go jstart" data-jact="job.start">&#x25B6; Start ${esc(j.name)}</button></div>`}</div></li>`;
   h += `</ol>`;
-  if (j.loader) h += `<div class="fiel)FBPAGE",
-    R"FBPAGE(d small" style="margin-top:8px"><span>Fill each truck with</span><input type="number" min="1" max="20" value="${j.buckets}" data-jf="buckets" aria-label="Buckets per truck" style="width:56px"><span>buckets</span></div>`;
+  if (j.loader) h += `<div class="field small" style="margin-top:8px"><span>Fill each truck with</span><input type="number" min="1" max="20" value="${j.buckets}" data-jf="buckets" aria-label="Buckets per truck" style="width:56px"><span>buckets</span></div>`;
   h += manualJobHtml(j);
   return h + `<div class="btns"><button class="btn danger sm" data-jdel="1">Delete this job</button></div>`;
 }
@@ -3136,9 +3136,9 @@ function worksHtml() {
     h += `<div class="btns">${run ? `<button class="btn" data-gact="grade.stop">&#x25A0; Stop</button>` : `<button class="btn go" data-gact="grade.start" ${j.dozer && (j.feed ? j.dig : j.road) ? "" : "disabled"}>&#x25B6; ${j.feed ? "Feed the face" : (j.clear ? "Clear trees on" : "Grade") + (road ? " " + esc(road.name) : "")}</button><button class="btn" data-gact="grade.delete">Delete</button>`}</div></div>`;
   }
   const hasDig = S.places.some((p) => p.kind === "dig");
-  h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button><button class="btn" data-gnew="feed" ${dozers.length && hasDig ? `title="A dozer pushes material up to a loader's dig face"` : `disabled title="Needs a dozer and a dig place"`}>+ Feed a dig face</button><button class="btn" data-gnew="clear" ${dozers.length ? `title="A dozer knocks down the trees standing on a road"` : `disabled title="No dozer on the site"`}>+ Clear trees</button></div>`;
-  h += `<div class="muted" style="margin-top:4px">A dozer grades the road in passes side by side, blade do)FBPAGE",
-    R"FBPAGE(wn going along and up between passes. Check its blade first in the controls lab (select it, Controls lab, Blade down).</div></div>`;
+  h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button><button class="btn" data-gnew="feed" ${dozers.length && hasDig ? `title="A dozer pushes mater)FBPAGE",
+    R"FBPAGE(ial up to a loader's dig face"` : `disabled title="Needs a dozer and a dig place"`}>+ Feed a dig face</button><button class="btn" data-gnew="clear" ${dozers.length ? `title="A dozer knocks down the trees standing on a road"` : `disabled title="No dozer on the site"`}>+ Clear trees</button></div>`;
+  h += `<div class="muted" style="margin-top:4px">A dozer grades the road in passes side by side, blade down going along and up between passes. Check its blade first in the controls lab (select it, Controls lab, Blade down).</div></div>`;
   return h;
 }
 // ---- roll jobs: a roller goes back and forth along a road, in strips across it, N passes each
@@ -3265,12 +3265,12 @@ function placesHtml() {
 function placeRow3(p) {
   const jobs = jobsAt(p), l = jobs.length && p.kind === "dig" && jobs[0].loader, g = p.ground && p.ground.level;
   const what = jobs.length ? jobs.map((j) => j.name).join(", ") + (l ? " · " + nice(l) : "") : p.kind === "park" ? `faces ${facing(p.h)}` : "No job uses it";
-  return `<div class="row p3" tabindex="0" data-p="${p.id}" title="Show it on the map">${MARK3(p.kind)}<div class="grow"><div class="nm">${esc(p.name)}</div><div class="sub">${g ? `<span class="pil ${g > 1 ? "bad" : "wait"}">${g > 1 ? "bad ground" : "poor ground"}</span> · ` : ""}${esc(what)}</div></div><button class="btn sm qs" data-ren3="p${p.id}" aria-label="Rename ${esc(p.name)}">Rename</button></div>`;
+  return `<div class="row p3" tabindex="0" data-p="${p.id}" title="Show it on the map">${MARK3(p.kind)}<div class="grow"><div class="nm">${esc(p.name)}</div><div class="sub">${g ? `<span class="pil ${g > 1 ? "bad" : "wait"}">${g > 1 ? "bad ground" : "poor ground"}</span> · ` : ""}${esc(what)}</div></div><button class="btn )FBPAGE",
+    R"FBPAGE(sm qs" data-ren3="p${p.id}" aria-label="Rename ${esc(p.name)}">Rename</button></div>`;
 }
 function roadRow3(r) {
   const bad = Math.round(r.bad || 0);
-  return `<div class="row p3" tabindex="0" data-r="${r.id}" title="Show it on the map"><span class="rd ${r.oneLane === false ? "two" : ""}"></span><div class="grow"><div class="nm">${esc(r.label)}</div><div class="sub">${r.old ? "shown only" : r.oneLane ?)FBPAGE",
-    R"FBPAGE( "one lane" : "two lanes"}${bad > 1 ? ` · <span class="pil wait">${bad} m can't be driven</span>` : ""}</div></div>${r.old ? "" : `<button class="btn sm qs" data-ren3="r${r.id}" aria-label="Rename ${esc(r.label)}">Rename</button>`}<div class="right">${Math.round(runLen(r.pts))} m</div></div>`;
+  return `<div class="row p3" tabindex="0" data-r="${r.id}" title="Show it on the map"><span class="rd ${r.oneLane === false ? "two" : ""}"></span><div class="grow"><div class="nm">${esc(r.label)}</div><div class="sub">${r.old ? "shown only" : r.oneLane ? "one lane" : "two lanes"}${bad > 1 ? ` · <span class="pil wait">${bad} m can't be driven</span>` : ""}</div></div>${r.old ? "" : `<button class="btn sm qs" data-ren3="r${r.id}" aria-label="Rename ${esc(r.label)}">Rename</button>`}<div class="right">${Math.round(runLen(r.pts))} m</div></div>`;
 }
 // the whole of a road on the screen, beside the cards on the map
 function showRoad(r) {
@@ -3352,17 +3352,15 @@ const SETTING_GROUPS = [
     ["lineDeg", "…and straight within", "°", 0.5, 0.5, 15, 3, "The same for its back half being crooked against the way the dump place faces."],
     ["tipSeconds", "Tipping time", "s", 1, 2, 60, 9, "For machines whose body angle isn't known: how long to tip, and how long to lower."]]],
   ["Road works", [
-    ["gradeSpeed", "Grading speed", "km/h", 0.5, 1, 12, 5, "How fast a dozer drives with its blade down."],
+    ["gradeSpeed", "Grading speed", "km/h", 0.5, 1, 12, 5, "A dozer's speed with its blade on the ground, grading or regrading."],
     ["bladeWidth", "Blade width", "m", 0.1, 1.5, 8, 3.6, "How wide one pass is. A wider road takes more passes, each overlapping the last a little."],
     ["bladeSeconds", "Blade up or down in", "s", 0.5, 0.5, 10, 2.5, "How long the blade input is held to lift it fully. Lowering takes a little longer, so that it reaches the ground."],
     ["gradeEveryTrips", "Worn out after", "trips", 5, 5, 500, 40, "Haul trips over a road's whole length before it counts as worn out. Upkeep jobs come back before that."],
-    ["feedBelow", "Feed the face below", "m", 0.1, 0.3, 8, 1.5, "A dozer feeding a dig face waits while the pile there already stands this high over the loader's ground."]]],
+    ["feedBelow", "Feed the face below", "m", 0.1, 0.3, 8, 1.5, "A dozer feeding a dig face waits while the pile there already stands this high over the loader's ground."],
+    ["bladeRate", "Blade speed", "m/s", 0.05, 0.05, 2, 0.3, "How fast a dozer's blade goes up and down at full input. Used only where the game does not show where the blade is."]]],
   ["Rollers", [
     ["rollYield", "Stand aside at most", "s", 5, 10, 600, 60, "A roller pulls aside between passes for trucks that wait. After this long it takes its stretch back as soon as no truck is on it; trucks then wait one pass."],
     ["vibValue", "Vibration input on", "", 0.1, -1, 1, 1, "What the vibration input below is set to during a pass (0 between passes). Not checked in the game yet."]]],
-  ["Road works", [
-    ["gradeSpeed", "Grading speed", "km/h", 0.5, 1, 12, 5, "A dozer's speed with its blade on the ground, grading or regrading."],
-    ["bladeRate", "Blade speed", "m/s", 0.05, 0.05, 2, 0.3, "How fast a dozer's blade goes up and down at full input. Used only where the game does not show where the blade is."]]],
 ];
 const SETTING_LIST = SETTING_GROUPS.flatMap((g) => g[1]), SETTING_SEAT = false;   // driveWhileSeated, normally
 const settingOff = (k, def) => { const v = (S.settings || {})[k]; return v != null && (typeof def === "number" ? Math.abs(v - def) > 1e-6 : v !== def); };
@@ -3377,10 +3375,10 @@ async function setSetting(el) {
   }
   const r = await api("settings.set", { settings: { [k]: v } });
   if (r.ok) { settingUndo = null; S.settings[k] = v; }
-  if (!r.ok || performance.now() >= sideFrozenUntil) { renderSide(true); return; }   // (refused: the field shows the real value again)
+  if (!r.ok || performance.now() >= sideFrozenUntil) { renderSide(true); return; }   // (refused: the field shows the real value agai)FBPAGE",
+    R"FBPAGE(n)
   const row = $("pane").querySelector(`[data-set="${k}"]`)?.closest(".set-r"), end = $("setReset");   // the next field is in use already: only touch what is said about this one
-  if (row && q) { row.classList.toggle("ch", settingOff(k, q[6])); row.querySelector("p").inner)FBPAGE",
-    R"FBPAGE(HTML = settingNote(q); } if (end) end.innerHTML = settingResetHtml(); bindSettings($("pane"));
+  if (row && q) { row.classList.toggle("ch", settingOff(k, q[6])); row.querySelector("p").innerHTML = settingNote(q); } if (end) end.innerHTML = settingResetHtml(); bindSettings($("pane"));
 }
 const settingNote = ([k, , , , lo, hi, def, text]) => `${text} <span class="rng">${lo} to ${hi}, normally ${def}.</span>${settingOff(k, def) ? ` <button class="lnk" data-setdef="${k}">Back to ${def}</button>` : ""}`;
 const settingResetHtml = () => { const off = settingsChanged(); return settingUndo ? `<button class="btn" data-setundo="1">Undo the reset</button>` : `<button class="btn" data-setreset="1" ${off ? "" : "disabled"}>${off ? `Reset all of these (${off} changed)` : "All as they normally are"}</button>`; };
@@ -3482,10 +3480,10 @@ function bindSide() {
     const f = el.files[0]; if (!f) return;
     const n = planCount(), text = await f.text(); el.value = ""; let r;
     try { JSON.parse(text); } catch (e) { toast(`${f.name} is not a plan file`, true); return; }
-    if (n && !confirm(`Load ${f.name}? It takes the place of the plan you have now (${n}) and of the driving settings.`)) return;
+    if (n && !confirm(`Load ${f.name}? It takes the place of the plan you have now (${n})FBPAGE",
+    R"FBPAGE() and of the driving settings.`)) return;
     try { r = await (await fetch("/api/plan", { method: "POST", headers: { "X-Fleet-Board": "1" }, body: text })).json(); } catch (e) { toast("Not connected to the game", true); return; }
-    toast(r.ok ? "Plan loaded" : "Could not lo)FBPAGE",
-    R"FBPAGE(ad it: " + r.error, !r.ok); needFull = true; if (r.ok) view.fitted = false;
+    toast(r.ok ? "Plan loaded" : "Could not load it: " + r.error, !r.ok); needFull = true; if (r.ok) view.fitted = false;
   }));
   bindRolls(P);
   fleetBind(P);
@@ -3599,9 +3597,9 @@ function openWelcome() {
   <p>${S.host ? `This is your site, live.${can ? ` The board can drive ${can} of its ${ms.length} machine${ms.length === 1 ? "" : "s"}.` : ""} How would you like to start?` : "This is the site, live. Only the host's game drives machines, so here you look on."}</p>
   ${S.host ? card("send", "&#x2691;", "var(--hauler)", "Send a machine", "The quickest. Pick a machine, click where it should go, and it drives there by itself.", "G", can ? "" : "The board can't drive any machine on this site yet.")
     + card("dig", "&#x25E2;", "var(--dig)", "Dig here", "A loader digs, trucks haul the load away. Drag on the map towards the pile; a short list in the side panel takes you through the rest.", "D", loaders ? "" : "There is no loader on the site.") : ""}
-  ${card("look", "&#x2922;", "var(--accent)", "Look around", "Drag to move the map, turn the wheel to zoom, click a machine to see what it does. Nothing moves by that.", "")}
-  ${S.host && j ? `<div class="note">This site has a plan already: <b>${esc(j.name)}</b> ${j.active ? (j.paused ? "is paused")FBPAGE",
-    R"FBPAGE( : "is running") : "is stopped"}. <a href="#" data-hp="jobs">Open Jobs</a></div>` : ""}
+  ${card("look", "&#x292)FBPAGE",
+    R"FBPAGE(2;", "var(--accent)", "Look around", "Drag to move the map, turn the wheel to zoom, click a machine to see what it does. Nothing moves by that.", "")}
+  ${S.host && j ? `<div class="note">This site has a plan already: <b>${esc(j.name)}</b> ${j.active ? (j.paused ? "is paused" : "is running") : "is stopped"}. <a href="#" data-hp="jobs">Open Jobs</a></div>` : ""}
   <div class="wel-f"><span class="grow">${S.host ? "Machines move only when you send them or start a job. <b>STOP ALL</b> at the top right stops everything." : ""}</span><button class="btn" data-hp="help">How it works</button></div></div>`);
 }
 function closeModal() {
@@ -3716,8 +3714,6 @@ function siteProgress(s) {
   return `point ${s.cur + 1} of ${n} · ${siteDug(s)} dug`;
 }
 const siteSub = (j) => { const s = siteOfJob(j); return s ? ` · ${esc(s.name)}, ${s.cur >= s.cells.length ? "dug out" : `point ${s.cur + 1} of ${s.cells.length}`}` : ""; };
-function inPoly(p, poly) { let a = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [x1, z1] = poly[i], [x2, z2] = poly[j]; if ((z1 > p[1]) !== (z2 > p[1]) && p[0] < (x2 - x1) * (p[1] - z1) / (z2 - z1) + x1) a = !a; } return a; }
-function polyArea(pts) { let s = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1]; return Math.abs(s) / 2; }
 function drawSites() {
   const col = PLACE_COLOR.site;
   for (const s of S.sites || []) {
@@ -3749,10 +3745,10 @@ function drawSites() {
 }
 function sitePress(w, e, px, py) {
   if (!ui.digLoader) { pickLoaderThen(e.clientX, e.clientY, () => setTool("site")); return; }
-  co)FBPAGE",
-    R"FBPAGE(nst pts = ui.sitePts;
+  const pts = ui.sitePts;
   if (e.detail >= 2 && pts.length >= 3) { finishSite(); return; }
-  if (pts.length >= 3) { const [a, b] = toS(...pts[0]); if (Math.hypot(px - a, py - b) < 10) { finishSite(); return; } }   // back on the first corner: closed
+  if (pts.length >= 3) { const [a, b] = toS(...pts[0]); if (Math.hypot)FBPAGE",
+    R"FBPAGE((px - a, py - b) < 10) { finishSite(); return; } }   // back on the first corner: closed
   if (!pts.length) { drag = { kind: "siterect", w0: w, px, py, moved: false }; return; }   // a click is the first corner; a drag, a rectangle
   const last = pts[pts.length - 1]; if (Math.hypot(w[0] - last[0], w[1] - last[1]) < nearLast()) return;
   pts.push(w); setHint();
@@ -3794,7 +3790,7 @@ function siteCard(s) {
   h += `<span>Cut to</span><span class="field"><input type="number" step="0.1" placeholder="no grade" value="${s.grade ?? ""}" data-sgrade="${s.id}" style="width:90px" aria-label="grade height"> <span class="muted">m height (instead)</span></span>`;
   h += `<span>Or after</span><span class="field"><input type="number" min="1" max="200" step="1" value="${s.loads}" data-sf="loads" style="width:62px" aria-label="truckloads per point"> <span class="muted">truckloads</span></span></div>`;
   h += `<div class="muted">Where the board can't read the ground, the truckloads decide. Change the outline by drawing it again.</div>`;
-  h += `<div class="btns"><button class="btn sm" data-sshow="1">Show on the map</button>${s.cur >= 0 && s.cur < s.cells.length && j ? `<button class="btn sm" data-sskip="1" title="This point is done, or can't be dug: on to the next">Next point</button>` : ""}<button class="btn sm" data-sreset="1" title="Dig every point again">Start over</button>${p.kind === "dump" ? `<button class="btn sm" data-lineup="${p.id}" title="Move it to the side so that its line runs through the feeder or crusher behind it (the way it faces is kept)">Line up with feeder</button>` : ""}<button class="btn danger sm" data-del="1">Delete</button></div></div>`;
+  h += `<div class="btns"><button class="btn sm" data-sshow="1">Show on the map</button>${s.cur >= 0 && s.cur < s.cells.length && j ? `<button class="btn sm" data-sskip="1" title="This point is done, or can't be dug: on to the next">Next point</button>` : ""}<button class="btn sm" data-sreset="1" title="Dig every point again">Start over</button><button class="btn danger sm" data-del="1">Delete</button></div></div>`;
   return h;
 }
 function showSite(s) { const xs = s.pts.map((q) => q[0]), zs = s.pts.map((q) => q[1]); showRoad({ pts: [[Math.min(...xs), Math.min(...zs)], [Math.max(...xs), Math.max(...zs)]] }); }
@@ -3898,12 +3894,12 @@ function mpArrowsAlong(pts, col) {   // which way it is driven, every 40 px or s
 }
 function mpLine(pts, col, rev, lw, bad) {
   cx.save(); cx.lineJoin = cx.lineCap = "round";
-  pathLine(pts); cx.strokeStyle = "rgba(255,255,255,.85)"; cx.lineWidth = lw + 3; )FBPAGE",
-    R"FBPAGE(cx.setLineDash([]); cx.stroke();
+  pathLine(pts); cx.strokeStyle = "rgba(255,255,255,.85)"; cx.lineWidth = lw + 3; cx.setLineDash([]); cx.stroke();
   pathLine(pts); cx.strokeStyle = bad ? MP.bad : col; cx.lineWidth = lw; cx.setLineDash(rev ? [8, 5] : []); cx.stroke(); cx.setLineDash([]);
   mpArrowsAlong(pts, bad ? MP.bad : col); cx.restore();
 }
-function mpDot(x, z, col, r = 4.5) { const [a, b] = toS(x, z); cx.beginPath(); cx.arc(a, b, r, 0, 7); cx.fillStyle = "#fff"; cx.fill(); cx.lineWidth = 2; cx.strokeStyle = col; cx.stroke(); }
+function mpDot(x, z, col, r = 4.5) { const [a, b] = toS(x, z); cx.beginPath(); cx.arc(a, b, r, 0, 7); cx.fillStyle = "#fff"; cx.fill(); cx.lineWid)FBPAGE",
+    R"FBPAGE(th = 2; cx.strokeStyle = col; cx.stroke(); }
 function manualDraw() {
   for (const r of S.roads || []) if (r.exact && r.pts && r.pts.length > 1) {   // an exact road: a thin black line down its middle, dashed white
     cx.save(); pathLine(r.pts); cx.strokeStyle = MP.exact; cx.lineWidth = 2.5; cx.stroke(); pathLine(r.pts); cx.strokeStyle = "#fff"; cx.lineWidth = 1; cx.setLineDash([4, 4]); cx.stroke(); cx.restore();
