@@ -469,7 +469,8 @@ private:
     // two never change their minds in turn. The other stops short of where they meet, clear of the first's way, until it has gone by
     struct Claim { std::vector<V2> p, d; std::vector<float> s, tIn, tOut; std::vector<int> sec; double x0 = 1e300, z0 = 1e300, x1 = -1e300, z1 = -1e300; bool committed = false; };
     std::map<std::string, Claim> claims; double claimsAt = -1; std::map<std::string, std::pair<double, std::string>> holdsNow;
-    struct First { std::string who, why; double seen = 0; };
+    struct First { std::string who, why; double seen = 0, since = 0; };
+    struct LoaderYield { double since = -1, seen = -1, until = -1; }; std::map<std::string, LoaderYield> loaderYield;   // a truck held by a loader's plan, since when   // since: when "-" (neither) was settled
     std::map<std::pair<std::string, std::string>, First> firstOf;
     std::map<std::pair<std::string, std::string>, std::pair<std::string, double>> lastFirst; int flips = 0;   // the last word for each pair, and how often a pair's word changed (the benchmark)
     void Coordinate();
@@ -496,6 +497,8 @@ private:
     int RoomAfter(const TruckRun& r, size_t last) const;     // how many more trucks fit past a one-lane stretch (99: no limit)
     double HoldBefore(const TruckRun& r, size_t idx) const;  // where it waits before a one-lane stretch, clear of those who come out
     void ReleaseLocks(TruckRun& r, bool all);
+    void JoinLock(TruckRun& r, const Span& sp);   // it is on that section already (a new route, a new net): it holds it
+    void RefreshLocks();                          // a section's direction from those still on it
     bool PassingWaiters(const TruckRun& r, const MachineView& m, int sec) const;   // just off a one-lane road, and not yet past those who wait to go on
     void ReleaseGoal(TruckRun& r); void ReleaseLeaving(TruckRun& r);
     void StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const char* why);
@@ -506,6 +509,9 @@ private:
     void Unstick(TruckRun& r, const MachineView& m, Controls& c, const char* how); bool Freeing(TruckRun& r, const MachineView& m, Controls& c);
     void LearnBad(const TruckRun& r, V2 at, const char* what); void ForgetChanged(const CostGrid& was, const CostGrid& now);
     bool Predict(const std::string& name, const MachineView& o, double t, V2& p, double& h, double& g) const;   // where it will be in t s
+    bool PlanFor(const std::string& loader, double& horizon) const;   // its plan is fresh (FleetBoardPutPlan)
+    struct ParkState { bool on = false; double stillSince = -1, seen = -1; int ons = 0, offs = 0; }; std::map<std::string, ParkState> parkHold;
+    void ParkHold(Controls& c);   // the parking brake with a hold: set once, released once
     void RemoteNews(MachineView& mv, const Obs& o);                          // another player's machine: lag, freezes, jumps
     double RemoteSwept(const MachineView& o, std::vector<V2>& body) const;   // adds where it may be by now; returns the extra room to keep
     std::string RemoteNote(const TruckRun& r) const;                         // what the card says about one it waits for
