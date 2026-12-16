@@ -355,7 +355,7 @@ public:
     bool Start(const In& in) {
         if (!dig.set) { Say("Set the dig place first"); return false; }
         st = Stats(); why.clear(); contactKnown = false; for (auto& l : lanes) l = Lane(); doneTruck = loadTruck = -1; bucketsIn = 0; emptyN = 0; nB = 0; tryN = 0; held = false; holdT = 0; stuck = 0; iv = 0; honkT = 0; more = 0; noWay = 0;
-        leg = THINK; thinking = false; boxed = 0; rest0 = 0; freed = 0; tried.clear(); keeper = WayKeeper();
+        leg = THINK; thinking = false; boxed = 0; rest0 = 0; freed = 0; tried.clear(); loose[0] = loose[1] = 0; escN = 0; failedAt.clear(); keeper = WayKeeper();
         if (OverTruck(in)) { Pose s{in.org + Dir(in.h) * AXLE_Z, in.h, in.g}; line = {s.p, in.h}; dumpLift = in.lift; Go(LEAVE, "starting with the bucket over a truck"); } else
         if (in.kg > 0.5 * cfg.bucketKg) Go(BACKED(in) ? WAIT : BACK, "starting with a full bucket"); else { PickLane(); Go(TO_DIG, "start"); NewDrive(); }
         return true;
@@ -669,7 +669,7 @@ private:
         for (auto& b : in.others) if (Dist2(b.c, s.p) < 35.0 * 35.0 && fp.ClearBox(BoxFast(b), 0)) v.push_back(b);
         return v;
     }
-    void NewDrive() { leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; }
+    void NewDrive() { leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; escN = 0; failedAt.clear(); }
     // the hinge angle that keeps it on the way for the next few metres: each angle is tried in the mind with the same
     // Move() the way was planned with, so the front half's swing while the hinge turns is expected, not "corrected"
     double Ahead(const Pose& s, const std::vector<Step>& p, double u, double v, const std::vector<Box>& obs) const {
@@ -725,9 +725,10 @@ private:
         double best = -1; for (int dir : {-1, 1}) for (int n = -3; n <= 3; n++) { double g = n * 11 * DEG; for (double far : {1.0, 2.0, 3.5, 5.0}) {
             if (far == 1.0 && !tried.empty() && std::find(tried.begin(), tried.end(), dir * 10 + n) != tried.end()) break;
             if (Hits(s, 0, dir, g, obs, far, true)) break; Pose q = s; for (double d = 0; d < far; d += 0.1) Move(q, dir * 0.1, 1.0, g, slip);
-            double w = Gap(q, obsF) + 0.15 * far - 0.004 * fabs(n) + 0.3 * (dir != escDir); if (w > best) { best = w; escG = g; escTo = far; bestDir = dir; escId = dir * 10 + n; } } }
+            double w = Gap(q, obsF) + 0.15 * far - 0.004 * fabs(n); for (V2 f : failedAt) if (Dist2(q.p, f) < 2.5 * 2.5) w -= 1.0; if (w > best) { best = w; escG = g; escTo = far; bestDir = dir; escId = dir * 10 + n; } } }
         if (best < 0) { if (tried.empty()) return false; tried.clear(); return Escape(s, obs); } escDir = bestDir; escFrom = s.p; escT = t; leg = ESC; Log("moves %.1f m %s to get more room", escTo, escDir > 0 ? "forward" : "back"); return true;
     }
+    int loose[2] = {0, 0}, escN = 0; std::vector<V2> failedAt;   // loose: the looser search first (the strict one found nothing last time), to the pile / the truck
     int boxed = 0; double rest0 = 0; std::vector<int> tried; int escId = 0, freed = 0; double escG = 0, escTo = 0, escT = 0; V2 escFrom; int escDir = 0, bestDir = 0;
     bool BackClear(const In& in, const Pose& s, double want) const {
         scratchFast.clear(); scratchFast.reserve(in.trucks.size() * 2 + in.others.size());
@@ -743,7 +744,11 @@ private:
         if (leg == THINK) {
             Brake(in, o); if (fabs(in.v) > 0.08 || t < rest0) return 0;
             if (!thinking) { if (++legs > 8) return -1; meter.Commit(slip); pl.ground = ground; pl.steepLim = 17 * DEG; pl.anyLine = noWay > 0; aligned = false; thinking = true; relaxed = false;
-                Room rm{dig.p - Dir(dig.h) * 3, ls[0].p, cfg.room}; V2 d = s.p; if (!rm.In(d)) rm.r = 1e9; pl.Start(s, ls, slip, obs, rm, need, strict ? RUNIN : 0); way = rm; }
+                Room rm{dig.p - Dir(dig.h) * 3, ls[0].p, cfg.room}; V2 d = s.p; if (!rm.In(d)) rm.r = 1e9; way = rm;
+                // the strict search found nothing the last time this way and the looser one did (live, 16 Dec: before nearly every trip
+                // to the truck, 16000 places for nothing first): the looser one straight away. The strict one again every 4th time
+                int& lz = loose[strict]; if (lz > 0 && lz++ % 4 != 0) { relaxed = true; way.r += 10; pl.steepLim = 24 * DEG; pl.anyLine = true; pl.Start(s, ls, slip, obs, way, std::max(0.8, need - 1), strict ? RUNIN : 0); }
+                else pl.Start(s, ls, slip, obs, rm, need, strict ? RUNIN : 0); }
             // as much of the search as fits in a millisecond and a half of the game's frame (it used to be 30 places a tick: a search
             // that came to nothing stood the loader still for 9 s, with a full bucket and the truck waiting)
             // (2400 places a tick at most; in the game also no more than planMs of the frame, a cap for a slow PC. The tests set planMs 0:
@@ -751,9 +756,12 @@ private:
             { using C = std::chrono::steady_clock; auto t0 = C::now(); const auto cap = std::chrono::microseconds((long long)(planMs * 1000)); int done = 0; do { pl.Work(40); done += 40; } while (pl.Busy() && done < 2400 && (planMs <= 0 || C::now() - t0 < cap)); }
             if (pl.Busy()) return 0;
             if (!pl.found) Log("no way found%s: %d places looked at, %s, %.1f m from the line's end", relaxed ? " (looser too)" : "", pl.looked, pl.Left() > 0 ? "nowhere left to go" : "gave up looking", std::hypot(s.p.x - ls[0].p.x, s.p.z - ls[0].p.z));
-            if (!pl.found && !relaxed) { relaxed = true; way.r += 10; pl.steepLim = 24 * DEG; pl.anyLine = true; pl.Start(s, ls, slip, obs, way, std::max(0.8, need - 1), strict ? RUNIN : 0); return 0; }
+            if (pl.found) { if (!relaxed) loose[strict] = 0; escN = 0; failedAt.clear(); }
+            if (!pl.found && !relaxed) { loose[strict] = 1; relaxed = true; way.r += 10; pl.steepLim = 24 * DEG; pl.anyLine = true; pl.Start(s, ls, slip, obs, way, std::max(0.8, need - 1), strict ? RUNIN : 0); return 0; }
             thinking = false; if (!pl.found) {
-                if (Escape(s, obs)) return 0;
+                // a few metres for more room till a way is found, never back to where it found none (three times at most; live: it rocked
+                // 5 m forward and back for minutes with trucks crowding the pit); then it waits for room, or gives up
+                failedAt.push_back(s.p); if (escN < 3 && Escape(s, obs)) { escN++; return 0; }
                 // boxed in by things that may move on (a truck queueing behind it): wait for that, two minutes at most
                 bool others = false; for (size_t i = 1; i < obs.size(); i++) if (Dist2(obs[i].c, s.p) < 144.0) others = true;
                 if (others && boxed < 24) {
