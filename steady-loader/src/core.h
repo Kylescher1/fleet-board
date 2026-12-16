@@ -271,10 +271,18 @@ struct In {
 };
 struct Out { double drive = 0, steer = 0, lift = 0, tilt = 0, brake = 0; bool honk = false; };
 struct Site { bool set = false; V2 p; double h = 0, y = 0, slope = 0; double slopeA() const { return atan(slope); } };
-struct Cfg { double bucketKg = 5200, truckKg = 0, backOut = 5.5, speed = 2.2, clearance = 0.4, side = 0.9, room = 14, truckRange = 45; int buckets = 2; };
+struct Cfg { double bucketKg = 5200, truckKg = 0, backOut = 5.5, speed = 2.2, clearance = 0.4, side = 0.9, room = 14, truckRange = 45; int buckets = 2;
+    // the cycle's time (live, 16 Dec: 100 s a bucket, five minutes a truck of three):
+    // fast: on a straight, clear stretch of its way, well before the way's end, it drives this much faster than `speed` (1: never)
+    // backFast: backing out of the pile along the lane it came in by, till a few metres before where it stops (m/s; the last metres at 1.8)
+    // again: how far before the pile's foot it backs for another bite into the same bucket (room to lower the bucket; backOut for a full one)
+    // fullWaiting: with a truck standing ready a bucket this full goes to it (the truck's wait costs more than the last bite brings); Core::FULL with none
+    // armEarly: the boom starts up this far before the bed on the last straight of the way (it used to stand 2 s before the truck for it)
+    double fast = 1.36, backFast = 2.5, again = 3.2, fullWaiting = 0.75, armEarly = 10.5; };
 enum St { OFF, TO_DIG, LOWER, PUSH, FILL, CURL, BACK, WAIT, TO_TRUCK, DUMP, LEAVE, CLEAR };
 inline const char* Name(St s) { static const char* n[] = {"off", "going to the pile", "lowering the bucket", "pushing in", "filling", "curling", "backing out", "full, waiting for a truck", "going to the truck", "dumping", "leaving the truck", "making way for a truck"}; return n[s]; }
-struct Stats { int digs = 0, dumps = 0, replans = 0, gateBack = 0, noseUp = 0, cleared = 0; double kgMin = 1e9, kgMax = 0, kgSum = 0, sideMax = 0, headMax = 0, spill = 0; };
+struct Stats { int digs = 0, dumps = 0, replans = 0, gateBack = 0, noseUp = 0, cleared = 0, noWay = 0, offWay = 0; double thinkT = 0;   // noWay: way searches that found none; offWay: left the way it planned; thinkT: s standing still planning
+    double kgMin = 1e9, kgMax = 0, kgSum = 0, sideMax = 0, headMax = 0, spill = 0; };
 
 // ---- the trucks' ways (In::way, waiterWay, passing): where the loader must not wait. Free, so the board's simulator can use them too
 inline double SegDist(V2 p, V2 a, V2 b) { V2 d = b - a; double l = Dot(d, d), u = l > 1e-9 ? Cl(Dot(p - a, d) / l, 0, 1) : 0; return Dist(p, a + d * u); }
@@ -465,7 +473,9 @@ public:
                     else if (pushFar > 4.0 && frac < FULL && gain > 0.05 && noseMax < 4 * DEG) L.deep = std::min(DEEP_MAX, L.deep + DEEP_STEP);
                     if (L.deep != was) Log("lane %d: %.0f kg that bite, %.0f kg a metre over %.1f m: cuts %.0f cm under the ground next", lane, in.kg - kgIn, perM, pushFar, L.deep * 100); }
                 if (!poor && touched) { contact = touch; contactKnown = true; lanes[lane].at = touch; lanes[lane].known = true; }   // a bite that brought something: the face is there
-                const bool take = bite == 3 || frac >= FULL || (nB >= MAXB && frac >= 0.5);   // (bite 3: too steep there, it takes what it has)
+                // (a truck stands ready and waits: a bucket three quarters full goes to it; with none there is time for another bite)
+                const double full = Waiting(in, s) ? std::min(FULL, cfg.fullWaiting) : FULL;
+                const bool take = bite == 3 || frac >= full || (nB >= MAXB && frac >= 0.5);   // (bite 3: too steep there, it takes what it has)
                 if (!take && poor) {
                     char b[160]; snprintf(b, sizeof b, "light bite: %.0f kg from lane %d (%.0f in the bucket, of %.0f)", in.kg - kgIn, lane, in.kg, cfg.bucketKg);
                     if (Poor(b, "the bucket comes up empty: move the dig place")) { o.brake = 1; return o; }
@@ -487,8 +497,11 @@ public:
         case BACK: {
             Line l = DigLine(0); double a = Along(l, s.p);
             double bg = BackAlong(s, l, slip.rev, 0.5); o.steer = Steer(bg);   // reversing: same line
-            Speed(in, -1.8, o); if (T() > 0.7) Carry(in, o); else { o.tilt = 1; o.lift = 0.5; }
-            double stop = std::min(contactKnown ? contact : 0.0, 0.0) - cfg.backOut - more;
+            // for another bite into the same bucket: only as far as it takes to get the bucket down again before the foot
+            double stop = std::min(contactKnown ? contact : 0.0, 0.0) - (bite == 1 ? std::min(cfg.again, cfg.backOut) : cfg.backOut) - more;
+            // faster on the lane it has just come in by, straight on it and with metres to go; the first and the last of it as ever
+            const bool quick = T() > 1.0 && a - stop > 3.5 && fabs(bg) < 6 * DEG && fabs(in.g) < 6 * DEG && fabs(Side(l, s.p)) < 0.4;
+            Speed(in, quick ? -std::max(1.8, cfg.backFast) : -1.8, o); if (T() > 0.7) Carry(in, o); else { o.tilt = 1; o.lift = 0.5; }
             bool blocked = !BackClear(in, s, bg) || Hits(s, in.v, -1, bg, Obstacles(in, s)); if (blocked) { Brake(in, o); o.steer = Steer(in.g); }
             if (a < stop || T() > 25 || (blocked && fabs(in.v) < 0.05 && T() > 2 && (a < -2 || T() > 12))) { if (bite == 1) { Go(LOWER, "another bite"); kgIn = in.kg; } else if (bite == 2) { bite = 0; Go(TO_DIG, "lines up again"); NewDrive(); } else Go(WAIT, "clear of the pile"); more = 0; } break; }
         case WAIT: {
@@ -507,7 +520,9 @@ public:
             const Truck* k = Find(in, loadTruck); if (!k || !k->ready) { if (++gone > 60) { gone = 0; Go(Along(line, s.p) > -3.5 ? LEAVE : WAIT, "the truck moved"); } Brake(in, o); break; } gone = 0;
             double a = Along(line, s.p); std::vector<Box> obs = Obstacles(in, s);
             bool run = leg == FWD, beside = Dist2(s.p, line.p) < 3.4 * 3.4; Pose3(a > -6 && a < 1 && fabs(Side(line, s.p)) < 1.5 ? in.y : ThereY(*k), *k);
-            if ((run && a > -7.5) || (beside && in.lift > 0)) ArmTo(in, dumpLift, 40 * DEG, o); else Carry(in, o);
+            // (and on the last straight of the way before the run-in, in line with the bed already: up as it comes, not standing before the truck for it)
+            const bool coming = leg == WAY && lastFwd && a < 0 && a > -cfg.armEarly && fabs(Side(line, s.p)) < 1.5 && fabs(Wrap(s.h - line.h)) < 12 * DEG && fabs(in.g) < 12 * DEG;
+            if ((run && a > -std::max(7.5, cfg.armEarly)) || coming || (beside && in.lift > 0)) ArmTo(in, dumpLift, 40 * DEG, o); else Carry(in, o);
             bool up = in.lift > dumpLift - 2.5 * DEG;
             hold = leg == FWD && !up ? -3.2 : 0;          // not past here before the bucket is over the rail's height
             int r = Drive(in, s, sides, obs, 2.0, o, true);
@@ -633,6 +648,11 @@ private:
         if (kgIn > 300) edgeTilt = std::max(edgeTilt, -8 * DEG);   // another bite with a load in: tipped further down it would pour it out
         o.tilt = Rate(edgeTilt - in.tilt, TILT_RATE); o.lift = in.tilt > 25 * DEG ? 0 : Rate(edgeLift - in.lift, LIFT_RATE);
     }
+    // a truck stands ready to be loaded (Pick's, without its book-keeping)
+    bool Waiting(const In& in, const Pose& s) const {
+        for (auto& k : in.trucks) if (k.ready && k.id != doneTruck && Dist2(k.p, s.p) < cfg.truckRange * cfg.truckRange && (cfg.truckKg <= 0 || k.kg < cfg.truckKg)) return true;
+        return false;
+    }
     const Truck* Find(const In& in, int id) const { for (auto& k : in.trucks) if (k.id == id) return &k; return nullptr; }
     const Truck* Pick(const In& in, const Pose& s) {
         const Truck* b = nullptr; double bd2 = cfg.truckRange * cfg.truckRange; bool seen = false;
@@ -669,7 +689,7 @@ private:
         for (auto& b : in.others) if (Dist2(b.c, s.p) < 35.0 * 35.0 && fp.ClearBox(BoxFast(b), 0)) v.push_back(b);
         return v;
     }
-    void NewDrive() { leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; escN = 0; failedAt.clear(); }
+    void NewDrive() { lastFwd = false; leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; escN = 0; failedAt.clear(); }
     // the hinge angle that keeps it on the way for the next few metres: each angle is tried in the mind with the same
     // Move() the way was planned with, so the front half's swing while the hinge turns is expected, not "corrected"
     double Ahead(const Pose& s, const std::vector<Step>& p, double u, double v, const std::vector<Box>& obs) const {
@@ -742,7 +762,7 @@ private:
     int Drive(const In& in, const Pose& s, const std::vector<Line>& ls, const std::vector<Box>& obs, double need, Out& o, bool strict) {
         tick++;
         if (leg == THINK) {
-            Brake(in, o); if (fabs(in.v) > 0.08 || t < rest0) return 0;
+            Brake(in, o); st.thinkT += DT; if (fabs(in.v) > 0.08 || t < rest0) return 0;
             if (!thinking) { if (++legs > 8) return -1; meter.Commit(slip); pl.ground = ground; pl.steepLim = 17 * DEG; pl.anyLine = noWay > 0; aligned = false; thinking = true; relaxed = false;
                 Room rm{dig.p - Dir(dig.h) * 3, ls[0].p, cfg.room}; V2 d = s.p; if (!rm.In(d)) rm.r = 1e9; way = rm;
                 // the strict search found nothing the last time this way and the looser one did (live, 16 Dec: before nearly every trip
@@ -755,6 +775,7 @@ private:
             // the search then goes by places alone and comes out the same on any CPU, where a slow one used to find no way in time)
             { using C = std::chrono::steady_clock; auto t0 = C::now(); const auto cap = std::chrono::microseconds((long long)(planMs * 1000)); int done = 0; do { pl.Work(40); done += 40; } while (pl.Busy() && done < 2400 && (planMs <= 0 || C::now() - t0 < cap)); }
             if (pl.Busy()) return 0;
+            if (!pl.found) st.noWay++;
             if (!pl.found) Log("no way found%s: %d places looked at, %s, %.1f m from the line's end", relaxed ? " (looser too)" : "", pl.looked, pl.Left() > 0 ? "nowhere left to go" : "gave up looking", std::hypot(s.p.x - ls[0].p.x, s.p.z - ls[0].p.z));
             if (pl.found) { if (!relaxed) loose[strict] = 0; escN = 0; failedAt.clear(); }
             if (!pl.found && !relaxed) { loose[strict] = 1; relaxed = true; way.r += 10; pl.steepLim = 24 * DEG; pl.anyLine = true; pl.Start(s, ls, slip, obs, way, std::max(0.8, need - 1), strict ? RUNIN : 0); return 0; }
@@ -798,10 +819,16 @@ private:
             }
             const Step &u0 = p[at], &u1 = p[at + 1]; int dir = u1.dir; Pose l0 = Lead(u0.s, dir), l1 = Lead(u1.s, dir), ls0 = Lead(s, dir); V2 d = l1.p - l0.p; double u = Cl(Dot(ls0.p - l0.p, d) / std::max(0.01, Dot(d, d)), 0, 1);
             double hr = l0.h + Wrap(l1.h - l0.h) * u; V2 pr = l0.p + d * u; double e = Dot(ls0.p - pr, Left(hr)), h = Wrap(ls0.h - hr);
-            if (fabs(e) > 1.0 || fabs(h) > 40 * DEG) { Log("%.1f m, %.0f deg off the way: plans again", e, h / DEG); leg = THINK; Brake(in, o); return 0; }
+            if (fabs(e) > 1.0 || fabs(h) > 40 * DEG) { Log("%.1f m, %.0f deg off the way: plans again", e, h / DEG); st.offWay++; leg = THINK; Brake(in, o); return 0; }
             double want = Ahead(s, p, u, fabs(in.v), obs); o.steer = Steer(want);
             double rest = (1 - u); for (size_t i = at + 1; i + 1 < p.size() && p[i + 1].dir == dir; i++) rest += 1; bool last = true; for (size_t i = at + 1; i + 1 < p.size(); i++) if (p[i + 1].dir != dir) last = false;
-            double vmax = fabs(want) > 20 * DEG ? std::min(1.7, cfg.speed) : cfg.speed, v = last && dir > 0 ? vmax : Cl(sqrt(2 * 0.6 * rest), 0.3, vmax);
+            double vmax = fabs(want) > 20 * DEG ? std::min(1.7, cfg.speed) : cfg.speed;
+            // a straight, clear stretch (the hinge near straight and to stay so, nothing within what it takes to stop twice over), forward: faster.
+            // Not on the last metres before the way's end (the pile's lane, the truck's bed: those as ever), not backing, not on a slope's lean
+            lastFwd = last && dir > 0;
+            if (cfg.fast > 1 && dir > 0 && fabs(want) < 8 * DEG && fabs(in.g) < 8 * DEG && fabs(in.roll) < 8 * DEG && fabs(in.pitch) < 10 * DEG && Dist2(s.p, l.p) > 9.0 * 9.0) {
+                const double vf = cfg.speed * cfg.fast; if (!Hits(s, vf, dir, want, obs, 2 * (0.35 + 0.15 * vf + vf * vf / 5))) vmax = vf; }
+            double v = last && dir > 0 ? vmax : Cl(sqrt(2 * 0.6 * rest), 0.3, vmax);
             if (!(last && dir > 0) && rest < 0.03 + 0.12 * fabs(in.v) + in.v * in.v / 5) { double st0 = o.steer; Brake(in, o); o.steer = st0; return 0; }   // onto the turning point, not past it
             if (Hits(s, in.v, dir, want, obs)) { if (fabs(in.v) < 0.05) { Log("too close to go on this way"); if (!Escape(s, obs)) leg = THINK; } Brake(in, o); o.steer = Steer(in.g); return 0; }   // (the hinge stays as it is: its swing is what would touch)
             if (fabs(in.g - want) > 14 * DEG && fabs(in.v) < 0.25) { hinge = true; double st0 = o.steer; Brake(in, o); o.steer = st0; return 0; }   // hinge first, then roll
@@ -818,7 +845,7 @@ private:
             if (!strict && end == 0) return 1; return 0; }
         double curveV = fabs(g) > 15 * DEG ? 1.5 : cfg.speed; Speed(in, std::min(curveV, Cl(sqrt(2 * 0.45 * rest), 0.18, cfg.speed)), o); return 0;
     }
-    bool thinking = false, relaxed = false; Room way; double wayHit = -1;
+    bool thinking = false, relaxed = false, lastFwd = false; Room way; double wayHit = -1;   // lastFwd: on the way's last piece, forward
     // ---- making way for the trucks (a truck that stood waiting to back in past the loader, the loader full and waiting for it)
     std::vector<Line> clears; WayKeeper keeper;
     // full, no truck to load: it stands on a truck's way (the way in to the load place, a truck's plan through here), or a truck has
