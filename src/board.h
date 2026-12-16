@@ -316,14 +316,14 @@ struct TruckRun {
     double dodgeAt = 0;              // no new way round a standing machine before this
     // looking ahead while it drives: something that stands on its route further on. A way round it from a little ahead is asked for,
     // and taken only if it is clear and not much longer; meanwhile it drives on along the old one
-    bool peeking = false; int peekId = 0; double peekAt = 0, peekS = 0; int peekLate = 0; std::string peekFor, noRound; std::map<std::string, double> peekNo;
+    bool peeking = false, peekWay = false; int peekId = 0; double peekAt = 0, peekS = 0, wayBadS = -1; int peekLate = 0; std::string peekFor, noRound; std::map<std::string, double> peekNo;
     double vCap = 0;                 // no faster than this, m/s (0: the settings' speeds): a dozer grading
     bool ask = false; int planId = 0; bool planning = false; std::string legWhy, lastFail;   // a route is wanted, or being worked out: it stands braked
     bool mustBack = false; V2 stuckAt; double behindT = 0, noBackUntil = 0, swapT = 0, swingD = 1e9, swingT = -1; bool swingHold = false;   // swing: how close its body came to another's while turning round, last look   // stuck: backs away from there and finds another way
     // stuck at run time (Unstick): how often on this leg, since when it pushes without moving, how long it has tried without headway; backing up its own track (freeLine, for
     // the rear axle); a stricter way asked for (as if loaded: gentle climbs, firm ground; a wider berth); blocked by it, and how often;
     // headway: where it was headT ago, and the last machine that held it up (blocker, blockerT): no headway behind one for long, it goes round
-    int unstuck = 0; double pushT = -1, tryT = 0, tryAt = 0, headT = -1, blockerT = -1; V2 headP; std::string blocker; bool freeing = false; std::vector<V2> freeLine; double freeT = 0; bool strict = false, stuckBlocked = false; int blockedN = 0; double retryIn = 30;
+    int unstuck = 0; double standT = -1; double pushT = -1, tryT = 0, tryAt = 0, headT = -1, blockerT = -1; V2 headP; std::string blocker; bool freeing = false; std::vector<V2> freeLine; double freeT = 0; bool strict = false, stuckBlocked = false; int blockedN = 0; double retryIn = 30;
     int backTries = 0;               // how often it stalled backing out and looked for another way
     // making way (MakeWay): it waits (its turn, a one-lane road) where another, going elsewhere, has to pass. It keeps its wait clear of that
     // one's way (clearOf, while clearUntil), and if it already stands in it, backs up its own route (wayLine, for the rear axle) to wayS
@@ -522,7 +522,7 @@ private:
     // (ahead: only what has stood a few seconds, for looking ahead along a route)
     struct Stand { std::string name; std::vector<V2> pts; double soft = 0, hard = 0; };
     std::vector<Stand> Standing(const TruckRun& r, bool ahead) const;
-    void LookAhead(TruckRun& r, const MachineView& m); bool TakePeek(TruckRun& r, RouteAnswer& a);
+    void LookAhead(TruckRun& r, const MachineView& m); bool TakePeek(TruckRun& r, RouteAnswer& a); bool WayAhead(TruckRun& r, double badS); bool TakeWay(TruckRun& r, RouteAnswer& a); void Splice(TruckRun& r, const RouteAnswer& a);
     bool GoalOf(const TruckRun& r, Place& out) const; Json DestJ(const TruckRun& r) const;
     bool SideStep(TruckRun& r, const MachineView& m, const MachineView& b);
     bool TipEdge(const MachineView& m, Place& gp, std::string* into) const;   // a tip at a drop: the place moved so that the body hangs over it
