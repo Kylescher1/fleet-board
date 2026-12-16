@@ -128,6 +128,7 @@ struct Job {
     // (not saved) ore first (board_site.cpp, OreTick): what its dig place digs, for the card; the ore's bottom there (a grade is not
     // cut below it); and when the board moved the dig place onto ore, where it was set (home) and where it was put (setTo)
     double oreLookAt = -1e9; bool oreFound = false, oreInWay = false; DigSpot oreFoundSpot;   // (OreTick: the last search)
+    std::string advNo; V2 advFrom, advAt{NAN, NAN};   // (not saved) why the board last kept the dig place where it was when the loader asked to follow the face (said once); where it began following the face, and where the last such move left it (DigAdvance)
     std::vector<V2> digFailed; std::string digMoved; double digMovedAt = -1e9;   // (not saved) dig points the loader found nothing at; the last time the board moved the dig place for it, and why (DigFailTick)
     std::string oreNote; double oreFloor = NAN, oreFloorSeen = NAN, oreAt = -1e9, oreMovedAt = -1e9; V2 oreHome, oreSetTo, oreFloorAt; bool oreMoved = false;   // oreFloor: as told (to 10 cm); oreFloorSeen: as found at oreFloorAt
     // (not saved) the board moved the load place to level ground (board_level.cpp MoveLoadLevel): spots it found trucks could not
@@ -445,6 +446,7 @@ public:
     // ---- Steady Loader (fleet_link.h), any thread
     int LoaderOrder(const char* loader, FleetLoaderOrder* out);
     int DigGrade(const char* loader, double* slope);
+    int DigAdvance(const char* loader, double by, double* x, double* z);   // the face went back: the dig place follows it along its line (board_site.cpp)
     // a dig place's grade: from its stick group (a plane through the nearest sticks), else the height set; n: sticks it used
     bool GradeOf(const Place& d, double& y, double& slope, int* n = nullptr) const;
     std::vector<GradeStick> gradeSticks;

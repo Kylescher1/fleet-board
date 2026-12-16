@@ -412,7 +412,14 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
                 if (lw.waiter[0] && lw.waited > 0) { in.waiter = lw.waiter; in.waited = lw.waited; for (int i = 0; i < lw.waiter_count; i++) if (std::isfinite(lw.waiter_pts[i].x) && std::isfinite(lw.waiter_pts[i].z)) in.waiterWay.push_back(V2{lw.waiter_pts[i].x, lw.waiter_pts[i].z}); }
             } else if (o.load_x != 0 || o.load_z != 0) { V2 lp{o.load_x, o.load_z}; for (double k = 8; k >= -18; k -= 2) in.way.push_back(lp + Dir(o.load_heading) * k); }
         }
-        Out out = u.core.Tick(in); Write(u, row, out); wrote = engine = true;
+        // the face goes back as it is dug: the dig place follows it (core.h FollowFace). With a board the board moves its place and
+        // says where it is now, and that is the order from then on (no new dig place: it goes on); on its own keys it simply moves
+        u.core.mayAdvance = [&u](double by) {
+            if (!u.ordered) return true;
+            double x = 0, z = 0; if (!u.link.DigAdvance(u.name.c_str(), by, &x, &z)) return false;
+            u.ox = x; u.oz = z; ml->Log(MOD, "%s: its dig place moves %.1f m along its line, to %.1f, %.1f", u.name.c_str(), by, x, z); return true;
+        };
+        Out out = u.core.Tick(in); Write(u, row, out); wrote = engine = true; u.core.mayAdvance = nullptr;
         if (u.ordered && ++u.planTick % 10 == 0) {   // its way, for the board's trucks to keep out of (six times a second)
             std::vector<V2> way; u.core.Planned(way); std::vector<double> xz; for (V2 q : way) { xz.push_back(q.x); xz.push_back(q.z); }
             u.link.PutPlan(u.name.c_str(), xz.data(), (int)way.size(), 2.0, u.ox, u.oz, 9);
