@@ -58,7 +58,8 @@ typedef void (*FleetBoardLoaderReportFn)(const char* loader, const FleetLoaderRe
  * up or down. 0: dig as the ground lies. A separate function, so a board without it and a loader that never asks both work. */
 typedef int (*FleetBoardDigGradeFn)(const char* loader, double* slope);
 /* FleetBoardDigAdvance(name, by, &x, &z): the face has gone back as it was dug (the pile's foot further along the dig line at
- * every dig): the loader asks to move its job's dig place `by` m along its own heading (less than 0: back toward the loader).
+ * every dig): the loader asks to move its job's dig place `by` m along its own heading (on into the face only:
+ * `by` under 0 is refused).
  * 1: the board has moved it (x, z: where it is now; the order says so too, and it is not a new dig place: the loader goes on
  * from there without stopping). 0: it stays (the ground there, no ore there, too far from the load place...). Looked up like
  * FleetBoardDigGrade: a loader with a board without it does not move the place. */

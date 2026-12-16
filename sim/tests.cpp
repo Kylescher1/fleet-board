@@ -3586,7 +3586,7 @@ static void TestOreSite() {
     }
 }
 static void TestOreDigPlace() {
-    printf("ore first: a job's dig place moves onto ore close by\n");
+    printf("ore first: a job's dig place on dirt stays; the card says where the ore is\n");
     struct Case { const char* what; double x0, x1; bool on, start; };
     for (Case c : {Case{"ore 12 m to the side", 10, 16, true, true}, Case{"ore 40 m away", 40, 46, true, true}, Case{"ore first off", 10, 16, false, true}, Case{"not started", 10, 16, true, false}, Case{"ore where the trucks stand", -3, 3, true, true}}) {
         Board b; b.PlanOnOwnThread(false);
@@ -3604,21 +3604,17 @@ static void TestOreDigPlace() {
         Json js = StateOf(b)["jobs"][(size_t)0]; std::string note = js["oreNote"].Str();
         bool moved = Dist({o.dig_x, o.dig_z}, {0, 0}) > 1;
         if (!strcmp(c.what, "ore 12 m to the side")) {
-            CHECK(moved && o.dig_x >= 9 && o.dig_x <= 16, "%s: moved onto it (dig at %.1f, %.1f)", c.what, o.dig_x, o.dig_z);
-            CHECK(note.find("digging rusty_ore") == 0 && note.find("moved") != std::string::npos, "the card says so: %s", note.c_str());
-            CHECK(o.has_grade && std::fabs(o.grade_y - -1.5) < 1e-6, "the grade (-5) is not cut below the ore's bottom: %.2f", o.grade_y);
-            // dug out there: on to more ore, never further than 25 m from where it was set
-            V2 at{o.dig_x, o.dig_z};
-            NavData d2; d2.grid = d.grid; d2.ore = OreLand(200, [&](double x, double z) { return x >= 10 && x <= 16 && z >= 0 && z <= 10 && std::fabs(x - at.x) > 3 ? 1.5 : 0.0; }); b.SetNav(d2);
-            for (int k = 0; k < 10; k++) tick();
+            CHECK(!moved, "%s: it stays where it was put (dig at %.1f, %.1f)", c.what, o.dig_x, o.dig_z);
+            CHECK(note.find("digging dirt") == 0 && note.find("rusty_ore") != std::string::npos && note.find("move the dig place there") != std::string::npos, "the card says where the ore is: %s", note.c_str());
+            CHECK(o.has_grade && o.grade_y == -5, "on dirt: the grade as set (%.2f)", o.grade_y);
+            for (int k = 0; k < 20; k++) tick();   // a minute on: still not moved
             b.LoaderOrder("large_loader_2", &o);
-            CHECK(Dist({o.dig_x, o.dig_z}, at) > 1 && Dist({o.dig_x, o.dig_z}, {0, 0}) <= 25.01, "on to the ore left (%.1f, %.1f)", o.dig_x, o.dig_z);
-            // moved by hand: that is where it is measured from now
+            CHECK(Dist({o.dig_x, o.dig_z}, {0, 0}) < 1e-6 && !Logged(b, " m onto "), "a minute on, it still stays (%.1f, %.1f)", o.dig_x, o.dig_z);
+            // moved by hand away from the ore: it stays, and says there is none near
             snprintf(buf, sizeof buf, R"({"op":"place.set","id":%d,"x":-60,"z":0})", (int)js["dig"].Num()); Cmd(b, buf);
             for (int k = 0; k < 4; k++) tick();
             b.LoaderOrder("large_loader_2", &o); note = StateOf(b)["jobs"][(size_t)0]["oreNote"].Str();
             CHECK(std::fabs(o.dig_x - -60) < 1e-6 && note.find("no ore within 25 m") != std::string::npos, "moved by hand away from the ore: it stays (%.1f) and says why: %s", o.dig_x, note.c_str());
-            CHECK(o.has_grade && o.grade_y == -5, "off the ore: the grade as set (%.2f)", o.grade_y);
         } else if (!strcmp(c.what, "ore 40 m away")) {
             CHECK(!moved, "%s: it stays (%.1f)", c.what, o.dig_x);
             CHECK(note == "digging dirt \xe2\x80\x94 no ore within 25 m", "the card says so: %s", note.c_str());
@@ -3627,13 +3623,15 @@ static void TestOreDigPlace() {
         } else if (!strcmp(c.what, "ore first off")) {
             CHECK(!moved && note == "digging dirt" && o.grade_y == -5, "%s: it stays (%.1f): %s", c.what, o.dig_x, note.c_str());
         } else {
-            CHECK(!moved && note.find("m away: the dig place moves onto it when the job runs") != std::string::npos, "%s: it stays (%.1f) and says where the ore is: %s", c.what, o.dig_x, note.c_str());
+            CHECK(!moved && note.find("move the dig place there") != std::string::npos, "%s: it stays (%.1f) and says where the ore is: %s", c.what, o.dig_x, note.c_str());
         }
     }
 }
-// the quarry with ore beside the dig place: what goes into the trucks, with ore first on and off (as the sell point weighs it)
+// the quarry with ore beside the dig place: what goes into the trucks, with ore first on and off (as the sell point weighs it).
+// The board does not move the dig place onto the ore (the owner's rule): with ore first on the card says where it is, and the
+// trucks get what is dug where the user put it
 static void TestOreHaul() {
-    printf("ore first: the trucks get ore, not dirt\n");
+    printf("ore first: ore beside the dig place: the card says where, the dig place stays\n");
     double share[2] = {0, 0};
     for (int on = 1; on >= 0; on--) {
         sim::World w; w.Quarry(3, false);
@@ -3642,17 +3640,19 @@ static void TestOreHaul() {
         Cmd(w.board, R"({"op":"job.start","id":1})");
         for (int k = 0; k < 60 * 60 * 12; k++) w.Step(1.0 / 60);
         double all = w.oreKg + w.dirtKg; share[on] = all > 0 ? w.oreKg / all : 0;
-        printf("  ore first %s: %.0f t loaded, %.0f%% ore\n", on ? "on" : "off", all / 1000, 100 * share[on]);
+        std::string note = StateOf(w.board)["jobs"][(size_t)0]["oreNote"].Str();
+        printf("  ore first %s: %.0f t loaded, %.0f%% ore; %s\n", on ? "on" : "off", all / 1000, 100 * share[on], note.c_str());
         CHECK(all > 20000, "loads went out (%.0f kg)", all);
+        if (on) CHECK(note.find("rusty_ore") != std::string::npos && note.find("move the dig place there") != std::string::npos, "ore first: the card says where the ore is: %s", note.c_str());
     }
-    CHECK(share[1] > 0.5, "ore first: most of it ore (%.0f%%)", 100 * share[1]);
+    CHECK(share[1] < 0.2, "ore first: the dig place stays on the dirt where it was put (%.0f%% ore)", 100 * share[1]);
     CHECK(share[0] < 0.2, "without: the dirt at the dig place (%.0f%% ore)", 100 * share[0]);
 }
 
-// the loader finds nothing to dig at its dig place (Steady Loader: "the bucket comes up empty: move the dig place"): the board moves
-// the dig place to the nearest face (ore first) and the job goes on; with none within 40 m it says so and leaves it to the user
+// the loader finds nothing to dig at its dig place (Steady Loader: "the bucket comes up empty: move the dig place"): the board does
+// not move it (the owner's rule: only on along its line as the face goes back); the card asks the user, once, and the job stays on
 static void TestDigFail() {
-    printf("nothing to dig: the dig place moves to the nearest face\n");
+    printf("nothing to dig: the dig place stays, and the card asks the user to move it\n");
     for (int c = 0; c < 4; c++) {   // 0: a bank 12 m ahead; 1: ore 35 m to the side (cut to a grade); 2: nothing anywhere near;
                                     // 3: as 0, but most of the bank was dug away since the survey, and the loader's words never change
         sim::World w; w.board.PlanOnOwnThread(false); w.Quarry(3, false); w.loaders[0].thin = true;
@@ -3678,16 +3678,18 @@ static void TestDigFail() {
         Json js = StateOf(w.board)["jobs"][(size_t)0]; double got = w.oreKg + w.dirtKg - kgAtMove;
         FleetLoaderOrder fo; w.board.LoaderOrder("large_loader_2", &fo); V2 last{fo.dig_x, fo.dig_z}; int moves = 0; { Json st = StateOf(w.board); for (size_t i = 0; i < st["log"].Size(); i++) if (st["log"][i]["text"].Str().find("moves its dig place") != std::string::npos) moves++; }
         printf("  case %d: moved at %.0f s to %.1f, %.1f (%d moves, now at %.1f, %.1f); %.0f t after; %d empty buckets; %s\n", c, movedAt, to.x, to.z, moves, last.x, last.z, got / 1000, w.loaders[0].empties, js["digMoved"].Str().c_str());
+        int asks = 0; { Json st = StateOf(w.board); for (size_t i = 0; i < st["log"].Size(); i++) if (st["log"][i]["text"].Str().find("found nothing to dig at") != std::string::npos) asks++; }
+        printf("  case %d: asked the user %d times\n", c, asks);
         CHECK(js["active"].Bool(), "case %d: the job keeps going", c);
-        if (c == 0) {
-            CHECK(movedAt > 0 && std::fabs(to.x) <= 15 && to.z >= 11 && to.z <= 19, "case 0: moved to the bank's foot (%.1f, %.1f)", to.x, to.z);
-            CHECK(Logged(w.board, "moves its dig place") && got > 20000 && w.loaders[0].problem.empty(), "case 0: logged, and loads go out from there (%.0f kg)", got);
-        } else if (c == 3) {
-            CHECK(moves >= 2 && w.loaders[0].problem.empty() && got > 20000, "case 3: it keeps looking until it digs (%d moves, now at %.1f, %.1f; %.0f kg since the first move)", moves, last.x, last.z, got);
-        } else if (c == 1) {
-            CHECK(movedAt > 0 && to.x >= 28 && to.x <= 40 && w.oreKg > 20000, "case 1: moved onto the ore (%.1f, %.1f), %.0f kg of ore", to.x, to.z, w.oreKg);
-        } else {
-            CHECK(movedAt < 0 && Logged(w.board, "no face within 40 m") && js["digMoved"].Str().find("move the dig place") != std::string::npos, "case 2: stays, and asks: %s", js["digMoved"].Str().c_str());
+        CHECK(movedAt < 0 && moves == 0 && Dist(last, {0, 0}) < 1e-6, "case %d: the board does not move the dig place (now at %.1f, %.1f)", c, last.x, last.z);
+        CHECK(asks == 1 && js["digMoved"].Str().find("move the dig place") != std::string::npos, "case %d: asks the user once: %s", c, js["digMoved"].Str().c_str());
+        if (c == 0) {   // the user moves it to the bank's foot: the loader goes on from there by itself
+            Cmd(w.board, ("{\"op\":\"place.set\",\"id\":" + std::to_string((int)js["dig"].Num()) + ",\"x\":0,\"z\":15,\"h\":0}").c_str());
+            double kg0 = w.oreKg + w.dirtKg;
+            for (int k = 0; k < 60 * 60 * 8; k++) w.Step(1.0 / 60);
+            double after = w.oreKg + w.dirtKg - kg0; Json j2 = StateOf(w.board)["jobs"][(size_t)0];
+            printf("  case 0: moved by hand to the bank's foot: %.0f t after; %s\n", after / 1000, w.loaders[0].problem.c_str());
+            CHECK(j2["active"].Bool() && w.loaders[0].problem.empty() && after > 20000, "case 0: moved by hand, loads go out from there (%.0f kg)", after);
         }
     }
 }
@@ -3731,6 +3733,8 @@ static void TestDigAdvance() {
         CHECK(r == 1 && std::fabs(along - 4) < 0.01 && std::fabs(side) < 0.01 && std::fabs(x - b.dig_x) < 1e-9 && std::fabs(z - b.dig_z) < 1e-9, "case 0: moved 4 m along its own line, and said where to");
         CHECK(a.order_version == b.order_version && std::fabs(b.dig_heading - a.dig_heading) < 1e-9, "case 0: not a new order (the loader goes on without stopping)");
         CHECK(Logged(w.board, "moves Dig 1 4 m along its line to the face"), "case 0: logged");
+        { double bx = 0, bz = 0; int back = w.board.DigAdvance("large_loader_2", -1, &bx, &bz); FleetLoaderOrder c2; w.board.LoaderOrder("large_loader_2", &c2);
+          CHECK(!back && Dist({c2.dig_x, c2.dig_z}, {b.dig_x, b.dig_z}) < 1e-9, "case 0: never back toward the loader (asked 1 m back: %s)", back ? "moved" : "stays"); }
         { Json st = StateOf(w.board); bool on = false; for (size_t i = 0; i < st["places"].Size(); i++) if (st["places"][i]["kind"].Str() == "dig") on = std::fabs(st["places"][i]["x"].Num() - b.dig_x) < 0.01 && std::fabs(st["places"][i]["z"].Num() - b.dig_z) < 0.01; CHECK(on, "case 0: the map shows it where it is now"); }
         double kg0 = w.oreKg + w.dirtKg;
         for (int k = 0; k < 60 * 60 * 8; k++) w.Step(1.0 / 60);
@@ -3749,7 +3753,7 @@ static void TestDigAdvance() {
 // ore on a hillside beside a flat dirt floor (as at NE-ORE): the dig place goes to the toe of the bank on the flat, facing up into
 // it, on ground its own check calls good, and never onto the slope
 static void TestOreOnSlope() {
-    printf("ore first: ore on a hillside, dirt on the flat floor\n");
+    printf("ore first: ore on a hillside, dirt on the flat floor: the card points to the toe of the bank\n");
     Board b; b.PlanOnOwnThread(false);
     auto hill = [](double x, double z) { return std::fabs(x) <= 12 && z > 10 ? std::min(z - 10, 30.0) * 0.5 : 0.0; };   // 50% up from z = 10
     NavData d; d.grid = Land(300, hill); d.ore = OreLand(300, [](double x, double z) { return std::fabs(x) <= 12 && z >= 10 && z <= 40 ? 1.0 : 0.0; });
@@ -3768,10 +3772,14 @@ static void TestOreOnSlope() {
     const CostGrid* g = b.Ground(); Spot sp = g ? CheckSpot(*g, PlaceKind::Dig, p, h) : Spot();
     double foot = hill(p.x, p.z), ahead = hill(p.x + Dir(h).x * 6, p.z + Dir(h).z * 6);
     printf("  dig place at %.1f, %.1f facing %.0f deg; ground %.1f m, 6 m on %.1f m; check level %d; %s\n", p.x, p.z, h / DEG, foot, ahead, sp.level, note.c_str());
-    CHECK(Dist(p, {-22, 2}) > 1 && Dist(p, {-22, 2}) <= 25.01, "moved, within 25 m (%.1f, %.1f)", p.x, p.z);
-    CHECK(g && sp.level == 0, "its own ground check is good (level %d)", sp.level);
-    CHECK(foot < 0.3 && ahead >= 1.5, "at the foot of the bank, facing up into it (foot %.1f m, 6 m on %.1f m)", foot, ahead);
-    CHECK(note.find("ironstone") != std::string::npos || note.find("rusty_ore") != std::string::npos, "digging the ore: %s", note.c_str());
+    CHECK(Dist(p, {-22, 2}) < 1e-6, "the dig place stays where it was put (%.1f, %.1f)", p.x, p.z);
+    CHECK(note.find("ironstone") != std::string::npos || note.find("rusty_ore") != std::string::npos, "the card names the ore: %s", note.c_str());
+    // where the card points: the toe of the bank on the flat, within 25 m, on ground its own check calls good
+    double ax = NAN, az = NAN; size_t at = note.rfind(" at "); if (at != std::string::npos) sscanf(note.c_str() + at + 4, "%lf, %lf", &ax, &az);
+    V2 q{ax, az}; double qf = hill(q.x, q.z);
+    printf("  the card points to %.0f, %.0f (ground %.1f m)\n", q.x, q.z, qf);
+    CHECK(std::isfinite(ax) && Dist(q, {-22, 2}) > 1 && Dist(q, {-22, 2}) <= 26 && qf < 0.3 && std::fabs(q.x) <= 14 && q.z < 11, "it points to the toe of the bank on the flat (%.0f, %.0f)", q.x, q.z);
+    CHECK(g && note.find("move the dig place there") != std::string::npos, "and asks the user to move it there: %s", note.c_str());
 }
 
 // NE-ORE, December 2026: the dig line ran up an ore bank (ore on top of nearly all of it, deeper than is read) and the loads sold

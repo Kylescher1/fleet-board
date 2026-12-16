@@ -224,8 +224,10 @@ static int RecedeCase() {
         if (!k.Start(w.See())) { printf("recede %d: did not start\n", r); bad++; continue; }
         // a dig's time: from leaving the truck (or the last dig) to the bucket full and backed out, the trips to the truck left out
         double t = 0, leave = -1, digT = 0, pileT = 0; int dn = 0; std::vector<double> cyc, foot, pile;
+        const V2 put = k.dig.p; double on = 0, cameBack = 0;   // the dig place along its line from where it was put: never less (forward only)
         while (t < 6000 && k.state != OFF && dn < digs) {
             double hit0 = w.hitT; Out o = k.Tick(w.See()); w.Step(o); t += DT;
+            { double a = Dot(k.dig.p - put, Dir(w.dig_h)); cameBack = std::max(cameBack, on - a); on = std::max(on, a); }
             if (hit0 == 0 && w.hitT > 0 && verbose) printf("   *** TOUCH in %s at %.0f s, dig %d\n", Name(k.state), t, dn);
             if (k.state == TO_DIG || k.state == LOWER || k.state == PUSH || k.state == FILL || k.state == CURL || k.state == BACK) digT += DT;
             if (k.state == LOWER || k.state == PUSH || k.state == FILL || k.state == CURL || k.state == BACK) pileT += DT;   // (on the dig line: not the trip from the truck)
@@ -234,6 +236,7 @@ static int RecedeCase() {
                 for (auto it = recLog.rbegin(); it != recLog.rend(); ++it) { size_t q = it->find("foot at "); if (q != std::string::npos) { foot.push_back(atof(it->c_str() + q + 8)); break; } } }
         }
         int mv = 0; for (auto& l : recLog) if (l.find("moves the dig place") != std::string::npos) mv++; moves += mv;
+        if (cameBack > 0.01) { printf("   FAILED: the dig place came back %.2f m toward the loader: forward only\n", cameBack); bad++; }
         auto mean = [](const std::vector<double>& v, size_t a, size_t b) { double s = 0; int c = 0; for (size_t i = a; i < b && i < v.size(); i++) { s += v[i]; c++; } return c ? s / c : 0.0; };
         size_t m = cyc.size(); double e = mean(cyc, 1, 6), l = mean(cyc, m > 6 ? m - 5 : 0, m), pe = mean(pile, 1, 6), pl = mean(pile, m > 6 ? m - 5 : 0, m), fe = mean(foot, 1, 6), fl = mean(foot, m > 6 ? m - 5 : 0, m);
         printf("recede %d: %s%s%s, %d digs, the face %.1f m on; a dig %.0f s at first, %.0f s the last 5 (on the dig line %.0f s, %.0f s); the pile's foot %+.1f m at first, %+.1f m the last 5; the dig place moved %d times, %.1f m on; touched the truck %.2f s\n",
@@ -241,7 +244,10 @@ static int RecedeCase() {
         if (w.hitT > 0) printf("   touched: %s\n", w.part);
         pileE += pe; pileL += pl;
         early += e; late += l; footE += fe; footL += fl; n++; if (k.state == OFF) fails++;
-        if (adv && (k.state == OFF || dn < digs || w.hitT > 0 || mv < 2 || pl > pe + 3 || fl > Core::ADV_AT + 0.5)) { printf("   FAILED\n"); bad++; }
+        // spilled toward the loader at first (FACE0 under 0): it digs on from where it was put (it no longer comes back), so its digs
+        // grow until the face has gone back past the place: that bound is not asked, the rest is (and it never comes back)
+        const bool spilled = getenv("FACE0") && atof(getenv("FACE0")) < 0;
+        if (adv && (k.state == OFF || dn < digs || w.hitT > 0 || mv < (spilled ? 1 : 2) || (!spilled && pl > pe + 3) || fl > Core::ADV_AT + 0.5)) { printf("   FAILED\n"); bad++; }
     }
     printf("recede (%s, the face %.1f m further on each dig): a dig %.0f s at first, %.0f s at the end (on the dig line %.0f s, then %.0f s); the pile's foot %+.1f m, then %+.1f m; %d moves; %d of 4 stopped\n", adv ? "the place follows the face" : "NOADV: as it was", per, early / std::max(1, n), late / std::max(1, n), pileE / std::max(1, n), pileL / std::max(1, n), footE / std::max(1, n), footL / std::max(1, n), moves, fails);
     printf("recede: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;

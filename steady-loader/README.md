@@ -23,7 +23,9 @@ As the face is dug back, the dig place follows it: once the pile's foot has been
 in a row, the board moves the dig place along its own line to 1 m short of the face (its log says "moves Dig 1 ... m along its
 line to the face"), and the loader goes on without stopping. It stays where it is on poor ground, where the ore ends (ore first),
 or more than 8 m further from the load spot than where it was put (move the load spot along then); once the face is out of
-reach the board finds it another face as before. With its own keys the dig place follows the face the same way, 8 m at most.
+reach it says there is nothing along the dig line and the job card asks you to move the dig place (the board does not move
+it anywhere else by itself). It never comes back toward the loader, even when the pile has spilled toward it. With its own keys
+the dig place follows the face the same way, 8 m at most.
 
 ## With its own keys
 | Key | What it does |

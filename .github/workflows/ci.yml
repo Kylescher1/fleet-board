@@ -72,6 +72,8 @@ jobs:
           BED=1 BEDLEN=4 ./build/loader-sim
           # the face goes back as it is dug: the dig place follows it along its line, and a dig takes as long at the end as at first
           RECEDE=0.3 ./build/loader-sim
+          # spilled toward the loader at first: the dig place never comes back (forward only), and still follows the face on
+          FACE0=-3 RECEDE=0.3 ./build/loader-sim
           g++ -std=c++17 -O2 -Wall -Wextra -Isteady-loader/src steady-loader/test/ready.cpp -o build/loader-ready
           ./build/loader-ready
 

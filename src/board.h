@@ -136,7 +136,7 @@ struct Job {
     // what the last bites took out of the ground at this dig place (OreBites): m3 in all and of ore, the last 15 m3 or so
     double biteVol = 0, biteOre = 0; V2 biteAt; double biteH = 0; uint32_t biteSeq = 0; bool bitePoorSaid = false;
     std::vector<V2> digFailed; std::string digMoved; double digMovedAt = -1e9;   // (not saved) dig points the loader found nothing at; the last time the board moved the dig place for it, and why (DigFailTick)
-    std::string oreNote; double oreFloor = NAN, oreFloorSeen = NAN, oreAt = -1e9, oreMovedAt = -1e9; V2 oreHome, oreSetTo, oreFloorAt; bool oreMoved = false;   // oreFloor: as told (to 10 cm); oreFloorSeen: as found at oreFloorAt
+    std::string oreNote; double oreFloor = NAN, oreFloorSeen = NAN, oreAt = -1e9; V2 oreHome, oreSetTo, oreFloorAt; bool oreMoved = false;   // oreFloor: as told (to 10 cm); oreFloorSeen: as found at oreFloorAt
     // (not saved) the board moved the load place to level ground (board_level.cpp MoveLoadLevel): spots it found trucks could not
     // be loaded at (never moved back to), how often and when it moved it, and why (for the card)
     std::vector<V2> loadFailed; int loadMoves = 0; double loadMovedAt = -1e9, loadCheckAt = -1e9; std::string loadMoved;
@@ -703,14 +703,13 @@ private:
     OreLook SiteOre(const DigSite& s, int i) const;               // over a point's cell
     int SiteNext(Job& j, DigSite& s, int from);                   // the next point to dig from `from` on (passing over those down to grade or with no ore); size(): none
     bool SiteOreKnown(DigSite& s);                                // the site has ore on top somewhere (so points without it are passed over)
-    void OreTick();                                               // plain jobs: the card's note, the ore floor, and the dig place onto ore close by
+    void OreTick();                                               // plain jobs: the card's note (where ore lies close by: advice, it is not moved there), the ore floor
     double FaceAt(V2 p, double h) const;                          // how far the ground ahead of a dig point (2 to 8 m along its line) stands over its foot (NAN: not known)
     bool DigTried(const Job& j, V2 p) const;                      // the loader found nothing to dig near there before
     V2 DigHome(Job& j, const Place& dig);                         // where the user last put the job's dig place (the board's moves are measured from there)
-    void DigMovedTo(Job& j, Place& dig, V2 to, double h);         // the board moves it (ore first, nothing to dig)
     bool FindDigSpot(const Job& j, const Place& dig, V2 home, double near, double reachLoad, double minOre, bool preferOre, DigSpot& out, bool* inWay) const;
     bool Diggable(V2 p, double h, bool graded) const;             // a loader gets something there: a grade to cut to, or a face
-    void DigFailTick();                                           // the loader says there is nothing to dig at its dig place: the board moves it to the nearest face (ore first)
+    void DigFailTick();                                           // the loader says there is nothing to dig at its dig place: an ore site goes on to its next point; a plain job's card asks the user to move it
     std::string SetJobSite(Job& j, int id);
     Json SiteJ(const DigSite& s, bool progress) const;
     Json SiteCommand(const std::string& op, const Json& c);       // site.set, site.del, site.skip, site.reset

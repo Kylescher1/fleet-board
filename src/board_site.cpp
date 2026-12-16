@@ -9,8 +9,8 @@
 //
 // Ore first: where the survey knows the ground's material (OreGrid: the top layer's material, and how much ore lies from the
 // surface down), a site with ore on top anywhere passes over its points with none, and a point is done once its ore is dug out
-// (under 15% of its cell still shows ore on top). A job's own dig place (OreTick) moves onto ore within 25 m when it digs none,
-// and a grade is not cut below the ore's bottom. Settings::oreFirst turns all of it off. Material not known: as before.
+// (under 15% of its cell still shows ore on top). A job's own dig place (OreTick) is not moved onto ore: the card says where
+// the nearest ore within 25 m is, for the user to move it; and a grade is not cut below the ore's bottom. Settings::oreFirst turns all of it off. Material not known: as before.
 //
 // What a loader gets is what its bucket cuts, not what shows up the bank (CutOre). At NE-ORE (December 2026) one dig place, at
 // (404.1, -542.5) facing 128, had ore on top of the samples from 4 m up its line on ("11.9 m of it" on the card) and its loads
@@ -20,7 +20,7 @@
 // cut (the grade; without one, the floor it comes in on), each sample's column taken from its layers (ore on top, what is not
 // ore under it, ore under that). And what did come out is watched (OreBites): where the ground came down between two surveys
 // along the dig line, and what those columns were made of: "last bites ~x% ore" on the card, as advice (the board moves no dig
-// place for it, and whether it stays or moves onto ore goes by the samples with ore on top, as before). NOT YET CHECKED against
+// place for it; whether the card calls it ore goes by the samples with ore on top, as before). NOT YET CHECKED against
 // the game: that the layers are what they are taken for (GET /api/layers shows them). By the top material alone the two places
 // above came out as 68% and 84..93% in what is cut first, and 44% (sold: about 13%) and 91% (sold: 98%) in what came down. The depth of the ore is read up to 12.7 m only: more than that is "over 12 m".
 #include "nav.h"
@@ -350,18 +350,13 @@ V2 Board::DigHome(Job& j, const Place& dig) {   // where the user last put the d
     if (Dist(dig.p, j.oreHome) > 0.1) j.digFailed.clear();   // put somewhere new by hand: what was found empty before is the user's to judge again
     j.oreMoved = false; j.oreHome = dig.p; return dig.p;
 }
-void Board::DigMovedTo(Job& j, Place& dig, V2 to, double h) {   // the board moves the dig place (the loader takes it as a new order)
-    V2 was = dig.p; double wasH = dig.h; DigHome(j, dig); dig.p = to; dig.h = h; PlacePathsMoved(dig, was, wasH);
-    j.oreMoved = true; j.oreSetTo = to;
-    if (!j.loader.empty()) loaders[j.loader].orderVersion++;
-}
 // The face has gone back as it was dug: Steady Loader finds the pile's foot further along the dig line at every dig, and asks to
 // move the dig place `by` m along its own heading (core.h FollowFace). Moved: it goes on from there, no new order (x, z: where it is
-// now). Kept: on ground the place's check calls poor, off the ore onto dirt (ore first: OreTick and DigFailTick find it the ore
-// elsewhere), more than 8 m further from the load spot than where it was put (the load spot stays: the trips to the truck grow,
+// now). The only move the board makes to a plain job's dig place by itself (the owner's rule): on along its own line, never
+// back, never sideways. Kept: on ground the place's check calls poor, off the ore onto dirt (ore first: the card says where ore is), more than 8 m further from the load spot than where it was put (the load spot stays: the trips to the truck grow,
 // and Steady Loader's way back from it gets tight), or an ore site's point (the site moves it).
 int Board::DigAdvance(const char* loader, double by, double* x, double* z) {
-    if (!loader || !x || !z || !std::isfinite(by) || std::fabs(by) > 12 || std::fabs(by) < 0.05) return 0;
+    if (!loader || !x || !z || !std::isfinite(by) || by > 12 || by < 0.05) return 0;   // (forward only)
     std::lock_guard<std::mutex> l(mu);
     Job* j = JobOfLoader(loader); if (!j || IsDigger(loader) || j->site) return 0;
     Place* dig = FindPlace(j->dig); if (!dig || dig->kind != PlaceKind::Dig) return 0;
@@ -379,8 +374,8 @@ int Board::DigAdvance(const char* loader, double by, double* x, double* z) {
     const V2 was = dig->p; const double wasH = dig->h; dig->p = to; PlacePathsMoved(*dig, was, wasH);
     if (dig->hasGrade && dig->onGrade && dig->gradeGroup < 0) dig->grade += dig->gradeSlope / 100 * by;   // a grade set by hand is given at the place, rising along its line: the same plane from where it is now (Steady Loader keeps it too, core.h FollowFace)
     j->oreMoved = true; j->oreSetTo = to; if (Dist(j->oreFloorAt, was) < 0.1) j->oreFloorAt = to;   // (home stays where it was set; the ore's bottom found there holds)
-    snprintf(b, sizeof b, "moved %.0f m along its line %s", std::fabs(by), by > 0 ? "to the face as it was dug back" : "back toward a spill");
-    Log(0, "%s: %s moves %s %.0f m along its line %s", j->name.c_str(), loader, dig->name.c_str(), std::fabs(by), by > 0 ? "to the face" : "back toward the spill");
+    snprintf(b, sizeof b, "moved %.0f m along its line to the face as it was dug back", by);
+    Log(0, "%s: %s moves %s %.0f m along its line to the face", j->name.c_str(), loader, dig->name.c_str(), by);
     j->digMoved = b; j->digMovedAt = now; j->advAt = to; dirty = true;
     *x = to.x; *z = to.z; return 1;
 }
@@ -389,7 +384,7 @@ bool Board::Diggable(V2 p, double h, bool graded) const {   // a loader gets som
     double f = FaceAt(p, h); return std::isnan(f) || f >= 0.8;
 }
 
-// A new dig place for a job (ore first, nothing to dig): where a loader can stand on firm, flat ground at the TOE of a bank and cut
+// Where a job could dig instead (ore first: for the card's advice only, the dig place is not moved there): where a loader can stand on firm, flat ground at the TOE of a bank and cut
 // into it, facing up the bank (not standing on it): its own ground check (CheckSpot, as the page's) good, or only fair when
 // nothing good is in reach; the way there from the load spot drivable (CostGrid::Line, as the trucks' planner judges ground);
 // the line clear of the load spot's truck; not back where it found nothing before. minOre > 0: that much ore along the line,
@@ -426,7 +421,6 @@ bool Board::FindDigSpot(const Job& j, const Place& dig, V2 home, double near, do
 }
 
 void Board::DigFailTick() {
-    const double REACH = 40;   // m it looks about the dig place
     for (auto& j : jobs) {
         if (j.loader.empty() || !j.active || IsDigger(j.loader)) continue;
         auto lit = loaders.find(j.loader); if (lit == loaders.end()) continue;
@@ -439,7 +433,7 @@ void Board::DigFailTick() {
         if (!fresh && !still) continue;
         lr.failSeen = std::max(lr.failSeen, lr.failAt); lr.failSeenT = now;
         std::string why = lr.rep.problem;
-        V2 home = DigHome(j, *dig);
+        DigHome(j, *dig);
         j.digFailed.push_back(dig->p); if (j.digFailed.size() > 32) j.digFailed.erase(j.digFailed.begin());
         if (DigSite* s = j.site ? FindSite(j.site) : nullptr) {   // an ore site: that point is done with, on to the next
             if (s->cur >= 0 && s->cur < (int)s->cells.size()) {
@@ -450,24 +444,15 @@ void Board::DigFailTick() {
             }
             continue;
         }
-        // the nearest good face, ore first; reachable from the same load spot (no more than 25 m further than from where the user put it)
-        const Place* lp = FindPlace(j.load); if (lp && lp->kind != PlaceKind::Load) lp = nullptr;
-        DigSpot sp; bool done = FindDigSpot(j, *dig, home, REACH, lp ? Dist(home, lp->p) + 25 : 1e18, 0, set.oreFirst, sp, nullptr);
-        if (done) {
-            double d = Dist(sp.p, dig->p); const char* what = sp.isOre ? "an ore face" : "a face"; DigMovedTo(j, *dig, sp.p, sp.h);
-            char b[200]; snprintf(b, sizeof b, "moved %.0f m to %s: nothing to dig where it was", d, what);
-            Log(1, "%s: %s moves its dig place %.0f m to %s (where it was: %s)", j.name.c_str(), j.loader.c_str(), d, what, why.c_str());
-            j.digMoved = b; j.digMovedAt = now;
-        }
-        if (!done) {
-            Log(2, "%s: %s found nothing to dig and there is no face within %.0f m it can dig from its load spot: move the dig place", j.name.c_str(), j.loader.c_str(), REACH);
-            j.digMoved = "nothing to dig there, and no face within 40 m: move the dig place"; j.digMovedAt = now;
-        }
+        // a plain job: the board does not move it (the owner's rule: only on along its line, as the face goes back). The card asks the
+        // user; the loader waits there (Steady Loader has stopped on it), and this is said once for this place (DigTried)
+        Log(2, "%s: %s found nothing to dig at %s (%s): move the dig place", j.name.c_str(), j.loader.c_str(), dig->name.c_str(), why.c_str());
+        j.digMoved = "nothing to dig there: move the dig place"; j.digMovedAt = now;
     }
 }
 
 void Board::OreTick() {
-    const double REACH = 25, STAY = 0.35, GO = 0.6;   // m from where the dig place was set; ore on top along the dig line to stay, and to move there
+    const double REACH = 25, STAY = 0.35, GO = 0.6;   // m from where the dig place was set; ore on top along the dig line to call it ore, and to point the user there
     for (auto& j : jobs) {
         if (now - j.oreAt < 2 && now >= j.oreAt) continue;
         j.oreAt = now;
@@ -494,30 +479,25 @@ void Board::OreTick() {
             else if (L.cutVol > 0) snprintf(b, sizeof b, "digging %s (%s; ~%.0f%% ore in what it cuts first)", L.top.c_str(), thickWords(L).c_str(), 100 * L.frac);
             else snprintf(b, sizeof b, "digging %s (%s)", L.top.c_str(), thickWords(L).c_str());
             note = b;
-            if (j.oreMoved && Dist(dig->p, j.oreSetTo) < 0.1) { snprintf(b, sizeof b, ": moved %.0f m onto it from where it was set", Dist(dig->p, j.oreHome)); note += b; }
+            if (j.oreMoved && Dist(dig->p, j.oreSetTo) < 0.1) { snprintf(b, sizeof b, ": moved %.0f m on along its line from where it was set", Dist(dig->p, j.oreHome)); note += b; }
             note += biteWords();
         } else if (L.known) {
             note = atFloor ? "down to the bottom of the " + L.top : "digging " + L.top;
             note += biteWords();
             if (set.oreFirst && !j.site) {
-                // where the dig place was set: the board's own moves are measured from there, so it never wanders off step by step
-                V2 home = DigHome(j, *dig); double gy, gs; bool graded = GradeOf(*dig, gy, gs) && (dig->hasGrade || dig->gradeGroup >= 0); const Place* lp = FindPlace(j.load); if (lp && lp->kind != PlaceKind::Load) lp = nullptr;
+                // where the dig place was set: the search is measured from there
+                V2 home = DigHome(j, *dig); const Place* lp = FindPlace(j.load); if (lp && lp->kind != PlaceKind::Load) lp = nullptr;
                 double reach = lp ? Dist(home, lp->p) + 15 : 1e18;   // and no further from the load spot than that
-                // the nearest good toe of an ore bank (FindDigSpot); looked for again every 10 s at most while it cannot move there
+                // the nearest good toe of an ore bank (FindDigSpot), for the card; looked for again every 10 s at most
                 bool inWay = false, found = false; DigSpot sp; OreLook& T = sp.ore; V2& to = sp.p;
-                if (now - j.oreLookAt >= 10 || now < j.oreLookAt || (j.active && !j.paused && now - j.oreMovedAt >= 20)) {
+                if (now - j.oreLookAt >= 10 || now < j.oreLookAt) {
                     j.oreLookAt = now; found = FindDigSpot(j, *dig, home, REACH, reach, GO, true, sp, &inWay);
                     j.oreFound = found; j.oreFoundSpot = sp; j.oreInWay = inWay;
                 } else { found = j.oreFound; sp = j.oreFoundSpot; inWay = j.oreInWay; }
-                bool canMove = j.active && !j.paused && !j.loader.empty() && !IsDigger(j.loader);   // (an excavator never drives its tracks)
+                // advice only: the board never moves the dig place onto it (the owner's rule: only on along its line as the face goes back)
                 if (!found) { snprintf(b, sizeof b, inWay ? " \xe2\x80\x94 the ore within %.0f m is where the trucks stand to load" : " \xe2\x80\x94 no ore within %.0f m", REACH); note += b; }
-                else if (canMove && (now - j.oreMovedAt >= 20 || now < j.oreMovedAt)) {
-                    double d = Dist(to, dig->p); DigMovedTo(j, *dig, to, sp.h); j.oreFound = false;
-                    j.oreMovedAt = now; j.oreFloorAt = to; j.oreFloorSeen = T.floor;
-                    Log(0, "%s: %s moved %.0f m onto %s (it was %s %s)", j.name.c_str(), dig->name.c_str(), d, T.top.c_str(), atFloor ? "down to the bottom of the" : "digging", L.top.c_str());
-                    snprintf(b, sizeof b, "digging %s (%.1f m of it): moved %.0f m onto it from where it was set", T.top.c_str(), T.thick, Dist(to, j.oreHome)); note = b;
-                } else {
-                    snprintf(b, sizeof b, " \xe2\x80\x94 %s %.0f m away%s", T.top.c_str(), Dist(to, dig->p), canMove ? "" : j.loader.empty() || IsDigger(j.loader) ? "" : ": the dig place moves onto it when the job runs");
+                else {
+                    snprintf(b, sizeof b, " \xe2\x80\x94 %s %.0f m away at %.0f, %.0f: move the dig place there to dig it", T.top.c_str(), Dist(to, dig->p), to.x, to.z);
                     note += b;
                 }
             }

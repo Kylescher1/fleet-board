@@ -202,9 +202,9 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     PumpNav(); PumpCond();
     for (auto it = badSpots.begin(); it != badSpots.end();) if (now > it->until || it->t > now + 1) { Log(0, "the bad ground at %.0f, %.0f (%s) is no longer avoided: its time is up", it->p.x, it->p.z, it->what.c_str()); it = badSpots.erase(it); } else ++it;
     SiteTick();   // an ore site: on to its next dig point when this one is dug
-    DigFailTick();   // the loader found nothing to dig: its dig place to the nearest face (board_site.cpp)
+    DigFailTick();   // the loader found nothing to dig: an ore site's next point, or the card asks the user (board_site.cpp)
     LoadLevelTick();   // the ground under a load place's stand changed for the worse: it moves to level ground before a truck comes (board_level.cpp)
-    OreTick();    // ore first: a job's dig place onto ore close by, and what it digs for the card (board_site.cpp)
+    OreTick();    // ore first: what a job's dig place digs, and where ore lies close by, for the card (board_site.cpp)
     DiggerTick();   // an excavator just set up: its job's places fitted to its reach, and the job that waited for it starts (board_digger.cpp)
 
     BringLoaders();   // a job's loader that is far from its dig
@@ -1870,7 +1870,7 @@ void Board::LoaderReport(const char* loader, const FleetLoaderReport* rep) {
             lr.bucketPeak = 0;
         }
     }
-    {   // nothing to dig there (Steady Loader's words, core.h Fail/Poor and game.cpp SetDig): the board finds it another place (DigFailTick)
+    {   // nothing to dig there (Steady Loader's words, core.h Fail/Poor and game.cpp SetDig): the board asks the user to move it, or an ore site goes on (DigFailTick)
         std::string p = lr.rep.problem;
         lr.failNow = p.find("no material") != std::string::npos || p.find("move the dig place") != std::string::npos || p.find("no pile") != std::string::npos;
         if (lr.rep.problem[0] && prevProblem != lr.rep.problem) { Log(2, "%s: %s", loader, lr.rep.problem); if (lr.failNow) lr.failAt = now; }
