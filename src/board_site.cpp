@@ -277,6 +277,32 @@ void Board::DigMovedTo(Job& j, Place& dig, V2 to, double h) {   // the board mov
     j.oreMoved = true; j.oreSetTo = to;
     if (!j.loader.empty()) loaders[j.loader].orderVersion++;
 }
+// The face has gone back as it was dug: Steady Loader finds the pile's foot further along the dig line at every dig, and asks to
+// move the dig place `by` m along its own heading (core.h FollowFace). Moved: it goes on from there, no new order (x, z: where it is
+// now). Kept: on ground the place's check calls poor, off the ore onto dirt (ore first: OreTick and DigFailTick find it the ore
+// elsewhere), more than 15 m further from the load spot than where it was set, or an ore site's point (the site moves it).
+int Board::DigAdvance(const char* loader, double by, double* x, double* z) {
+    if (!loader || !x || !z || !std::isfinite(by) || std::fabs(by) > 12 || std::fabs(by) < 0.05) return 0;
+    std::lock_guard<std::mutex> l(mu);
+    Job* j = JobOfLoader(loader); if (!j || IsDigger(loader) || j->site) return 0;
+    Place* dig = FindPlace(j->dig); if (!dig || dig->kind != PlaceKind::Dig) return 0;
+    const V2 to = dig->p + Dir(dig->h) * by; const Place* lp = FindPlace(j->load); if (lp && lp->kind != PlaceKind::Load) lp = nullptr;
+    const V2 home = DigHome(*j, *dig); char b[200]; std::string no;
+    if (ground && CheckSpot(*ground, PlaceKind::Dig, to, dig->h).level >= 2) no = "the ground there is poor";
+    else if (lp && Dist(to, lp->p) > Dist(dig->p, lp->p) && Dist(to, lp->p) > Dist(home, lp->p) + 15) { snprintf(b, sizeof b, "that is more than 15 m further from %s than where it was set", lp->name.c_str()); no = b; }
+    else if (set.oreFirst && oreGrid) { OreLook now = DigOre(*dig), there = OreIn(to, dig->h, 0, 8, 2); if (now.known && now.frac >= 0.35 && there.known && there.frac < 0.35) no = "the ore ends there"; }
+    if (!no.empty()) {
+        if (no != j->advNo) Log(1, "%s: %s's face has gone back %.0f m along its line, but %s stays where it is: %s", j->name.c_str(), loader, by, dig->name.c_str(), no.c_str());
+        j->advNo = no; return 0;
+    }
+    j->advNo.clear();
+    const V2 was = dig->p; const double wasH = dig->h; dig->p = to; PlacePathsMoved(*dig, was, wasH);
+    j->oreMoved = true; j->oreSetTo = to; if (Dist(j->oreFloorAt, was) < 0.1) j->oreFloorAt = to;   // (home stays where it was set; the ore's bottom found there holds)
+    snprintf(b, sizeof b, "moved %.0f m along its line %s", std::fabs(by), by > 0 ? "to the face as it was dug back" : "back toward a spill");
+    Log(0, "%s: %s moves %s %.0f m along its line %s", j->name.c_str(), loader, dig->name.c_str(), std::fabs(by), by > 0 ? "to the face" : "back toward the spill");
+    j->digMoved = b; j->digMovedAt = now; dirty = true;
+    *x = to.x; *z = to.z; return 1;
+}
 bool Board::Diggable(V2 p, double h, bool graded) const {   // a loader gets something there: cut to a grade, or a face (ground not known: taken as so)
     if (graded) return true;
     double f = FaceAt(p, h); return std::isnan(f) || f >= 0.8;

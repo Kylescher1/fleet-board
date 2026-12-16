@@ -572,6 +572,9 @@ extern "C" __declspec(dllexport) int FleetBoardLoaderOrder(const char* loader, F
 extern "C" __declspec(dllexport) int FleetBoardDigGrade(const char* loader, double* slope) {
     return (board && loader && slope) ? board->DigGrade(loader, slope) : 0;
 }
+extern "C" __declspec(dllexport) int FleetBoardDigAdvance(const char* loader, double by, double* x, double* z) {
+    return (board && loader && x && z) ? board->DigAdvance(loader, by, x, z) : 0;
+}
 extern "C" __declspec(dllexport) int FleetBoardDiggerGet(const char* machine, FleetDiggerSetup* out) {
     return (board && machine && out) ? board->DiggerGet(machine, out) : 0;
 }

@@ -91,6 +91,9 @@ public:
         std::snprintf(r.done_truck, sizeof r.done_truck, "%s", truck);
         report_(name_, &r);
     }
+    // the face has gone back: move the job's dig place `by` m along its heading. True: the board moved it, to x, z; false: it stays
+    // (also with a board too old to move it: then the loader keeps the board's place too, so the two never part)
+    bool DigAdvance(const char* loader, double by, double* x, double* z) { return Find() && adv_ && loader && adv_(loader, by, x, z) == 1 && std::isfinite(*x) && std::isfinite(*z); }
     // an excavator's setup as the board keeps it (fleet_link.h); false with a board too old to keep one
     bool DiggerGet(const char* machine, FleetDiggerSetup* out) {
         if (!Find() || !dget_ || !machine || !out) return false; std::memset(out, 0, sizeof *out);
@@ -111,6 +114,7 @@ private:
         put_ = (FleetBoardPutPlanFn)(void*)GetProcAddress(h, "FleetBoardPutPlan");        // newer still: plans both ways
         get_ = (FleetBoardGetPlanFn)(void*)GetProcAddress(h, "FleetBoardGetPlan");
         way_ = (FleetBoardLoadWayFn)(void*)GetProcAddress(h, "FleetBoardLoadWay");       // newer still: the way in, and who waits
+        adv_ = (FleetBoardDigAdvanceFn)(void*)GetProcAddress(h, "FleetBoardDigAdvance"); // newer still: the dig place follows the face
         return order_ && report_;
     }
     struct Slot { char name[48] = {}; unsigned lastVersion = 0; bool seen = false; };
@@ -120,6 +124,6 @@ private:
         std::snprintf(slots_[0].name, sizeof slots_[0].name, "%s", loader); slots_[0].seen = false; return &slots_[0];
     }
     FleetBoardLoaderOrderFn order_ = nullptr; FleetBoardLoaderReportFn report_ = nullptr; FleetBoardDigGradeFn grade_ = nullptr; FleetBoardDiggerGetFn dget_ = nullptr; FleetBoardDiggerPutFn dput_ = nullptr;
-    FleetBoardPutPlanFn put_ = nullptr; FleetBoardGetPlanFn get_ = nullptr; FleetBoardLoadWayFn way_ = nullptr;
+    FleetBoardPutPlanFn put_ = nullptr; FleetBoardGetPlanFn get_ = nullptr; FleetBoardLoadWayFn way_ = nullptr; FleetBoardDigAdvanceFn adv_ = nullptr;
     char name_[48] = {}; unsigned tries_ = 0; Slot slots_[4];
 };

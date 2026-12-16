@@ -19,6 +19,11 @@ is lined up with the bed before it leaves the turn, raises the bucket, dumps, ba
 ## With Fleet Board
 Nothing to set up. A loader with a job in Fleet Board digs at the job's dig place, loads the truck that stands ready, and tells
 the board when it is full. It looks for the pile's foot on the dig line by itself. A paused or stopped job makes it stand still.
+As the face is dug back, the dig place follows it: once the pile's foot has been more than 3 m along the dig line for three digs
+in a row, the board moves the dig place along its own line to 1 m short of the face (its log says "moves Dig 1 ... m along its
+line to the face"), and the loader goes on without stopping. It stays where it is on poor ground, where the ore ends (ore first),
+or more than 15 m further from the load spot than where it was set; then, once the face is out of reach, the board finds it
+another face as before. With its own keys the dig place follows the face the same way, 20 m at most.
 
 ## With its own keys
 | Key | What it does |

@@ -189,7 +189,44 @@ static int BedCase() {
     printf("bed: %.0f s a truck, %.0f kg a bite, %.2f bites a bucket, mean cut %.2f m, deepest %.2f m, nose-ups %d\n", trucks ? tSum / trucks : 0, bites ? kgBite / bites : 0, buckets ? double(bites) / buckets : 0, runs ? cutMean / runs : 0, rutMax, noseUp);
     printf("bed: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
 }
+// RECEDE=<m a dig>: the face goes back as it is dug (live, Dec: the dig place moved on into the face by hand, again and again).
+// Every lane's face 0.5 m further on after each dig, 40 digs. The dig place follows the face (core.h FollowFace): the push in
+// before the pile and the time a dig stay as they were at the start. NOADV=1: as it was (the run-in grows, and past 9 m it stops:
+// "no material found along the dig line")
+static std::vector<std::string> recLog; static void LogRec(const char* s) { recLog.push_back(s); if (verbose) printf("   %s\n", s); }
+static int RecedeCase() {
+    int bad = 0; verbose = getenv("VERBOSE") != nullptr; const double per = atof(getenv("RECEDE")) > 0.01 && atof(getenv("RECEDE")) != 1 ? atof(getenv("RECEDE")) : 0.3; const bool adv = !getenv("NOADV");
+    double early = 0, late = 0, footE = 0, footL = 0; int n = 0, moves = 0, fails = 0;
+    for (int r = 0; r < 4; r++) {
+        rng.seed(900 + r); recLog.clear();
+        World w; w.dig_h = U(-PI, PI); w.dig_p = {U(-30, 30), U(-30, 30)}; w.slope = U(-0.03, 0.03); w.kf = U(0.75, 1.0); w.kr = U(0.9, 1.1); w.lag = U(0.05, 0.2); for (auto& f : w.face) f = U(0.0, 0.6);
+        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogRec; k.planMs = PlanMs(); k.dig = Core::Mark(w.See()); k.follow = adv;
+        w.p.p = w.dig_p - Dir(w.dig_h) * 7;
+        auto Park = [&] { w.k.id++; w.k.kg = 0; w.k.ready = true; w.k.want = 2; w.k.p = w.dig_p + Dir(w.dig_h + PI * 0.72) * 14; w.k.h = w.dig_h + PI * 0.5; w.k.y = w.Y(w.k.p) + 1.1; w.Boxes(); };
+        w.k.id = 0; Park();
+        if (!k.Start(w.See())) { printf("recede %d: did not start\n", r); bad++; continue; }
+        // a dig's time: from leaving the truck (or the last dig) to the bucket full and backed out, the trips to the truck left out
+        double t = 0, leave = -1, digT = 0; int dn = 0; std::vector<double> cyc, foot;
+        while (t < 3000 && k.state != OFF && dn < 30) {
+            Out o = k.Tick(w.See()); w.Step(o); t += DT;
+            if (k.state == TO_DIG || k.state == LOWER || k.state == PUSH || k.state == FILL || k.state == CURL || k.state == BACK) digT += DT;
+            if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
+            if (k.st.digs > dn) { dn = k.st.digs; for (auto& f : w.face) f += per; cyc.push_back(digT); digT = 0;
+                for (auto it = recLog.rbegin(); it != recLog.rend(); ++it) { size_t q = it->find("foot at "); if (q != std::string::npos) { foot.push_back(atof(it->c_str() + q + 8)); break; } } }
+        }
+        int mv = 0; for (auto& l : recLog) if (l.find("moves the dig place") != std::string::npos) mv++; moves += mv;
+        auto mean = [](const std::vector<double>& v, size_t a, size_t b) { double s = 0; int c = 0; for (size_t i = a; i < b && i < v.size(); i++) { s += v[i]; c++; } return c ? s / c : 0.0; };
+        size_t m = cyc.size(); double e = mean(cyc, 1, 6), l = mean(cyc, m > 6 ? m - 5 : 0, m), fe = mean(foot, 1, 6), fl = mean(foot, m > 6 ? m - 5 : 0, m);
+        printf("recede %d: %s%s%s, %d digs, the face %.1f m on; a dig %.0f s at first, %.0f s the last 5; the pile's foot %+.1f m at first, %+.1f m the last 5; the dig place moved %d times, %.1f m on\n",
+               r, Name(k.state), k.state == OFF ? ": " : "", k.why.c_str(), k.st.digs, w.face[0], e, l, fe, fl, mv, k.advanced);
+        early += e; late += l; footE += fe; footL += fl; n++; if (k.state == OFF) fails++;
+        if (adv && (k.state == OFF || dn < 30 || w.hitT > 0 || mv < 2 || l > e + 4 || fl > Core::ADV_AT + 0.5)) { printf("   FAILED\n"); bad++; }
+    }
+    printf("recede (%s, the face %.1f m further on each dig): a dig %.0f s at first, %.0f s at the end; the pile's foot %+.1f m, then %+.1f m; %d moves; %d of 4 stopped\n", adv ? "the place follows the face" : "NOADV: as it was", per, early / std::max(1, n), late / std::max(1, n), footE / std::max(1, n), footL / std::max(1, n), moves, fails);
+    printf("recede: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
+}
 int main(int c, char** a) {
+    if (getenv("RECEDE")) return RecedeCase();
     if (getenv("BED")) return BedCase();
     if (getenv("MAKEWAY")) return MakeWayCase();
     if (getenv("THIN")) return ThinCase();
