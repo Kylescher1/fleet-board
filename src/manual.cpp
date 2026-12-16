@@ -228,14 +228,20 @@ static RouteAnswer PlanManualOnce(const RouteAsk& q0, const Net& n, const CostGr
         RL = k1 > k0 ? std::vector<V2>(RL.begin() + k0, RL.begin() + k1) : std::vector<V2>();
         if (RL.size() < 2 || LenOf(RL) < 8) RL.clear();
     }
+    double sJoin = 0;
     if (!RL.empty()) {
+        // where it joins it: on ahead when it is by it already (never back along it to its start), its start when it has not got to it
+        // yet; past it, or by its end (from a stand by the place, say): the rest of the way is the planner's
         double off = 1e9; V2 d; double s = Along(RL, cur, &off, &d), L = LenOf(RL); const double dh = std::fabs(Wrap(HeadingOf(d) - curH));
-        if (!(off < 3 && L - s > 3 && dh < 40 * DEG)) {   // to where it joins it: its start, or on ahead when it is beside it already (never back to its start)
-            double sj = off < 20 && dh < 60 * DEG && L - s > 30 ? s + 20 : 0; V2 dj; V2 pj = AtLine(RL, sj, &dj);
-            if (!go({pj, HeadingOf(dj), true, false, "its drawn route"}, false)) return fail(err);
-            s = sj;
-        }
-        out.routeS0 = out.Length(); addPts(From(RL, s, out.pts.empty() ? cur : out.pts.back().p)); out.routeS1 = out.Length();
+        bool onIt = false;
+        if (off < 3 && L - s > 3 && dh < 40 * DEG) { sJoin = s; onIt = true; }
+        else if (off < 25 && L - s > 30) sJoin = s + 20;
+        else if (off >= 25 && Dist(cur, RL.front()) < Dist(cur, RL.back()) && Dist(cur, RL.front()) < Dist(cur, fin.p)) sJoin = 0;
+        else RL.clear();
+        if (!RL.empty() && !onIt) { V2 dj; V2 pj = AtLine(RL, sJoin, &dj); if (!go({pj, HeadingOf(dj), true, false, "its drawn route"}, false)) return fail(err); }
+    }
+    if (!RL.empty()) {
+        out.routeS0 = out.Length(); addPts(From(RL, sJoin, out.pts.empty() ? cur : out.pts.back().p)); out.routeS1 = out.Length();
         cur = RL.back(); curH = HeadingOf(RL.back() - RL[RL.size() - 2]); first = false;
         if (!go(fin, true)) return fail(err);
     } else {

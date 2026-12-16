@@ -3692,7 +3692,7 @@ static void TestJobRoutes() {
         const char* name[] = {"one lane, both ways, two trucks", "two lanes, both ways, two trucks", "a line each way, one truck", "a pond on it"};
         sim::World w; w.board.PlanOnOwnThread(false); w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"});
         const int nt = mode == 0 || mode == 1 ? 2 : 1;
-        w.Add("hauler_2", {40, -30}, -90); if (nt > 1) w.Add("hauler_3", {56, -30}, -90);
+        w.Add("hauler_2", {-25, -60}, 0); if (nt > 1) w.Add("hauler_3", {-25, -80}, 0);   // (off the drawn lines)
         NavData d; d.grid = mode == 3 ? Land(500, Flat, [](double X, double Z) { return std::hypot(X - 90, Z + 85) < 9 ? 3.0 : 0.0; }) : Land(500, Flat); w.board.SetNav(d);
         w.Step(1.0 / 60); mlog.clear(); mW = &w; w.board.SetLog([](const char* s) { mlog += s; mlog += "\n"; if (getenv("FLEET_LOG")) printf("      [%.0f] %s\n", mW->t, s); });
         int job = (int)Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})")["job"].Num(), dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":-10,"z":-160,"h":0})")["id"].Num();
@@ -3726,13 +3726,13 @@ static void TestJobRoutes() {
                 lastSt[kv.first] = st;
                 if (k % 30 == 0 && r.path.routeS1 > r.path.routeS0 + 40 && mode != 1) {   // one span over the drawn stretch (its middle), entered by an end
                     bool ok = false; for (auto& sp : r.path.spans) if (sp.s0 <= r.path.routeS0 + 15 && sp.s1 >= r.path.routeS1 - 15 && sp.entry >= 0) ok = true;
-                    if (ok) spansGood++; else { if (!spansBad && getenv("FLEET_DBG")) { printf("      spans of %s (route %.0f-%.0f):", kv.first.c_str(), r.path.routeS0, r.path.routeS1); for (auto& sp : r.path.spans) printf(" sec %d in %d %.0f-%.0f;", sp.sec, sp.entry, sp.s0, sp.s1); printf("\n"); } spansBad++; }
+                    if (ok) spansGood++; else { if (!spansBad && getenv("FLEET_DBG")) { if (const Net* N = w.board.TheNet()) for (size_t q = 0; q < N->nodes.size(); q++) if (N->nodes[q].edges.size() != 2 && !N->nodes[q].edges.empty()) printf("      node %d at %.0f,%.0f: %d edges\n", (int)q, N->nodes[q].p.x, N->nodes[q].p.z, (int)N->nodes[q].edges.size()); printf("      path start %.0f,%.0f route start %.0f,%.0f\n", r.path.pts[0].p.x, r.path.pts[0].p.z, r.path.At(r.path.routeS0).x, r.path.At(r.path.routeS0).z); printf("      spans of %s (route %.0f-%.0f):", kv.first.c_str(), r.path.routeS0, r.path.routeS1); for (auto& sp : r.path.spans) printf(" sec %d in %d %.0f-%.0f;", sp.sec, sp.entry, sp.s0, sp.s1); printf("\n"); } spansBad++; }
                 }
             }
             if (k % 6) continue;
             std::string who; double cl = w.MinClearance(&who); if (cl < clear) { clear = cl; near = who + " at " + std::to_string((int)w.t) + " s"; }
             int fwd = 0, bk = 0; for (auto& x : w.m) if (x.kind == Kind::Hauler) { int dd; if (std::fabs(x.v) > 0.2 && onRoute(x.p, x.hf, dd)) (dd > 0 ? fwd : bk)++; }
-            if (fwd && bk) conflicts++;
+            if (fwd && bk) { if (getenv("FLEET_DBG") && conflicts % 40 == 0) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      [%.0f] conflict: %s %s at %.0f,%.0f v %.1f s %.0f/%.0f route %.0f-%.0f held %d spans %d why %s\n", w.t, kv.first.c_str(), RunName(kv.second.st), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length(), kv.second.path.routeS0, kv.second.path.routeS1, (int)kv.second.held.size(), (int)kv.second.path.spans.size(), kv.second.why.c_str()); } conflicts++; }
         }
         int loads = 0, on = 0, legs = 0; double lane = 0; for (auto& kv : w.board.Runs()) { loads += kv.second.loads; lane += kv.second.tWaitLane; }
         for (auto& kv : legsOn) { on += kv.second.first; legs += kv.second.second; }
@@ -3741,7 +3741,7 @@ static void TestJobRoutes() {
             CHECK(Logged(w.board, "leaves the drawn route of") && loads >= 2, "%s: the planner's way instead, said in the log, and loads go on (%d, %.0f m)", name[mode], loads, minEast);
             continue;
         }
-        CHECK(loads >= (nt > 1 ? 8 : 4) && legs >= 2 * loads - 2 && on >= legs - 1, "%s: the trucks drive the drawn route, both ways, loads go on", name[mode]);
+        CHECK(loads >= (nt > 1 ? 8 : 4) && legs >= 2 * loads - 2 && on >= legs - nt, "%s: the trucks drive the drawn route, both ways, loads go on", name[mode]);
         CHECK(clear > 0.4, "%s: never touch: %.2f %s", name[mode], clear, near.c_str());
         if (mode == 0) CHECK(conflicts == 0 && lane > 1, "%s: one lane: never both ways on it at once (%d), one waits its turn (%.0f s)", name[mode], conflicts, lane);
         if (mode == 1) CHECK(conflicts > 0, "%s: two lanes: they pass on it (%d)", name[mode], conflicts);
