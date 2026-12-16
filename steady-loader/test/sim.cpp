@@ -15,6 +15,9 @@ static double tickMax = 0; static long long tickN = 0, tickOver = 0;
 using namespace sl;
 static std::mt19937 rng; static double U(double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); }
 static bool verbose; static int movedWhileDumping = 0; static void LogIt(const char* s) { if (strstr(s, "the truck moved while dumping")) movedWhileDumping++; if (verbose) printf("   %s\n", s); }
+// the way search's wall-clock cap per tick: none (0) here, so a run comes out the same on a slow CI runner as on a fast PC.
+// PLANMS=<ms> puts the game's cap back (1.5); a small one stands in for a slow CPU
+static double PlanMs() { return getenv("PLANMS") ? atof(getenv("PLANMS")) : 0; }
 struct World {
     Pose p; double v = 0, gcmd = 0, lift = -32 * DEG, tilt = 41 * DEG, kg = 0, nose = 0, slope = 0, kf, kr, lag, face[3], dv = 0; double hitT = 0, minGap = 99; Truck k; double dig_h; V2 dig_p; int removed = 0; bool person = false; V2 man; bool manHeld = false; double manMin = 99; char part[160] = "";
     // SETTLE=<sin of the truck's nose-up lean>: the truck is judged as game.cpp judges one (ready.h). Each lump of a tonne that
@@ -51,7 +54,47 @@ struct World {
         if (person) { V2 f = Dir(p.h), r = Dir(p.h - p.g); Box A{Org() + f * 1.3, p.h, 1.5, 2.8}, B{RearO() - r * 0.9, p.h - p.g, 1.4, 2.0}; double d = 0; while (d < 9 && !Inside(A, man, d) && !Inside(B, man, d)) d += 0.1; if (fabs(v) > 0.2) { if (d < 0.35 && manMin >= 0.35 && getenv("MAN")) printf("   *** PERSON %.1f m, v %.2f g %.0f, beside front %d, held %d\n", d, v, p.g / DEG, (int)Inside(A, man, d), (int)manHeld); manMin = std::min(manMin, d); } }
     }
 };
+// MAKEWAY=1: the loader, full and waiting, stands where a truck has to come in to the load place (live, 15 Dec: the truck waited
+// to back in past it, it waited for the truck, and nothing moved). 1: the way in known: it moves to a place beside the pile clear of
+// it, and loads the truck when it is there. 2: no way known, but a truck has stood waiting for it for 10 s: it moves clear all the
+// same, and says so once. 0: neither known: it stays where it is (as before)
+static std::vector<std::string> wayLog; static void LogWay(const char* s) { wayLog.push_back(s); if (verbose) printf("   %s\n", s); }
+static int MakeWayCase() {
+    int bad = 0; verbose = getenv("VERBOSE") != nullptr;
+    for (int which = 0; which < 3; which++) {
+        rng.seed(77); wayLog.clear();
+        World w; w.dig_h = 0; w.dig_p = {0, 0}; w.slope = 0; w.kf = 0.9; w.kr = 1.0; w.lag = 0.1; for (auto& f : w.face) f = 0.3;
+        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogWay; k.planMs = PlanMs(); k.dig = Core::Mark(w.See());
+        w.p.p = w.dig_p - Dir(w.dig_h) * 7; w.kg = 5200;   // backed out, full
+        w.k.id = 1; w.k.ready = false; w.k.p = {16, -9}; w.k.h = PI / 2; w.k.y = 1.1; w.Boxes();   // the truck, not there yet
+        std::vector<V2> way; for (double x = 30; x >= -3; x -= 1.5) way.push_back({x, -9});   // its way in: backing in from the east, its body on the mark
+        if (!k.Start(w.See())) { printf("makeway %d: did not start\n", which); bad++; continue; }
+        const V2 from = w.p.p; double t = 0, waited = 0, clearT = -1; int clears = 0; St was = k.state; double readyAt = -1; In wq; wq.way = way;
+        while (t < 240 && k.state != OFF && k.st.dumps < 1) {
+            In in = w.See(); if (which == 1) in.way = way;
+            // the truck: it waits (at 24, -9) while the loader stands on its way, and is in, ready, 10 s after the loader is off it (not
+            // before 60 s: before that it is on its way). The truck that waits says so (case 2): where it stands is all that is known
+            const bool off = WayGap(Pose{w.p.p, w.p.h, w.p.g}, wq) > 0.5 && fabs(w.v) < 0.1; clearT = off ? (clearT < 0 ? t : clearT) : -1;
+            if (which == 2 && t > 20 && !(clearT >= 0 && t - clearT > 2) && readyAt < 0) { waited += DT; in.waiter = "hauler_9"; in.waited = waited; in.waiterWay = {{24, -9}, {25.5, -9}}; } else waited = 0;
+            if (k.state == CLEAR && was != CLEAR) clears++; was = k.state;
+            if (readyAt < 0 && t > 60 && clearT >= 0 && t - clearT > 10) { readyAt = t; w.k.p = {2, -9}; w.Boxes(); w.k.ready = true; }
+            Out o = k.Tick(in); w.Step(o); t += DT;
+            if (t > 59.9 && t < 59.9 + DT) {
+                double moved = Dist(w.p.p, from), gap = WayGap(Pose{w.p.p, w.p.h, w.p.g}, [&] { In q; q.way = way; return q; }());
+                int said = 0; for (auto& l : wayLog) if (l.find("has stood") != std::string::npos) said++;
+                printf("makeway %d (%s): after 60 s %s, moved %.1f m, %.1f m clear of the way in, made way %d time(s), said it waited for a truck %d time(s)\n", which,
+                       which == 0 ? "nothing known: stays" : which == 1 ? "the way in known" : "a truck waits 10 s for it", Name(k.state), moved, gap, clears, said);
+                if (which == 0 && (moved > 0.5 || clears)) { printf("   FAILED: it moved with nothing to make way for\n"); bad++; }
+                if (which == 1 && (gap < 1.0 || clears != 1 || k.state != WAIT || said)) { printf("   FAILED: not clear of the way in, waiting\n"); bad++; }
+                if (which == 2 && (moved < 5 || said != 1)) { printf("   FAILED: did not move clear for the truck that waits, or did not say so once\n"); bad++; }
+            }
+        }
+        if (which > 0) { printf("makeway %d: truck ready at %.0f s, loaded a bucket into it: %s (%.0f s), touched it %.2f s\n", which, readyAt, k.st.dumps ? "yes" : "no", t, w.hitT); if (!k.st.dumps || w.hitT > 0) { printf("   FAILED\n"); bad++; } }
+    }
+    printf("makeway: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
+}
 int main(int c, char** a) {
+    if (getenv("MAKEWAY")) return MakeWayCase();
     const double settle = getenv("SETTLE") ? atof(getenv("SETTLE")) : 0;
     int runs = c > 1 ? atoi(a[1]) : 300; int one = c > 2 ? atoi(a[2]) : -1; bool crowd = c > 3 && !strcmp(a[3], "people");
     int done = 0, fails = 0, touches = 0, dumps = 0, digs = 0, gate = 0, rep = 0, light = 0; double sm = 0, hm = 0, sp = 0, kmin = 1e9, kmax = 0, ksum = 0, tt = 0, man = 99, worst = 0; std::vector<double> cyc, sides;
@@ -61,7 +104,7 @@ int main(int c, char** a) {
         w.p = {w.dig_p, w.dig_h, 0}; w.gcmd = 0;
         auto Park = [&]() { w.k.kg = 0; w.k.ready = true; w.k.id++; w.st = Stance(); w.st.stillN = 100; w.st.pitch = settle; w.lump = 0; for (int n = 0; n < 500; n++) { double ang = U(-75, 75) * DEG + PI, dist = U(15, 28); w.k.p = w.dig_p + Dir(w.dig_h + ang) * dist; w.k.h = U(-PI, PI); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
             bool ok = std::hypot(w.k.p.x - w.p.p.x, w.k.p.z - w.p.p.z) > 13; for (double q = -12; q < 3; q += 1) { V2 c = w.dig_p + Dir(w.dig_h) * q; if (Inside(w.k.rear, c, 3) || Inside(w.k.front, c, 3)) ok = false; } if (ok) break; } };
-        w.k.id = 0; Core k; k.log = LogIt; k.dig = Core::Mark(w.See()); if (getenv("ONGRADE")) { k.onGrade = true; k.dig.slope = 0; k.dig.y -= atof(getenv("ONGRADE")); } w.p.p = w.p.p - Dir(w.dig_h) * 7; w.p.p = w.p.p + Left(w.dig_h) * U(-1.5, 1.5); w.p.h += U(-0.3, 0.3); Park();
+        w.k.id = 0; Core k; k.log = LogIt; k.planMs = PlanMs(); k.dig = Core::Mark(w.See()); if (getenv("ONGRADE")) { k.onGrade = true; k.dig.slope = 0; k.dig.y -= atof(getenv("ONGRADE")); } w.p.p = w.p.p - Dir(w.dig_h) * 7; w.p.p = w.p.p + Left(w.dig_h) * U(-1.5, 1.5); w.p.h += U(-0.3, 0.3); Park();
         if (!k.Start(w.See())) continue; double t = 0, leave = -1, last = 0; St firstHit = OFF; double hitAt = 0, hitS = 0, hitZ = 0; int dn = 0; w.person = crowd;
         while (t < 1200 && k.state != OFF && k.st.dumps < 8) {
             if (settle > 0) {

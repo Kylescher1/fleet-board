@@ -257,6 +257,7 @@ struct TruckRun {
     int leaving = 0;                 // the place it is leaving: its turn there is kept until it is clear of it
     double iv = 0;                   // speed controller's integral
     bool controlling = false, releaseOnce = false, yielding = false, noRoom = false; std::string waitingFor, blockedBy; double blockedSince = 0; double ownLoaderSince = -1; bool ownLoaderSaid = false;
+    std::string heldBy; double heldSince = -1, heldAt = -1;   // the machine it stands still for (ahead, or behind while it backs), since when; heldAt: last seen so
     double cycleStart = -1, lastCycle = 0, upAt = -1;
     // fleet analytics counters (seconds spent in each phase while job is active and unpaused)
     double tDriving = 0, tWaitLoad = 0, tWaitDump = 0, tWaitLane = 0, tBlocked = 0;
@@ -419,6 +420,7 @@ public:
     void DiggerPut(const char* machine, const FleetDiggerSetup* in);
     void LoaderPlan(const char* loader, const FleetPlan* plan);   // the loader's plan, and the trucks' near it (fleet_link.h)
     int TruckPlan(const char* loader, int i, FleetPlan* out);
+    int LoadWay(const char* loader, FleetLoadWay* out);           // the way into its load place, and a truck that waits for it (fleet_link.h)
     // ---- road condition (roadcond.h), any thread
     std::shared_ptr<const RoadConds> RoadCond();      // the latest, worked out off the tick when the ground or the roads change (null: not yet)
     std::vector<std::vector<V2>> RoadLines();          // every road's line (staked and drawn): where the survey reads the fine ground
@@ -488,6 +490,8 @@ private:
     bool Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);   // the next leg of path.turn; false: wait for a new route
     double BackAlong(TruckRun& r, const MachineView& m, const std::vector<V2>& line, Controls& c, double& lat, double& hr, double& want, std::string& what);
     double BehindLimit(const MachineView& m, std::string& what) const;
+    void Held(TruckRun& r, const std::string& by);   // it stands still for `by` (a machine's name) this tick (LoadWay: the loader learns it)
+    std::map<int, std::vector<V2>> loadWays;          // the way the last truck planned into each load place (LoadWay, when no truck plans one now)
     std::string FreeRoadName() const; void RoadsChanged();
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
     // Coordination: each truck's claim is the way it will sweep in the next minute or so (a turn in several goes, backing out, its

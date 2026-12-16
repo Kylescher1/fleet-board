@@ -574,6 +574,9 @@ extern "C" __declspec(dllexport) void FleetBoardPutPlan(const char* loader, cons
 extern "C" __declspec(dllexport) int FleetBoardGetPlan(const char* loader, int i, FleetPlan* out) {
     return (board && loader && out) ? board->TruckPlan(loader, i, out) : 0;
 }
+extern "C" __declspec(dllexport) int FleetBoardLoadWay(const char* loader, FleetLoadWay* out) {
+    return (board && loader && out) ? board->LoadWay(loader, out) : 0;
+}
 
 BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID) {
     if (why == DLL_PROCESS_ATTACH) {

@@ -111,6 +111,27 @@ typedef struct FleetPlan {
 typedef void (*FleetBoardPutPlanFn)(const char* loader, const FleetPlan* plan);
 typedef int (*FleetBoardGetPlanFn)(const char* loader, int i, FleetPlan* out);
 
+/* The way into the loader's load place, and a truck that stands waiting for the loader. Newer builds only: looked up like the
+ * plans, and a side without it does without.
+ *   FleetBoardLoadWay(loader, &way)  1 and fills `way` while the loader has a job: the line the trucks drive in on to the job's
+ *                                    load place (its drawn way in; else the way the last truck there planned, its back-in
+ *                                    included; else the truck's body on the mark and a little either side), and the truck, if any,
+ *                                    that stands still because this loader is in its way, with how long it has stood and where
+ *                                    it is to go next. A loader that stands waiting keeps off both, and moves clear for the truck.
+ * The caller sets out->size to its own sizeof(FleetLoadWay); the board writes no more than that, and sets version. */
+#define FLEET_WAY_VERSION 1
+#define FLEET_WAY_PTS 40
+typedef struct FleetLoadWay {
+    int size;                /* sizeof(FleetLoadWay) as the caller built it */
+    int version;             /* FLEET_WAY_VERSION */
+    float half_width;        /* half the trucks' width, m */
+    int count; FleetPlanPt pts[FLEET_WAY_PTS];   /* the way in, ending on the load place (t: 0) */
+    char waiter[48];         /* the truck that stands waiting for this loader ("" none) */
+    float waited;            /* how long it has stood so, s */
+    int waiter_count; FleetPlanPt waiter_pts[FLEET_WAY_PTS];   /* where it is to go from where it stands (t: 0) */
+} FleetLoadWay;
+typedef int (*FleetBoardLoadWayFn)(const char* loader, FleetLoadWay* out);
+
 #ifdef __cplusplus
 }
 #endif

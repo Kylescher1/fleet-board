@@ -403,6 +403,15 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
     } else if (want) {
         u.parked = false; u.holdRoll = true; u.still = 0; u.leftAt = in.org; u.leftH = in.h;
         if (u.ordered) u.link.TruckPlans(u.name.c_str(), [&](const FleetPlanPt* q, int n) { std::vector<V2> w; for (int i = 0; i < n; i++) if (q[i].t < 12) w.push_back(V2{q[i].x, q[i].z}); if (!w.empty()) in.passing.push_back(w); });
+        // the way the trucks come in to the load place, and a truck that waits for this loader: it keeps off the one and makes way for
+        // the other (a board without FleetBoardLoadWay: the truck's body on the order's load place, a little before and behind it)
+        if (u.ordered) { FleetLoadWay lw;
+            if (u.link.LoadWay(u.name.c_str(), &lw)) {
+                for (int i = 0; i < lw.count; i++) if (std::isfinite(lw.pts[i].x) && std::isfinite(lw.pts[i].z)) in.way.push_back(V2{lw.pts[i].x, lw.pts[i].z});
+                if (lw.half_width > 0.5f && lw.half_width < 4) in.wayHalf = lw.half_width;
+                if (lw.waiter[0] && lw.waited > 0) { in.waiter = lw.waiter; in.waited = lw.waited; for (int i = 0; i < lw.waiter_count; i++) if (std::isfinite(lw.waiter_pts[i].x) && std::isfinite(lw.waiter_pts[i].z)) in.waiterWay.push_back(V2{lw.waiter_pts[i].x, lw.waiter_pts[i].z}); }
+            } else if (o.load_x != 0 || o.load_z != 0) { V2 lp{o.load_x, o.load_z}; for (double k = 8; k >= -18; k -= 2) in.way.push_back(lp + Dir(o.load_heading) * k); }
+        }
         Out out = u.core.Tick(in); Write(u, row, out); wrote = engine = true;
         if (u.ordered && ++u.planTick % 10 == 0) {   // its way, for the board's trucks to keep out of (six times a second)
             std::vector<V2> way; u.core.Planned(way); std::vector<double> xz; for (V2 q : way) { xz.push_back(q.x); xz.push_back(q.z); }
