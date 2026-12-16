@@ -17,6 +17,7 @@
 #define NOMINMAX
 #endif
 #include "core.h"
+#include "digger.h"
 #include "ground.h"
 #include "board_link.h"
 #include "ready.h"
@@ -440,9 +441,12 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
     }
 }
 
+#include "digger_glue.inl"
+
 void StopAll() {
     bool any = false;
     for (auto& k : units) { Unit& u = *k.second; any |= u.go || u.own || u.ordered; u.stopped = true; u.own = false; Halt(u, "stopped by you"); }
+    any |= StopDiggers();   // excavators (digger_glue.inl): their next step lets every lever go
     if (any) ml->Toast("Steady Loader: stopped");
 }
 
@@ -477,7 +481,8 @@ void Keys(const Scene& sc, bool lost, bool kStop, bool kGo, bool kSet) {        
 
 void OnTick(uintptr_t site) {
     if (!site || !B) return;
-    if (site != lastSite) { lastSite = site; units.clear(); figures.clear(); still.clear(); modTrucks.clear(); run.clear(); runSite = 0; saidLost = false; }
+    if (site != lastSite) { lastSite = site; units.clear(); figures.clear(); still.clear(); modTrucks.clear(); run.clear(); runSite = 0; saidLost = false; diggers.clear(); digSeen.clear(); }
+    digNow.clear();
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
     if (!Rd(site + B->machines, b) || !Rd(site + B->machines + 8, e) || e < b || (e - b) / 8 > 5000) return;
     Rd(site + B->controls, cb); Rd(site + B->controls + 8, ce);
@@ -494,7 +499,7 @@ void OnTick(uintptr_t site) {
     };
 
     bool kStop = ml->KeyPressed(MOD, "stop") != 0, kGo = ml->KeyPressed(MOD, "start or stop") != 0, kSet = ml->KeyPressed(MOD, "set the dig place") != 0;
-    bool needFull = kStop || kGo || kSet;
+    bool needFull = kStop || kGo || kSet || DiggersBusy();
     if (!needFull) {
         FleetLoaderOrder tmp{};
         for (auto& kv : units) {
@@ -531,6 +536,7 @@ void OnTick(uintptr_t site) {
             if (f.moved || (session && who != myPlayer && who >= 0)) sc.people.push_back(p);
             continue;
         }
+        if (SeeDigger(i, m, nm, !session || ownerOf(i, m) == myPlayer)) continue;   // an excavator (digger_glue.inl)
         if (IsStock(nm, "large_loader")) {
             bool mine = !session || ownerOf(i, m) == myPlayer;
             auto& u = units[nm];
@@ -584,6 +590,7 @@ void OnTick(uintptr_t site) {
         bool mine = !session || ownerOf((size_t)t.idx, t.m) == myPlayer;
         TickUnit(*units[t.name], site, sc, cb + B->row * (size_t)t.idx, mine, lost);
     }
+    TickDiggers(site, sc, cb, nctl, lost);
 }
 
 // ---- the step without the loader's help, as Fleet Board does it: a loader older than the game gives no events on it, but its

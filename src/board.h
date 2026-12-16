@@ -414,6 +414,9 @@ public:
     bool GradeOf(const Place& d, double& y, double& slope, int* n = nullptr) const;
     std::vector<GradeStick> gradeSticks;
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
+    // ---- excavators as a job's loader (board_digger.cpp, fleet_link.h FleetDiggerSetup), any thread
+    int DiggerGet(const char* machine, FleetDiggerSetup* out);
+    void DiggerPut(const char* machine, const FleetDiggerSetup* in);
     void LoaderPlan(const char* loader, const FleetPlan* plan);   // the loader's plan, and the trucks' near it (fleet_link.h)
     int TruckPlan(const char* loader, int i, FleetPlan* out);
     // ---- road condition (roadcond.h), any thread
@@ -582,6 +585,18 @@ private:
     Json SiteJ(const DigSite& s, bool progress) const;
     Json SiteCommand(const std::string& op, const Json& c);       // site.set, site.del, site.skip, site.reset
     void SitesToPlan(Json& plan) const; void SitesFromPlan(const Json& plan);
+    // excavators (board_digger.cpp): each one's setup, kept with the plan
+    struct DiggerCal { FleetDiggerSetup s{}; double askT = -1, putT = -1; };
+    std::map<std::string, DiggerCal> diggerCals;
+    bool IsDigger(const std::string& n) const;
+    std::string DiggerNotReady(const std::string& n) const;           // "" or why a job may not start with it as its loader
+    Json DiggerJ(const std::string& n) const; Json DiggerCommand(const std::string& op, const Json& c);   // digger.setup, digger.forget
+    void DiggersToPlan(Json& plan) const; void DiggersFromPlan(const Json& plan);
+    bool DiggerLoadSpot(const std::string& n, V2 dig, Place& lp) const;   // where a truck stands to be loaded by it
+    double DiggerKeep(const std::string& n) const;                    // m a truck coming to it keeps from its middle
+    bool DiggerBand(const std::string& n, double& lo, double& hi) const;   // how far from it it digs (set up: as digger.h's Start takes it)
+    void DiggerSnapDig(const std::string& n, V2& dig);                // a dig place too near or too far: moved into that
+    std::string DiggerDigOff(const std::string& n, V2 dig) const;     // "" or why it cannot dig there
     // ---- ways drawn by hand (manual.cpp): entry and exit paths of places, waypoints, exact roads
     std::vector<Waypoint> ways;
     Json ManualCommand(const std::string& op, const Json& c);     // way.set, way.del, path.check

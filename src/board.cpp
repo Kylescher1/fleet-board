@@ -398,7 +398,7 @@ void Board::SpeedTo(TruckRun& r, double v, double want, Controls& c) {
 // a machine's body as a few points: its middle, and for a machine with a known shape its nose, hinge and tail too
 static std::vector<V2> BodyAt(const Obs& o, V2 p, double h, double g) {
     std::vector<V2> body{p};
-    if (o.kind == Kind::Person || o.kind == Kind::Other) return body;
+    if (o.kind == Kind::Person || o.kind == Kind::Other || o.kind == Kind::Excavator) return body;   // (an excavator: it turns on the spot, so its middle)
     Geometry G = GeometryOf(o); double hr = h - g; V2 hinge = p - Dir(h) * G.lf;
     body.push_back(p + Dir(h) * 1.6);   // its nose
     body.push_back(hinge); body.push_back(hinge - Dir(hr) * (G.lr * 0.5 + 1)); body.push_back(hinge - Dir(hr) * (G.lr + 2.2));
@@ -1558,6 +1558,7 @@ bool Board::Pouring(const std::string& loader, const std::string& truck) const {
 std::string Board::LoaderStatus(const Job& j) const {
     if (j.loader.empty()) return "no loader: load the trucks yourself and press Send";
     auto it = loaders.find(j.loader);
+    if (std::string w = DiggerNotReady(j.loader); !w.empty()) return w;
     if (it == loaders.end() || it->second.repT < 0) {
         if (!Mach(j.loader)) return j.loader + " is not on this site";   // (Steady Loader answers only for a loader it finds: after a reload, say, on another site)
         return "the Steady Loader mod is not installed or not on: nothing digs by itself. Load the trucks yourself and press Send";
@@ -1690,7 +1691,7 @@ std::string Board::PlanJson() {
     Json rj = Json::Arr(); for (auto& r : rolls) rj.Push(RollJ(r, false)); o.Set("rolls", rj);
     Json rg = Json::Arr(); for (auto& x : regrades) rg.Push(RegradeJ(x, false)); o.Set("regrades", rg);
     o.Set("settings", SettingsJ());
-    SitesToPlan(o); ManualToPlan(o);
+    SitesToPlan(o); ManualToPlan(o); DiggersToPlan(o);
     return o.Dump();
 }
 bool Board::LoadPlan(const std::string& text, std::string* err, const Actor& who) {
@@ -1719,6 +1720,7 @@ std::string Board::State(bool full) {
         x.Set("g", m.o.g / DEG); x.Set("v", m.o.v);
         x.Set("kg", m.o.kgKnown ? Json(m.o.kg) : Json()); x.Set("bed", m.o.bedKnown ? Json(m.o.bedDeg) : Json());
         if (m.o.kind == Kind::Roller || std::find(set.rollers.begin(), set.rollers.end(), kv.first) != set.rollers.end()) x.Set("roller", true);
+        if (IsDigger(kv.first)) x.Set("digger", DiggerJ(kv.first));   // an excavator: its setup (board_digger.cpp)
         x.Set("drivable", m.o.drivable); x.Set("whyNot", m.o.drivable ? std::string() : !m.o.whyNot.empty() ? m.o.whyNot : std::string("the board cannot drive this kind of machine")); x.Set("rec", m.recording);
         if (m.recording) x.Set("recLen", (int)m.rec.size());
         if (m.o.kind == Kind::Person) {   // how long they have not moved at all; stale: maybe a figure left behind
@@ -1996,6 +1998,7 @@ Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
     if (op.rfind("grade.", 0) == 0 || op.rfind("roll.", 0) == 0 || op == "machine.mark") return WorksCommand(c);   // road works (board_works.cpp, board_roll.cpp)
     if (op.rfind("site.", 0) == 0) return SiteCommand(op, c);   // ore sites: board_site.cpp
+    if (op.rfind("digger.", 0) == 0) return DiggerCommand(op, c);   // excavators: board_digger.cpp
     if (op == "road.fix") return RoadFix(c);
     if (op.rfind("way.", 0) == 0 || op == "path.check") return ManualCommand(op, c);   // drawn ways: manual.cpp
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
@@ -2153,6 +2156,8 @@ Json Board::CommandLocked(const Json& c) {
             if (!j->load || !j->dump) return Err("set a load place and a dump place first");
             if (j->trucks.empty() && j->loader.empty()) return Err("add a truck or a loader first");
             if (!j->loader.empty() && !j->dig) return Err("set the loader's dig place first");
+            if (std::string w = DiggerNotReady(j->loader); !w.empty()) return Err(w);   // (board_digger.cpp)
+            if (const Place* d = FindPlace(j->dig); d && !j->loader.empty()) if (std::string w = DiggerDigOff(j->loader, d->p); !w.empty()) return Err(w);
             if (const Place* f = FindPlace(j->dump); f && f->kind == PlaceKind::FillSite && !FillFull(*f).empty()) return Err(FillFull(*f) + ": mark more area, set a higher target or start it over");
             if (const DigSite* s = j->site ? FindSite(j->site) : nullptr) if (s->cur >= (int)s->cells.size()) return Err(s->name + " is dug out: press Start over on it, or take it off the job");
             bool fresh = !j->active;
@@ -2198,6 +2203,7 @@ Json Board::CommandLocked(const Json& c) {
         std::string l = c["loader"].Str(); V2 p;
         if (l.empty() || !readV(c, p)) return Err("loader, x and z are needed");
         double h = c["h"].Num() * DEG;
+        if (IsDigger(l)) DiggerSnapDig(l, p);   // an excavator digs only so far out from it (board_digger.cpp)
         Job* j = JobOfLoader(l);
         if (!j) { jobs.push_back(Job{nextId++}); j = &jobs.back(); j->loader = l; j->name = "Job " + std::to_string(j->id); Log(0, "%s: new job %s", l.c_str(), j->name.c_str()); }
         if (j->site) { Log(1, "%s: digs at one place now, no longer through its ore site", j->name.c_str()); j->site = 0; }   // (board_site.cpp)
@@ -2209,7 +2215,8 @@ Json Board::CommandLocked(const Json& c) {
         if (!FindPlace(j->load)) {
             // the truck stands across the dig line 15 m back, its body over the line: the loader backs out, turns, tips
             Place lp{nextId++, PlaceKind::Load, nameFree(PlaceKind::Load), p - Dir(h) * 17 + Left(h) * 4.8, Wrap(h + PI / 2)};
-            if (ground) { Spot s = PlanLoad(*ground, net.get(), p, h); V2 o = lp.p; double oh = lp.h; lp.p = s.p; lp.h = s.h; PlacePathsMoved(lp, o, oh); if (s.level) Log(1, "%s: %s", lp.name.c_str(), s.notes[0].c_str()); }   // on the side with the better ground
+            if (IsDigger(l)) { V2 o = lp.p; double oh = lp.h; DiggerLoadSpot(l, p, lp); PlacePathsMoved(lp, o, oh); }   // an excavator: beside it, within its reach
+            else if (ground) { Spot s = PlanLoad(*ground, net.get(), p, h); V2 o = lp.p; double oh = lp.h; lp.p = s.p; lp.h = s.h; PlacePathsMoved(lp, o, oh); if (s.level) Log(1, "%s: %s", lp.name.c_str(), s.notes[0].c_str()); }   // on the side with the better ground
             places.push_back(lp); j->load = lp.id;
         }
         JobChanged(*j);
@@ -2383,6 +2390,7 @@ Json Board::CommandLocked(const Json& c) {
         places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
         SitesFromPlan(op == "plan.load" ? c["plan"] : Json()); for (auto& j : jobs) if (j.site && !FindSite(j.site)) j.site = 0;
         ManualFromPlan(op == "plan.load" ? c["plan"] : Json());
+        DiggersFromPlan(op == "plan.load" ? c["plan"] : Json());
         // keep runs with releaseOnce pending so the next Tick() still writes brake+park before erasing them
         for (auto it = runs.begin(); it != runs.end();) if (!it->second.releaseOnce) it = runs.erase(it); else ++it;
         regrades.clear();

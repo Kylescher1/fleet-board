@@ -214,6 +214,7 @@ std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
         Stand st; st.name = kv.first;
         if (person) { st.name = "a person"; st.pts = {o.o.p}; st.soft = 9; st.hard = 5; }   // (a truck stops for someone within 3 m of its way: more than that)
         else if (Plant(kv.first)) { st.pts = {o.o.p}; st.soft = 7.5; st.hard = 5; }   // long, and which way it lies is not known
+        else if (own && o.o.kind == Kind::Excavator) { st.pts = {o.o.p}; st.hard = DiggerKeep(kv.first); st.soft = st.hard + 0.8; }   // its own excavator: the truck stands right beside it (board_digger.cpp)
         else if (!o.o.headingKnown || o.o.kind == Kind::Other) { st.pts = {o.o.p}; st.soft = 7; st.hard = 5; }
         else {
             Geometry og = GeometryOf(o.o); V2 nose = o.o.p + Dir(o.o.h) * 1.6, hinge = o.o.p - Dir(o.o.h) * og.lf, tail = hinge - Dir(o.o.h - o.o.g) * (og.lr + 2.2);

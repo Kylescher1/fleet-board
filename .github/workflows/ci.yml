@@ -50,6 +50,11 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Isteady-loader/src steady-loader/test/ready.cpp -o build/loader-ready
           ./build/loader-ready
 
+      - name: Check Steady Loader's excavator (setup and load cycle)
+        run: |
+          g++ -std=c++17 -O2 -Isteady-loader/src steady-loader/test/digger_sim.cpp -o build/digger-sim
+          ./build/digger-sim
+
       - name: Cross-compile Windows fleet_board.dll (MinGW)
         run: make dll
 
