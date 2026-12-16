@@ -110,7 +110,7 @@ void Board::PumpNav() {
             const double left = r.path.Length() - r.s, straight = Dist(a.path.pts.front().p, a.path.pts.back().p), len = a.path.Length();
             if (len > std::max(60.0, std::min(left + 80, 2 * straight + 40))) { Log(1, "%s: keeps to its way and waits: the way %s is %.0f m, too long", r.name.c_str(), r.legWhy.substr(0, r.legWhy.size() - 4).c_str(), len); r.dodgeAt = now + 30; r.legWhy = "again to"; continue; }
         }
-        for (auto& sp : a.path.spans) if ((sp.s0 < 3 || (sp.s0 < 40 && [&] { double side = 99, at = a.path.Project(a.path.pts.front().p, sp.s0, sp.s1, &side); return at > sp.s0 + 1 && std::fabs(side) < 5; }())) && !r.held.count(sp.sec)) { SecLock& k = locks[sp.sec]; if (k.users.empty()) k.entry = sp.entry; k.users.insert(r.name); r.held.insert(sp.sec); r.exits[sp.sec] = EndOf(a.path, sp); }   // it stands in this one
+        for (auto& sp : a.path.spans) if ((sp.s0 < 3 || (sp.s0 < 40 && [&] { double side = 99, at = a.path.Project(a.path.pts.front().p, sp.s0, sp.s1, &side); return at > sp.s0 + 1 && std::fabs(side) < 5; }())) && !r.held.count(sp.sec)) { JoinLock(r, sp); r.exits[sp.sec] = EndOf(a.path, sp); }   // it stands in this one
         r.lastFail.clear(); r.path = std::move(a.path); r.s = 0; r.lastMoveT = now; r.iv = 0; r.backing = r.path.back > 0; r.backingIn = false; r.backS = 0; if (r.path.turn.empty()) r.turnSince = -1;
         if (ground) for (size_t i = 0; i + 1 < r.path.pts.size(); i++) { V2 d = r.path.pts[i + 1].p - r.path.pts[i].p; if (Len(d) > 0.3) r.path.pts[i].bad = ground->Mul(r.path.pts[i].p, d * (1 / Len(d)), true) < 0; }
         double on = 0; for (size_t i = 0; i + 1 < r.path.pts.size(); i++) if (r.path.pts[i].road) on += r.path.pts[i + 1].s - r.path.pts[i].s;
@@ -148,7 +148,7 @@ void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostG
         TruckRun& r = kv.second; if (r.planning) { if (changed) { r.planning = false; r.ask = true; } continue; }
         if (r.ask || !(r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark)) continue;
         if (const Regrade* rg = RegradeOf(r.name); rg && rg->ph == Regrade::Ph::Pass) {   // a pass keeps its lane, whatever its blade does to the ground
-            if (changed) { MakeSpans(r.path, *net); for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) { SecLock& k = locks[sp.sec]; if (k.users.empty()) k.entry = sp.entry; k.users.insert(r.name); r.held.insert(sp.sec); } }
+            if (changed) { MakeSpans(r.path, *net); for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) JoinLock(r, sp); }
             continue;
         }
         bool good = r.path.planned && (!changed || Retag(r.path, *net, r.s));
@@ -160,7 +160,7 @@ void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostG
             V2 l{-d.z, d.x}; if (!a.bad && g->Mul(a.p, d, true) < 0 && g->Mul(a.p + l * 1.2, d, true) < 0 && g->Mul(a.p - l * 1.2, d, true) < 0) good = false;
         }
         if (!good) { r.ask = true; r.path = Path(); r.s = 0; r.backing = r.backingIn = false; r.legWhy = "the way changed, again to"; ReleaseLocks(r, true); continue; }
-        if (changed) for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) { SecLock& k = locks[sp.sec]; if (k.users.empty()) k.entry = sp.entry; k.users.insert(r.name); r.held.insert(sp.sec); }
+        if (changed) for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) JoinLock(r, sp);
     }
 }
 
@@ -241,7 +241,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     // in front of the bucket, and loader and truck planned round each other until both stood)
     for (auto& x : jobs) if (const Place* dig = &x == j || (x.active && !x.loader.empty()) ? FindPlace(x.dig) : nullptr) { V2 c = dig->p - Dir(dig->h) * 5; double d = std::min(Dist(c, q.from), Dist(c, q.to)); q.avoid.push_back({c, 11, x.loader.empty() ? -1 : Cl(d - 4, 0, 8)}); }
     if (from) q.noBackOut = true;   // (on its way: from a point ahead of it, forwards)
-    else { std::string what; q.noBackOut = now < r.noBackUntil || BehindLimit(m, what) < 1.0; }
+    else { std::string what; const bool behind = BehindLimit(m, what) < 1.0; q.noBackOut = now < r.noBackUntil || behind; if (behind && now < r.noBackUntil) q.noBackStraight = true; }   // (something right behind it that held it before: not even straight back)
     if (r.mustBack && !from) { q.mustBack = q.canBack; r.mustBack = false; }
     for (auto& b : badSpots) q.avoid.push_back({b.p, r.strict ? 7.5 : b.r});   // ground trucks got stuck on, that the map does not show (the careful way: a wider berth)
     if (r.strict) q.loaded = true;                              // stuck more than once on this leg: the careful way, as if loaded
@@ -600,8 +600,13 @@ bool Board::TryChain(TruckRun& r, size_t idx) {
         if (!same && L.entry != -3 && L.waiting.size() <= 1) { bool all = true; for (auto& u : L.users) all = all && clearOf(sp[i], u); if (all) same = true, mixed[i] = 1; }
         // fairness: an empty road goes to whoever has waited longest; and once a truck has waited 45 s at the other end, no more
         // trucks follow in this direction
+        // (the same order as where ways cross, Coordinate: the one that got there first by more than 2.5 s, else the older ticket)
         bool otherWaits = false;
-        for (auto& w : L.waiting) if (w.first != r.name && w.second.entry != sp[i].entry && now - w.second.asked < 1 && !waitsForUs(w.first) && (L.users.empty() ? w.second.since < since : now - w.second.since > 45)) otherWaits = true;
+        auto before = [&](const std::string& o, double oSince) {
+            if (std::fabs(oSince - since) > 2.5) return oSince < since;
+            auto t = runs.find(o); return t != runs.end() && t->second.ticket < r.ticket - 0.01;
+        };
+        for (auto& w : L.waiting) if (w.first != r.name && w.second.entry != sp[i].entry && now - w.second.asked < 1 && !waitsForUs(w.first) && (L.users.empty() ? before(w.first, w.second.since) : now - w.second.since > 45)) otherWaits = true;
         if (!same || otherWaits) { ok = false; break; }
     }
     if (!ok) {
@@ -628,6 +633,33 @@ bool Board::PassingWaiters(const TruckRun& r, const MachineView& m, int sec) con
         for (double s = r.s; s < std::min(r.s + 50, r.path.Length()); s += 2) if (Dist(r.path.At(s), o->o.p) < 9) return true;
     }
     return false;
+}
+
+// One that finds itself on a section already (its new route starts on it; a road made one lane under it) holds it. One going the
+// other way from those on it makes it mixed (-3): nobody more comes in till RefreshLocks sees which way those left on it go
+void Board::JoinLock(TruckRun& r, const Span& sp) {
+    SecLock& k = locks[sp.sec];
+    if (k.users.empty() || (k.users.size() == 1 && k.users.count(r.name))) k.entry = sp.entry;
+    else if (!k.users.count(r.name) && k.entry != sp.entry && k.entry != -2) k.entry = -3;
+    k.users.insert(r.name); r.held.insert(sp.sec);
+}
+// A section's direction is that of the trucks still on it. When the first in leaves, those after it may all go the other way (a road
+// made one lane while trucks were on it both ways: it kept the direction of the one that got it first, and one going the way of
+// those left on it waited for them to get all the way off, 3 minutes). Not a section a roller or a mid-section entry holds (-2)
+void Board::RefreshLocks() {
+    const double len = GeometryOf(Kind::Hauler).len;
+    for (auto& kv : locks) {
+        SecLock& L = kv.second; if (L.users.empty() || L.entry == -2) continue;
+        int e = -9; bool ok = true;
+        for (auto& u : L.users) {
+            auto it = runs.find(u); if (it == runs.end()) { ok = false; break; }
+            const TruckRun& t = it->second; int mine = -9;
+            for (auto& sp : t.path.spans) if (sp.sec == kv.first && t.s < sp.s1 + len) { mine = sp.entry; break; }
+            if (mine < 0 || (e != -9 && mine != e)) { ok = false; break; }
+            e = mine;
+        }
+        if (ok && e >= 0 && e != L.entry) L.entry = e;
+    }
 }
 
 void Board::ReleaseLocks(TruckRun& r, bool all) {
@@ -718,7 +750,7 @@ void Board::Coordinate() {
         for (auto& kv : runs) if (auto it = holdsNow.find(kv.first); it != holdsNow.end()) { kv.second.resvHold = it->second.first; kv.second.resvFor = it->second.second; }
         return;
     }
-    claimsAt = now; holdsNow.clear(); claims.clear();
+    claimsAt = now; holdsNow.clear(); claims.clear(); RefreshLocks();
     std::vector<std::string> who;
     for (auto& kv : runs) { const MachineView* m = Mach(kv.first); Claim c; if (m && now - m->seen <= 1 && ClaimOf(kv.second, *m, c)) { claims[kv.first] = std::move(c); who.push_back(kv.first); } }
     // (a pair's word is kept while they still meet; and while one of the two looks for a new way close to the other, so that it is
@@ -776,7 +808,9 @@ void Board::Coordinate() {
             else if (std::fabs(ta - tb) > 2.5) { f.who = ta < tb ? a : b; f.why = "it gets there first"; }
             else if (std::fabs(ra.ticket - rb.ticket) > 0.01) { f.who = ra.ticket < rb.ticket ? a : b; f.why = "it set off first"; }
             else { f.who = a < b ? a : b; f.why = "by name"; }
-            auto& last = lastFirst[key]; if (!last.first.empty() && last.first != f.who && now - last.second < 60) flips++;
+            auto& last = lastFirst[key]; const bool was = !last.first.empty() && last.first != "-" && last.first != f.who;
+            if (was && now - last.second < 60) flips++;
+            if (was && now - last.second < 10) { meetFlips++; Log(0, "flip: %s now goes before %s (%s), %.0f s after the other way", f.who.c_str(), (f.who == a ? b : a).c_str(), f.why.c_str(), now - last.second); }
         }
         f.seen = now;
         // the first is held up by the other's body all the same (its nose right at it, say): then the other goes first, once; and if
@@ -786,7 +820,7 @@ void Board::Coordinate() {
         bool heldUp = false;
         if (!fresh && f.why.rfind("held up", 0) != 0) {
             const std::string lo = f.who == a ? b : a; const TruckRun& W = f.who == a ? ra : rb;
-            if (W.blockedBy == lo && now - W.blockedSince > 4) { Log(0, "%s goes first after all: %s is held up by it", lo.c_str(), f.who.c_str()); f.who = lo; f.why = "held up by the other"; heldUp = true; flips++; }
+            if (W.blockedBy == lo && now - W.blockedSince > 4) { Log(0, "%s goes first after all: %s is held up by it", lo.c_str(), f.who.c_str()); f.who = lo; f.why = "held up by the other"; heldUp = true; flips++; meetFlips++; }
         }
         // the other stops clear of the first's way; if it cannot (it is in its way already), it goes first instead
         bool held = false;
@@ -798,10 +832,14 @@ void Board::Coordinate() {
                 auto& H = holdsNow[lo.name]; if (H.second.empty() || h < H.first) { H = {h, f.who}; edge[lo.name] = f.who; }
                 held = true; break;
             }
-            if (pass == 0 && (heldUp || f.why.rfind("held up", 0) == 0)) { f.who = "-"; f.why = "neither can stand clear"; held = true; break; }
-            if (pass == 0) { f.who = aFirst ? b : a; f.why = "the other is in its way already"; if (!fresh) flips++; }
+            if (pass == 0 && (heldUp || f.why.rfind("held up", 0) == 0)) { f.who = "-"; f.why = "neither can stand clear"; held = true; break; }   // (kept while they meet)
+            if (pass == 0) { f.who = aFirst ? b : a; f.why = "the other is in its way already"; if (!fresh) { flips++; meetFlips++; Log(0, "flip: %s now goes first, before %s: it cannot stand clear of %s's way", lo.name.c_str(), (lo.name == a ? b : a).c_str(), (lo.name == a ? b : a).c_str()); } }
         }
-        if (!held) firstOf.erase(key); else if (f.who != "-") lastFirst[key] = {f.who, now};   // neither can stand clear of the other's way: no say here (they are nose to nose: StepTruck's rules)
+        // Neither can stand clear of the other's way (head on in a cutting, say): no say here, the rules for two nose to nose settle it
+        // (StepTruck's), and it is looked at afresh at the next look. Not counted as the word changing (two trucks in an 8 m corridor
+        // turned it over ten times a second), and said once a minute
+        if (!held) { firstOf.erase(key); lastFirst[key] = {"-", now}; if (double& said = saidNeither[key]; said <= 0 || now - said > 60) { said = now; Log(0, "%s and %s meet where neither can stand clear of the other's way", a.c_str(), b.c_str()); } }
+        else if (f.who != "-") lastFirst[key] = {f.who, now};   // neither can stand clear of the other's way: no say here (they are nose to nose: StepTruck's rules)
     }
     // the loaders' plans (Steady Loader, FleetBoardPutPlan): a truck whose way meets one at about the same time gives way to it, always
     // (the loader reads the trucks' plans as they stand after that, and keeps out of their way where it can)
@@ -894,7 +932,8 @@ int Board::LoadWay(const char* loader, FleetLoadWay* out) {
     for (V2 p : way) if (w.count < FLEET_WAY_PTS) w.pts[w.count++] = {(float)p.x, (float)p.z, 0.f};
     double most = 0;
     for (auto& kv : runs) {
-        const TruckRun& r = kv.second; if (r.heldBy != loader || now - r.heldAt > 0.5 || !r.controlling) continue;
+        // (one that gave up for it, Blocked, waits for it all the same: it tries again only once the loader has moved)
+        const TruckRun& r = kv.second; if (r.heldBy != loader || !r.controlling || (now - r.heldAt > 0.5 && !(r.st == Run::Blocked && now - r.heldAt < 120))) continue;
         const double waited = now - r.heldSince; if (waited <= most) continue; most = waited;
         const MachineView* tm = Mach(kv.first); std::vector<V2> q; if (tm) q.push_back(tm->o.p);
         if (r.backingIn) q.insert(q.end(), r.path.backIn.begin(), r.path.backIn.end());

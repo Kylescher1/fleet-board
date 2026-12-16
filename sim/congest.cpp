@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <map>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -61,20 +62,20 @@ void OnLog(const char* s) { if (showLog) printf("      [%.0f] %s\n", logW ? logW
 // wording changes nothing here. Stood-still time on the way is split three ways: waiting for a one-lane road (yielding, or no
 // room past it), queueing for the load or dump place (without its turn there), and the rest (traffic)
 struct Res {
-    int loads = 0, touch = 0, near = 0, standoffs = 0, reroutes = 0, moving = 0, pingPong = 0, long2x = 0, parkFlips = 0, flips = 0;
+    int loads = 0, touch = 0, near = 0, standoffs = 0, reroutes = 0, moving = 0, pingPong = 0, long2x = 0, parkFlips = 0, flips = 0, parkMax = 0, meetFlips = 0;
     double queue = 0, lane = 0, traffic = 0, clear = 1e9, longest = 0, still = 0, worstRatio = 0, truckMin = 0, tickP99 = 0, tickMean = 0; std::string closest;
 };
 Res RunScene(const Scene& S, double minutes, double slip, double planDelay) {
     sim::World w; logW = &w; w.slip = slip; w.board.PlanOnOwnThread(false); w.board.PlanDelay(planDelay); w.board.SetLog(OnLog);
     S.setup(w);
-    Res r; struct Prog { V2 p; double t = 0; bool in = false; }; std::map<std::string, Prog> prog; std::map<std::string, int> park;
+    Res r; struct Prog { V2 p; double t = 0; bool in = false; }; std::map<std::string, Prog> prog; std::map<std::string, int> park; std::map<std::string, std::deque<double>> parkT;   // (park: on or off; parkT: when it changed in the last minute)
     // a new route on the same leg (same state, same goal) is a reroute; its length against the straight way there
     struct Leg { Run st = Run::Idle; int goal = 0; const void* pts = nullptr; double len = -1; size_t n = 0; std::string by; double t = -1; }; std::map<std::string, Leg> legs;
     std::map<std::string, std::pair<std::string, double>> lastRound;   // who last went round whom, and when
     std::vector<double> tick; double quiet = 0; const int ticks = (int)(minutes * 3600);
     for (int i = 0; i < ticks; i++) {
         double plan0 = w.board.PlanCpuMs(); w.Step(1.0 / 60); tick.push_back(std::max(0.0, w.tickCpu - (w.board.PlanCpuMs() - plan0)));
-        for (auto& c : w.lastControls) { int& k = park[c.name]; int now = c.park > 0.5 ? 1 : 0; if (k != now) r.parkFlips++; k = now; }
+        for (auto& c : w.lastControls) { int& k = park[c.name]; int now = c.park > 0.5 ? 1 : 0; if (k != now) { r.parkFlips++; auto& q = parkT[c.name]; q.push_back(w.t); while (!q.empty() && q.front() < w.t - 60) q.pop_front(); r.parkMax = std::max(r.parkMax, (int)q.size()); if (getenv("PARKDBG")) { auto it = w.board.Runs().find(c.name); const sim::SimM* x = w.Find(c.name); printf("      [%.1f] park %d %s %s | %s v %.2f drive %.2f brake %.2f\n", w.t, now, c.name.c_str(), it == w.board.Runs().end() ? "?" : RunName(it->second.st), it == w.board.Runs().end() ? "" : it->second.why.c_str(), x ? x->v : 0, c.drive, c.brake); } } k = now; }
         for (auto& kv : w.board.Runs()) {
             const TruckRun& t = kv.second; Leg& L = legs[kv.first]; const bool on = t.st == Run::ToLoad || t.st == Run::ToDump || t.st == Run::ToPark;
             if (!on || t.path.pts.empty()) { if (t.st != L.st) L = Leg(); L.st = t.st; L.goal = t.goal; continue; }
@@ -109,7 +110,7 @@ Res RunScene(const Scene& S, double minutes, double slip, double planDelay) {
     }
     for (auto& kv : prog) if (kv.second.in) r.standoffs++;
     for (auto& kv : w.board.Runs()) r.loads += kv.second.loads;
-    r.flips = w.board.Flips();
+    r.flips = w.board.Flips(); r.meetFlips = w.board.MeetFlips();
     std::sort(tick.begin(), tick.end()); double sum = 0; for (double t : tick) sum += t; r.tickMean = sum / std::max<size_t>(1, tick.size()); r.tickP99 = tick.empty() ? 0 : tick[tick.size() * 99 / 100];
     if (showLog) for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      end %s: %s | %s at %.0f,%.0f\n", kv.first.c_str(), RunName(kv.second.st), kv.second.why.c_str(), x->p.x, x->p.z); }
     return r;
@@ -153,6 +154,49 @@ std::vector<Scene> Scenes() {
         NavData d; d.grid = Ground({}, {-250, -250}, {250, 250}); w.board.SetNav(d); auto t = Row(w, 2, 5, {14, -36}, -90, {13, 0});
         w.Add("truck_9", {-22, -20}, 10); w.Step(1.0 / 60);
         StartJob(w, "large_loader_2", {0, 0}, 0, AddDump(w, {-70, -105}, -135), t); }});
+    // Recon scenarios from the game (the coordination work's list): S2, S3 and S5.
+    // S2. a crossing while one truck turns round in several goes: job A loads at the end of a tight bay off a corridor and has to
+    // turn round in it, job B hauls along the corridor right across the bay's mouth
+    s.push_back({"s2turn", "S2: 2 jobs, one turns round in a dead-end bay, the other hauls across its mouth", [](sim::World& w) {
+        std::vector<Area> open{BoxA({-170, -12}, {170, 12}), BoxA({-14, 12}, {16, 58}), BoxA({-230, -45}, {-170, 45}), BoxA({170, -45}, {230, 45})};
+        NavData d; d.grid = Ground(open, {-260, -80}, {260, 80}); w.board.SetNav(d);
+        auto a = Row(w, 2, 2, {-120, 4}, 90, {-14, 0}); auto b = Row(w, 4, 3, {120, -5}, 90, {14, 0}); w.Step(1.0 / 60);
+        // job A: the load place at the bay's end, nose in (north); the loader beside it. Out again it turns round in the bay
+        w.Add("large_loader_2", {11, 48}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"}); w.Step(1.0 / 60);
+        int job = (int)Do(w, "{\"op\":\"job.set\",\"loader\":\"large_loader_2\"}")["id"].Num();
+        int dg = (int)Do(w, "{\"op\":\"place.set\",\"kind\":\"dig\",\"x\":11,\"z\":56,\"h\":0}")["id"].Num();
+        int l = (int)Do(w, "{\"op\":\"place.set\",\"kind\":\"load\",\"x\":-5,\"z\":40,\"h\":0}")["id"].Num();
+        int dump = AddDump(w, {-200, 25}, -90);
+        Do(w, "{\"op\":\"job.set\",\"id\":" + N(job) + ",\"dig\":" + N(dg) + ",\"load\":" + N(l) + ",\"dump\":" + N(dump) + ",\"buckets\":2,\"trucks\":[\"hauler_2\",\"hauler_3\"]}");
+        Do(w, "{\"op\":\"job.start\",\"id\":" + N(job) + "}");
+        StartJob(w, "large_loader_4", {215, 0}, 90, AddDump(w, {-200, -25}, -90), b); }});
+    // S3. head on in a corridor no wider than one truck and a bit (8 m between banks, not marked one lane), two jobs hauling both
+    // ways along it; and the same 11 m wide, where two can just pass. The park/tm and pk/min columns count the parking brake going
+    // on and off (pk/min: the most for one truck in any minute): a truck that waits sets it once and lets it off once
+    s.push_back({"s3narrow", "S3: 2 jobs haul both ways along a 250 m corridor 8 m wide", [](sim::World& w) {
+        std::vector<Area> open{Strip({{-130, 0}, {130, 0}}, 4.0), BoxA({-210, -45}, {-128, 45}), BoxA({128, -45}, {210, 45})};
+        NavData d; d.grid = Ground(open, {-240, -80}, {240, 80}); w.board.SetNav(d);
+        auto a = Row(w, 2, 2, {-150, -30}, 90, {-14, 0}); auto b = Row(w, 4, 2, {150, 30}, -90, {14, 0}); w.Step(1.0 / 60);
+        StartJob(w, "large_loader_2", {-190, 10}, -90, AddDump(w, {185, -25}, 90), a);
+        StartJob(w, "large_loader_4", {190, -10}, 90, AddDump(w, {-185, 25}, -90), b); }});
+    s.push_back({"s3pass", "S3: the same corridor 11 m wide", [](sim::World& w) {
+        std::vector<Area> open{Strip({{-130, 0}, {130, 0}}, 5.5), BoxA({-210, -45}, {-128, 45}), BoxA({128, -45}, {210, 45})};
+        NavData d; d.grid = Ground(open, {-240, -80}, {240, 80}); w.board.SetNav(d);
+        auto a = Row(w, 2, 2, {-150, -30}, 90, {-14, 0}); auto b = Row(w, 4, 2, {150, 30}, -90, {14, 0}); w.Step(1.0 / 60);
+        StartJob(w, "large_loader_2", {-190, 10}, -90, AddDump(w, {185, -25}, 90), a);
+        StartJob(w, "large_loader_4", {190, -10}, 90, AddDump(w, {-185, 25}, -90), b); }});
+    // S5. trucks back in to a load place the loader works right beside: it goes to and fro at the pile, and comes to the truck's
+    // body as soon as the truck says it is ready, while the next one backs in close by
+    s.push_back({"s5backin", "S5: 3 trucks back in to a load place 10 m from where the loader works", [](sim::World& w) {
+        NavData d; d.grid = Ground({}, {-200, -200}, {200, 200}); w.board.SetNav(d); auto t = Row(w, 2, 3, {30, -50}, -90, {13, 0}); w.Step(1.0 / 60);
+        const double h = 0; w.Add("large_loader_2", V2{0, 0} - Dir(h) * 8, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"}); w.Step(1.0 / 60);
+        V2 lp = V2{0, 0} - Dir(h) * 12 + Left(h) * 4.5;
+        int job = (int)Do(w, "{\"op\":\"job.set\",\"loader\":\"large_loader_2\"}")["id"].Num();
+        int dg = (int)Do(w, "{\"op\":\"place.set\",\"kind\":\"dig\",\"x\":0,\"z\":0,\"h\":0}")["id"].Num();
+        int l = (int)Do(w, "{\"op\":\"place.set\",\"kind\":\"load\",\"x\":" + N(lp.x) + ",\"z\":" + N(lp.z) + ",\"h\":180}")["id"].Num();
+        int dump = AddDump(w, {-60, -110}, -135); std::string q; for (auto& n : t) q += (q.empty() ? "\"" : ",\"") + n + "\"";
+        Do(w, "{\"op\":\"job.set\",\"id\":" + N(job) + ",\"dig\":" + N(dg) + ",\"load\":" + N(l) + ",\"dump\":" + N(dump) + ",\"buckets\":2,\"trucks\":[" + q + "]}");
+        Do(w, "{\"op\":\"job.start\",\"id\":" + N(job) + "}"); }});
     return s;
 }
 }  // namespace
@@ -169,22 +213,22 @@ int main(int argc, char** argv) {
     // each scene `runs` times, with the tyres slipping more or less (the board is not told): the routes come out a little different
     const double slips[] = {0.88, 0.80, 0.95};
     printf("%d min each, %d runs (slip 0.88 / 0.80 / 0.95), routes reach the trucks %.1f s after they are asked for; sums over the runs, loads/h the mean\n", (int)minutes, runs, delay);
-    printf("%-8s %5s %7s %6s %6s %8s %7s %5s %5s %6s %7s %7s %9s %5s %5s %6s %8s %7s %11s\n", "scene", "loads", "loads/h", "queue", "lane", "traffic", "closest", "touch", "near", "stndf", "longest", "still", "rerte", "flip", "ping", "worstx", "longx2", "park/tm", "tick ms");
-    printf("%-8s %5s %7s %6s %6s %8s %7s %5s %5s %6s %7s %7s %9s %5s %5s %6s %8s %7s %11s\n", "", "", "", "t-s", "t-s", "t-s", "m", "smpl", "smpl", "", "s", "s", "all/moving", "", "", "", "", "", "mean/p99");
+    printf("%-8s %5s %7s %6s %6s %8s %7s %5s %5s %6s %7s %7s %9s %5s %5s %5s %6s %8s %7s %6s %11s\n", "scene", "loads", "loads/h", "queue", "lane", "traffic", "closest", "touch", "near", "stndf", "longest", "still", "rerte", "flip", "meet", "ping", "worstx", "longx2", "park/tm", "pk/min", "tick ms");
+    printf("%-8s %5s %7s %6s %6s %8s %7s %5s %5s %6s %7s %7s %9s %5s %5s %5s %6s %8s %7s %6s %11s\n", "", "", "", "t-s", "t-s", "t-s", "m", "smpl", "smpl", "", "s", "s", "all/moving", "60s", "flip", "", "", "", "", "max", "mean/p99");
     Res tot; tot.clear = 1e9;
     for (auto& S : Scenes()) {
         if (!only.empty() && S.name.rfind(only, 0) != 0) continue;
         Res a; a.clear = 1e9; std::string per;
         for (int k = 0; k < runs; k++) {
             Res r = RunScene(S, minutes, slips[k % 3], delay); per += (per.empty() ? "" : " ") + N(r.loads);
-            a.loads += r.loads; a.queue += r.queue; a.lane += r.lane; a.traffic += r.traffic; a.touch += r.touch; a.near += r.near; a.standoffs += r.standoffs; a.reroutes += r.reroutes; a.moving += r.moving; a.flips += r.flips; a.pingPong += r.pingPong; a.long2x += r.long2x;
-            a.parkFlips += r.parkFlips; a.truckMin += r.truckMin; a.longest = std::max(a.longest, r.longest); a.still = std::max(a.still, r.still); a.worstRatio = std::max(a.worstRatio, r.worstRatio);
+            a.loads += r.loads; a.queue += r.queue; a.lane += r.lane; a.traffic += r.traffic; a.touch += r.touch; a.near += r.near; a.standoffs += r.standoffs; a.reroutes += r.reroutes; a.moving += r.moving; a.flips += r.flips; a.meetFlips += r.meetFlips; a.pingPong += r.pingPong; a.long2x += r.long2x;
+            a.parkFlips += r.parkFlips; a.parkMax = std::max(a.parkMax, r.parkMax); a.truckMin += r.truckMin; a.longest = std::max(a.longest, r.longest); a.still = std::max(a.still, r.still); a.worstRatio = std::max(a.worstRatio, r.worstRatio);
             a.tickMean += r.tickMean / runs; a.tickP99 = std::max(a.tickP99, r.tickP99); if (r.clear < a.clear) { a.clear = r.clear; a.closest = r.closest; }
         }
-        printf("%-8s %5d %7.1f %6.0f %6.0f %8.0f %7.2f %5d %5d %6d %7.0f %7.0f %5d/%-3d %5d %5d %6.1f %8d %7.2f %5.3f/%.3f   (loads %s)\n", S.name.c_str(), a.loads, a.loads * 60 / minutes / runs, a.queue, a.lane, a.traffic, a.clear, a.touch, a.near, a.standoffs, a.longest, a.still, a.reroutes, a.moving, a.flips, a.pingPong, a.worstRatio, a.long2x, a.parkFlips / std::max(1e-9, a.truckMin), a.tickMean, a.tickP99, per.c_str());
+        printf("%-8s %5d %7.1f %6.0f %6.0f %8.0f %7.2f %5d %5d %6d %7.0f %7.0f %5d/%-3d %5d %5d %5d %6.1f %8d %7.2f %6d %5.3f/%.3f   (loads %s)\n", S.name.c_str(), a.loads, a.loads * 60 / minutes / runs, a.queue, a.lane, a.traffic, a.clear, a.touch, a.near, a.standoffs, a.longest, a.still, a.reroutes, a.moving, a.flips, a.meetFlips, a.pingPong, a.worstRatio, a.long2x, a.parkFlips / std::max(1e-9, a.truckMin), a.parkMax, a.tickMean, a.tickP99, per.c_str());
         if (a.clear < 0.5) printf("         closest: %s\n", a.closest.c_str());
-        tot.loads += a.loads; tot.queue += a.queue; tot.lane += a.lane; tot.traffic += a.traffic; tot.touch += a.touch; tot.near += a.near; tot.standoffs += a.standoffs; tot.reroutes += a.reroutes; tot.moving += a.moving; tot.flips += a.flips; tot.pingPong += a.pingPong; tot.long2x += a.long2x;
+        tot.loads += a.loads; tot.queue += a.queue; tot.lane += a.lane; tot.traffic += a.traffic; tot.touch += a.touch; tot.near += a.near; tot.standoffs += a.standoffs; tot.reroutes += a.reroutes; tot.moving += a.moving; tot.flips += a.flips; tot.meetFlips += a.meetFlips; tot.pingPong += a.pingPong; tot.long2x += a.long2x;
     }
-    printf("%-8s %5d %7s %6.0f %6.0f %8.0f %7s %5d %5d %6d %7s %7s %5d/%-3d %5d %5d %6s %8d\n", "total", tot.loads, "", tot.queue, tot.lane, tot.traffic, "", tot.touch, tot.near, tot.standoffs, "", "", tot.reroutes, tot.moving, tot.flips, tot.pingPong, "", tot.long2x);
+    printf("%-8s %5d %7s %6.0f %6.0f %8.0f %7s %5d %5d %6d %7s %7s %5d/%-3d %5d %5d %5d %6s %8d\n", "total", tot.loads, "", tot.queue, tot.lane, tot.traffic, "", tot.touch, tot.near, tot.standoffs, "", "", tot.reroutes, tot.moving, tot.flips, tot.meetFlips, tot.pingPong, "", tot.long2x);
     return 0;
 }
