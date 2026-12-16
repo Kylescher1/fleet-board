@@ -253,7 +253,10 @@ struct TruckRun {
     Dest dest;                       // where it goes when goal is -1 (machine.goto)
     Run resume = Run::Idle;          // blocked: what it was doing
     double personT = -100;           // when it last stood for a person: it waits until they are clear, it does not creep at them
-    std::string giveWay;             // the truck it lets go first where their routes cross: settled once, so that the two do not change their minds in turn
+    // coordination (board_route.cpp, Coordinate): every truck's plan ahead is seen by the others, and where two plans meet one goes first
+    double ticket = 0;               // when this leg began (a loaded truck: a minute earlier): all else equal, the older goes first
+    double sPlan = -1;               // where it means to stop on its route this tick, before it gives way to another's plan (-1: to its end)
+    double resvHold = 1e18; std::string resvFor;   // where it stops to let resvFor through first (1e18: nowhere)
     double dodgeAt = 0;              // no new way round a standing machine before this
     // looking ahead while it drives: something that stands on its route further on. A way round it from a little ahead is asked for,
     // and taken only if it is clear and not much longer; meanwhile it drives on along the old one
@@ -297,6 +300,8 @@ struct LoaderRun {
     std::string name; int job = 0;
     FleetLoaderReport rep{}; double repT = -1;   // the last report from Steady Loader (fleet_link.h)
     uint32_t orderVersion = 1;
+    // its plan (FleetBoardPutPlan): the line it will drive, with when it gets to each point, and the ground it works on
+    std::vector<V2> planP; std::vector<float> planT; V2 zoneP; double zoneR = 0, planAt = -1;
     double bucketPeak = 0;           // the most its bucket held on its way to the truck it loads (bucket_kg is 0 again once it is in)
 };
 struct MachineView {                 // what the board keeps about each machine between ticks
@@ -370,6 +375,10 @@ class Board {
 public:
     Board(); ~Board();
     void PlanOnOwnThread(bool on);   // false (tests): routes are worked out inside Tick
+    // (tests) routes worked out inside Tick reach the truck this many seconds later, as from the game's thread; and the time spent planning in Tick
+    void PlanDelay(double s) { std::lock_guard<std::mutex> l(mu); planDelay = s; }
+    double PlanCpuMs() const { return planCpu; }
+    int Flips() const { return flips; }   // (tests) how often two trucks' word on who goes first changed
     // ---- the game side (main thread)
     std::vector<Controls> Tick(const Snapshot& snap);
     void SetNav(NavData d);          // new ground or new grade-stick roads (any thread)
@@ -393,6 +402,8 @@ public:
     bool GradeOf(const Place& d, double& y, double& slope, int* n = nullptr) const;
     std::vector<GradeStick> gradeSticks;
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
+    void LoaderPlan(const char* loader, const FleetPlan* plan);   // the loader's plan, and the trucks' near it (fleet_link.h)
+    int TruckPlan(const char* loader, int i, FleetPlan* out);
     // ---- road condition (roadcond.h), any thread
     std::shared_ptr<const RoadConds> RoadCond();      // the latest, worked out off the tick when the ground or the roads change (null: not yet)
     std::vector<std::vector<V2>> RoadLines();          // every road's line (staked and drawn): where the survey reads the fine ground
@@ -429,6 +440,7 @@ private:
     std::vector<StakedRoad> staked; std::map<std::string, RoadPref> prefs; int lastStaked = 0;
     std::shared_ptr<const NavGrid> navGrid; bool gridDirty = false, netBusy = false; int netId = 0; double navMs = 0;
     std::shared_ptr<const CostGrid> ground; std::shared_ptr<NavOut> navOut; std::unique_ptr<NavWorker> worker; bool ownThread = true;
+    double planDelay = 0, planCpu = 0; std::vector<std::pair<double, RouteAnswer>> lateAnswers;
     // road condition: worked out on the worker's thread, at most every 2 s, when the ground, the fine ground or the roads changed
     std::shared_ptr<const FineGround> fineGround; std::shared_ptr<const RoadConds> conds; std::shared_ptr<CondOut> condOut;
     bool condDirty = false, condBusy = false; double condAt = -1e9; int condVer = 0; std::function<Json(const RoadFixAsk&)> fixHook;
@@ -463,6 +475,18 @@ private:
     double BehindLimit(const MachineView& m, std::string& what) const;
     std::string FreeRoadName() const; void RoadsChanged();
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
+    // Coordination: each truck's claim is the way it will sweep in the next minute or so (a turn in several goes, backing out, its
+    // route up to where it means to stop, backing in), every 2 m with when its nose gets there and when its tail has gone. Where two
+    // claims meet at about the same time, one goes first: settled once for the pair (`firstOf`) and kept while they still meet, so the
+    // two never change their minds in turn. The other stops short of where they meet, clear of the first's way, until it has gone by
+    struct Claim { std::vector<V2> p, d; std::vector<float> s, tIn, tOut; std::vector<int> sec; double x0 = 1e300, z0 = 1e300, x1 = -1e300, z1 = -1e300; bool committed = false; };
+    std::map<std::string, Claim> claims; double claimsAt = -1; std::map<std::string, std::pair<double, std::string>> holdsNow;
+    struct First { std::string who, why; double seen = 0; };
+    std::map<std::pair<std::string, std::string>, First> firstOf;
+    std::map<std::pair<std::string, std::string>, std::pair<std::string, double>> lastFirst; int flips = 0;   // the last word for each pair, and how often a pair's word changed (the benchmark)
+    void Coordinate();
+    bool ClaimOf(const TruckRun& r, const MachineView& m, Claim& c) const;
+    bool GoesFirst(const std::string& a, const std::string& b) const;   // a and b meet, and a goes first
     // people the trucks pass by for a while, at the host's word: only one that has not moved at all for a long time (a figure
     // the game left behind, it may be), and only while it stays exactly where it was (it moves: it counts again at once)
     struct Ignore { double until = 0; V2 at; };

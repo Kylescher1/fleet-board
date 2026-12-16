@@ -198,6 +198,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     SiteTick();   // an ore site: on to its next dig point when this one is dug
 
     BringLoaders();   // a job's loader that is far from its dig
+    Coordinate();     // the trucks' plans against each other: who goes first where they meet (board_route.cpp)
 
     std::vector<Controls> out;
     for (auto& kv : runs) {
@@ -329,7 +330,7 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
 void Board::StopRun(TruckRun& r, const char* why) {
     ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
     if (r.controlling) r.releaseOnce = true;
-    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.giveWay.clear(); r.ask = r.planning = r.backing = r.backingIn = false; r.lastFail.clear(); r.turnSince = -1; r.upAt = -1;
+    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.resvHold = 1e18; r.resvFor.clear(); r.sPlan = -1; r.ask = r.planning = r.backing = r.backingIn = false; r.lastFail.clear(); r.turnSince = -1; r.upAt = -1;
     r.freeing = r.strict = r.stuckBlocked = false; r.unstuck = r.blockedN = 0; r.pushT = -1; r.bring = 0;
 }
 void Board::ReleaseGoal(TruckRun& r) {
@@ -365,7 +366,8 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
         r.goal = fullSite; r.resume = Run::ToDump; r.st = Run::Blocked; r.t0 = now; r.why = w; r.path = Path(); r.ask = r.planning = false; return;
     }
     if (!p && goal != -1) { r.st = Run::Idle; r.why = "no place to drive to"; return; }
-    if (goal != r.goal || st != r.st) r.trips++;   // a new trip, a new line (the same leg again keeps its line)
+    if (goal != r.goal || st != r.st) { r.trips++; r.ticket = now - (st == Run::ToDump ? 60 : 0); }   // a new trip, a new line (the same leg again keeps its line, and its place in the queue)
+    r.sPlan = -1;
     r.goal = goal; Place gp; GoalOf(r, gp); r.s = 0; r.st = st; r.t0 = now; r.stuckT = 0; r.backing = r.backingIn = false; r.planning = false; r.legWhy = why; r.backTries = 0; r.freeing = false; r.pushT = -1; r.tryT = 0;
     if (ground || navGrid) {   // worked out away from the game's tick; it stands braked until the answer is there
         r.path = Path(); r.ask = true; r.lastMoveT = now; r.lastMoveP = m.o.p; r.iv = 0; r.why = "finding the way to " + gp.name; return;
@@ -544,48 +546,7 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
     // stopped for someone: it stays stopped a moment after they are clear, so it does not start and stop again as they walk
     if (personHeld) r.personT = now;
     else if (now - r.personT < 1.5 && std::fabs(m.o.v) < 0.3) { lim = 0; what = "a person"; by = ""; }
-    // crossings and merges: where another truck's route comes within 3.8 m of ours in the next 40 m, whichever gets
-    // there later gives way (equal: the name later in order), stopping short of the crossing
-    bool sampled = false; std::vector<V2> ours, ourOn, theirs, theirsOn; Box ourBox;
-    for (auto& kv : runs) {
-        const TruckRun& o = kv.second;
-        if (kv.first == r.name || o.path.pts.size() < 2 || !(o.st == Run::ToLoad || o.st == Run::ToDump || o.st == Run::ToPark)) continue;
-        const MachineView* om = Mach(kv.first); if (!om || now - om->seen > 1) continue;
-        if (Dist(om->o.p, m.o.p) > 90) continue;
-        double vm = std::max(std::fabs(m.o.v), 1.5), vo = std::max(std::fabs(om->o.v), 1.5);
-        bool found = false, crosses = false, yields = false;
-        // (speed only) both routes sampled once, every 2 m and 1 m on from each, the same points At gives; two that are boxed
-        // further apart than 3.8 m have no crossing
-        if (!sampled) {
-            sampled = true; PathWalk w(r.path);
-            for (double a = 2; a <= 40; a += 2) { if (r.s + a > r.path.Length()) break; V2 p = w.At(r.s + a); ours.push_back(p); ourOn.push_back(w.At(r.s + a + 1)); ourBox.Add(p); }
-        }
-        theirs.clear(); theirsOn.clear(); Box theirBox;
-        { PathWalk w(o.path); for (double b = 0; b <= 40; b += 2) { if (o.s + b > o.path.Length()) break; V2 p = w.At(o.s + b); theirs.push_back(p); theirsOn.push_back(w.At(o.s + b + 1)); theirBox.Add(p); } }
-        if (!ours.empty() && !theirs.empty() && !ourBox.Apart(theirBox, 3.8 + 0.01)) for (size_t ia = 0; ia < ours.size() && !found; ia++) {
-            const double a = 2 + 2.0 * ia; const V2 pm = ours[ia];
-            for (size_t ib = 0; ib < theirs.size(); ib++) {
-                const double b = 2.0 * ib; const V2 po = theirs[ib];
-                if (Dist(pm, po) > 3.8) continue;
-                // the same way along the same road is following, not crossing: the body check handles it
-                V2 dm = ourOn[ia] - pm, dd = theirsOn[ib] - po;
-                if (Len(dm) > 0.1 && Len(dd) > 0.1 && std::fabs(Dot(dm, dd)) / (Len(dm) * Len(dd)) > 0.85) { found = true; break; }   // oncoming in the other lane: not a crossing either
-                double tm = a / vm, to = b / vo;
-                bool yield = to < tm - 0.5 || (std::fabs(to - tm) <= 0.5 && r.name > kv.first);
-                if (o.held.size() && r.held.empty() && std::fabs(to - tm) < 2) yield = true;
-                if (o.giveWay == r.name) yield = false; else if (r.giveWay == kv.first) yield = true;
-                if (std::fabs(om->o.v) < 0.1 && !o.waitingFor.empty() && o.blockedBy != r.name) yield = false;   // it stands waiting for something else: go on
-                if (std::fabs(om->o.v) < 0.1 && o.blockedBy == r.name && now - o.blockedSince > 1) yield = false;   // it stands because this one is in its way: it cannot cross first, so go on (and clear its way)
-                if (yield) {
-                    yields = true; r.giveWay = kv.first; double gap = a - 1.5 - 3.8, keep = 2;
-                    double v = gap < keep ? 0 : std::sqrt(2 * 0.9 * (gap - keep));
-                    if (v < lim) { lim = v; what = kv.first + " (crossing)"; by = kv.first; }
-                }
-                found = true; crosses = true; break;
-            }
-        }
-        if (r.giveWay == kv.first && !(crosses && yields)) r.giveWay.clear();
-    }
+    // (where trucks' ways cross, who goes first is settled from their plans: Coordinate, board_route.cpp)
     if (lim < 0.3 && !by.empty()) { if (r.blockedBy != by) { r.blockedBy = by; r.blockedSince = now; } }
     else r.blockedBy.clear();
     return lim;
@@ -1136,7 +1097,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         Place goalPlace; if (!GoalOf(r, goalPlace)) { StopRun(r, "its place was deleted"); return; }
         const Place* gp = &goalPlace;
         if (r.ask || r.planning) {   // no route yet: stand still
-            c.brake = 1; c.park = std::fabs(m.o.v) < 0.1 ? 1 : 0; r.why = "finding the way to " + gp->name; r.lastMoveT = now; r.lastMoveP = m.o.p;
+            r.sPlan = -1; c.brake = 1; c.park = std::fabs(m.o.v) < 0.1 ? 1 : 0; r.why = "finding the way to " + gp->name; r.lastMoveT = now; r.lastMoveP = m.o.p;
             if (r.ask && std::fabs(m.o.v) < 0.15 && !netBusy && !graphDirty && !gridDirty && ground) AskRoute(r, m);
             return;
         }
@@ -1291,6 +1252,9 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         }
         // a stretch of road being rolled ahead: short of it until the roller has pulled aside (it does, between passes)
         if (!rolls.empty()) { std::string rw; double at = RollHold(r, rw); if (at < sStop) { sStop = std::max(at, r.s); if (at - r.s < 30) r.waitingFor = rw; } }
+        // the others' plans: where its way meets one that goes first, it stops short, clear of that one's way (Coordinate)
+        r.sPlan = sStop;
+        if (r.resvHold < sStop) { sStop = std::max(r.s, r.resvHold); if (sStop - r.s < 25) r.waitingFor = "giving way to " + r.resvFor + " (their ways cross)"; }
         // speed: slower on one-lane stretches, and what is ahead
         double vmax = vmaxRoad;
         for (auto& sp : r.path.spans) if (r.s > sp.s0 - 5 && r.s < sp.s1) vmax = vmaxLane;
@@ -1340,7 +1304,11 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             bool inLine = driven && now - r.blockedSince < 60 && ((sameWay && o->second.yielding) || r.yielding || (bm && standsBefore(r, m, o->second, *bm)));
             if (waitsForMine) both = false;
             bool queue = inLine || (driven && !both && (o->second.goal == r.goal || std::fabs(Wrap(bm ? bm->o.h - m.o.h : 0)) < 60 * DEG));
-            if (bm && std::fabs(bm->o.v) < 0.1 && !queue && (!both || r.name > r.blockedBy || now - r.blockedSince > 30)) {
+            // one the board drives that has a plan on from where it stands (Coordinate's claim) moves off by itself: it is waited for,
+            // not gone round (two that went round each other in turn sent each other on ever longer ways). And of two that meet, only
+            // the one that gives way goes round, never the one that goes first
+            const bool willMove = driven && claims.count(r.blockedBy) && o->second.blockedBy != r.name && now - r.blockedSince < 45, mine = driven && GoesFirst(r.name, r.blockedBy);
+            if (bm && std::fabs(bm->o.v) < 0.1 && !queue && !willMove && !mine && (!both || r.name > r.blockedBy || now - r.blockedSince > 30)) {
                 r.dodgeAt = now + 30;
                 if (!ground) { if (SideStep(r, m, *bm)) return; }
                 else { r.ask = true; r.legWhy = "round " + r.blockedBy + ", to"; c.brake = 1; return; }
@@ -1369,7 +1337,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (!r.blockedBy.empty()) { r.blocker = r.blockedBy; r.blockerT = now; }
         bool legit = !r.waitingFor.empty() && r.waitingFor.rfind("waiting: ", 0) != 0;
         if (r.headT < 0 || legit || Dist(m.o.p, r.headP) > 5) { r.headP = m.o.p; r.headT = now; }
-        if (!r.blocker.empty() && now - r.blockerT < 10 && now - r.headT > (r.name > r.blocker ? 45 : 60) && now > r.dodgeAt) {
+        if (!r.blocker.empty() && now - r.blockerT < 10 && now - r.headT > (r.name > r.blocker ? 45 : 60) && now > r.dodgeAt && !GoesFirst(r.name, r.blocker)) {
             const MachineView* bm = Mach(r.blocker); r.headT = now; r.dodgeAt = now + 30;
             Log(1, "%s: no headway behind %s for %.0f s: goes round it", r.name.c_str(), r.blocker.c_str(), r.name > r.blocker ? 45.0 : 60.0);
             if (!ground) { if (bm && SideStep(r, m, *bm)) return; }
@@ -1738,6 +1706,7 @@ std::string Board::State(bool full) {
             }
             if (!r.tipFlag.empty()) rr.Set("tipFlag", r.tipFlag);
             if (!r.blockedBy.empty()) { rr.Set("waitFor", r.blockedBy); rr.Set("waitSince", r.blockedSince); }
+            if (!r.resvFor.empty() && r.resvHold < 1e17) { V2 h = r.path.At(r.resvHold); Json q = Json::Arr(); q.Push(h.x); q.Push(h.z); rr.Set("givesWay", r.resvFor); rr.Set("holdAt", q); }   // where it stops to let that one by (Coordinate)
             if (!r.path.pts.empty() && r.st != Run::Loading && r.st != Run::Tipping && r.st != Run::Lowering && r.st != Run::Parked) {
                 std::vector<V2> pp; double last = -1e9;
                 for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; pp.push_back(p.p); }
