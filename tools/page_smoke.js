@@ -52,7 +52,8 @@ async function main() {
   const at = async (x, z) => { const p = await page.evaluate(([x, z]) => { const r = document.getElementById("map").getBoundingClientRect(), s = toS(x, z); return [r.left + s[0], r.top + s[1]]; }, [x, z]); return { x: p[0], y: p[1] }; };
   const click = async (x, z) => { const p = await at(x, z); await page.mouse.click(p.x, p.y); await sleep(120); };
   const drag = async (a, b) => { const p = await at(a[0], a[1]), q = await at(b[0], b[1]); await page.mouse.move(p.x, p.y); await page.mouse.down(); for (let i = 1; i <= 8; i++) { await page.mouse.move(p.x + (q.x - p.x) * i / 8, p.y + (q.y - p.y) * i / 8); await sleep(20); } await page.mouse.up(); await sleep(300); };
-  const tool = async (t) => { await page.click(`[data-tool="${t}"]`); await sleep(150); };
+  // a tool's button; the place tools sit under Places (its menu opens first)
+  const tool = async (t) => { const b = page.locator(`[data-tool="${t}"]`).first(); if (!(await b.isVisible())) { await page.click("#placesBtn"); await sleep(120); } await b.click(); await sleep(150); };
 
   // 1. a road: click along it, Enter to finish
   await tool("road");
@@ -100,6 +101,12 @@ async function main() {
   // 6. STOP ALL from the page
   await page.click("#stopall"); await sleep(600);
   s = await state(); ok(s.jobs.every((x) => !x.active), "STOP ALL stops the job");
+
+  // 7. the dark theme, and Settings in its window
+  await page.evaluate(() => { setTheme("dark"); openSettings(); }); await sleep(400);
+  ok(await page.evaluate(() => document.documentElement.dataset.theme === "dark" && !!document.querySelector("#setBody .set-d")), "the dark theme, and Settings opens in its window");
+  if (arg("--dark")) await page.screenshot({ path: arg("--dark") });
+  await page.evaluate(() => { closeModal(); setTheme("auto"); }); await sleep(200);
 
   if (arg("--shot")) await page.screenshot({ path: arg("--shot") });
   ok(errors.length === 0, "no console errors" + (errors.length ? ":\n      " + errors.join("\n      ") : ""));
