@@ -4,6 +4,7 @@
 #include "../src/team.h"
 #include "../src/roadcond.h"
 #include "../src/manual.h"
+#include "../src/mod_load.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -3070,6 +3071,28 @@ static void TestSureTip() {
         snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", s.job); Cmd(w.board, b);
         StepUntil(w, 10, [&] { return StateOfTruck(w) != Run::Idle; });
         CHECK(StateOfTruck(w) == Run::ToLoad, "a truck that turns up elsewhere is taken for empty (%s)", RunName(StateOfTruck(w)));
+    }
+    {   // a truck whose weight is not believed at first and is from its first bucket on (a mod's truck, mod_load.h): loaded and sent as
+        // any other, and its tip is by weight
+        sim::World w; TipJob(w, true); auto* x = w.Find("hauler_2"); x->kgHidden = true;
+        StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; }); for (int k = 0; k < 120; k++) w.Step(1.0 / 60);
+        x->kg = 5200; x->kgHidden = false; for (int k = 0; k < 120; k++) w.Step(1.0 / 60);
+        CHECK(StateOfTruck(w) == Run::Loading, "weighed from its first bucket: still being loaded (%s)", RunName(StateOfTruck(w)));
+        x->kg = 10400; Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
+        StepUntil(w, 400, [&] { return w.board.Runs().at("hauler_2").loads > 0; });
+        Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
+        CHECK(tip["weighed"].Bool() && tip["carried"].Num() > 9000 && tip["left"].Num() < 600, "its tip is weighed: %s", tip.Dump().c_str());
+    }
+    {   // a mod's truck, weighed by the game's own figure for its body (mod_load.h): believed only once that figure has changed
+        fb::LoadGate g; bool any = false; for (int k = 0; k < 600; k++) any |= g.See(0);
+        CHECK(!any && !g.live, "a figure that stays 0 is never believed");
+        fb::LoadGate c; for (int k = 0; k < 600; k++) any |= c.See(18250 + (k % 7) * 20);
+        CHECK(!any && !c.live, "nor one that stands still at a weight (a wrong place in the game): %.0f to %.0f", c.lo, c.hi);
+        CHECK(!g.See(350) && g.See(5200) && g.See(0), "a bucket lands in the body: believed from then on, and when it is empty again");
+        fb::LoadGate t; t.See(21000); CHECK(!t.live && t.See(20500) && t.See(300), "a truck that was full when first seen: believed as its load goes out");
+        fb::LoadGate n; n.See(1000); CHECK(!n.See(NAN) && !n.See(9000) && !n.See(0) && n.bad, "one reading that is no weight, and it is never believed");
+        fb::LoadGate h; CHECK(!h.See(-900) && h.bad && !fb::LoadGate().See(4e5), "well below nothing, or more than any truck carries: no weight");
+        fb::LoadGate z; z.See(9000); CHECK(z.See(-0.02) && !z.bad && z.lo == 0 && z.last == 0, "a hair under nothing as the body empties is nothing: still believed");
     }
     {   // to one side of the mark: not put right by a creep, but counted and said
         sim::World w; TipJob(w, true);
