@@ -2827,6 +2827,8 @@ function machineCard(m) {
   if (m.kg != null) t.push(m.kg > 50 ? [(m.kg / 1000).toFixed(1) + " <small>t</small>", "load"] : ["0 <small>t</small>", "empty"]);
   if (j && m.run) t.push([m.run.loads, "loads done"]); if (j && m.run && m.run.cycle) t.push([fmtT(m.run.cycle), "last round"]);
   if (t.length > 1 || (t.length && canGo(m))) h += `<div class="tiles">${t.map(([v, l]) => `<div><b>${v}</b>${l}</div>`).join("")}</div>`;
+  if (m.run && m.run.tip) { const k = m.run.tip, t = (x) => (x / 1000).toFixed(1) + " t", bits = [k.carried != null ? (k.weighed ? t(k.carried) : "about " + t(k.carried)) + " carried" : "", k.left != null ? t(k.left) + " left in" : "", k.retries ? `tipped ${k.retries + 1} times` : "", k.creeps ? `crept onto the mark ${k.creeps}×` : "", k.misses ? "off the mark" : ""].filter(Boolean);
+    h += m.run.tipFlag ? `<div class="note"><b>${esc(m.run.tipFlag.replace(/^./, (c) => c.toUpperCase()))}.</b> ${esc(bits.join(" · "))}</div>` : `<div class="small">Last tip: ${esc(bits.join(" · ") || "done")}</div>`; }
   if (j) h += `<div class="small">On <a href="#" data-gojob="${j.id}">${esc(j.name)}</a>${j.active ? (j.paused ? ", paused" : ", running") : ", stopped"}</div>`;
   if (m.loaderRun && noLoaderMod(m.loaderRun.status)) h += LOAD_YOURSELF("it for the job");
   const acts = machineActions(m).filter((a) => fleetMine() || /^(Open|Centre)/.test(a.text)), more = (a) => /^(Add to|Take off|Record|Stop recording|Centre)/.test(a.text) && !sell;

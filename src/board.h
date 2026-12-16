@@ -265,6 +265,20 @@ struct TruckRun {
     int turnGoes = 0; double turnSince = -1, turnT = 0, turnG = 0;   // a turn in several goes: how often it was planned again, since when it has been at it (-1: not turning)
     int roll = 0;                    // a roller on a roll job: its id
     int bring = 0, bringTry = 0; V2 bringDig;   // a job's loader that starts far from its dig: the board drives it there for this job, then Steady Loader takes over (BringLoaders)
+    // a tip, closed loop (TipStep): first its pose is checked (and put right by a creep, twice at most), then the body goes up and stays
+    // up until the load is out; a load that will not come out gets two more raises at most, then the truck goes on and says so
+    int tipPh = 0;                   // 0: checking where it stands, 1: body up and emptying
+    double tipT0 = -1;               // when this tip began (one clock over all its raises)
+    int tipCreeps = 0, tipRaises = 0, tipMisses = 0, creepDir = 0; double creepAt = -1, creepPushT = -1, kgFirst = -1; V2 tipP0;
+    bool intoPlant = false;          // it tips into a feeder or crusher: no forward shakes, the tail stays over the hopper
+    double tipCarried = 0; bool tipKgKnown = false;   // what it came with (weight, or the loader's buckets) and whether that was weighed
+    double estKg = 0;                // what the loader put in: its buckets' weights (the body's weight is often not known)
+    double stuckKg = 0;              // what stayed in the body after the last tip gave up: only weight above this counts as a load
+    bool kgLive = false;             // the body's weight read has been seen to go up: a read that stays 0 is not believed
+    std::string tipFlag;             // "tipped, but 1.2 t stayed in the body": shown on its card until a tip goes right
+    struct TipStat { double carried = -1, left = -1; bool weighed = false; int retries = 0, creeps = 0, misses = 0; bool flagged = false; double t = -1; } lastTip;
+    int tips = 0, tipsFlagged = 0, tipRetries = 0, tipMissesAll = 0; double tipLeftKg = 0;   // over the job
+    int inPulls = 0, inFails = 0; double inPushT = -1;   // backing in: pulled forward to back in again (twice at most); how often it could not; since when it pushes and does not move
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
 struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };
@@ -272,6 +286,7 @@ struct LoaderRun {
     std::string name; int job = 0;
     FleetLoaderReport rep{}; double repT = -1;   // the last report from Steady Loader (fleet_link.h)
     uint32_t orderVersion = 1;
+    double bucketPeak = 0;           // the most its bucket held on its way to the truck it loads (bucket_kg is 0 again once it is in)
 };
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
@@ -417,6 +432,15 @@ private:
     bool TipEdge(const MachineView& m, Place& gp, std::string* into) const;   // a tip at a drop: the place moved so that the body hangs over it
     std::string tipInto;             // (while one backs in to a tip: the feeder or crusher it tips into, which is meant to be right behind it)
     bool BackIn(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);
+    // tipping (TipStep): the place the body should hang over, and how far off it the truck stands (+: ahead of it, it must go back)
+    bool TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const;
+    void TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c);
+    void TipDone(TruckRun& r, const MachineView& m, const Job* j);
+    bool PullForward(TruckRun& r, const MachineView& m, const std::string& to);   // a back-in that failed near its mark: forward along the mark's line and in again
+    std::map<int, double> lipShort;  // tips into a plant: how far short of the mark the tail met its hopper (learned at the first touch)
+    struct Carry { bool loaded = false; int buckets = 0; double est = 0; };
+    std::map<std::string, Carry> carry;
+    bool Pouring(const std::string& loader, const std::string& truck) const;   // the loader is emptying a bucket into it right now   // a truck taken off a job: what it had in its body, for when it is put back on (not when it left the site)
     void HingeRate(TruckRun& r, const MachineView& m, Controls& c);   // brings the hinge round only as fast as it rolls
     bool Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);   // the next leg of path.turn; false: wait for a new route
     double BackAlong(TruckRun& r, const MachineView& m, const std::vector<V2>& line, Controls& c, double& lat, double& hr, double& want, std::string& what);

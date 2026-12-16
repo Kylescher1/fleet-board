@@ -24,7 +24,7 @@ Snapshot World::Snap() const {
         o.drivable = x.kind == Kind::Hauler || x.kind == Kind::Loader || x.canDrive; if (!o.drivable) o.whyNot = "the simulator does not drive this kind";
         o.steer = x.steer; o.geomKnown = x.geomKnown; if (x.geomKnown) { o.lf = x.geom.lf; o.lr = x.geom.lr; o.maxSteer = x.geom.gmax; o.len = x.geom.len; }
         o.bedKnown = x.kind == Kind::Hauler; o.bedDeg = x.bed; if (o.bedKnown) o.axleBack = 5.68;
-        o.kgKnown = x.kind == Kind::Hauler || x.kind == Kind::Loader; o.kg = x.kg;
+        o.kgKnown = (x.kind == Kind::Hauler && !x.kgHidden) || x.kind == Kind::Loader; o.kg = o.kgKnown ? x.kg : 0;
         o.nctl = 6; o.ctl[0] = (float)x.in.drive; o.ctl[1] = (float)x.in.steer; o.ctl[2] = (float)x.in.tip; o.ctl[3] = (float)x.in.blade; o.ctl[4] = (float)x.in.brake; o.ctl[5] = (float)x.in.park;
         if (x.remote) { o.remote = true; o.drivable = false; o.whyNot = "another player is using it"; o.p = x.newsP; o.h = x.newsH; o.g = x.newsG; o.vKnown = false; o.v = 0; }   // as the glue gives it
         if (x.kind == Kind::Dozer) {   // its place 1.1 m over its tracks; the blade part's place 0.7 m over the cutting edge (the board finds both out)
@@ -53,7 +53,7 @@ static void Move(SimM& x, double dt, double slip, const CostGrid* hills) {
     if (x.glue) {
         double target = x.in.brake > 0.5 ? 0 : 7 * x.in.drive, acc = target > x.v ? 2.0 : -4.5; if (std::fabs(target - x.v) < std::fabs(acc) * dt) x.v = target; else x.v += acc * dt;
         x.g += Cl(-0.7 * x.in.steer - x.g, -0.9 * dt, 0.9 * dt); x.hf = Wrap(x.hf + x.v * std::sin(x.g) / (1.9 * std::cos(x.g) + 3.0) * dt); x.p = x.p + Dir(x.hf) * (x.v * dt);
-        x.bed = Cl(x.bed + x.in.tip * 8 * dt, 0, 55); if (x.bed > 35) x.kg = std::max(0.0, x.kg - 9000 * dt); return;
+        x.bed = Cl(x.bed + x.in.tip * 8 * dt, 0, 55); if (x.bed > 35) x.kg = std::max(std::min(x.kg, x.stickKg), x.kg - 9000 * dt); return;
     }
     // hinge: hydraulic, towards the asked angle at 0.9 rad/s (large_loader.toml steer_rate)
     double want = -Cl(x.in.steer, -1, 1) * G.gmax;
@@ -69,6 +69,7 @@ static void Move(SimM& x, double dt, double slip, const CostGrid* hills) {
         x.y = hills->y[i];
     }
     if (x.v <= 0.01 && x.in.drive < -0.01) { if (x.bank > 0) a = std::min(a + x.bank, x.v < -0.01 ? 1e9 : 0.0); if (x.p.z <= x.wallZ) { a = 0; x.v = 0; } }
+    else if (x.v < -0.01 && x.p.z <= x.wallZ) { a = 0; x.v = 0; }   // (rolling back into it with no drive: it stops it all the same)
     double nv = x.v + a * dt;
     double bdv = 4.5 * brake * dt;
     if (brake > 0) { if (std::fabs(nv) <= bdv) nv = 0; else nv -= bdv * (nv > 0 ? 1 : -1); }
@@ -89,7 +90,7 @@ static void Move(SimM& x, double dt, double slip, const CostGrid* hills) {
     if (x.kind == Kind::Hauler) {
         if (x.in.tip > 0.1) x.bed = std::min(56.0, x.bed + 8 * dt);
         else if (x.in.tip < -0.1) x.bed = std::max(0.0, x.bed - 10 * dt);
-        if (x.bed > 35) x.kg = std::max(0.0, x.kg - 9000 * dt);
+        if (x.bed > 35) x.kg = std::max(std::min(x.kg, x.stickKg), x.kg - 9000 * dt);
     }
 }
 

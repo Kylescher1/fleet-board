@@ -28,6 +28,8 @@ struct SimM {
     double carried = 0; bool earthBlade = false;  // what the blade carries (m3); its blade moves the earth (World::earth), which then also moves it
     // over rough ground (World::jolts): what it spilt and how often it stalled hitting a hole or a bump too fast
     int spills = 0, stalls = 0; double spiltKg = 0, worstJolt = 0, joltT = -1, stallT = -1;
+    // tipping: the game does not say what is in its body (kgHidden); what stays stuck in it whatever is done (stickKg)
+    bool kgHidden = false; double stickKg = 0;
     // walkers
     V2 walkTo; double pause = 0;
     Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }
