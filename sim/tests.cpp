@@ -782,7 +782,7 @@ static void TestValleyWait() {
     S.open.push_back(lay::Box({345, -560}, {425, -500})); S.open.push_back(lay::Box({300, 168}, {378, 216}));               // the pit and the dump yard
     S.trucks = {"hauler_2", "hauler_3", "hauler_4"};
     S.setup = [&](sim::World& w) {
-        w.Add("large_loader_3", {389, -525}, -151); w.loaders.push_back(sim::FakeLoader{"large_loader_3"});
+        w.Add("large_loader_3", {389, -525}, -151); w.loaders.push_back(sim::FakeLoader{"large_loader_3"}); if (getenv("FLEET_BUCKET")) w.bucketSeconds = atof(getenv("FLEET_BUCKET"));
         for (int i = 0; i < 3; i++) w.Add(S.trucks[i], {330.0 + 14 * i, 196}, 90);
         int job = (int)Do(w, R"({"op":"job.set","loader":"large_loader_3"})")["id"].Num();
         int d = (int)Do(w, R"({"op":"place.set","kind":"dig","x":382.1,"z":-537.3,"h":-150.8})")["id"].Num();
@@ -791,10 +791,16 @@ static void TestValleyWait() {
         Do(w, R"({"op":"job.set","id":)" + N(job) + R"(,"dig":)" + N(d) + R"(,"load":)" + N(l) + R"(,"dump":)" + N(t) + R"(,"buckets":3,"trucks":["hauler_2","hauler_3","hauler_4"]})");
         Do(w, R"({"op":"job.start","id":)" + N(job) + "}");
     };
-    static double far, farS; static std::string farWho; far = farS = 0; farWho.clear();
+    static double far, farS, emptyFar, queued, atStand; static std::string farWho; far = farS = emptyFar = queued = atStand = 0; farWho.clear();
     S.during = [](sim::World& w, int) {   // standing still for its turn at the place: how far off, by the way it goes
         for (auto& kv : w.board.Runs()) {
-            const TruckRun& r = kv.second; auto* x = w.Find(kv.first); if (!x || std::fabs(x->v) > 0.3 || r.waitingFor.rfind("waiting its turn", 0) != 0 || r.path.pts.empty()) continue;
+            const TruckRun& r = kv.second; auto* x = w.Find(kv.first);
+            // empty and standing still, for whatever reason, more than 150 m short of the load place (the yard is ~60 m across)
+            if (x && std::fabs(x->v) < 0.3 && r.st == fb::Run::ToLoad && !r.path.pts.empty() && r.s >= 30 && r.path.Length() - r.s > 150) {
+                emptyFar += 1; }
+            if (x && std::fabs(x->v) < 0.3 && r.st == fb::Run::ToLoad && !r.path.pts.empty() && r.path.Length() - r.s < 150 && r.path.Length() - r.s > 8) queued += 1;
+            if (x && std::fabs(x->v) < 0.3 && r.st == fb::Run::ToLoad && r.queueFor && !r.path.pts.empty() && r.path.Length() - r.s < 2) atStand += 1;   // at the stand by the place (QueueStand)
+            if (!x || std::fabs(x->v) > 0.3 || r.waitingFor.rfind("waiting its turn", 0) != 0 || r.path.pts.empty()) continue;
             const double left = r.path.Length() - r.s;
             if (r.s < 30) continue;   // (still at the place it has just left: it waits there for the one-lane road, not part way)
             {   // (behind the one whose turn it is, standing no nearer than it, it could not have come any closer)
@@ -807,6 +813,8 @@ static void TestValleyWait() {
     };
     RunScene(S);
     printf("    waits its turn at most %.0f m short of the place (%s); %.0f truck-s more than 150 m short\n", far, farWho.c_str(), farS);
+    printf("    empty trucks stood %.0f truck-s more than 150 m short of the load place, %.0f truck-s within 150 m of it, %.0f of them at the stand off the way\n", emptyFar, queued, atStand);
+    CHECK(atStand > 0, "the next truck waits its turn at the stand by the load place, up the one-lane road: %.0f truck-s", atStand);
     CHECK(farS < 30, "waits its turn near the place: %.0f truck-s more than 150 m short, at most %.0f m (%s)", farS, far, farWho.c_str());
 }
 
@@ -883,6 +891,25 @@ static void TestLaneLayouts() {
         S.open = {Strip({{5, -13}}, 21), lay::Box({X0 - 100, -70}, {X0, 50}), Strip({{-10, -17}, {X0 - 5, -17}}, 4.2)};
         S.roads = {{Line({-12, -17}, {X0, -17})}}; S.lanes = {Line({-18, -17}, {X0 + 15, -17})}; S.trucks = names(2, 3);
         S.setup = [=](sim::World& w) { trucksIn(w, 2, 3, {X0 - 20, -45}, 90, {-16, 0}); w.Step(1.0 / 60); StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 50, 25}, 0, names(2, 3)); w.loaders.back().still = true; w.bucketSeconds = 2; w.Find("large_loader_2")->p = {-2, 1}; };   // (at the pile, clear of the place: right on it, the truck waits and says so)
+        RunScene(S);
+    }
+    // 4c. the load place at the pit mouth, facing out, right where the one-lane road starts (Load 1, NE-ORE, 16 Dec 14:37: the loaded
+    // truck on the place let the empty one in, that one drove up nose to nose with it, and neither moved for 6 minutes). Loading slow
+    // enough that the next one comes while one is loaded, and the loaded one leaves while the next comes up
+    if (want("loadmouth")) {
+        const double X0 = -420; Scene S; S.name = "loadmouth: the load place at the pit mouth facing out, where a 400 m one-lane road starts"; S.minutes = 30; S.minLoads = 1;   // (75 s loads, one truck at a time on the road: no room in the pit to queue)
+        S.open = {Strip({{12, -13}}, 21), lay::Box({X0 - 100, -70}, {X0, 50}), Strip({{0, -17}, {X0 - 5, -17}}, 4.2)};
+        S.roads = {{Line({-8, -17}, {X0, -17})}}; S.lanes = {Line({-14, -17}, {X0 + 15, -17})}; S.trucks = names(2, 3);
+        S.setup = [=](sim::World& w) {
+            trucksIn(w, 2, 3, {X0 - 20, -45}, 90, {-16, 0}); w.Step(1.0 / 60);
+            w.Add("large_loader_2", {16, -4}, 20); w.loaders.push_back(sim::FakeLoader{"large_loader_2"}); w.bucketSeconds = 25;
+            int job = (int)Do(w, R"({"op":"job.set","loader":"large_loader_2"})")["id"].Num();
+            int d = (int)Do(w, R"({"op":"place.set","kind":"dig","x":19,"z":3,"h":20})")["id"].Num();
+            int l = (int)Do(w, R"({"op":"place.set","kind":"load","x":4,"z":-15,"h":-90})")["id"].Num();
+            int t = (int)Do(w, "{\"op\":\"place.set\",\"kind\":\"dump\",\"x\":" + N(X0 - 50) + ",\"z\":25,\"h\":0}")["id"].Num();
+            Do(w, R"({"op":"job.set","id":)" + N(job) + R"(,"dig":)" + N(d) + R"(,"load":)" + N(l) + R"(,"dump":)" + N(t) + R"(,"buckets":3,"trucks":["hauler_2","hauler_3","hauler_4"]})");
+            Do(w, R"({"op":"job.start","id":)" + N(job) + "}");
+        };
         RunScene(S);
     }
     if (want("loadend")) {

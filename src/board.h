@@ -276,6 +276,7 @@ struct TruckRun {
     std::map<int, V2> exits;         // and where it comes off each: a section stays its own until all of it is off, whatever way it takes from there
     std::set<int> held;              // section locks it holds
     bool holdsGoal = false;          // it has the load/dump place's turn
+    int queueFor = 0;                // its route ends at a stand by this load place, off the way in and out, where it waits its turn (QueueStand)
     int leaving = 0;                 // the place it is leaving: its turn there is kept until it is clear of it
     double iv = 0;                   // speed controller's integral
     bool controlling = false, releaseOnce = false, yielding = false, noRoom = false; std::string waitingFor, blockedBy; double blockedSince = 0; double ownLoaderSince = -1; bool ownLoaderSaid = false;
@@ -567,6 +568,14 @@ private:
     V2 EndOf(const Path& p, const Span& sp) const;           // the end of the one-lane road itself where this route comes off it (it may turn off a little before)
     double GoalHold(const TruckRun& r) const;                // where it waits for its turn at the place it goes to
     int RoomAfter(const TruckRun& r, size_t last) const;     // how many more trucks fit past a one-lane stretch (99: no limit)
+    double PlaceHold(const TruckRun& r, double end) const;
+    const Claim* ExitWay(int goal) const;   // GoalHold, kept clear of the place's way out (no further back than end)
+    // a stand by a load place at the end of a one-lane road, clear of the way in and out, the loader's ground and the lane, where
+    // the next truck waits its turn while one is loaded (found again every few seconds; ok false: none)
+    struct QStand { V2 p; double h = 0; bool ok = false; double at = -1e9; V2 gp; double gh = 0; };
+    mutable std::map<int, QStand> qStands;
+    bool QueueStand(const TruckRun& r, V2* p = nullptr, double* h = nullptr) const;
+    bool QueueFree(const TruckRun& r) const;                 // there is such a stand, and no other truck goes to it
     double HoldBefore(const TruckRun& r, size_t idx) const;  // where it waits before a one-lane stretch, clear of those who come out
     void ReleaseLocks(TruckRun& r, bool all);
     void JoinLock(TruckRun& r, const Span& sp);   // it is on that section already (a new route, a new net): it holds it

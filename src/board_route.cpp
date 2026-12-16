@@ -100,6 +100,10 @@ void Board::PumpNav() {
         TruckRun& r = it->second; if (r.peeking && r.peekId == a.id) { r.peeking = false; if (r.planId == a.id) TakePeek(r, a); continue; }   // a way round something ahead
         if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
+        if (!a.ok && r.queueFor) {   // no way to the stand: not again for a while, and on to the place as before
+            Log(1, "%s: cannot get to the stand by %s to wait its turn (%s): waits on the way in", r.name.c_str(), to.c_str(), a.why.c_str());
+            QStand& Q = qStands[r.queueFor]; Q.ok = false; Q.at = now + 120; r.queueFor = 0; r.ask = true; continue;
+        }
         if (!a.ok) {
             if (IsSpot(r.goal)) SpotFailed(r.goal);   // a fill spot it cannot get to: after twice, another
             if (a.why != r.lastFail) Log(2, "%s: cannot get to %s: %s", r.name.c_str(), to.c_str(), a.why.c_str());
@@ -238,6 +242,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     q.radius = Cl(q.radius, 3.5, 20); q.wb = m.o.steer == Obs::Steer::Wheels ? G.lf : G.lf + G.lr; q.laneOffset = set.laneOffset; q.wander = WanderOf(r.name, r.trips); q.wanderMax = set.wander; q.loaded = m.o.kind == Kind::Hauler && (r.loaded || r.st == Run::ToDump || (m.o.kgKnown && m.o.kg > 4000)); const Job* j = FindJob(r.job);
     if (m.o.steer == Obs::Steer::Hinge) q.lr = std::min(G.lr, q.wb - 0.5);   // (for turning in tight places: how its back half swings in)
     if (r.st == Run::ToLoad && gp.kind == PlaceKind::Load) { V2 sp; double sh; if (StandFor(gp, sp, sh)) { q.to = sp; q.toH = sh; } }   // a load place on a slope: to a flatter stand by it (board_level.cpp)
+    if (r.queueFor && r.queueFor == r.goal) { V2 qp; double qh; if (QueueStand(r, &qp, &qh)) { q.to = qp; q.toH = qh; } else r.queueFor = 0; }   // to wait its turn off the way
     if (r.st == Run::ToDump && gp.kind == PlaceKind::Dump) { r.onEdge = TipEdge(m, gp, nullptr); q.to = gp.p; q.backFirst = true; }
     for (const Stand& st : Standing(r, false)) for (V2 p : st.pts) q.avoid.push_back({p, st.soft, st.hard});
     // the loaders' working ground, at every job that runs: not through it while there is any other way (a full truck turned round right
@@ -511,19 +516,108 @@ double Board::GoalHold(const TruckRun& r) const {
     if (r.path.sOffRoad > 0 && L - r.path.sOffRoad < (r.path.planned ? 200 : 80) && !(end > r.path.sOffRoad - 25 && hold > end + GeometryOf(Kind::Hauler).len + 4)) hold = std::min(hold, r.path.sOffRoad - 10);
     return hold;
 }
+// the place's last way out, if it still starts at the place (a load place moved since: its old way out is no guide)
+const Board::Claim* Board::ExitWay(int goal) const {
+    auto ew = exitWays.find(goal); Place pt; const Place* p = PlaceOrSpot(goal, pt);
+    if (ew == exitWays.end() || !p || ew->second.p.empty()) return nullptr;
+    double d = 1e9; for (size_t i = 0; i < ew->second.p.size() && i < 6; i++) d = std::min(d, Dist(ew->second.p[i], p->p));
+    return d < 15 ? &ew->second : nullptr;
+}
+// where it waits its turn on its way in, kept clear of the place's way out (the one leaving backs out and drives off along the way
+// the next comes in by): no further back than `end` (-> no room on its way in past that point)
+double Board::PlaceHold(const TruckRun& r, double end) const {
+    double h = GoalHold(r); const Claim* X = ExitWay(r.goal);
+    if (X && h > end) { const double c = ClearOfClaim(r, *X, h, end); h = c >= 0 ? c : end; }
+    // (how trucks leave it not known yet, or the place has been moved since: the one leaving may well go out the way this one comes
+    // in, and finds it standing in that way at the road's end. No room there till that is known: the next waits before the road)
+    else if (!X && h > end && h - end < 80 && r.path.backIn.empty()) h = end;
+    return h;
+}
+// A one-lane road up to a load place: while one truck is loaded the next can only wait at the far end of the road if it gets off it
+// there, and in a pit with one way in and out the whole way in from the road's end is the way the loaded one leaves by (NE-ORE,
+// 16 Dec: the next truck waited its turn 500 m back, at the start of the road, for the whole of each load, and one truck worked).
+// So a stand off that way: clear of the way in and the last way out (back-out and all, with room for the body to swing), of the
+// loader's working ground and the load place, of the one-lane road and of anything that stands, on ground it can stand on, as near
+// the place as that allows. The next truck drives up the road to it while one is loaded, and swaps in when that one has gone.
+bool Board::QueueStand(const TruckRun& r, V2* outP, double* outH) const {
+    if (r.st != Run::ToLoad || !ground || !net || r.path.spans.empty() || !r.path.planned || r.path.manualS >= 0) return false;
+    const Place* gp = FindPlace(r.goal); if (!gp || gp->kind != PlaceKind::Load || !gp->entry.empty() || !gp->exit.empty()) return false;
+    const Claim* XW = ExitWay(r.goal); if (!XW) return false;   // (none till one has left: how it leaves is not known)
+    QStand& Q = qStands[r.goal];
+    const bool fresh = now < Q.at + 3 && Q.at <= now + 600 && Dist(Q.gp, gp->p) < 0.5 && std::fabs(Wrap(Q.gh - gp->h)) < 0.05;
+    if (!fresh && r.queueFor != r.goal) {
+        const double L = r.path.Length(), end = r.path.spans.back().s1;
+        Q = QStand(); Q.at = now; Q.gp = gp->p; Q.gh = gp->h;
+        if (L - end < 150 && L - end > 0) {   // (only where the last one-lane road leads up to the place)
+            const V2 E = r.path.At(end), lp = gp->p;
+            std::vector<V2> way; for (double s = end; s <= L; s += 2) way.push_back(r.path.At(s)); for (V2 b : r.path.backIn) way.push_back(b);
+            const Claim& X = *XW;
+            std::vector<std::pair<V2, double>> keep;   // points and how far to keep from them
+            for (auto& x : jobs) if (x.active || x.id == r.job) if (const Place* dig = FindPlace(x.dig)) keep.push_back({dig->p - Dir(dig->h) * 5, 17});   // the loader's working ground
+            for (auto& kv : mach) { const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1 || Dist(o.o.p, lp) < 14) continue; if (o.o.kind != Kind::Hauler || std::fabs(o.o.v) < 0.3) keep.push_back({o.o.p, o.o.kind == Kind::Hauler ? 10.0 : 14.0}); }
+            std::vector<std::pair<V2, V2>> lanes; for (auto& e : net->edges) if (e.oneLane) lanes.push_back({net->nodes[e.a].p, net->nodes[e.b].p});
+            const double len = GeometryOf(Kind::Hauler).len; double best = 1e18;
+            for (double dx = -70; dx <= 70; dx += 2) for (double dz = -70; dz <= 70; dz += 2) {
+                const V2 p = lp + V2{dx, dz}; const double dl = Dist(p, lp); if (dl < len + 6 || dl > 70 || Dist(p, E) > 80) continue;
+                for (int k = 0; k < 8; k++) {
+                    const double h = k * PI / 4; const V2 f = Dir(h), side{f.z, -f.x};
+                    const double score = dl + 0.5 * Dist(p, E) + 6 * (1 - Dot(f, (lp - p) * (1 / std::max(1e-6, dl)))) + 10 * (1 - Dot(f, Dir(gp->h)));   // (near the place and the road's end, facing the place and the way it stands there: in forwards)
+                    if (score >= best) continue;
+                    bool ok = true;
+                    for (double a : {4.5, 0.0, -3.0, -6.5}) {
+                        const V2 b = p + f * a;
+                        for (double w : {-2.5, 0.0, 2.5}) { const V2 e = b + side * w; if (!ground->In(e, 3) || ground->Mul(e, f, false) < 0 || ground->Mul(e, side, false) < 0 || ground->Mul(e, side * -1.0, false) < 0) { ok = false; break; } }
+                        if (!ok) break;
+                        { const int j = ground->At(b); if (ground->treeD[j] < 2.5 || ground->ledgeD[j] < 3) { ok = false; break; } }
+                        for (V2 q : way) if (Dist(b, q) < 6.5) { ok = false; break; }
+                        if (ok) for (V2 q : X.p) if (Dist(b, q) < 9) { ok = false; break; }   // (the back-out is the rear axle's line: the body swings wide of it)
+                        if (ok) for (auto& kq : keep) if (Dist(b, kq.first) < kq.second) { ok = false; break; }
+                        if (ok) for (auto& ln : lanes) if (Dist(b, ln.first + (ln.second - ln.first) * SegT(ln.first, ln.second, b)) < 7) { ok = false; break; }
+                        if (!ok) break;
+                    }
+                    // (and it can get there: straight over drivable ground from the way in, and not up on some bank above the pit)
+                    if (ok) ok = std::fabs(ground->Y(p) - ground->Y(lp)) < 4;
+                    if (ok) { ok = false; for (size_t i = 0; i < way.size() && !ok; i += 2) if (Dist(way[i], p) < 45 && ground->Line(way[i], p, false) && ground->Line(p, p - f * 6.5, false)) ok = true; }
+                    if (ok) { best = score; Q.ok = true; Q.p = p; Q.h = h; }
+                }
+            }
+        }
+    }
+    if (outP) *outP = Q.p; if (outH) *outH = Q.h;
+    return Q.ok;
+}
+bool Board::QueueFree(const TruckRun& r) const {
+    if (!QueueStand(r)) return false;
+    for (auto& kv : runs) if (kv.first != r.name && kv.second.controlling && kv.second.queueFor == r.goal && kv.second.st == Run::ToLoad) return false;
+    return true;
+}
 // A truck may only start down a one-lane stretch when it can get off it at the other end. Those already on the way there
 // and the one at the place itself take up the room; without this, a truck that wants to come back waits for trucks that wait for it.
 int Board::RoomAfter(const TruckRun& r, size_t last) const {
     const auto& sp = r.path.spans; const double len = GeometryOf(Kind::Hauler).len, slot = len + set.keepDist, end = sp[last].s1;
     const bool goal = last + 1 >= sp.size(); if (goal && r.st == Run::ToPark) return 99;
     // (between two one-lane stretches the first one waits where HoldBefore puts it, which is often further back than holdDist)
-    const double h = goal ? GoalHold(r) : std::min(sp[last + 1].s0 - set.holdDist, HoldBefore(r, last + 1)); int room = h - end >= len + 3 ? 1 + (int)((h - end - len - 3) / slot) : 0;
+    // (at the place: where it would wait on its way in, clear of the way out, as it does: one that waited deep in the way out, back
+    // on the road, stood on the very road the loaded one had to leave by)
+    const double h = goal ? PlaceHold(r, end) : std::min(sp[last + 1].s0 - set.holdDist, HoldBefore(r, last + 1)); int room = h - end >= len + 3 ? 1 + (int)((h - end - len - 3) / slot) : 0;
     if (goal) room++;   // the one whose turn it is
+    if (goal && r.st == Run::ToLoad && QueueStand(r)) room++;   // and one at the stand by the place, off the way (QueueStand)
     const double L = r.path.Length();
     for (auto& kv : runs) {
         const TruckRun& t = kv.second; if (t.name == r.name || !t.controlling) continue;
         const bool on = t.st == Run::ToLoad || t.st == Run::ToDump || t.st == Run::ToPark;
         if (goal) {
+            if (t.queueFor == r.goal && t.st == Run::ToLoad) { room--; continue; }                               // at the stand, or on its way there
+            // one that has just left the place and goes down this road soon, the other way: it goes first. Let in now, this one would
+            // meet it on the road, or hold it at the top for the whole way up (a loaded truck waited 2 minutes for an empty one)
+            if (r.st == Run::ToLoad && t.st == Run::ToDump && !t.path.pts.empty()) {
+                bool first = false; for (auto& q : t.path.spans) if (q.sec == sp[last].sec) { first = q.entry != sp[last].entry && t.s < q.s0 && q.s0 - t.s < 80 && !t.held.count(q.sec); break; }
+                // (only one on its way, or waiting for this road itself: one that stands waiting its turn somewhere else is no reason, and
+                // may itself be waiting for this one: the loaded truck waited its turn at the dump, the one at the dump stood in line behind
+                // this one, and this one waited for the loaded one)
+                const MachineView* tm = Mach(t.name);
+                if (first && tm && (std::fabs(tm->o.v) > 0.3 || t.yielding || t.noRoom || t.waitingFor.empty())) return 0;
+            }
             if (t.goal == r.goal && !on && t.st != Run::Idle && t.st != Run::Parked) { room--; continue; }   // at the place
             if (t.leaving == r.goal) { room--; continue; }                                                    // just leaving it
             if (t.goal != r.goal || t.st != r.st) continue;
