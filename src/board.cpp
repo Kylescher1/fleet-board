@@ -995,9 +995,11 @@ void Board::LearnBad(const TruckRun& r, V2 at, const char* what) {
 // the survey shows the ground there changed (dug, filled, or the map has it now): the spot is let go
 void Board::ForgetChanged(const CostGrid& was, const CostGrid& g) {
     for (auto it = badSpots.begin(); it != badSpots.end();) {
-        double most = 0;
-        for (double dx = -it->r; dx <= it->r; dx += 1) for (double dz = -it->r; dz <= it->r; dz += 1) { V2 p = it->p + V2{dx, dz}; if (dx * dx + dz * dz <= it->r * it->r && was.In(p, 1) && g.In(p, 1)) most = std::max(most, std::fabs(g.Y(p) - was.Y(p))); }
-        if (most > 0.3) { Log(0, "the ground changed at %.0f, %.0f: the bad spot there is no longer avoided", it->p.x, it->p.z); it = badSpots.erase(it); } else ++it;
+        // (the ground there as a whole, not a sample or two: a truck that spins on the spot digs its own ruts, and that let it go again.
+        // One hauler got stuck five times at the same place on 16 Dec, the spot forgotten each time it had dug in)
+        double most = 0; int n = 0, moved = 0;
+        for (double dx = -it->r; dx <= it->r; dx += 1) for (double dz = -it->r; dz <= it->r; dz += 1) { V2 p = it->p + V2{dx, dz}; if (dx * dx + dz * dz <= it->r * it->r && was.In(p, 1) && g.In(p, 1)) { const double d = std::fabs(g.Y(p) - was.Y(p)); most = std::max(most, d); n++; if (d > 0.3) moved++; } }
+        if (most > 2.0 || (n && moved >= 0.35 * n)) { Log(0, "the ground changed at %.0f, %.0f: the bad spot there is no longer avoided", it->p.x, it->p.z); it = badSpots.erase(it); } else ++it;
     }
 }
 // A hinge that comes round swings the front about, standing most of all: in a tight place it is brought round as the machine rolls,

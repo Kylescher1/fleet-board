@@ -1165,6 +1165,9 @@ static void TestStuck() {
         double ymax = 0; StuckRes r = GoStuck(w, there, 300, false, [&] { ymax = std::max(ymax, w.Find("hauler_2")->y); }); Said("a bank across the way", r, &w.board); printf("    highest %.1f m\n", ymax); auto* x = w.Find("hauler_2");
         CHECK(r.end == Run::Parked && Dist(x->p, {0, 60}) < 2.2, "gets round the bank"); CHECK(r.longest < 7, "stops pushing soon: %.1f s", r.longest);
         Json s = StateOf(w.board); printf("    remembered: %s\n", s["badSpots"].Dump().c_str()); CHECK(s["badSpots"].Size() >= 1, "the bank is on the map");
+        // its own ruts where it spun: the spot is still there (two wheel tracks 0.5 m deep across where it got stuck)
+        { NavData r2; r2.grid = Land(300, [](double x, double z) { return std::fabs(std::fabs(x) - 0.9) < 0.5 && z > -14 && z < 2 ? -0.5 : 0.0; }); w.board.SetNav(r2); for (int i = 0; i < 30; i++) w.Step(1.0 / 60);
+          CHECK(StateOf(w.board)["badSpots"].Size() >= 1, "ruts of its own: still remembered"); }
         // the survey sees the ground there now: the spot is no longer needed
         NavData d; d.grid = truth; w.board.SetNav(d); for (int i = 0; i < 30; i++) w.Step(1.0 / 60); CHECK(StateOf(w.board)["badSpots"].Size() == 0, "the ground changed there: forgotten");
     }
