@@ -2917,6 +2917,59 @@ static void TestSureTip() {
     }
 }
 
+// backing in to a tip from flat ground: where the straight line out from the tip runs over a slope and there is a flat pad to one side
+// within reach of a bend, the truck turns round (stops and changes direction) on the flat and backs in from there; where all of it
+// slopes it still backs in. FLEET_ONLY=flatback
+static void TestBackInFlat() {
+    printf("backing in to a tip from flat ground\n");
+    auto ss = [](double t) { t = Cl(t, 0.0, 1.0); return t * t * (3 - 2 * t); };
+    struct C { const char* what; std::function<double(double, double)> y; V2 from; double h; bool flatPad; };
+    std::vector<C> cs{
+        {"straight out runs over a 17% hump, flat ground beyond it and to the west", [&](double x, double z) { return 0.17 * std::max(0.0, std::min(z - 12.5, 22.0 - z)) * ss((x + 10) / 9); }, {-50, 50}, 135, true},
+        {"straight out runs along a 10% side slope, a flat pad to the west", [&](double x, double z) { return 0.10 * (Cl(x, -1.0, 40.0) + 1) * ss((z - 10) / 5); }, {0, 90}, 180, true},
+        {"sloped all round (12% along, 6% across)", [](double x, double z) { return 0.12 * z + 0.06 * x; }, {0, 90}, 180, false},
+    };
+    for (auto& c : cs) {
+        auto grid = MakeCostGrid(*Land(300, c.y)); auto net = BuildNet({}, grid.get());
+        RouteAsk q; q.from = c.from; q.h = c.h * DEG; q.to = {0, 0}; q.toH = 0; q.hasH = true; q.backFirst = true; q.loaded = true; q.wb = 4.9; q.lr = 3.0;
+        q.radius = 1.15 * (1.9 * std::cos(40 * DEG) + 3.0) / std::sin(40 * DEG);   // a hauler, as AskRoute has it
+        RouteAnswer r = PlanRoute(q, *net, *grid); const auto& L = r.path.backIn;
+        double back = 0; for (size_t i = 0; i + 1 < L.size(); i++) back += Dist(L[i], L[i + 1]);
+        double al = 0, cr = 0, oa = 0, oc = 0;   // the worst along and across the reverse line (all of it but the straight onto the mark, which no way in can miss); and where it is 3 m and more off the mark's line (the bend's first metres are where the straight would be)
+        auto tilt = [&](V2 p, V2 d, double& a, double& x) { int i = grid->At(p); a = std::fabs(grid->gx[i] * d.x + grid->gz[i] * d.z); x = std::fabs(grid->gx[i] * d.z - grid->gz[i] * d.x); };
+        for (size_t i = 0; i + 1 < L.size(); i++) { if (Dist(L[i], q.to) < 11) continue; V2 d = L[i + 1] - L[i]; if (Len(d) < 0.2) continue; double a, x; tilt(L[i], Dir(HeadingOf(d)), a, x); al = std::max(al, a); cr = std::max(cr, x); if (std::fabs(Dot(L[i] - q.to, Left(q.toH))) > 3) { oa = std::max(oa, a); oc = std::max(oc, x); } }
+        double pa = 0, px = 0, n = 0;   // where it stands to change direction: the body behind the front axle, on average
+        if (L.size() > 2) { V2 f = L[0], d = Dir(HeadingOf(f - L[2])); for (double s = 1; s >= -6.9; s -= 1) for (double w : {-1.2, 0.0, 1.2}) { double a, x; tilt(f + d * s + Left(HeadingOf(d)) * w, d, a, x); pa += a; px += x; n++; } pa /= n; px /= n; }
+        printf("    %s: %s in %.0f ms, turns at %.1f,%.1f standing %.1f%% along %.1f%% across; the line at worst %.1f%% along %.1f%% across (off the mark's line %.1f%%, %.1f%%), %.0f m back\n", c.what, r.ok && L.size() ? "backs in" : "does not back in", r.ms,
+               L.size() ? L[0].x : 0.0, L.size() ? L[0].z : 0.0, 100 * pa, 100 * px, 100 * al, 100 * cr, 100 * oa, 100 * oc, back);
+        CHECK(r.ok && L.size() > 4, "%s: backs in", c.what);
+        if (c.flatPad) {
+            CHECK(pa < 0.05 && px < 0.04, "%s: turns round on the flat (%.1f%% along, %.1f%% across)", c.what, 100 * pa, 100 * px);
+            CHECK(oa < 0.05 && oc < 0.04, "%s: backs in over flat ground once off the mark's line (at worst %.1f%% along, %.1f%% across)", c.what, 100 * oa, 100 * oc);
+        }
+        bool straight = true; for (double s = 1; s < 10; s += 1) { V2 p = q.to + Dir(q.toH) * s; double best = 99; for (V2 x : L) best = std::min(best, Dist(x, p)); if (best > 0.8) straight = false; }
+        CHECK(straight, "%s: still comes onto the mark straight", c.what);
+    }
+}
+
+// stuck close to the tip's mark, the spot it stuck on (at its nose) now kept clear of: it still finds a way, back in again or on to the
+// load, and does not give up with "no room to turn round". FLEET_ONLY=stuckattip
+static void TestStuckAtTip() {
+    printf("stuck close to a tip's mark\n");
+    auto land = [](double x, double z) { return z < -7 ? -3.0 : 0.0; };   // the tip's edge behind the mark (the hopper below)
+    auto grid = MakeCostGrid(*Land(300, land)); auto net = BuildNet({}, grid.get());
+    for (int k = 0; k < 6; k++) {   // (4, 5: stuck twice, the careful way: the spot kept 7.5 m clear of)
+        RouteAsk q; q.wb = 4.9; q.lr = 3.0; q.radius = 1.15 * (1.9 * std::cos(40 * DEG) + 3.0) / std::sin(40 * DEG); q.hasH = true;
+        V2 at = k < 2 ? V2{0, 0} : V2{-3.4, -1}; double h = k < 2 ? 0 : 20 * DEG; q.from = at; q.h = h;
+        q.avoid.push_back({at + Dir(h) * 2, k >= 4 ? 7.5 : 4, -1, true});   // where it stuck: its nose (as AskRoute has a bad spot)
+        bool back = k % 2 == 0; if (back) { q.to = {0, 0}; q.toH = 0; q.backFirst = true; q.loaded = true; } else { q.to = {0, 90}; q.toH = 0; }
+        RouteAnswer r = PlanRoute(q, *net, *grid);
+        printf("    %s, %s: %s%s (%.0f ms, %.0f m, back %.0f, backIn %zu, turn legs %zu)\n", k < 2 ? "on the mark" : k < 4 ? "3 m off it and 20 deg round" : "the same, the careful way", back ? "backing in again" : "on to the load",
+               r.ok ? "a way" : "no way: ", r.ok ? "" : r.why.c_str(), r.ms, r.path.Length(), r.path.back, r.path.backIn.size(), r.path.turn.size());
+        CHECK(r.ok, "stuck at the tip (%d): a way on (%s)", k, r.why.c_str());
+    }
+}
+
 // lining up on a feeder (LineUp): backed in off the mark's line or crooked, it pulls forward along the line and backs in again until its
 // tail is within 0.2 m of the line and its back half within 3 deg (three times at most); no room ahead: it tips where it stands, counted
 struct LineRound { bool tipped = false; double side = 99, turn = 99, straight = 0; int lineups = -1, misses = -1; Json tip, jobTips; };
@@ -3202,8 +3255,8 @@ int main(int argc, char** argv) {
     if (const char* o = getenv("FLEET_ONLY"); o && !strcmp(o, "clearsway")) { TestLoaderClearsWay(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") TestExcavatorJob(); if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
-    TestJson(); TestCommands(); TestHandLoading(); TestSureTip(); TestLineUp(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestOldSpotterPlan(); TestTeam();
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") TestExcavatorJob(); if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "flatback") TestBackInFlat(); if (s == "stuckattip") TestStuckAtTip(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    TestJson(); TestCommands(); TestHandLoading(); TestSureTip(); TestLineUp(); TestBackInFlat(); TestStuckAtTip(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestOldSpotterPlan(); TestTeam();
     TestStakedRoads(); TestGoto(); TestLoaderFar(); TestExcavatorJob(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestLoaderWaits(); TestManualPaths(); TestHeldBehind();
     if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
     if (!quick && !smoke) TestLongLane();
