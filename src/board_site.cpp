@@ -370,7 +370,7 @@ int Board::DigAdvance(const char* loader, double by, double* x, double* z) {
     if (!(Dist(dig->p, j->advAt) < 0.1)) j->advFrom = dig->p;   // put or moved there some other way: it follows the face from there
     if (ground && CheckSpot(*ground, PlaceKind::Dig, to, dig->h).level >= 2) no = "the ground there is poor";
     else if (lp && Dist(to, lp->p) > Dist(dig->p, lp->p) && Dist(to, lp->p) > Dist(j->advFrom, lp->p) + 8) { snprintf(b, sizeof b, "that is more than 8 m further from %s than where it was put (move the load spot along)", lp->name.c_str()); no = b; }
-    else if (set.oreFirst && oreGrid) { OreLook now = DigOre(*dig), there = OreIn(to, dig->h, 0, 8, 2); if (now.known && now.frac >= 0.35 && there.known && there.frac < 0.35) no = "the ore ends there"; }
+    else if (set.oreFirst && oreGrid) { OreLook now = DigOre(*dig), there = OreIn(to, dig->h, 0, 8, 2); if (now.known && now.onTop >= 0.35 && there.known && there.frac < 0.35) no = "the ore ends there"; }
     if (!no.empty()) {
         if (no != j->advNo) Log(1, "%s: %s's face has gone back %.0f m along its line, but %s stays where it is: %s", j->name.c_str(), loader, by, dig->name.c_str(), no.c_str());
         j->advNo = no; return 0;
