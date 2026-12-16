@@ -130,6 +130,9 @@ struct Job {
     double oreLookAt = -1e9; bool oreFound = false, oreInWay = false; DigSpot oreFoundSpot;   // (OreTick: the last search)
     std::vector<V2> digFailed; std::string digMoved; double digMovedAt = -1e9;   // (not saved) dig points the loader found nothing at; the last time the board moved the dig place for it, and why (DigFailTick)
     std::string oreNote; double oreFloor = NAN, oreFloorSeen = NAN, oreAt = -1e9, oreMovedAt = -1e9; V2 oreHome, oreSetTo, oreFloorAt; bool oreMoved = false;   // oreFloor: as told (to 10 cm); oreFloorSeen: as found at oreFloorAt
+    // (not saved) the board moved the load place to level ground (board_level.cpp MoveLoadLevel): spots it found trucks could not
+    // be loaded at (never moved back to), how often and when it moved it, and why (for the card)
+    std::vector<V2> loadFailed; int loadMoves = 0; double loadMovedAt = -1e9, loadCheckAt = -1e9; std::string loadMoved;
     bool startAfterSetup = false;    // (not saved) Start was pressed with an excavator not set up: its setup runs, then the job starts (board_digger.cpp)
 };
 // an ore site: an area the loader digs out one dig point after another (board_site.cpp). The points are made from the outline:
@@ -516,13 +519,20 @@ private:
     bool LineUp(TruckRun& r, const MachineView& m, const std::string& to, bool plant, double side, double turn, bool& blocked);   // false: it stays and tips where it stands (blocked: no room ahead)   // a back-in that failed near its mark: forward along the mark's line and in again
     // load places on a slope: where trucks stand instead (the flatter stand a few metres on that a truck had to move on to, to be
     // loaded), for the place's pose `at`/`atH`; gaveUp: none was level enough, the card says to move the place
-    struct LevelStand { V2 at; double atH = 0; bool has = false, gaveUp = false; V2 p; double h = 0; };
+    // leanDeg: the most a truck was refused for there (nose: nose up or down); mapOn/mapRatio: the ground the stand was last judged
+    // on, and its lean there as a share of what the loader takes (the ground changing under it: the place moves before a truck comes)
+    struct LevelStand { V2 at; double atH = 0; bool has = false, gaveUp = false; V2 p; double h = 0; double leanDeg = 0; bool leanNose = false; const void* mapOn = nullptr; double mapRatio = -1; };
+    int levelVer = 0;   // (bumped when a stand or a lean found there changes: the place's ground check looks again)
     std::map<int, LevelStand> levelAt;
     LevelStand& LevelOf(const Place& p);
     bool StandFor(const Place& lp, V2& p, double& h);                          // the flatter stand to plan to at load place lp (false: the place itself)
     bool LoadRefused(const Job& j, const TruckRun& r, double& deg, double& lim, bool& nose) const;   // its loader says it leans too far to load
     bool Relevel(TruckRun& r, const MachineView& m, const Job& j, double deg, double lim, bool nose);  // on to flatter ground (false: nowhere)
-    bool LevelStep(TruckRun& r, const MachineView& m, const Job& j);            // Loading: refused for its lean a while, it moves on (true)
+    bool LevelStep(TruckRun& r, const MachineView& m, Job& j);                  // Loading: refused for its lean a while, it moves on (true)
+    bool FindLevelLoad(const Job& j, const Place& lp, double k, V2& at, double& h, double& lean) const;   // the nearest level stand for a job's load place
+    bool MoveLoadLevel(Job& j, Place& lp, double k, const std::string& why);    // moves the load place there, the trucks on their way told (false: nowhere)
+    void LoadLevelTick();                                                       // the ground under a load place's stand changed for the worse: moved before a truck comes
+    void StandNotes(const Place& p, int& level, std::vector<std::string>& notes);                                   // the place's ground check: where the trucks stand, and the lean found there
     std::map<int, double> lipShort;  // tips into a plant: how far short of the mark the tail met its hopper (learned at the first touch)
     struct Carry { bool loaded = false; int buckets = 0; double est = 0; };
     std::map<std::string, Carry> carry;
@@ -595,7 +605,7 @@ private:
     void JobChanged(Job& j);
     // what is in its body says whether it goes to load or to tip (when the game says how much): loaded or not, and a note for the log
     bool LoadedNow(TruckRun& r, const MachineView& m, const Job* j);
-    struct Checked { const void* on = nullptr; V2 p, dig; double h = 0, digH = 0; Json j; };   // a place's ground, looked at once for each ground and spot
+    struct Checked { const void* on = nullptr; V2 p, dig; double h = 0, digH = 0; int lv = -1; Json j; };   // a place's ground, looked at once for each ground and spot
     std::map<int, Checked> checks; void CheckPlaces(); bool Better(const Place& p, V2& at, double& h) const;
     Json PlaceJ(const Place& p) const; Json RoadJ(const Road& r) const; Json JobJ(const Job& j) const; Json SettingsJ() const;
     void ReadSettings(const Json& j);

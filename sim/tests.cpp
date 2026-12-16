@@ -346,22 +346,37 @@ static void TestLoaderWaits() {
 // ahead of it. Flat: as before. Tilted (the map showing it, or reading it flatter than it is, 8 deg): the truck is refused, moves on
 // to flatter ground and is loaded, and comes to that stand straight away on its next trips. Tilted all round: it stays, and the card
 // says to move the load place
-static int relevelMoves = 0, relevelGaveUp = 0;
+static bool Logged(Board& b, const char* text);
+static int relevelMoves = 0, relevelGaveUp = 0, loadMovedN = 0;
+// More (live, 16 Dec 13:58: hauler_2 at Load 1 leaning 15 deg sideways, nothing flatter a few metres on, and the job stopped for the
+// owner). "a slope 20 m wide": the stand tilts 12 deg for 10 m to either side and 30 m ahead, level ground 12 m and more off: the
+// board moves the load place itself there, and loading goes on. "the ground under it changes": a level load place, loaded at,
+// whose ground tilts 12 deg under the stand while the job runs (the map and the ground both): it moves before the next truck is
+// refused there
 static void TestRelevel() {
-    printf("a load place on a sideways slope: the truck moves on to flatter ground to be loaded\n");
-    struct Case { const char* what; double truth, map; bool wide; } cs[] = {{"flat ground", 0, 0, false}, {"tilted 12 deg", 0.2126, 0.2126, false},
-                                                                              {"tilted 12 deg, the map reads 8", 0.2126, 0.14, false}, {"tilted 12 deg all round", 0.2126, 0.2126, true}};
+    printf("a load place on a sideways slope: the truck moves on to flatter ground to be loaded, or the load place moves to level ground\n");
+    enum Kind { Narrow, Wide, Broad, Changes, Blind };
+    struct Case { const char* what; double truth, map; Kind kind; } cs[] = {{"flat ground", 0, 0, Narrow}, {"tilted 12 deg", 0.2126, 0.2126, Narrow},
+                                                                              {"tilted 12 deg, the map reads 8", 0.2126, 0.14, Narrow}, {"tilted 12 deg all round", 0.2126, 0.2126, Wide},
+                                                                              {"tilted 12 deg, a slope 20 m wide", 0.2126, 0.2126, Broad}, {"level, then the ground under it changes", 0.2126, 0.2126, Changes},
+                                                                              {"a slope 20 m wide that the map does not show (as live: the map said level)", 0.2126, 0, Blind}};
     int flatLoads = 0;
     for (const Case& c : cs) {
         auto pad = [c](double k) { return [c, k](double x, double z) {
             auto ramp = [](double v, double a, double b) { return Cl((v - a) / (b - a), 0.0, 1.0); };
-            double band = c.wide ? ramp(x, -70, -60) * (1 - ramp(x, 30, 40)) : ramp(x, -20, -16) * (1 - ramp(x, -7, -3));
-            return k * Cl(z + 17, c.wide ? -25.0 : -6.0, c.wide ? 25.0 : 6.0) * band; }; };
-        sim::World w; w.board.PlanOnOwnThread(false); w.bucketSeconds = 3; w.hills = MakeCostGrid(*Land(300, pad(c.truth))); NavData d; d.grid = Land(300, pad(c.map)); w.board.SetNav(d);
-        relevelMoves = relevelGaveUp = 0;
+            const bool wide = c.kind == Wide, broad = c.kind == Broad || c.kind == Changes || c.kind == Blind;
+            double band = wide ? ramp(x, -70, -60) * (1 - ramp(x, 30, 40)) : broad ? ramp(x, -45, -41) * (1 - ramp(x, 16, 20)) : ramp(x, -20, -16) * (1 - ramp(x, -7, -3));
+            const double half = wide ? 25 : broad ? 10 : 6;
+            return k * Cl(z + 17, -half, half) * band; }; };
+        auto flat = [](double, double) { return 0.0; };
+        sim::World w; w.board.PlanOnOwnThread(false); w.bucketSeconds = 3; NavData d;
+        if (c.kind == Changes) { w.hills = MakeCostGrid(*Land(300, flat)); d.grid = Land(300, flat); }
+        else { w.hills = MakeCostGrid(*Land(300, pad(c.truth))); d.grid = Land(300, pad(c.map)); }
+        w.board.SetNav(d);
+        relevelMoves = relevelGaveUp = loadMovedN = 0;
         static sim::World* lw; lw = &w;
-        w.board.SetLog([](const char* l) { if (strstr(l, "moves on")) relevelMoves++; if (strstr(l, "move the load place to flatter ground")) relevelGaveUp++;
-                                           if (getenv("FLEET_LOG") || strstr(l, "moves on") || strstr(l, "stands on a slope")) printf("      [%.0f] %s\n", lw->t, l); });
+        w.board.SetLog([](const char* l) { if (strstr(l, "moves on")) relevelMoves++; if (strstr(l, "move the load place to flatter ground")) relevelGaveUp++; if (strstr(l, "to level ground (")) loadMovedN++;
+                                           if (getenv("FLEET_LOG") || strstr(l, "moves on") || strstr(l, "stands on a slope") || strstr(l, "level ground")) printf("      [%.0f] %s\n", lw->t, l); });
         w.Add("hauler_2", {-60, -17}, 90); w.Add("large_loader_2", {0, -7}, 0);
         sim::FakeLoader L{"large_loader_2"}; L.waits = true; L.clears = 1; L.judges = true; w.loaders.push_back(L); w.Step(1.0 / 60);
         int job = (int)Cmd(w.board, R"({"op":"job.set","loader":"large_loader_2"})")["id"].Num();
@@ -370,20 +385,39 @@ static void TestRelevel() {
         int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":-80,"z":60,"h":0})")["id"].Num();
         char b[240]; snprintf(b, sizeof b, R"({"op":"job.set","id":%d,"dig":%d,"load":%d,"dump":%d,"buckets":2,"trucks":["hauler_2"]})", job, dg, lp, dump); Cmd(w.board, b);
         snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(w.board, b)["ok"].Bool(), "start");
-        double firstAt = -1, firstBucket = -1;
+        // the place's ground check: judged where the truck stands (a slope 20 m wide: it says so before any truck comes)
+        for (int i = 0; i < 60; i++) w.Step(1.0 / 60);
+        Json g0; { for (int i = 0; i < 5; i++) StateOf(w.board); Json st = StateOf(w.board); for (size_t i = 0; i < st["places"].Size(); i++) if ((int)st["places"][i]["id"].Num() == lp) g0 = st["places"][i]["ground"]; }
+        double firstAt = -1, firstBucket = -1, changedAt = -1; int loadsAtChange = 0;
         for (int i = 0; i < 60 * 600; i++) {
             w.Step(1.0 / 60); const TruckRun& r = w.board.Runs().at("hauler_2");
             if (firstAt < 0 && r.st == Run::Loading) firstAt = w.t; if (firstBucket < 0 && r.bucketsIn > 0) firstBucket = w.t;
+            if (c.kind == Changes && changedAt < 0 && r.loads >= 2 && r.st == Run::ToDump) {   // the pit floor tilts under the stand
+                changedAt = w.t; loadsAtChange = r.loads; w.hills = MakeCostGrid(*Land(300, pad(c.truth))); NavData d2; d2.grid = Land(300, pad(c.map)); w.board.SetNav(d2);
+            }
         }
         const TruckRun& r = w.board.Runs().at("hauler_2"); const auto& F = w.loaders[0]; std::string card = StateOf(w.board)["jobs"][(size_t)0]["loaderStatus"].Str();
-        printf("    %s: %d loads in 10 min (%.0f an hour); first at the load place after %.0f s, first bucket %.0f s after that; refused for its lean %d time(s) (%.0f deg at worst), moved on %d time(s)%s\n",
-               c.what, r.loads, r.loads * 6.0, firstAt, firstBucket < 0 ? -1.0 : firstBucket - firstAt, F.refusedLean, F.worstLeanDeg, relevelMoves, relevelGaveUp ? "; gave up" : "");
-        if (c.truth == 0) { flatLoads = r.loads; CHECK(r.loads >= 5 && relevelMoves == 0 && F.refusedLean == 0, "flat: loaded as before, nothing moved (%d loads)", r.loads); }
-        else if (c.wide) {
-            CHECK(r.loads == 0 && relevelGaveUp == 1 && relevelMoves <= 2, "nowhere flatter: it stays and says so once (%d loads, gave up %d)", r.loads, relevelGaveUp);
+        Json pl; { Json st = StateOf(w.board); for (size_t i = 0; i < st["places"].Size(); i++) if ((int)st["places"][i]["id"].Num() == lp) pl = st["places"][i]; }
+        const double movedBy = std::hypot(pl["x"].Num() + 5, pl["z"].Num() + 17);
+        if (g0["notes"].Size()) printf("    ground check: %s\n", g0["notes"][(size_t)0].Str().c_str());
+        printf("    %s: %d loads in 10 min (%.0f an hour); first at the load place after %.0f s, first bucket %.0f s after that; refused for its lean %d time(s) (%.0f deg at worst), moved on %d time(s), load place moved %d time(s) (%.0f m; ground check %d)%s\n",
+               c.what, r.loads, r.loads * 6.0, firstAt, firstBucket < 0 ? -1.0 : firstBucket - firstAt, F.refusedLean, F.worstLeanDeg, relevelMoves, loadMovedN, movedBy, (int)g0["level"].Num(), relevelGaveUp ? "; gave up" : "");
+        if (c.truth == 0) { flatLoads = r.loads; CHECK(r.loads >= 5 && relevelMoves == 0 && F.refusedLean == 0 && loadMovedN == 0, "flat: loaded as before, nothing moved (%d loads)", r.loads); }
+        else if (c.kind == Wide) {
+            CHECK(r.loads == 0 && relevelGaveUp == 1 && relevelMoves <= 2 && loadMovedN == 0, "nowhere flatter within reach: it stays and says so once (%d loads, gave up %d)", r.loads, relevelGaveUp);
             CHECK(card.find("move the load place to flatter ground") != std::string::npos, "the card says to move the load place: %s", card.c_str());
+        } else if (c.kind == Broad) {
+            CHECK(g0["level"].Num() == 2, "the place's ground check warns before a truck comes (level %d)", (int)g0["level"].Num());
+            CHECK(loadMovedN >= 1 && loadMovedN <= 2 && movedBy > 8 && movedBy <= 40 && relevelGaveUp == 0 && Logged(w.board, "moves Load 1"), "nothing flatter a few metres on: the load place moves to level ground (%d time(s), %.0f m), not stopping for the user", loadMovedN, movedBy);
+            CHECK(r.loads >= flatLoads - 2, "and loading goes on from there: %d loads against %d on flat ground", r.loads, flatLoads);
+        } else if (c.kind == Blind) {
+            CHECK(loadMovedN >= 1 && loadMovedN <= 4 && relevelGaveUp == 0 && movedBy > 8, "the map shows nothing, the truck leans: the load place moves well away from where it leaned (%d time(s), %.0f m), not stopping for the user", loadMovedN, movedBy);
+            CHECK(r.loads >= flatLoads - 3, "and loading goes on: %d loads against %d on flat ground", r.loads, flatLoads);
+        } else if (c.kind == Changes) {
+            CHECK(changedAt > 0 && loadMovedN == 1 && relevelGaveUp == 0, "the ground under the stand changed: the load place moved once (%d) at %.0f s", loadMovedN, changedAt);
+            CHECK(r.loads >= loadsAtChange + 2 && F.refusedLean == 0, "before a truck was refused there, and loading goes on (%d loads, %d after; refused %d)", r.loads, r.loads - loadsAtChange, F.refusedLean);
         } else {
-            CHECK(relevelMoves >= 1 && relevelMoves <= 2 && relevelGaveUp == 0 && firstBucket > 0 && firstBucket - firstAt < 60, "refused, it moves on to flatter ground and is loaded within a minute (%d moves, first bucket %.0f s after it came)", relevelMoves, firstBucket - firstAt);
+            CHECK(relevelMoves >= 1 && relevelMoves <= 2 && relevelGaveUp == 0 && loadMovedN == 0 && firstBucket > 0 && firstBucket - firstAt < 60, "refused, it moves on to flatter ground and is loaded within a minute (%d moves, first bucket %.0f s after it came)", relevelMoves, firstBucket - firstAt);
             CHECK(F.refusedLean <= relevelMoves && r.loads >= flatLoads - 1, "and on its next trips it stands there straight away: refused %d time(s) in all, %d loads against %d on flat ground", F.refusedLean, r.loads, flatLoads);
         }
     }
