@@ -350,7 +350,7 @@ public:
     // receding, and in the end it says there is nothing along the line (the board then finds it another face). mayAdvance: asked first (the board, which owns the place, moves it there too and
     // answers true; false: it stays). follow false: never (tests: as it was). advanced: m it has moved on since Start
     bool follow = true; std::function<bool(double)> mayAdvance; double advanced = 0;
-    static constexpr double ADV_AT = 3.0, KEEP = 1.0, ADV_MAX = 8.0, ADV_ALL = 20.0, BACK_AT = -1.5, BACK_MAX = 1.0;   // ADV_ALL: m on in all from where it was set (the board may say less)
+    static constexpr double ADV_AT = 3.0, KEEP = 1.0, ADV_MAX = 8.0, ADV_ALL = 8.0, BACK_AT = -1.5, BACK_MAX = 1.0;   // ADV_ALL: m on in all from where it was set (the load spot stays: further on, the trips to the truck grow and the way back from it gets tight)
 
     // the bucket is over a truck (or close to it): it may not come down here
     bool OverTruck(const In& in) const {
@@ -600,8 +600,7 @@ private:
         double lo = std::min({feet[0], feet[1], feet[2]}), hi = std::max({feet[0], feet[1], feet[2]}), near = lo;
         for (auto& L : lanes) if (L.known && !L.poor) near = std::min(near, L.at);   // (no lane may end up with its face behind the place)
         double by = 0;
-        if (near > ADV_AT) by = std::min({ADV_MAX, near - KEEP, ADV_ALL - advanced});
-        if (by > 0 && by < 0.5) by = 0;
+        if (near > ADV_AT) { by = std::min({ADV_MAX, near - KEEP, ADV_ALL - advanced}); if (by < 0.5) by = 0; }
         else if (hi < BACK_AT && pulled < BACK_MAX - 0.05) by = std::max(hi, -(BACK_MAX - pulled));
         if (by == 0) return;
         footN = 0;   // (asked again only after three more digs)

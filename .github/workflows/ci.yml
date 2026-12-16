@@ -72,3 +72,6 @@ jobs:
 
       - name: Run smoke simulator tests (ASan + UBSan)
         run: ./build/tests smoke
+
+      - name: The dig place follows the face (ASan + UBSan)
+        run: FLEET_ONLY=digadvance ./build/tests

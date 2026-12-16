@@ -3568,23 +3568,30 @@ static void TestDigFail() {
 
 // the face goes back as it is dug: Steady Loader asks the board to move the dig place along its own line (core.h FollowFace,
 // FleetBoardDigAdvance). 0: it moves, says so, the loader is told no new place (no stop) and loads go on from there; and not more
-// than 15 m further from the load spot than where it was set. 1: ore first, and the ore ends just past the dig place: it stays
+// than 8 m further from the load spot than where it was put. 1: ore first, and the ore ends just past the dig place: it stays.
+// 2: a bank surveyed at the dig place, dug back since without a new survey: it moves (the old survey does not hold it).
+// 3: a tall bank really stands where it would go: it stays
 static void TestDigAdvance() {
     printf("the dig place follows the face along its line\n");
-    for (int c = 0; c < 2; c++) {
+    for (int c = 0; c < 4; c++) {
         sim::World w; w.board.PlanOnOwnThread(false); w.Quarry(3, false);
+        if (c == 2) { w.earth = Land(700, [](double x, double z) { return std::fabs(x) <= 15 && z >= 1 && z <= 30 ? 3.0 : 0.0; }); w.Resurvey();
+                      w.earth = Land(700, [](double x, double z) { return std::fabs(x) <= 15 && z >= 9 && z <= 30 ? 3.0 : 0.0; }); }   // (no new survey)
+        if (c == 3) { w.earth = Land(700, [](double x, double z) { return std::fabs(x) <= 15 && z >= 1 && z <= 30 ? std::min(6.0, (z - 1) * 1.5) : 0.0; }); w.Resurvey(); }
         if (c == 1) { w.ore = OreLand(300, [](double x, double z) { return std::fabs(x) <= 10 && z >= -2 && z <= 4 ? 1.0 : 0.0; }); w.OreSurvey(); }
         Cmd(w.board, R"({"op":"job.start","id":1})");
         for (int k = 0; k < 60 * 60; k++) w.Step(1.0 / 60);
         FleetLoaderOrder a; CHECK(w.board.LoaderOrder("large_loader_2", &a), "case %d: an order", c);
-        double x = 0, z = 0; int r = w.board.DigAdvance("large_loader_2", 4, &x, &z);
+        double x = 0, z = 0; const double ask = c == 3 ? 10 : c == 2 ? 8 : 4; int r = w.board.DigAdvance("large_loader_2", ask, &x, &z);
         FleetLoaderOrder b; w.board.LoaderOrder("large_loader_2", &b);
         V2 d = V2{b.dig_x, b.dig_z} - V2{a.dig_x, a.dig_z}; double along = Dot(d, Dir(a.dig_heading)), side = Dot(d, Left(a.dig_heading));
-        printf("  case %d: asked 4 m on: %s, now at %.1f, %.1f (%.1f m along, %.1f across), order version %u -> %u\n", c, r ? "moved" : "stays", b.dig_x, b.dig_z, along, side, a.order_version, b.order_version);
+        printf("  case %d: asked %.0f m on: %s, now at %.1f, %.1f (%.1f m along, %.1f across), order version %u -> %u\n", c, ask, r ? "moved" : "stays", b.dig_x, b.dig_z, along, side, a.order_version, b.order_version);
         if (c == 1) {
             CHECK(!r && std::fabs(along) < 0.01 && Logged(w.board, "the ore ends there"), "case 1: off the ore: it stays, and says why");
             continue;
         }
+        if (c == 2) { CHECK(r == 1 && std::fabs(along - 8) < 0.01, "case 2: dug back since the survey: it moves"); continue; }
+        if (c == 3) { CHECK(!r && std::fabs(along) < 0.01 && Logged(w.board, "the ground there is poor"), "case 3: a bank stands there: it stays, and says why"); continue; }
         CHECK(r == 1 && std::fabs(along - 4) < 0.01 && std::fabs(side) < 0.01 && std::fabs(x - b.dig_x) < 1e-9 && std::fabs(z - b.dig_z) < 1e-9, "case 0: moved 4 m along its own line, and said where to");
         CHECK(a.order_version == b.order_version && std::fabs(b.dig_heading - a.dig_heading) < 1e-9, "case 0: not a new order (the loader goes on without stopping)");
         CHECK(Logged(w.board, "moves Dig 1 4 m along its line to the face"), "case 0: logged");
@@ -3598,8 +3605,8 @@ static void TestDigAdvance() {
         int more = 0; V2 home{a.dig_x, a.dig_z}; while (more < 20 && w.board.DigAdvance("large_loader_2", 3, &x, &z)) more++;
         FleetLoaderOrder e; w.board.LoaderOrder("large_loader_2", &e); V2 now{e.dig_x, e.dig_z};
         double grew = hasLoad ? Dist(now, lp) - Dist(home, lp) : 0;
-        printf("  case 0: then %d more 3 m moves, %.1f m further from the load spot than where it was set\n", more, grew);
-        CHECK(hasLoad && more < 20 && grew <= 15.01 && grew > 9 && Logged(w.board, "further from"), "case 0: it stops within 15 m further from the load spot, and says so");
+        printf("  case 0: then %d more 3 m moves, %.1f m further from the load spot than where it was put\n", more, grew);
+        CHECK(hasLoad && more < 20 && grew <= 8.01 && grew > 4 && Logged(w.board, "further from"), "case 0: it stops within 8 m further from the load spot, and says so");
     }
 }
 
@@ -3641,7 +3648,7 @@ int main(int argc, char** argv) {
     if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") { TestExcavatorJob(); TestExcavatorAutoSetup(); } if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "valley") TestValleyWait(); if (s == "pitexit") TestPitExit(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "ore") { TestOreNames(); TestOreSite(); TestOreDigPlace(); TestOreHaul(); TestOreOnSlope(); TestDigFail(); TestDigAdvance(); } if (s == "digfail") { TestDigFail(); TestDigAdvance(); } if (s == "digadvance") TestDigAdvance(); if (s == "oreslope") TestOreOnSlope(); if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "flatback") TestBackInFlat(); if (s == "stuckattip") TestStuckAtTip(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "relevel") TestRelevel(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestSureTip(); TestLineUp(); TestBackInFlat(); TestStuckAtTip(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestOldSpotterPlan(); TestTeam();
     TestStakedRoads(); TestGoto(); TestLoaderFar(); TestExcavatorJob(); TestExcavatorAutoSetup(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestLoaderWaits(); TestRelevel(); TestManualPaths(); TestHeldBehind();
-    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestOreNames(); TestOreSite(); TestOreDigPlace(); TestOreHaul(); TestOreOnSlope(); TestDigFail(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
+    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestOreNames(); TestOreSite(); TestOreDigPlace(); TestOreHaul(); TestOreOnSlope(); TestDigFail(); TestDigAdvance(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
     if (!quick && !smoke) TestLongLane();
     TestLoaderClearsWay();
     if (!quick && !smoke) TestHaul();
