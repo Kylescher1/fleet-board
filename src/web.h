@@ -53,6 +53,9 @@ private:
     Board* b = nullptr; WebConfig cfg; std::thread th; std::atomic<bool> run{false};
     std::mutex clientMu;
     std::mutex boardApiMu;            // serializes HTTP threads entering Board so 60 Hz Tick() never queues behind multiple API calls
+    // the last state the board gave, short and full, and when (ms; under boardApiMu): given again to whoever asks within STATE_KEEP_MS
+    struct StateKept { std::string text; double at = -1; } stateKept[2];
+    static constexpr double STATE_KEEP_MS = 120;
     std::vector<std::unique_ptr<Client>> clients;
     intptr_t ls = -1; std::atomic<int> port{0};
     double lastSave = 0, nextSaveTry = 0;

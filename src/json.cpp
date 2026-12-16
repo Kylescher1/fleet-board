@@ -60,6 +60,7 @@ void Json::DumpTo(std::string& out) const {
     case BOOL: out += b ? "true" : "false"; break;
     case NUM: AppendNum(n, out); break;
     case STR: Esc(s, out); break;
+    case RAW: out += s; break;
     case ARR: out += '['; for (size_t i = 0; i < a.size(); i++) { if (i) out += ','; a[i].DumpTo(out); } out += ']'; break;
     case OBJ: out += '{'; for (size_t i = 0; i < o.size(); i++) { if (i) out += ','; Esc(o[i].first, out); out += ':'; o[i].second.DumpTo(out); } out += '}'; break;
     }

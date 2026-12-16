@@ -337,11 +337,12 @@ void Board::PumpCond() {
     });
     if (!ownThread) { std::lock_guard<std::mutex> l(condOut->mu); if (condOut->fresh) { condOut->fresh = false; conds = condOut->cond; condBusy = false; } }
 }
-Json Board::CondJ() const {
-    Json o = Json::Obj(), a = Json::Arr(); o.Set("ver", conds->ver); o.Set("ms", std::round(conds->ms * 10) / 10);
-    for (auto& r : conds->roads) a.Push(RoadCondJ(r));
-    o.Set("roads", a); o.Set("hooked", (bool)fixHook); return o;
+Json CondJOf(const RoadConds& c, bool hooked) {
+    Json o = Json::Obj(), a = Json::Arr(); o.Set("ver", c.ver); o.Set("ms", std::round(c.ms * 10) / 10);
+    for (auto& r : c.roads) a.Push(RoadCondJ(r));
+    o.Set("roads", std::move(a)); o.Set("hooked", hooked); return o;
 }
+Json Board::CondJ() const { return CondJOf(*conds, (bool)fixHook); }
 Json Board::RoadFix(const Json& c) {
     auto err = [](const std::string& e) { Json o = Json::Obj(); o.Set("ok", false); o.Set("error", e); return o; };
     if (!conds) return err("the roads' condition is not known yet");

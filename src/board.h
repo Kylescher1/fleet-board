@@ -489,9 +489,22 @@ public:
     const Net* TheNet() const { return net.get(); } const CostGrid* Ground() const { return ground.get(); } double NavMs() const { return navMs; }
     double Now() const { return now; }
     double StateLockedMs() const { return stateLockedMs; }   // the CPU time the last State() held the lock
+    // ---- what the board costs the game's thread (wall-clock ms; never used to decide anything). Every 3600 ticks (a minute) a
+    // "cost:" line goes to the mod's log (not the page's), and the last minute's numbers are "perf" in the state
+    struct PerfStat { double sum = 0, max = 0; int n = 0; void Add(double ms) { sum += ms; if (ms > max) max = ms; n++; } double Avg() const { return n ? sum / n : 0; } };
+    void PerfGlue(double ms);        // the game's glue: its whole tick (reading the site, Tick, writing the inputs), each tick
 
 private:
     std::mutex mu; double stateLockedMs = 0;
+    // (perf) this minute's: Tick, its wait for the lock (a state being made holds it), Coordinate, one truck's step; under mu
+    struct PerfWin { PerfStat tick, lockWait, coord, truck; int ticks = 0; double wall0 = 0; } perf;
+    // the glue's whole tick, and the states made: whole, and with the lock held; under perfMu (State counts after it let go of mu)
+    std::mutex perfMu; PerfStat perfGlue, perfState, perfStateLock; int perfStateFull = 0;
+    Json perfLast;                   // the last whole minute, for the state (under mu)
+    void PerfRoll();
+    // the state's big parts that seldom change, as text: made outside the lock from what they were made of, kept until that changes
+    std::mutex partsMu; std::shared_ptr<const RoadConds> condTextOf; bool condTextHooked = false; std::string condText;
+    std::shared_ptr<const Net> linksTextOf; std::string linksText;
     double now = 0; bool host = true; std::string seated;
     std::map<std::string, MachineView> mach;
     std::vector<Place> places; std::vector<Road> roads; std::vector<Job> jobs; Settings set; std::vector<RollJob> rolls;

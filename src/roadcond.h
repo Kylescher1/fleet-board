@@ -102,6 +102,7 @@ RoadCondition SurveyRoad(const RoadCondIn& road, const FineGround& g, const Road
 // all of them; `fine` (may be null): used for each road whose whole strip it holds, else the NavGrid
 std::shared_ptr<RoadConds> SurveyRoads(const std::vector<RoadCondIn>& roads, const NavGrid& g, const FineGround* fine, const RoadCondParams& prm = {});
 Json RoadCondJ(const RoadCondition& c, size_t maxSpots = 40);   // for the page
+Json CondJOf(const RoadConds& c, bool hooked);   // every road's, as the state has it (hooked: something does "road.fix")
 
 // a request to put a bad stretch right (the page's "roll / regrade this"): what the maintenance jobs take
 struct RoadFixAsk {

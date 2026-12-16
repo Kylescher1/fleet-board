@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <mutex>
 #include <set>
 #include <string>
@@ -320,6 +321,8 @@ void OnTick(uintptr_t site) {
     if (!site || failed) return;
     if (!started) Start();
     if (failed || !board) return;
+    // (perf) the whole of this tick, reading the site and writing the inputs with it: into the board's "cost:" line each minute
+    struct Timed { std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(); ~Timed() { if (board) board->PerfGlue(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); } } timed;
     if (survey && ++roadLinesTick % 120 == 1) survey->SetRoadLines(board->RoadLines());   // the drawn roads, for the fine ground along them
     if (ml->KeyPressed(MOD, "open the board")) {
         std::string url = Url();
