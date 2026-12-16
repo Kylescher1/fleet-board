@@ -135,7 +135,21 @@ struct Job {
     // be loaded at (never moved back to), how often and when it moved it, and why (for the card)
     std::vector<V2> loadFailed; int loadMoves = 0; double loadMovedAt = -1e9, loadCheckAt = -1e9; std::string loadMoved;
     bool startAfterSetup = false;    // (not saved) Start was pressed with an excavator not set up: its setup runs, then the job starts (board_digger.cpp)
+    // (not saved) operator KPIs (Board::KpiTick): every dump since the job started (activeS when it tipped, kg out, weighed or from the
+    // loader's buckets), the last hour of them kept; the loader's seconds by what it did (KpiLo); and what the card shows, worked out
+    // once a second (rates per hour over 15 min, 60 min and since start; null: not long enough yet; the bottleneck hint)
+    struct KpiDump { double at = 0, kg = 0; bool weighed = false; };
+    std::deque<KpiDump> kpiDumps; int kpiN = 0; double kpiKg = 0; int kpiKgN = 0; bool kpiEst = false;
+    double kpiLo[5] = {}; double kpiAt = -1e9; std::string kpiHint; double kpiR[3] = {-1, -1, -1}, kpiT[3] = {-1, -1, -1};
 };
+// the parts of a truck's cycle (KPIs): loading, waiting near the load place, hauling loaded, at the dump (tipping or waiting its
+// turn), coming back empty, waiting anywhere else
+enum KpiPh { KP_LOAD, KP_WAITLOAD, KP_HAUL, KP_DUMP, KP_RETURN, KP_WAIT };
+// why a truck stood: its turn at the load place, at the dump, a one-lane road, giving way to another's plan, behind a machine,
+// working out its way, stuck or blocked, anything else
+enum KpiWhy { KW_LOADTURN, KW_DUMPTURN, KW_LANE, KW_GIVEWAY, KW_BEHIND, KW_ROUTE, KW_BLOCKED, KW_OTHER };
+// the loader's time: digging, at a truck (going to it, dumping its bucket), full and waiting for a truck, stopped or held up, other
+enum KpiLo { KL_DIG, KL_TRUCK, KL_WAIT, KL_BLOCKED, KL_OTHER };
 // an ore site: an area the loader digs out one dig point after another (board_site.cpp). The points are made from the outline:
 // rows across the way it digs, the row at the edge it comes from first, each row walked from one end to the other and back
 struct DigSite {
@@ -288,6 +302,9 @@ struct TruckRun {
     double cycleStart = -1, lastCycle = 0, upAt = -1;
     // fleet analytics counters (seconds spent in each phase while job is active and unpaused)
     double tDriving = 0, tWaitLoad = 0, tWaitDump = 0, tWaitLane = 0, tBlocked = 0;
+    // operator KPIs (the job card's Performance): seconds in each phase of the cycle, every active tick in exactly one (KpiPh), and
+    // what the waits were for (KpiWhy). Counted while its job runs and is not paused; zeroed with the counters above
+    double kpiPh[6] = {}, kpiWhy[8] = {}; int kpiN = 0;   // (kpiN: its dumps since then)
     double kgTop = 0, kgLow = 0, kgFellAt = 0, jerkAt = -1; int jerks = 0; V2 jerkP; bool onEdge = false; int inTries = 0;   // emptying the body
     Dest dest;                       // where it goes when goal is -1 (machine.goto)
     Run resume = Run::Idle;          // blocked: what it was doing
@@ -515,6 +532,7 @@ private:
     bool TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const;
     void TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c);
     void TipDone(TruckRun& r, const MachineView& m, const Job* j);
+    void KpiTruck(TruckRun& r, const MachineView& m, double dt); void KpiTick(Job& j, double dt); Json KpiJ(const Job& j) const; void KpiReset(Job& j);   // operator KPIs (board.cpp)
     bool PullForward(TruckRun& r, const MachineView& m, const std::string& to, bool lineup = false, bool* blocked = nullptr);
     // lining up at a tip: how its tail and back half stand to the mark's line, how close is close enough, and putting it right
     void PoseAt(const MachineView& m, const Place& gp, double& side, double& turn) const;

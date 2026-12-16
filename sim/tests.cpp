@@ -1838,6 +1838,14 @@ static void TestDrainAndStats() {
     Json st = StateOf(w.board);
     CHECK(!st["jobs"][(size_t)0]["active"].Bool() && !st["jobs"][(size_t)0]["draining"].Bool(), "job auto-completed after all trucks parked");
     CHECK(st["jobs"][(size_t)0]["stats"]["totalS"].Num() > 10, "analytics accumulated active seconds");
+    {   // the operator KPIs: every active second of the truck in exactly one part of its cycle; the dump counted, with a rate
+        const Json& k = st["jobs"][(size_t)0]["kpi"]; double sum = 0, act = st["jobs"][(size_t)0]["stats"]["activeS"].Num();
+        CHECK(k["trucks"].Size() == 1, "kpi: one truck (%d)", (int)k["trucks"].Size());
+        if (k["trucks"].Size() == 1) for (size_t i = 0; i < 6; i++) sum += k["trucks"][(size_t)0]["ph"][i].Num();
+        CHECK(std::fabs(sum - act) <= 3, "kpi: the cycle's parts add up to the job's active time (%.0f of %.0f s)", sum, act);
+        CHECK(k["n"].Num() == 1 && k["trucks"][(size_t)0]["d"].Num() == 1, "kpi: one dump counted");
+        CHECK(act < 120 ? k["r"][(size_t)2].t == Json::NUL : k["r"][(size_t)2].Num() > 0, "kpi: a rate since the start once it ran 2 min (%.0f s)", act);
+    }
     std::string csv = w.board.StatsCsv();
     CHECK(csv.find("hauler_2") != std::string::npos && csv.find("job,truck,loads") == 0, "StatsCsv header and row present");
 
