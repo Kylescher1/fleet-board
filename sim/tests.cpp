@@ -745,6 +745,8 @@ struct Scene {
     std::function<void(sim::World&)> setup;                                  // machines, places, jobs (after the first tick)
     std::function<void(sim::World&, int)> during;                            // what happens while they work: each second
     std::vector<std::string> trucks;
+    bool report = false;                                                     // a benchmark: the end-of-run line only, no checks (it does its own, in after)
+    std::function<void(sim::World&)> after;                                  // at the end, the world as it is then
 };
 static Json Do(sim::World& w, const std::string& j) { Json q; Json::Parse(j, q); Json r = w.board.Command(q); CHECK(r["ok"].Bool(), "%s: %s", j.c_str(), r.Dump().c_str()); return r; }
 static std::string N(double i) { char b[40]; snprintf(b, sizeof b, "%g", i); return b; }
@@ -830,22 +832,16 @@ static void RunScene(const Scene& S) {
     int least = 99, total = 0; std::string per; for (auto& n : S.trucks) { auto it = w.board.Runs().find(n); int l = it == w.board.Runs().end() ? 0 : it->second.loads; total += l; least = std::min(least, l); per += " " + N(l); }
     dwell.Print(S.name.c_str());
     printf("%s: %d loads in %.0f minutes (%s), all still for at most %.0f s (at %.0f), %d nose to nose, %d stuck, closest %.2f m (%s)\n", S.name.c_str(), total, S.minutes, per.c_str() + 1, worst, worstAt, both, stuck, clear, near.c_str());
+    if (S.after) S.after(w);
+    if (S.report) return;
     CHECK(!onLaneWait, "no wait on a one-lane road not yet gone onto: %d", onLaneWait);
     CHECK(least >= S.minLoads, "every truck hauls: %d", least); CHECK(clear > 0.3, "never touch: %.2f m, %s", clear, near.c_str()); CHECK(!both && !stuck && worst < 120, "%d nose to nose, %d stuck, all still for %.0f s", both, stuck, worst);
 }
 }  // namespace lay
 
-// ---- Kyle's NE-ORE haul (16 Dec), its roads as the game has them: Load 1 at the end of a 526 m one-lane stretch (no passing
-// place on it), the dump 730 m away. One truck is loaded while the next comes: that one must not wait its turn back at the dump
-// or before the long stretch, but come on to the yard by the load place (FLEET_ONLY=valley)
-static void TestValleyWaitAt(bool floor);
-static void TestValleyWait() {
-    const char* only = getenv("FLEET_LAYOUT");
-    if (!only || strcmp(only, "floor")) TestValleyWaitAt(false);
-    if (!only || !strcmp(only, "floor")) TestValleyWaitAt(true);   // (Load 1 as it is live now: on the pit floor, 18 m in from the mouth)
-}
-static void TestValleyWaitAt(bool floor) {
-    using namespace lay; Scene S; S.name = floor ? "valley floor: NE-ORE, Load 1 on the pit floor" : "valley: NE-ORE, a 526 m one-lane stretch to the load"; S.minutes = 40; S.checkFrom = 60;
+// NE-ORE's ground and roads (16 Dec, as the game has them): the open strips, the game's joins, the passing places, the pit and the dump yard
+static void NeOreGround(lay::Scene& S, bool boardLanes) {
+    using namespace lay;
     const std::vector<std::vector<V2>> R = {
     // Road 3 (game)
     {{354.9, -605.0}, {346.0, -577.0}, {387.6, -549.8}, {367.0, -557.3}, {358.8, -533.7}, {359.2, -526.0}, {363.6, -515.1}, {365.7, -514.6}, {393.2, -519.7}, {400.6, -512.2}, {395.3, -506.7}, {412.0, -497.1}, {422.3, -467.1}, {421.7, -456.4}, {419.6, -449.7}, {414.1, -444.6}, {408.7, -441.7}, {388.1, -430.1}, {381.3, -424.5}, {373.2, -418.1}, {361.3, -408.2}, {352.6, -400.3}, {344.2, -391.0}, {338.4, -382.9}, {333.3, -369.4}, {327.5, -359.2}, {317.5, -348.2}, {310.4, -338.9}, {303.2, -328.7}, {298.1, -321.5}, {294.7, -314.4}, {292.9, -306.8}, {292.2, -301.1}, {293.0, -293.3}, {301.9, -281.8}, {305.9, -277.9}, {309.4, -274.3}, {313.8, -268.1}, {319.2, -257.6}, {318.6, -243.3}, {317.5, -234.2}, {311.1, -221.2}, {301.4, -210.8}, {290.4, -211.2}, {285.4, -210.0}, {280.7, -204.8}, {284.5, -195.3}, {287.4, -193.1}, {291.3, -190.9}, {295.8, -188.1}, {305.9, -180.9}, {309.5, -172.8}, {312.2, -167.2}, {316.1, -159.3}, {323.1, -141.0}, {321.6, -129.2}, {316.8, -119.1}, {312.0, -106.6}, {306.5, -95.9}, {300.7, -85.5}, {293.8, -72.8}, {286.7, -60.0}, {282.4, -53.6}, {276.0, -43.3}, {272.6, -36.4}, {270.0, -29.4}, {269.7, -21.9}, {271.3, -14.6}, {273.9, -6.8}, {275.2, 0.4}, {274.2, 9.4}, {266.8, 22.4}, {262.9, 37.7}, {262.6, 49.7}, {263.5, 65.0}, {263.3, 74.1}, {260.8, 82.0}, {257.1, 90.3}, {251.0, 98.1}, {244.7, 105.0}, {239.1, 111.0}, {236.6, 118.1}},
@@ -858,11 +854,24 @@ static void TestValleyWaitAt(bool floor) {
     // Road 3 (board)
     {{292.3, -210.5}, {300.4, -207.2}},
     };
-    for (auto& r : R) { S.open.push_back(Strip(r, 4.2)); S.roads.push_back({r, 0}); }
+    for (size_t i = 0; i < R.size(); i++) { S.open.push_back(Strip(R[i], 4.2)); S.roads.push_back({R[i], boardLanes && i >= 2 ? 1 : 0}); }   // (boardLanes: the board's own roads marked one-lane, as in the live plan)
     const std::vector<std::vector<V2>> J = {{{373.9, -554.8}, {365.0, -551.4}}, {{236.6, 118.1}, {234.9, 123.9}}, {{370.9, -529.3}, {359.1, -528.5}}, {{354.7, -545.1}, {361.9, -542.6}}, {{400.6, -512.2}, {406.5, -500.3}}, {{131.3, -4.2}, {124.1, -5.9}, {120.1, -1.9}, {118.9, 2.5}}, {{154.2, -5.2}, {163.4, -2.4}}, {{249.2, -22.9}, {269.7, -21.9}}, {{407.8, -531.6}, {408.1, -519.9}, {406.1, -517.9}, {400.6, -512.2}}, {{348.2, -584.0}, {354.1, -563.9}, {358.1, -555.9}, {362.1, -551.9}, {365.0, -551.4}}, {{-104.2, -178.9}, {-96.1, -174.2}}};   // the game's joins between roads
     for (auto& j : J) S.open.push_back(Strip(j, 4.2));
     S.open.push_back(Strip({{306, -96}, {276, -43}}, 8.5)); S.open.push_back(Strip({{262, 132}, {304, 118}}, 8.5));   // where two can pass
     S.open.push_back(lay::Box({345, -560}, {425, -500})); S.open.push_back(lay::Box({300, 168}, {378, 216}));               // the pit and the dump yard
+}
+// ---- Kyle's NE-ORE haul (16 Dec), its roads as the game has them: Load 1 at the end of a 526 m one-lane stretch (no passing
+// place on it), the dump 730 m away. One truck is loaded while the next comes: that one must not wait its turn back at the dump
+// or before the long stretch, but come on to the yard by the load place (FLEET_ONLY=valley)
+static void TestValleyWaitAt(bool floor);
+static void TestValleyWait() {
+    const char* only = getenv("FLEET_LAYOUT");
+    if (!only || strcmp(only, "floor")) TestValleyWaitAt(false);
+    if (!only || !strcmp(only, "floor")) TestValleyWaitAt(true);   // (Load 1 as it is live now: on the pit floor, 18 m in from the mouth)
+}
+static void TestValleyWaitAt(bool floor) {
+    using namespace lay; Scene S; S.name = floor ? "valley floor: NE-ORE, Load 1 on the pit floor" : "valley: NE-ORE, a 526 m one-lane stretch to the load"; S.minutes = 40; S.checkFrom = 60;
+    NeOreGround(S, false);
     S.trucks = {"hauler_2", "hauler_3", "hauler_4"};
     S.setup = [&](sim::World& w) {
         if (floor) w.Add("large_loader_3", {375.2, -525}, 0); else w.Add("large_loader_3", {389, -525}, -151); w.loaders.push_back(sim::FakeLoader{"large_loader_3"}); if (getenv("FLEET_BUCKET")) w.bucketSeconds = atof(getenv("FLEET_BUCKET"));
@@ -3805,6 +3814,7 @@ static void TestOreApron() {
 }
 
 #include "tests_digger.inl"
+#include "tests_goal.inl"
 
 // FLEET_SHARD=i/n (CI): run only every n-th test of the default list, starting at the i-th (0-based), so n processes
 // together run them all. FLEET_TIME=1: how long each test took.
@@ -3819,6 +3829,7 @@ static void RunTest(void (*test)(), const char* name) {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    if (const char* o = getenv("FLEET_ONLY"); o && !strcmp(o, "goal")) { TestGoalBench(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     if (const char* o = getenv("FLEET_ONLY"); o && !strcmp(o, "clearsway")) { TestLoaderClearsWay(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
