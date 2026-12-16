@@ -293,7 +293,8 @@ struct GradeJob {
     int id = 0; std::string name;
     std::string dozer;               // the machine that grades
     bool feed = false;               // false: grade a road. true: push material up to a loader's dig face (`dig`)
-    bool clear = false;              // clear the trees standing on the road (`road`), the blade through each stand of them
+    bool clear = false;              // clear the trees standing on the road (`road`) and `side` m beyond each edge, the blade through each stand of them
+    double side = 3;                 // clearing: m beyond each edge of the `width` strip that is cleared too (0..15)
     int road = 0;                    // a drawn road (id > 0) or a road staked out in the game (id < 0)
     int dig = 0;                     // feed: the dig place the loader works at
     double reach = 25;               // feed: how far beyond the face the pushes start, m
@@ -487,7 +488,7 @@ private:
     double Condition(int road, const RoadWear& w, double len, Json* parts = nullptr) const;   // 0 worn out .. 100 just graded
     Path PassPath(const GradeJob& j, int pass, int passes) const;
     double PileAt(const GradeJob& j) const;
-    std::vector<Path> TreePasses(int road, double width, int* trees = nullptr) const;   // clearing: a pass through each stand of trees on the road's strip   // feed: how high the pile stands at the face, m over the loader's ground (-1: not known)
+    std::vector<Path> TreePasses(int road, double width, int* trees = nullptr, double side = 0, int* away = nullptr) const;   // clearing: a pass through each stand of trees on the road's strip and `side` m beyond its edges (away: trees beside it where the dozer cannot go)   // feed: how high the pile stands at the face, m over the loader's ground (-1: not known)
     void WorksTick(std::vector<Controls>& out);
     void WearTick();
     void StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& c);
@@ -498,17 +499,6 @@ private:
     Json WorksJ() const; Json GradeJobsJ() const;
     void WorksLoad(const Json& plan);
 
-    // ---- the safety spotter (board_spotter.cpp): watches people against every moving machine
-    struct NearMiss { double t = 0; std::string person, machine; V2 p; double dist = 0, speed = 0; bool driven = false; };
-    struct Spotter { double near = 5, stop = 2.5; bool autoStop = false; };   // m: what counts as a near miss; how close a board-driven machine may come before everything stops
-    // (autoStop is off by default until multiplayer's stale on-foot figures are cleaned up upstream: fb15/ghost-walkers)
-    Spotter spot; std::deque<NearMiss> misses; int missTotal = 0; std::map<std::string, double> missAt; double spotT = -1, autoStoppedAt = -1e9;
-    struct Still { V2 p; double since = 0; }; std::map<std::string, Still> still;   // where each person last moved, and when: a figure that has not moved for 30 s may be a stale one
-    std::vector<std::pair<std::string, std::string>> onRoads;   // people standing on a road with board traffic on it: person, road
-    void SpotterTick(std::vector<Controls>& out);
-    void SpotterReset();
-    Json SpotterJ() const;
-    Json SpotterCommand(const Json& c);
     // ore sites (board_site.cpp)
     std::vector<DigSite> sites;
     DigSite* FindSite(int id); Job* JobOfSite(int id);

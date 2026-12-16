@@ -25,9 +25,13 @@
 // the next lane over, round and round. With the ground known it waits while the pile at the face already stands
 // `feedBelow` m or more over the loader's ground.
 //
-// CLEARING a road of trees: the survey gives every standing tree. Those on the road's strip are taken in stands
-// (trees under 10 m apart along the road), and the dozer drives through each stand along the road with its blade
-// down, from 8 m before it to 4 m past it, on the stand's side of the line. A dozer knocks trees down in the game.
+// CLEARING a road of trees: the survey gives every standing tree. Those on the road's strip, and `side` m beyond each
+// of its edges (not past its ends), are taken in stands (trees under 10 m apart along the road), and the dozer drives
+// through each stand along the road with its blade down, from 8 m before it to 4 m past it, on the stand's side of the
+// line. A dozer knocks trees down in the game. Beside the road the ground is not built: a pass there that would cross
+// water or a bank steeper than 1 in 2 is left out, and its trees are reported as out of reach.
+// Rocks (the game's boulders) are not cleared: they are objects of their own that the board cannot read yet (no
+// offset of their list is known; the ground's "rock" layer is bedrock, and the heights run under a boulder, not over it).
 // Once over them all it looks at the survey again and goes over what still stands, twice at most. Wet ground on
 // a road is only reported: a dozer cannot build it up without fill brought in.
 //
@@ -116,17 +120,23 @@ Path Board::PassPath(const GradeJob& j, int pass, int passes) const {
     return P;
 }
 
-std::vector<Path> Board::TreePasses(int road, double width, int* count) const {
-    std::vector<Path> out; if (count) *count = 0;
+std::vector<Path> Board::TreePasses(int road, double width, int* count, double side, int* away) const {
+    std::vector<Path> out; if (count) *count = 0; if (away) *away = 0;
     std::vector<V2> line; if (!navGrid || !RoadLine(road, line)) return out;
     Path R; double s = 0;
     for (size_t i = 0; i < line.size(); i++) { if (i) s += Dist(line[i - 1], line[i]); PathPt q; q.p = line[i]; q.s = s; R.pts.push_back(q); }
-    const double L = R.Length(), half = width / 2;
+    const double L = R.Length(), road2 = width / 2, half = road2 + std::max(0.0, side);   // the road's half, and the cleared strip's
     struct T { double s, lat; }; std::vector<T> ts;
-    for (V2 t : navGrid->trees) { double lat = 0, ss = R.Project(t, 0, L, &lat); if (Dist(R.At(ss), t) <= half + 0.5) ts.push_back({ss, lat}); }
+    for (V2 t : navGrid->trees) {
+        double lat = 0, ss = R.Project(t, 0, L, &lat), d = Dist(R.At(ss), t);
+        // on the strip: the road's own (round its ends too, as before), or the margins beside it (not past its ends: no pass goes there)
+        if (d <= road2 + 0.5 || (d <= half + 0.5 && ss > 0.01 && ss < L - 0.01)) ts.push_back({ss, lat});
+    }
     if (count) *count = (int)ts.size();
     std::sort(ts.begin(), ts.end(), [](const T& a, const T& b) { return a.s < b.s; });
     auto leftAt = [&](double at) { V2 d = R.At(std::min(L, at + 0.5)) - R.At(std::max(0.0, at - 0.5)); double l = Len(d); return l > 1e-6 ? V2{d.z / l, -d.x / l} : V2{0, 0}; };
+    const NavGrid& G = *navGrid;
+    auto cell = [&](V2 p) -> long { long i = std::lround((p.x - G.x0) / G.step), k = std::lround((p.z - G.z0) / G.step); return i < 0 || k < 0 || i >= G.w || k >= G.h ? -1 : k * G.w + i; };
     for (size_t i = 0; i < ts.size();) {
         // a stand: trees under 10 m apart along the road AND within one blade's reach across it (so trees on
         // opposite sides of a wide road get a pass each, not one down the middle that misses both)
@@ -141,7 +151,17 @@ std::vector<Path> Board::TreePasses(int road, double width, int* count) const {
             PathPt q; q.p = R.At(a) + leftAt(a) * off; if (!P.pts.empty()) ps += Dist(prev, q.p); q.s = ps; prev = q.p; P.pts.push_back(q);
             if (a >= s1) break;
         }
-        P.direct = true; if (P.pts.size() >= 2) out.push_back(P);
+        // off the road (in the margins) the ground is not built: a pass through water, or up or down a bank a dozer
+        // should not take with its blade down, is left out and its trees reported as out of reach
+        bool ok = true;
+        if (std::fabs(off) > road2 - 1.2 + 0.01)
+            for (size_t n = 0; ok && n < P.pts.size(); n++) {
+                long c = cell(P.pts[n].p); if (c < 0) { ok = false; break; }
+                if ((size_t)c < G.water.size() && G.water[c] > 0.3f) ok = false;
+                if (n && (size_t)c < G.y.size()) { long b = cell(P.pts[n - 1].p); double run = P.pts[n].s - P.pts[n - 1].s; if (b >= 0 && run > 0.5 && std::fabs(G.y[c] - G.y[b]) / run > 0.5) ok = false; }
+            }
+        if (!ok) { if (away) *away += (int)(k - i + 1); }
+        else { P.direct = true; if (P.pts.size() >= 2) out.push_back(P); }
         i = k + 1;
     }
     return out;
@@ -313,9 +333,14 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
         g.passes = PassCount(j.width, set.bladeWidth, set.bladeWidth * 0.15);
         g.pass = 0; g.metres = 0; g.pushes = 0; g.rounds = 0; g.plan.clear();
         if (j.clear) {
-            int n = 0; g.plan = TreePasses(j.road, j.width, &n); g.passes = (int)g.plan.size();
-            if (g.plan.empty()) { j.active = false; g.st = Grade::Done; g.why = navGrid ? "no trees on " + rname : "the ground is not surveyed: no trees known"; g.controlling = false; Log(0, "%s: %s", j.name.c_str(), g.why.c_str()); return; }
-            Log(0, "%s: %s clears %d tree%s on %s, %d stand%s", j.name.c_str(), m.o.name.c_str(), n, n == 1 ? "" : "s", rname.c_str(), g.passes, g.passes == 1 ? "" : "s");
+            int n = 0, away = 0; g.plan = TreePasses(j.road, j.width, &n, j.side, &away); g.passes = (int)g.plan.size();
+            if (g.plan.empty()) {
+                j.active = false; g.st = Grade::Done; g.controlling = false;
+                g.why = !navGrid ? "the ground is not surveyed: no trees known" : away ? std::to_string(away) + " tree" + (away == 1 ? "" : "s") + " beside " + rname + " where the dozer cannot go (water or a steep bank)" : "no trees on " + rname;
+                Log(away ? 1 : 0, "%s: %s", j.name.c_str(), g.why.c_str()); return;
+            }
+            Log(0, "%s: %s clears %d tree%s on %s and %.0f m each side of it, %d stand%s%s", j.name.c_str(), m.o.name.c_str(), n, n == 1 ? "" : "s", rname.c_str(), j.side, g.passes, g.passes == 1 ? "" : "s",
+                away ? (", " + std::to_string(away) + " beside it out of reach (water or a steep bank)").c_str() : "");
         }
         g.st = Grade::Raise; g.t0 = now; g.controlling = true;
         if (j.feed) Log(0, "%s: %s feeds %s, %d lane%s", j.name.c_str(), m.o.name.c_str(), rname.c_str(), g.passes, g.passes == 1 ? "" : "s");
@@ -412,7 +437,7 @@ void Board::StepGrade(GradeRun& g, GradeJob& j, const MachineView& m, Controls& 
         }
         if (++g.pass < g.passes) { g.st = Grade::ToStart; g.t0 = now; return; }
         if (j.clear) {   // over them all: what does the survey say now?
-            int n = 0; std::vector<Path> left = TreePasses(j.road, j.width, &n);
+            int n = 0; std::vector<Path> left = TreePasses(j.road, j.width, &n, j.side);
             if (!left.empty() && g.rounds < 2) { g.rounds++; g.plan = left; g.passes = (int)left.size(); g.pass = 0; g.st = Grade::ToStart; g.t0 = now; Log(0, "%s: %d tree%s still standing on %s: over them again", j.name.c_str(), n, n == 1 ? "" : "s", rname.c_str()); return; }
             j.active = false; g.st = Grade::Done; g.controlling = false; g.releaseOnce = true; wear[j.road].treesOf = nullptr;
             g.why = n ? std::to_string(n) + " tree" + (n == 1 ? "" : "s") + " still standing on " + rname : "cleared " + rname;
@@ -432,7 +457,7 @@ Json Board::GradeJobsJ() const {
     Json a = Json::Arr();
     for (auto& j : gradeJobs) {
         Json x = Json::Obj(); x.Set("id", j.id); x.Set("name", j.name); x.Set("dozer", j.dozer); x.Set("road", j.road);
-        x.Set("width", j.width); x.Set("upkeep", j.upkeep); x.Set("below", j.below); x.Set("feed", j.feed); x.Set("dig", j.dig); x.Set("reach", j.reach); x.Set("clear", j.clear); a.Push(x);
+        x.Set("width", j.width); x.Set("upkeep", j.upkeep); x.Set("below", j.below); x.Set("feed", j.feed); x.Set("dig", j.dig); x.Set("reach", j.reach); x.Set("clear", j.clear); x.Set("side", j.side); a.Push(x);
     }
     return a;
 }
@@ -441,7 +466,7 @@ Json Board::WorksJ() const {
     for (auto& j : gradeJobs) {
         Json x = Json::Obj(); x.Set("id", j.id); x.Set("name", j.name); x.Set("dozer", j.dozer); x.Set("road", j.road);
         x.Set("width", j.width); x.Set("upkeep", j.upkeep); x.Set("below", j.below); x.Set("active", j.active);
-        x.Set("feed", j.feed); x.Set("dig", j.dig); x.Set("reach", j.reach); x.Set("clear", j.clear);
+        x.Set("feed", j.feed); x.Set("dig", j.dig); x.Set("reach", j.reach); x.Set("clear", j.clear); x.Set("side", j.side);
         if (j.feed) { double pile = PileAt(j); x.Set("pile", pile >= 0 ? Json(pile) : Json()); }
         auto it = grades.find(j.dozer);
         if (it != grades.end() && it->second.job == j.id) {
@@ -485,6 +510,7 @@ void Board::WorksLoad(const Json& plan) {
         x.id = (int)q["id"].Num(); x.name = q["name"].Str().substr(0, 40); x.dozer = q["dozer"].Str(); x.road = (int)q["road"].Num();
         x.width = Cl(q["width"].Num(7), 1, 40); x.upkeep = q["upkeep"].Bool(); x.below = Cl(q["below"].Num(60), 5, 95);
         x.feed = q["feed"].Bool(); x.dig = (int)q["dig"].Num(); x.reach = Cl(q["reach"].Num(25), 8, 80); x.clear = !x.feed && q["clear"].Bool();
+        x.side = Cl(q["side"].Num(0), 0, 15);   // (a plan from before the margins: the road's strip only, as it was)
         if (x.id <= 0) continue;
         gradeJobs.push_back(x); nextId = std::max(nextId, x.id + 1);
     }
@@ -497,11 +523,12 @@ Json Board::WorksCommand(const Json& c) {
         GradeJob* j = c.Has("id") ? FindGradeJob((int)c["id"].Num()) : nullptr;
         if (c.Has("id") && !j) return WErr("no such grading job");
         GradeJob nj; bool fresh = !j; if (fresh) { nj.id = nextId++; nj.name = "Grading " + std::to_string((int)gradeJobs.size() + 1); j = &nj; }
-        if (j->active && (c.Has("dozer") || c.Has("road") || c.Has("width") || c.Has("feed") || c.Has("dig") || c.Has("reach") || c.Has("clear"))) return WErr("stop the job first");
+        if (j->active && (c.Has("dozer") || c.Has("road") || c.Has("width") || c.Has("feed") || c.Has("dig") || c.Has("reach") || c.Has("clear") || c.Has("side"))) return WErr("stop the job first");
         if (c.Has("feed")) { j->feed = c["feed"].Bool(); if (fresh && j->feed) j->name = "Feeding " + std::to_string((int)gradeJobs.size() + 1); }
         if (c.Has("clear")) { j->clear = c["clear"].Bool() && !j->feed; if (fresh && j->clear) j->name = "Clearing " + std::to_string((int)gradeJobs.size() + 1); }
         if (c.Has("dig")) { const Place* d = FindPlace((int)c["dig"].Num()); if (!d || d->kind != PlaceKind::Dig) return WErr("that is not a dig place"); j->dig = d->id; }
         if (c.Has("reach")) j->reach = Cl(c["reach"].Num(25), 8, 80);
+        if (c.Has("side")) j->side = Cl(c["side"].Num(3), 0, 15);
         if (c.Has("name")) { std::string n = c["name"].Str().substr(0, 40); if (!n.empty()) j->name = n; }
         if (c.Has("road")) { std::vector<V2> l; int id = (int)c["road"].Num(); if (!RoadLine(id, l)) return WErr("no such road"); j->road = id; }
         if (c.Has("dozer")) {
