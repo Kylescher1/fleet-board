@@ -2335,14 +2335,17 @@ static double RoadBump(double x, double z) {
     }
     return y;
 }
-struct RegradeResult { bool done = false; int rounds = 0; double hi = 0, lo = 0, minClear = 1e9, near = 1e9, deepest = 0, t = 0; int conflicts = 0, loads = 0; std::string closest, why; };
-static RegradeResult RunRegrade(bool seen, bool traffic, bool crown, double minutes) {
-    sim::World w; w.board.PlanOnOwnThread(false); w.earth = Land(260, RoadBump);
+struct RegradeResult { bool done = false; int rounds = 0; double hi = 0, lo = 0, minClear = 1e9, near = 1e9, deepest = 0, t = 0, offMean = 0, offWorst = 0, spare = 0; int conflicts = 0, loads = 0; std::string closest, why, balance; };
+// extra: more of the job's settings ("depth", "gradeGroup"); lower: how far below the road's line (0.004 z) the job is
+// asked to finish, for offMean / offWorst (the finished middle of the stretch against that); sticks: grade sticks in the game;
+// s0, s1: the stretch, m along the road (from z = -70)
+static RegradeResult RunRegrade(bool seen, bool traffic, bool crown, double minutes, const char* extra = "", double lower = 0, std::vector<GradeStick> sticks = {}, int s0 = 10, int s1 = 130) {
+    sim::World w; w.board.PlanOnOwnThread(false); w.earth = Land(260, RoadBump); w.sticks = sticks;
     auto& d = w.Add("dozer_2", {6, -72}, 0); d.steer = Obs::Steer::Tracks; d.geom = {1.5, 1.5, 0.5, 6}; d.geomKnown = d.canDrive = true; d.bladeSeen = seen;
     if (traffic) { w.Add("hauler_2", {0, -95}, 0); w.Add("walker", {4, 10}, 0); }
     w.Resurvey(); w.Step(1.0 / 60);
     int road = (int)Cmd(w.board, R"({"op":"road.set","name":"Haul road","oneLane":true,"pts":[[0,-70],[0,0],[0,70]]})")["id"].Num();
-    char b[300]; snprintf(b, sizeof b, R"({"op":"regrade.set","machine":"dozer_2","road":%d,"s0":10,"s1":130,"crown":%s,"tol":0.08,"maxRounds":5})", road, crown ? "true" : "false");
+    char b[300]; snprintf(b, sizeof b, R"({"op":"regrade.set","machine":"dozer_2","road":%d,"s0":%d,"s1":%d,"crown":%s,"tol":0.08,"maxRounds":5%s})", road, s0, s1, crown ? "true" : "false", extra);
     int id = (int)Cmd(w.board, b)["id"].Num(); w.Step(1.0 / 60);
     std::vector<float> before = w.earth->y;
     Cmd(w.board, R"({"op":"lab.bladeok","name":"dozer_2"})");   // checked in the controls lab
@@ -2361,6 +2364,11 @@ static RegradeResult RunRegrade(bool seen, bool traffic, bool crown, double minu
         Json st = StateOf(w.board)["regrades"][(size_t)0]; if (!st["active"].Bool() && st["phase"].Str() != "off") { res.done = st["phase"].Str() == "done"; res.why = st["why"].Str(); break; }
     }
     Json st = StateOf(w.board)["regrades"][(size_t)0]; res.rounds = (int)st["round"].Num(); res.hi = st["hi"].Num(); res.lo = st["lo"].Num(); res.t = w.t; if (res.why.empty()) res.why = st["why"].Str();
+    res.spare = st["spareM3"].Num(); res.balance = st["balance"].Str();
+    {   // the middle of the stretch (clear of where the target eases in at its ends) against the depth asked for
+        double sum = 0; int n = 0; for (int z = s0 - 70 + 15; z <= s1 - 70 - 15; z++) for (int x = -1; x <= 1; x++) { size_t i = (size_t)(z + 130) * 260 + (x + 130); double e = w.earth->y[i] - (0.004 * z - lower); sum += e; n++; res.offWorst = std::max(res.offWorst, std::fabs(e)); }
+        res.offMean = sum / n;
+    }
     // never deeper than needed: nowhere on the road cut more than tolerance below the target (the smoothed line, here the grade itself)
     for (int z = -58; z <= 58; z++) for (int x = -2; x <= 2; x++) { size_t i = (size_t)(z + 130) * 260 + (x + 130); double target = 0.004 * z - (crown ? 0.02 * std::fabs(x) : 0); res.deepest = std::max(res.deepest, std::min((double)before[i], target) - w.earth->y[i]); }
     printf("    %s%s%s: %s in %.0f s, %d rounds; %.0f cm high, %.0f cm low; deepest under the line %.0f cm; cut %.1f m3, dropped %.1f m3; closest %.2f m (%s)%s\n", seen ? "blade height read" : "blade height counted", traffic ? ", a hauler and a person on the road" : "", crown ? ", crowned" : "",
@@ -2388,7 +2396,16 @@ static void TestRegrade() {
         r = Cmd(w.board, b); CHECK(!r["ok"].Bool() && r["error"].Str().find("The blade works") != std::string::npos, "and refused until it is checked in the lab: %s", r.Dump().c_str());
         CHECK(Cmd(w.board, R"({"op":"lab.bladeok","name":"dozer_2"})")["ok"].Bool(), "checked");
         r = Cmd(w.board, b); CHECK(r["ok"].Bool(), "then it starts: %s", r.Dump().c_str()); snprintf(b, sizeof b, R"({"op":"regrade.stop","id":%d})", id); Cmd(w.board, b);
-        std::string plan = w.board.PlanJson(), e; Board b2; CHECK(b2.LoadPlan(plan, &e) && b2.PlanJson() == plan, "a regrade job is kept in the plan");
+        // a depth to grade, and grade sticks: kept with the job; sticks of a colour there are none of: refused, and said so
+        snprintf(b, sizeof b, R"({"op":"regrade.set","id":%d,"depth":0.25,"gradeGroup":5})", id); Cmd(w.board, b); snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id);
+        r = Cmd(w.board, b); CHECK(!r["ok"].Bool() && r["error"].Str().find("no purple grade sticks") != std::string::npos, "no sticks of its colour: %s", r.Dump().c_str());
+        Json j0 = StateOf(w.board)["regrades"][(size_t)0]; CHECK(j0["depth"].Num() == 0.25 && j0["gradeGroup"].Num() == 5, "depth and grade sticks in the state: %s", j0.Dump().c_str());
+        std::string plan = w.board.PlanJson(), e; Board b2; CHECK(b2.LoadPlan(plan, &e) && b2.PlanJson() == plan && plan.find("\"depth\":0.25") != std::string::npos && plan.find("\"gradeGroup\":5") != std::string::npos, "a regrade job is kept in the plan, its depth and sticks too");
+        // finished above grade: the road has no earth for that, and the job says so before it starts
+        snprintf(b, sizeof b, R"({"op":"regrade.set","id":%d,"depth":-0.2,"gradeGroup":-1})", id); Cmd(w.board, b); snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id);
+        r = Cmd(w.board, b); j0 = StateOf(w.board)["regrades"][(size_t)0];
+        CHECK(r["ok"].Bool() && j0["shortM3"].Num() > 5 && j0["balance"].Str().find("short") != std::string::npos, "20 cm above grade: earth short, said so: %s", j0.Dump().c_str());
+        snprintf(b, sizeof b, R"({"op":"regrade.stop","id":%d})", id); Cmd(w.board, b);
     }
     RegradeResult a = RunRegrade(true, false, false, 40);
     CHECK(a.done && a.rounds <= 4 && a.hi <= 0.08 && a.lo <= 0.08, "within tolerance in a few rounds: %s", a.why.c_str());
@@ -2402,6 +2419,31 @@ static void TestRegrade() {
     CHECK(c.minClear > 0.3 && c.conflicts == 0, "no contact with the hauler (%.2f m, %s), never both ways on the one-lane road (%d)", c.minClear, c.closest.c_str(), c.conflicts);
     CHECK(c.loads >= 2, "the hauler got through: %d trips", c.loads);
     CHECK(c.near > 1.0, "keeps clear of the person: %.1f m", c.near);
+    // a depth to grade: the target that far under grade (the road's line, or yellow grade sticks 10 cm under it, set off to its
+    // sides so not all in a line), not lowered only as far as the holes need; the spoil it makes said before it starts
+    auto first = [&](const char* extra, std::vector<GradeStick> sticks) {
+        sim::World w; w.board.PlanOnOwnThread(false); w.earth = Land(260, RoadBump); w.sticks = sticks;
+        auto& d = w.Add("dozer_2", {6, -72}, 0); d.steer = Obs::Steer::Tracks; d.geom = {1.5, 1.5, 0.5, 6}; d.geomKnown = d.canDrive = true;
+        w.Resurvey(); w.Step(1.0 / 60); Cmd(w.board, R"({"op":"lab.bladeok","name":"dozer_2"})");
+        char b[300]; int road = (int)Cmd(w.board, R"({"op":"road.set","oneLane":true,"pts":[[0,-70],[0,0],[0,70]]})")["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"regrade.set","machine":"dozer_2","road":%d,"s0":10,"s1":130%s})", road, extra); int id = (int)Cmd(w.board, b)["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id); Json r = Cmd(w.board, b); CHECK(r["ok"].Bool(), "%s: %s", extra, r.Dump().c_str());
+        Json st = StateOf(w.board)["regrades"][(size_t)0]; snprintf(b, sizeof b, R"({"op":"regrade.stop","id":%d})", id); Cmd(w.board, b); return st;
+    };
+    std::vector<GradeStick> st; for (int z = -80; z <= 80; z += 10) st.push_back({2, {z % 20 ? 7.0 : -7.0, (double)z}, 0.004 * z - 0.1});
+    st.push_back({1, {0, 0}, 5.0});   // a blue one: not theirs
+    Json f0 = first("", {}), f1 = first(R"(,"depth":0.3)", {}), f2 = first(R"(,"gradeGroup":2)", st), f3 = first(R"(,"gradeGroup":2,"depth":-0.1)", st);
+    printf("    first look, cm high at worst: %.0f on the line (lowered %.0f cm), %.0f 30 cm under it, %.0f to the sticks, %.0f on the sticks' grade; spoil %.0f, %.0f, %.0f, %.0f m3\n", f0["firstHi"].Num() * 100, f0["lowered"].Num() * 100,
+           f1["firstHi"].Num() * 100, f2["firstHi"].Num() * 100, f3["firstHi"].Num() * 100, f0["spareM3"].Num(), f1["spareM3"].Num(), f2["spareM3"].Num(), f3["spareM3"].Num());
+    double area = 120 * 4.5;
+    CHECK(std::fabs(f1["firstHi"].Num() - f0["firstHi"].Num() - (0.3 - f0["lowered"].Num())) < 0.03 && f1["lowered"].Num() == 0, "30 cm under the line: the target 30 cm down, not lowered for earth besides");
+    CHECK(std::fabs(f1["spareM3"].Num() - 0.3 * area) < 0.15 * 0.3 * area && f1["balance"].Str().find("spoil") != std::string::npos, "and the spoil said: %s", f1["balance"].Str().c_str());
+    CHECK(std::fabs(f2["firstHi"].Num() - f0["firstHi"].Num() - (0.1 - f0["lowered"].Num())) < 0.03, "to the sticks, 10 cm under the line: %.2f against %.2f", f2["firstHi"].Num(), f0["firstHi"].Num());
+    CHECK(std::fabs(f3["firstHi"].Num() - f0["firstHi"].Num() + f0["lowered"].Num()) < 0.03 && std::fabs(f3["spareM3"].Num() - f0["spareM3"].Num()) < 3, "10 cm above the sticks: on the road's line again, its earth as before: %s", f3["balance"].Str().c_str());
+    // and graded to a depth, on a stretch short enough for its spoil to go off the ends: the ruts' 30 m, 10 cm under the line
+    RegradeResult dp = RunRegrade(true, false, false, 30, R"(,"depth":0.1)", 0.1, {}, 40, 70);
+    printf("      10 cm under the line: the middle %.1f cm off on average, %.1f cm at worst; %s\n", dp.offMean * 100, dp.offWorst * 100, dp.balance.c_str());
+    CHECK(dp.done && std::fabs(dp.offMean) < 0.04 && dp.offWorst < 0.1, "graded 10 cm under the line: %s, %.2f m off on average", dp.why.c_str(), dp.offMean);
 }
 
 

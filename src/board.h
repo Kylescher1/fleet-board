@@ -186,12 +186,15 @@ struct Regrade {
     double width = 0;                          // m across (0: 4.5 on a one-lane road, 8 on two lanes)
     bool crown = false; double crownPct = 2;   // crowned: falls this many % from the middle to each edge; else flat across
     double tol = 0.08; int maxRounds = 5;      // done when every point is within tol of the target; gives up after this many rounds
+    int gradeGroup = -1;                       // what grade is: -1 the road's own smoothed line; 0..7 the grade sticks of that colour (Board::GradeOf)
+    double depth = 0;                          // m: the finished road this far below that grade (cut); below 0: above it (fill)
     bool active = false;
     // the run (not saved)
     enum class Ph { Off, ToStart, Homing, Pass, Survey, Done, Failed } ph = Ph::Off;
     std::string why; int round = 0, pass = 0, passes = 0; double t0 = 0, worstHi = 0, worstLo = 0, firstHi = 0, firstLo = 0, delta = 0, shortM3 = 0;
     std::vector<V2> line; double L = 0;        // the road's centre line over the stretch and a little beyond; station 0 = the stretch's start
     double lead = 0, over = 0;                 // metres of line before the stretch and after it
+    double spareM3 = 0;                        // m3 the cuts give over what the fills take (spoil; shortM3: the other way)
     std::vector<double> prof;                  // the target on the centre line, a value a metre from -lead to L + over
     std::vector<double> lanes;                 // the lanes' offsets, left +
     struct PassPlan { int lane = 0; int dir = 1; }; std::vector<PassPlan> plan;
