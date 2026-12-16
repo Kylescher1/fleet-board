@@ -70,6 +70,7 @@ public:
     std::shared_ptr<NavGrid> earth; double surveyEvery = 10, lastSurvey = -1e9; bool earthDirty = false;
     double bladeRate = 0.35, bladeCap = 3.0, bladeMin = -0.4, bladeMax = 1.2;   // m/s, m3, m below and above the tracks
     double cutM3 = 0, fillM3 = 0;
+    std::vector<GradeStick> sticks;   // grade sticks set in the game: in every survey
     void Resurvey();
     double EarthY(V2 p) const;
     // wheel wear (off unless RutArea is called): every tyre that rolls over the ground presses it down perPass m (a full
