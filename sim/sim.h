@@ -111,6 +111,7 @@ public:
     double RutMax(std::function<bool(V2)> skip = nullptr, V2* at = nullptr) const;   // the deepest rut (m), outside what skip() leaves out
     double tickCpu = 0;          // the CPU time (ms) the board's last Tick took (the benchmark)
     std::vector<Controls> lastControls;   // what the board asked for in the last tick (the benchmark's trace)
+    std::function<void(World&)> onStep;   // (tests) called at the end of every Step: watchers that time what the trucks do
 
     SimM& Add(const std::string& name, V2 p, double hDeg);
     SimM& AddRoller(const std::string& name, V2 p, double hDeg, Obs::Steer steer = Obs::Steer::Hinge);   // the game's compactor (hinge), or a front-wheel steered one
