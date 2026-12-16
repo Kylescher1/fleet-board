@@ -311,9 +311,9 @@ std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* 
         }
         // where it runs along a road that is there already (drawn over the sticks), it IS that road
         size_t m = s.size(); if (m < 2) continue;
-        std::vector<char> same(m - 1, 0); auto other = [&](int e) { return n.edges[e].road != (int)r; };
+        std::vector<char> same(m - 1, 0); auto other = [&](int e) { return n.edges[e].road != (int)r && !(n.edges[e].road >= 0 && roads[n.edges[e].road].exact); };   // (nor onto an exact one)
         for (size_t i = 0; i + 1 < m; i++) {
-            int e, e2; V2 q; if (M.Nearest((s[i] + s[i + 1]) * 0.5, e, q, other) > 4) continue;
+            int e, e2; V2 q; if (roads[r].exact || M.Nearest((s[i] + s[i + 1]) * 0.5, e, q, other) > 4) continue;
             V2 d = Unit(s[i + 1] - s[i]), de = Unit(n.nodes[n.edges[e].b].p - n.nodes[n.edges[e].a].p);
             if (std::fabs(Dot(d, de)) > 0.8 && M.Nearest(s[i], e2, q, other) < 4.5 && M.Nearest(s[i + 1], e2, q, other) < 4.5) same[i] = 1;
         }
