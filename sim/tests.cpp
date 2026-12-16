@@ -3704,18 +3704,30 @@ static void TestOreOnSlope() {
 
 #include "tests_digger.inl"
 
+// FLEET_SHARD=i/n (CI): run only every n-th test of the default list, starting at the i-th (0-based), so n processes
+// together run them all. FLEET_TIME=1: how long each test took.
+static int shardI = 0, shardN = 1, shardK = 0;
+static void RunTest(void (*test)(), const char* name) {
+    if (shardK++ % shardN != shardI) return;
+    auto t0 = std::chrono::steady_clock::now();
+    test();
+    if (getenv("FLEET_TIME")) printf("[time] %s %.1f s\n", name, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+}
+#define T(t) RunTest(t, #t)
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (const char* o = getenv("FLEET_ONLY"); o && !strcmp(o, "clearsway")) { TestLoaderClearsWay(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
+    if (const char* sh = getenv("FLEET_SHARD")) { if (sscanf(sh, "%d/%d", &shardI, &shardN) != 2 || shardN < 1 || shardI < 0 || shardI >= shardN) { fprintf(stderr, "FLEET_SHARD=i/n, 0 <= i < n\n"); return 2; } }
     if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") { TestExcavatorJob(); TestExcavatorAutoSetup(); } if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "valley") TestValleyWait(); if (s == "pitexit") TestPitExit(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "ore") { TestOreNames(); TestOreSite(); TestOreDigPlace(); TestOreHaul(); TestOreOnSlope(); TestDigFail(); TestDigAdvance(); } if (s == "digfail") { TestDigFail(); TestDigAdvance(); } if (s == "digadvance") TestDigAdvance(); if (s == "oreslope") TestOreOnSlope(); if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "flatback") TestBackInFlat(); if (s == "stuckattip") TestStuckAtTip(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "relevel") TestRelevel(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
-    TestJson(); TestCommands(); TestHandLoading(); TestSureTip(); TestLineUp(); TestBackInFlat(); TestStuckAtTip(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestOldSpotterPlan(); TestTeam();
-    TestStakedRoads(); TestGoto(); TestLoaderFar(); TestExcavatorJob(); TestExcavatorAutoSetup(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestLoaderWaits(); TestRelevel(); TestManualPaths(); TestHeldBehind();
-    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestOreNames(); TestOreSite(); TestOreDigPlace(); TestOreHaul(); TestOreOnSlope(); TestDigFail(); TestDigAdvance(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
-    if (!quick && !smoke) TestLongLane();
-    TestLoaderClearsWay();
-    if (!quick && !smoke) TestHaul();
+    T(TestJson); T(TestCommands); T(TestHandLoading); T(TestSureTip); T(TestLineUp); T(TestBackInFlat); T(TestStuckAtTip); T(TestNoRoads); T(TestPersonAndSeat); T(TestSafetyRegressions); T(TestDrainAndStats); T(TestOldSpotterPlan); T(TestTeam);
+    T(TestStakedRoads); T(TestGoto); T(TestLoaderFar); T(TestExcavatorJob); T(TestExcavatorAutoSetup); T(TestGrading); T(TestFeed); T(TestClear); T(TestHardGround); T(TestTerrain); T(TestChanges); T(TestBeyondEnd); T(TestLoaderWaits); T(TestRelevel); T(TestManualPaths); T(TestHeldBehind);
+    if (!smoke) { T(TestTwoTrucks); T(TestPits); T(TestRealGround); T(TestStuck); T(TestTwitch); T(TestMoving); T(TestTurns); T(TestGhostWalkers); T(TestRemote); T(TestSiteCommands); T(TestSiteGround); T(TestSiteHaul); T(TestOreNames); T(TestOreSite); T(TestOreDigPlace); T(TestOreHaul); T(TestOreOnSlope); T(TestDigFail); T(TestDigAdvance); T(TestFillCommands); T(TestFillHaul); T(TestRoadCondition); T(TestRoll); T(TestRegrade); T(TestRough); T(TestWander); }
+    if (!quick && !smoke) T(TestLongLane);
+    T(TestLoaderClearsWay);
+    if (!quick && !smoke) T(TestHaul);
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
