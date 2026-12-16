@@ -1102,7 +1102,10 @@ bool Board::Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, 
             Log(1, "%s: close to a wall or a drop while turning round: stops and works the rest out again", r.name.c_str());
             return again("turning round, again to"); }
     }
-    if (std::fabs(lat) > 2.5) { c.drive = 0; c.brake = 1; if (std::fabs(v) >= 0.1) return true; Log(0, "%s: off its line turning round", r.name.c_str()); return again("off its line turning round, again to"); }
+    // (3.5 m, and 4.5 backing straight out: a full one setting off from a load place that leans slid 2.5 to 3 m off and was planned
+    // again, turn round, back out, turn round, up to 8 times and a minute at Load 1 on NE-ORE. Walls, drops and machines are looked
+    // out for on their own, above)
+    if (std::fabs(lat) > 3.5) { c.drive = 0; c.brake = 1; if (std::fabs(v) >= 0.1) return true; Log(0, "%s: off its line turning round", r.name.c_str()); return again("off its line turning round, again to"); }
     if (left < 0.3) {
         c.drive = 0; c.brake = 1; if (std::fabs(v) >= 0.1) return true;
         bool rev = L.rev; r.path.turn.erase(r.path.turn.begin()); r.backS = 0; r.iv = 0; r.s = 0; r.lastMoveT = now; r.lastMoveP = m.o.p;
@@ -1241,7 +1244,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 Log(1, "%s: stuck backing out at %.0f, %.0f: does not move, so a way on forwards", r.name.c_str(), m.o.p.x, m.o.p.z);
                 r.noBackUntil = now + 60; r.ask = true; r.path = Path(); r.s = 0; r.backing = false; r.legWhy = "forwards instead, to"; ReleaseLocks(r, true); return;
             }
-            if (std::fabs(lat) > 3) { StartLeg(r, m, r.st, r.goal, "off its line backing out, again to"); c.drive = 0; c.brake = 1; return; }
+            if (std::fabs(lat) > 4.5) { StartLeg(r, m, r.st, r.goal, "off its line backing out, again to"); c.drive = 0; c.brake = 1; return; }
             if (now - r.lastMoveT > 5 && gone > 1 && r.backTries < 2) {   // held by something behind it: it has made some room, so look for a way from here
                 r.backTries++; r.ask = true; r.path = Path(); r.s = 0; r.backing = false; r.iv = 0; r.legWhy = "cannot back any further, so from here to"; ReleaseLocks(r, true); c.drive = 0; c.brake = 1;
                 Log(1, "%s: backed %.0f m and something holds it there: looks for a way from where it stands", r.name.c_str(), gone); return;
@@ -1403,6 +1406,8 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (r.vCap > 0) vmax = std::min(vmax, r.vCap);
         std::string what; double vObs = ObstacleLimit(r, m, what);
         LookAhead(r, m);   // something that stands on the route further on: a way round it while it drives
+        if (r.peekWay && r.s > r.peekS - 1) {   // the new way (the ground changed ahead) has not come in time: it stops and asks from here
+            r.peeking = r.peekWay = false; r.wayBadS = -1; r.ask = true; r.path = Path(); r.s = 0; r.legWhy = "the way changed, again to"; ReleaseLocks(r, true); c.drive = 0; c.brake = 1; return; }
         // held up by a truck that waits for the turn this one has (at the place it leaves, or the place both go to):
         // that truck is in front, so it goes first
         if (!r.blockedBy.empty() && now - r.blockedSince > 5) {
@@ -1494,15 +1499,26 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         // stuck: asked to drive but getting nowhere. Pushing hard and not moving at all for a few seconds (a stump, a bank, mud); or no
         // headway along its way for longer (wheels that spin and slide back, rocking to and fro). Rolling back is no headway
         // (the time counts only while it tries: waiting for others is not being stuck, and stopping after rolling back does not start it afresh)
-        bool trying = c.drive > 0.25;
+        // Not while it is only asked to creep up behind something ahead (a truck that waits, one that gives way): that one holds it, not
+        // the ground (NE-ORE 16 Dec: two "gets no headway" behind a truck that stood, each a back-up, a new way and a bad spot on the road)
+        const bool creeping = vmax < 1.0;
+        bool trying = c.drive > 0.25 && !creeping;
         if (trying) r.tryT += Cl(now - r.tryAt, 0, 0.5);
         r.tryAt = now;
         if (Dot(m.o.p - r.lastMoveP, Dir(m.o.h)) > 1.0 || Dist(m.o.p, r.lastMoveP) > 15) { r.lastMoveP = m.o.p; r.lastMoveT = now; r.tryT = 0; }
         if (!trying) r.lastMoveT = std::max(r.lastMoveT, now - 1);
-        if (c.drive > 0.6 && std::fabs(m.o.v) < 0.15) { if (r.pushT < 0) r.pushT = now; } else r.pushT = -1;
+        if (c.drive > 0.6 && !creeping && std::fabs(m.o.v) < 0.15) { if (r.pushT < 0) r.pushT = now; } else r.pushT = -1;
         if (r.unstuck && (Dist(m.o.p, r.stuckAt) > 40 && r.s > 40)) { r.unstuck = 0; r.strict = false; }   // well past it: the next one is a new story
-        if (trying && r.pushT >= 0 && now - r.pushT > 4) { Unstick(r, m, c, "pushes and does not move"); return; }
-        if (trying && r.tryT > 10) { Unstick(r, m, c, "gets no headway"); return; }
+        // Setting off from a stand (its engine stopped while it waited and turns over again; a full body on a climb takes a moment to
+        // roll), and climbing with a full body, it is given longer before that counts as stuck: most of the haulers' "stuck" on NE-ORE
+        // came a few seconds after a wait of half a minute or more, on the climb out of the pit, and each cost a back-up, a new way and
+        // a bad spot on the haul road itself for half an hour. Pushing against a stump from a run is still found in 4 s
+        if (!trying && std::fabs(m.o.v) < 0.15) r.standT = now;
+        double up = 0; if (ground && ground->In(m.o.p, 1)) { int gi = ground->At(m.o.p); V2 f = Dir(m.o.h); up = ground->gx[gi] * f.x + ground->gz[gi] * f.z; }
+        const bool setOff = r.standT >= 0 && now - r.standT < 12, climbFull = r.st == Run::ToDump && up > 0.15;
+        const double pushLim = 4 + (setOff ? 4 : 0) + (climbFull ? 3 : 0), tryLim = 10 + (setOff ? 4 : 0) + (climbFull ? 6 : 0);
+        if (trying && r.pushT >= 0 && now - r.pushT > pushLim) { Unstick(r, m, c, "pushes and does not move"); return; }
+        if (trying && r.tryT > tryLim) { Unstick(r, m, c, "gets no headway"); return; }
         // (what it waits for, once it is near where it waits or stands: a turn at the place it will wait for hundreds of metres on is
         // not why it drives. The page said "waiting its turn" of a truck doing 4 m/s, 670 m from the place)
         const bool shows = !r.waitingFor.empty() && (std::fabs(m.o.v) < 0.5 || r.sPlan - r.s < 40);
