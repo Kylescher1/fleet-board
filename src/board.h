@@ -343,6 +343,9 @@ class Board {
 public:
     Board(); ~Board();
     void PlanOnOwnThread(bool on);   // false (tests): routes are worked out inside Tick
+    // (tests) routes worked out inside Tick reach the truck this many seconds later, as from the game's thread; and the time spent planning in Tick
+    void PlanDelay(double s) { std::lock_guard<std::mutex> l(mu); planDelay = s; }
+    double PlanCpuMs() const { return planCpu; }
     // ---- the game side (main thread)
     std::vector<Controls> Tick(const Snapshot& snap);
     void SetNav(NavData d);          // new ground or new grade-stick roads (any thread)
@@ -402,6 +405,7 @@ private:
     std::vector<StakedRoad> staked; std::map<std::string, RoadPref> prefs; int lastStaked = 0;
     std::shared_ptr<const NavGrid> navGrid; bool gridDirty = false, netBusy = false; int netId = 0; double navMs = 0;
     std::shared_ptr<const CostGrid> ground; std::shared_ptr<NavOut> navOut; std::unique_ptr<NavWorker> worker; bool ownThread = true;
+    double planDelay = 0, planCpu = 0; std::vector<std::pair<double, RouteAnswer>> lateAnswers;
     // road condition: worked out on the worker's thread, at most every 2 s, when the ground, the fine ground or the roads changed
     std::shared_ptr<const FineGround> fineGround; std::shared_ptr<const RoadConds> conds; std::shared_ptr<CondOut> condOut;
     bool condDirty = false, condBusy = false; double condAt = -1e9; int condVer = 0; std::function<Json(const RoadFixAsk&)> fixHook;

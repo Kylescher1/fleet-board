@@ -84,7 +84,11 @@ void Board::PumpNav() {
     std::vector<RouteAnswer> got; std::shared_ptr<const Net> n; std::shared_ptr<const CostGrid> g; bool fresh = false;
     if (navOut) {
         std::lock_guard<std::mutex> l(navOut->mu); got.swap(navOut->routes);
-        if (navOut->fresh) { fresh = true; navOut->fresh = false; n = navOut->net; g = navOut->grid; if (navOut->netId == netId) netBusy = false; navMs = navOut->ms; }
+        if (planDelay > 0) {   // (tests: as late as the game's thread would be)
+            for (auto& a : got) lateAnswers.push_back({now + planDelay, std::move(a)});
+            got.clear(); for (auto it = lateAnswers.begin(); it != lateAnswers.end();) if (it->first <= now) { got.push_back(std::move(it->second)); it = lateAnswers.erase(it); } else ++it;
+        }
+        if (navOut->fresh) { fresh = true; navOut->fresh = false; n = navOut->net; g = navOut->grid; if (navOut->netId == netId) netBusy = false; navMs = navOut->ms; if (!ownThread) planCpu += navMs; }
     }
     if (fresh) InstallNet(n, g);
     for (RouteAnswer& a : got) {
@@ -232,6 +236,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     if (!navOut) navOut = std::make_shared<NavOut>();
     auto out = navOut; auto n = net; auto g = ground;
     worker->Post([=] { RouteAnswer a = PlanRoute(q, *n, *g); std::lock_guard<std::mutex> l(out->mu); out->routes.push_back(std::move(a)); });
+    if (!ownThread) { std::lock_guard<std::mutex> l(out->mu); if (!out->routes.empty()) planCpu += out->routes.back().ms; }
 }
 
 // Looking ahead along the route, twice a second: something that has stood a while within its way (closer than the route should keep
