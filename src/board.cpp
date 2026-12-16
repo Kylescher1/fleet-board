@@ -121,6 +121,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     if (snap.reset || snap.t < now - 0.5) {
         // site reloaded or switched: stop active jobs/runs/tests and clear stale timestamps & locks
         for (auto& j : jobs) { j.active = false; j.paused = false; j.draining = false; DiggerWithdraw(j, "the site was reloaded"); if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
+        for (auto& kv : diggerCals) if (kv.second.s.state == FLEET_DIGGER_ASKED || kv.second.s.state == FLEET_DIGGER_RUNNING) { kv.second.s.state = FLEET_DIGGER_NONE; snprintf(kv.second.s.note, sizeof kv.second.s.note, "not set up (the site was reloaded)"); }
         for (auto& kv : runs) StopRun(kv.second, "site reloaded");
         for (auto& x : rolls) if (x.active) EndRoll(x, "site reloaded");
         for (auto& g : regrades) if (g.active) StopRegrade(g, "site reloaded");

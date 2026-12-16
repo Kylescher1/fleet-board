@@ -414,7 +414,11 @@ void OnTick(uintptr_t site) {
                 else if (who != myPlayer) o.whyNot = who < 0 ? "in multiplayer, and it cannot be told whose game runs it" : snap.host ? "another player is using it" : "the host's game runs it";
                 else if (i >= nctl) o.whyNot = "its control inputs were not found"; else o.drivable = true;
             } else o.whyNot = "its place in the game could not be read";
-        } else if (mt && DiggerAt(m)) { o.kind = Kind::Excavator; o.whyNot = "an excavator: the board does not drive it, but Steady Loader works it as a job's loader (choose it as a job's loader; it sets itself up the first time)"; }
+        } else if (mt && DiggerAt(m)) {
+            // its place and heading: the house's (the swing's centre, and the way the arm points), as Steady Loader reads it (digger_glue.inl ReadDigger)
+            const ModDigger& dg = modDiggers[m]; Pose hs; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + 0xE0 * (uintptr_t)k + 0x20; };
+            if (dg.house >= 0 && Rd(m + MOD_BODIES, live) && live && ReadPose(m, at3(dg.house), hs)) { o.p = {hs.P[0], hs.P[2]}; o.y = hs.P[1]; o.h = Yaw(hs); o.headingKnown = true; posOk = true; }
+            o.kind = Kind::Excavator; o.whyNot = "an excavator: the board does not drive it, but Steady Loader works it as a job's loader (choose it as a job's loader; it sets itself up the first time)"; }
         else if (mt && !mt->why.empty() && mt->bed >= 0) o.whyNot = mt->why;
         if (sp) {
             Pose f, r; const Frames at2 = build->*sp->at; bool two = at2.rear != 0;

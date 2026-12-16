@@ -89,9 +89,11 @@ static void TestExcavatorAutoSetup() {
     w.Find("walker")->p = {30, -30}; run(w, 2);
     { Json e = PersonOf(w.board, "excavator_2"); CHECK(w.loaders[0].setupBegun == 1 && e["digger"]["state"].Str() == "running" && !job0(w)["active"].Bool(), "with everybody clear it begins; the job still waits: %s", e["digger"].Dump().c_str()); }
     const V2 h0 = w.Find("hauler_2")->p;
-    run(w, 41);
+    run(w, 36);
+    { Json e = PersonOf(w.board, "excavator_2"); double moved = Len(w.Find("hauler_2")->p - h0); printf("    the truck moved %.1f m during the setup\n", moved);
+      CHECK(e["digger"]["state"].Str() == "running" && !job0(w)["active"].Bool() && moved < 0.5, "no truck drives while the arm is being set up (%.1f m)", moved); }
+    run(w, 5);
     { Json j = job0(w), st = StateOf(w.board), e = PersonOf(w.board, "excavator_2");
-      printf("    the truck moved %.1f m during the setup\n", Len(w.Find("hauler_2")->p - h0));
       CHECK(e["digger"]["state"].Str() == "done" && j["active"].Bool() && !j["settingUp"].Bool(), "set up, the job starts by itself: %s", j.Dump().c_str());
       Json dg = Find(st["places"], (int)j["dig"].Num()), lp = Find(st["places"], (int)j["load"].Num()); double rd = std::hypot(dg["x"].Num(), dg["z"].Num());
       V2 bed = V2{lp["x"].Num(), lp["z"].Num()} - Dir(lp["h"].Num() * DEG) * 4.8;
