@@ -1660,10 +1660,10 @@ void Board::LoaderReport(const char* loader, const FleetLoaderReport* rep) {
             lr.bucketPeak = 0;
         }
     }
-    if (lr.rep.problem[0] && prevProblem != lr.rep.problem) {
-        Log(2, "%s: %s", loader, lr.rep.problem);
-        std::string p = lr.rep.problem;   // nothing to dig there (Steady Loader's words, core.h Fail/Poor and game.cpp SetDig): the board finds it another place
-        if (p.find("no material") != std::string::npos || p.find("move the dig place") != std::string::npos || p.find("no pile") != std::string::npos) lr.failAt = now;
+    {   // nothing to dig there (Steady Loader's words, core.h Fail/Poor and game.cpp SetDig): the board finds it another place (DigFailTick)
+        std::string p = lr.rep.problem;
+        lr.failNow = p.find("no material") != std::string::npos || p.find("move the dig place") != std::string::npos || p.find("no pile") != std::string::npos;
+        if (lr.rep.problem[0] && prevProblem != lr.rep.problem) { Log(2, "%s: %s", loader, lr.rep.problem); if (lr.failNow) lr.failAt = now; }
     }
 }
 bool Board::Pouring(const std::string& loader, const std::string& truck) const {

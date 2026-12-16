@@ -48,6 +48,7 @@ struct FakeLoader {
     // thin: as Steady Loader at a dig place with nothing to dig, its buckets come up empty where there is neither ore (World::ore)
     // nor a face in the earth (World::earth) along the dig line; 3 in a row and it stops, saying so, until its dig place moves
     bool thin = false; int emptyN = 0, empties = 0; V2 thinAt; bool thinSet = false;
+    bool sticky = false;   // thin, and as Steady Loader's SetDig: told a new dig place with nothing there, it says so at once (the words never clear)
     double bucketOre = 0;   // of the last bucket, the share that was ore (World::ore: taken as it goes into the truck, a stand-in's simplification)
     // refuses: it does not take a truck the board calls ready, and says why in its report's problem ("" as an older Steady Loader)
     bool refuses = false; std::string problem;
@@ -96,6 +97,7 @@ public:
     std::shared_ptr<OreGrid> ore; bool oreDirty = false; double lastOreSurvey = -1e9, oreKg = 0, dirtKg = 0, bucketM3 = 2.9;
     double DigBucket(V2 dig, double h);
     bool FaceAhead(V2 dig, double h) const;
+    bool OreAhead(V2 dig, double h) const;    // any ore along the dig line (World::ore)
     void Bucket(FakeLoader& L, SimM& tr, V2 dig, double h);   // the earth 2 to 8 m along the dig line stands 0.8 m or more over its foot   // takes a bucket at the dig place: the share of it that is ore
     void OreSurvey();
     void Resurvey();

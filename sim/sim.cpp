@@ -124,6 +124,14 @@ void World::Bucket(FakeLoader& L, SimM& tr, V2 dig, double h) {   // a bucket in
     if (L.thin && f <= 0 && !FaceAhead(dig, h)) { L.emptyN++; L.empties++; return; }
     L.emptyN = 0; L.bucketOre = f; tr.kg += 5200; oreKg += 5200 * f; dirtKg += 5200 * (1 - f);
 }
+bool World::OreAhead(V2 dig, double h) const {
+    if (!ore) return false; const OreGrid& g = *ore; V2 u = Dir(h), v = Left(h);
+    for (int k = 0; k < g.h; k++) for (int i = 0; i < g.w; i++) {
+        if (!(g.ore[(size_t)k * g.w + i] > 0)) continue;
+        V2 d = V2{g.x0 + i * g.step, g.z0 + k * g.step} - dig; double a = Dot(d, u), b = Dot(d, v); if (a >= -0.5 && a <= 9 && std::fabs(b) <= 2.0) return true;
+    }
+    return false;
+}
 bool World::FaceAhead(V2 dig, double h) const {
     if (!earth) return false;
     double foot = EarthY(dig), top = -1e9; V2 u = Dir(h), v = Left(h);
@@ -225,7 +233,11 @@ void World::Step(double dt) {
         auto thinStop = [&] {   // (thin) nothing to dig here: stopped until the dig place moves
             if (!L.thin) return false;
             V2 at{o.dig_x, o.dig_z};
-            if (!L.thinSet || Dist(at, L.thinAt) > 0.05) { L.thinSet = true; L.thinAt = at; L.emptyN = 0; if (L.problem.find("move the dig place") != std::string::npos) L.problem.clear(); }
+            if (!L.thinSet || Dist(at, L.thinAt) > 0.05) {
+                L.thinSet = true; L.thinAt = at; L.emptyN = 0;
+                if (L.sticky && !FaceAhead(at, o.dig_heading) && !OreAhead(at, o.dig_heading)) L.emptyN = 3;   // (the words stay as they were)
+                else if (L.problem.find("move the dig place") != std::string::npos) L.problem.clear();
+            }
             if (L.emptyN < 3) return false;
             L.problem = "the bucket comes up empty: move the dig place"; L.state = "stopped"; L.loading.clear(); L.bucketsIn = 0; L.pouring = false; return true;
         };
