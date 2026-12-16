@@ -1462,6 +1462,41 @@ static void TestClear() {
         CHECK((int)jj["passes"].Num() == 2, "two trees 7 m apart across the road: two passes (%d)", (int)jj["passes"].Num());
         Cmd(w.board, R"({"op":"stopall"})"); for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
     }
+    // the sides: trees up to `side` m beyond the road's edges are cleared too, not those further out or past its ends,
+    // and not one whose pass would go through water (reported as out of reach)
+    {
+        auto wetSide = [](double x, double z) { return x > 88 && x < 96.5 && z > -62 && z < -48 ? 1.0 : 0.0; };
+        auto g3 = Land(300, Flat, wetSide); g3->trees = {{106, -80}, {112, -70}, {100, -33}, {94, -55}};
+        NavData nd; nd.grid = g3; w.board.SetNav(nd); w.Step(1.0 / 60);
+        Json rr = Cmd(w.board, R"({"op":"road.set","pts":[[100,-100],[100,-40]],"oneLane":false})"); int sr = (int)rr["id"].Num();
+        snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d,"width":7,"side":0})", sr); int j0 = (int)Cmd(w.board, c)["id"].Num();
+        snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", j0); Cmd(w.board, c);
+        for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
+        CHECK(WorksJob(w.board, j0)["why"].Str().find("no trees") != std::string::npos, "no margin: the trees beside the road are not its (%s)", WorksJob(w.board, j0)["why"].Str().c_str());
+        snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d,"width":7,"side":3})", sr); Json js = Cmd(w.board, c); int j3 = (int)js["id"].Num();
+        CHECK(WorksJob(w.board, j3)["side"].Num() == 3, "the margin is kept (%s)", WorksJob(w.board, j3).Dump().c_str());
+        snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", j3); Cmd(w.board, c);
+        int got = 0; bool wet = false; auto gs = g3;
+        for (int k = 0; k < 60 * 600 && WorksJob(w.board, j3)["active"].Bool(); k++) {
+            w.Step(1.0 / 60);
+            if (D().blade < 0 && wetSide(D().p.x, D().p.z) > 0) wet = true;
+            if (D().blade < 0 && k % 30 == 0) {
+                auto n = std::make_shared<NavGrid>(*gs); size_t before = n->trees.size();
+                n->trees.erase(std::remove_if(n->trees.begin(), n->trees.end(), [&](V2 t) { return Dist(t, D().p) < 2.5; }), n->trees.end());
+                if (n->trees.size() != before) { got += (int)(before - n->trees.size()); gs = n; NavData n2; n2.grid = gs; w.board.SetNav(n2); }
+            }
+        }
+        bool far = false, end = false, inWater = false, side = false;
+        for (V2 t : gs->trees) { far |= t.x == 112; end |= t.z == -33; inWater |= t.x == 94; side |= t.x == 106; }
+        Json jj = WorksJob(w.board, j3);
+        printf("    sides: %d knocked down, %s (%s)\n", got, jj["st"].Str().c_str(), jj["why"].Str().c_str());
+        CHECK(!side && got == 1, "the tree 2.5 m beyond the edge is cleared (%d knocked)", got);
+        CHECK(far && end && inWater, "not the one further out, the one past the road's end, or the one in the water");
+        CHECK(!wet, "the blade never down in the water beside the road");
+        CHECK(jj["why"].Str().find("1 tree still standing") != std::string::npos, "the one out of reach is reported (%s)", jj["why"].Str().c_str());
+        Cmd(w.board, R"({"op":"stopall"})"); for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
+        NavData back; back.grid = g; w.board.SetNav(back); w.Step(1.0 / 60);
+    }
     // a road with no trees: nothing to do
     r = Cmd(w.board, R"({"op":"road.set","pts":[[60,0],[60,100]],"oneLane":false})"); int road2 = (int)r["id"].Num();
     snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d})", road2); int job2 = (int)Cmd(w.board, c)["id"].Num();
