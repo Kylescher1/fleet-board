@@ -1,6 +1,7 @@
 // Fleet Board: machines, trucks on jobs, the loader link, the browser's commands and state.
 #include "nav.h"
 #include "manual.h"
+#include "roadcond.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -89,6 +90,8 @@ static double ThreadCpuMs() {
 #endif
 }
 
+static double WallMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
 // ---------------------------------------------------------------------------------------------------------------
 Board::Board() { Log(0, "Fleet Board ready"); }
 Board::~Board() {}
@@ -117,7 +120,8 @@ const MachineView* Board::Mach(const std::string& n) const { auto it = mach.find
 // ---------------------------------------------------------------------------------------------------------------
 // the tick
 std::vector<Controls> Board::Tick(const Snapshot& snap) {
-    std::lock_guard<std::mutex> l(mu);
+    const double w0 = WallMs(); std::lock_guard<std::mutex> l(mu); const double w1 = WallMs();   // (perf: how long a state being made kept the tick waiting)
+    if (perf.wall0 == 0) perf.wall0 = w0;
     if (snap.reset || snap.t < now - 0.5) {
         // site reloaded or switched: stop active jobs/runs/tests and clear stale timestamps & locks
         for (auto& j : jobs) { j.active = false; j.paused = false; j.draining = false; DiggerWithdraw(j, "the site was reloaded"); if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
@@ -204,7 +208,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     DiggerTick();   // an excavator just set up: its job's places fitted to its reach, and the job that waited for it starts (board_digger.cpp)
 
     BringLoaders();   // a job's loader that is far from its dig
-    Coordinate();     // the trucks' plans against each other: who goes first where they meet (board_route.cpp)
+    { const double c0 = WallMs(); Coordinate(); perf.coord.Add(WallMs() - c0); }   // the trucks' plans against each other: who goes first where they meet (board_route.cpp)
 
     std::vector<Controls> out;
     for (auto& kv : runs) {
@@ -216,7 +220,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
             r.controlling = false; continue;
         }
-        if (r.roll) StepRoll(r, *m, c); else StepTruck(r, *m, c);
+        { const double s0 = WallMs(); if (r.roll) StepRoll(r, *m, c); else StepTruck(r, *m, c); perf.truck.Add(WallMs() - s0); }
         // accumulate fleet analytics counters while the truck's job is active and unpaused
         if (dt > 0 && r.job > 0) {
             if (const Job* jb = FindJob(r.job); jb && jb->active && !jb->paused) {
@@ -299,7 +303,30 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             ReleaseLocks(it->second, true); ReleaseGoal(it->second); ReleaseLeaving(it->second);
             it = runs.erase(it);
         } else ++it;
+    perf.lockWait.Add(w1 - w0); perf.tick.Add(WallMs() - w1); if (++perf.ticks >= 3600) PerfRoll();
     return out;
+}
+// (perf) a minute of ticks is over: its numbers to the mod's log and kept for the state. Wall-clock times: nothing is decided by them
+void Board::PerfGlue(double ms) { std::lock_guard<std::mutex> l(perfMu); perfGlue.Add(ms); }
+void Board::PerfRoll() {
+    PerfStat g, st, sl; int full = 0;
+    { std::lock_guard<std::mutex> l(perfMu); g = perfGlue; st = perfState; sl = perfStateLock; full = perfStateFull; perfGlue = perfState = perfStateLock = PerfStat(); perfStateFull = 0; }
+    const double wall = WallMs(), secs = std::max(0.001, (wall - perf.wall0) / 1000);
+    auto pair = [](const PerfStat& x) { Json a = Json::Arr(); a.Push(std::round(x.Avg() * 1000) / 1000); a.Push(std::round(x.max * 1000) / 1000); return a; };
+    Json o = Json::Obj(); o.Set("ticks", perf.ticks); o.Set("secs", std::round(secs * 10) / 10);
+    o.Set("tickMs", pair(perf.tick)); o.Set("lockWaitMs", pair(perf.lockWait)); o.Set("coordinateMs", pair(perf.coord)); o.Set("truckMs", pair(perf.truck)); o.Set("trucks", perf.ticks ? (double)perf.truck.n / perf.ticks : 0.0);
+    if (g.n) o.Set("glueMs", pair(g));
+    o.Set("states", st.n); o.Set("statesFull", full); o.Set("statesPerS", std::round(st.n / secs * 10) / 10); o.Set("stateMs", pair(st)); o.Set("stateLockedMs", pair(sl));
+    perfLast = std::move(o);
+    if (logFn) {
+        char b[400], gl[80] = "";
+        if (g.n) snprintf(gl, sizeof gl, "whole tick with the game's glue %.2f/%.2f, ", g.Avg(), g.max);
+        snprintf(b, sizeof b, "cost: %d ticks in %.0f s, ms avg/max: %sboard step %.2f/%.2f (waiting for the lock %.2f/%.2f, coordinate %.2f/%.2f, a truck %.2f/%.2f x%.1f); state %.1f/s (%d full) %.2f/%.2f, of it locked %.2f/%.2f",
+                 perf.ticks, secs, gl, perf.tick.Avg(), perf.tick.max, perf.lockWait.Avg(), perf.lockWait.max, perf.coord.Avg(), perf.coord.max, perf.truck.Avg(), perf.truck.max, perf.ticks ? (double)perf.truck.n / perf.ticks : 0.0,
+                 st.n / secs, full, st.Avg(), st.max, sl.Avg(), sl.max);
+        logFn(b);
+    }
+    perf = PerfWin(); perf.wall0 = wall;
 }
 
 // the controls lab's hand test: two seconds of one input, then the brakes; the log says what changed
@@ -774,7 +801,8 @@ bool Board::LineUp(TruckRun& r, const MachineView& m, const std::string& to, boo
 // ---- tipping, closed loop. Before the body goes up: is the truck where the load should land (its tail over the hopper or the edge,
 // or on the spot), stopped and braked? If not, it creeps there, twice at most. With the body up: it stays up while the load still comes
 // out (by its weight, where that is known; else by time), with one shake for what sticks. After: a load that is weighed and has not
-// come out gets two more raises at most, and then the truck goes on all the same and says so on its card: it never goes round
+// come out gets two more raises at most (one not weighed gets one more only when its body was slow to go up, did not go right up,
+// or its angle is not known), and then the truck goes on all the same and says so on its card: it never goes round
 // tipping again for what is stuck in its body (LoadedNow leaves that out), which is the loop #28 took away.
 bool Board::TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const {
     plant = false; if (!GoalOf(r, gp)) return false;
@@ -846,7 +874,7 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
         // heap against the tailgate, is shaken loose once a raise: into a hopper or over an edge the body is dropped a little and raised
         // again (a pull ahead would take the tail off the hopper); on the flat a short pull ahead, no more than 1.2 m from where it tipped
         bool up = m.o.bedKnown ? m.o.bedDeg >= (m.o.bedMax > 20 ? std::min(set.tipDeg, m.o.bedMax - 3) : set.tipDeg) : T > set.tipSeconds;
-        if (up && r.upAt < 0) { r.upAt = now; r.tipRaises++; r.kgFellAt = std::max(r.kgFellAt, now); }
+        if (up && r.upAt < 0) { r.upAt = now; r.tipRaises++; r.kgFellAt = std::max(r.kgFellAt, now); r.riseS = T; }
         if (kg && m.o.kg < r.kgLow - 60) { r.kgLow = m.o.kg; r.kgFellAt = now; }
         c.tip = 1; const bool empty = kg && m.o.kg < emptyAt, drop = r.intoPlant || r.onEdge; bool done = false;
         if (r.jerkAt >= 0) {
@@ -855,13 +883,18 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             else if (t > (drop ? 3.5 : 3.0) && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; }
         } else if (r.upAt >= 0) {
             if (empty) done = now - r.kgFellAt > 1.5;
-            else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : 8)) {   // (not weighed: longer up, a heavy load of ore slides slowly)
-                if (r.jerks < (kg ? 1 : 2)) { r.jerks++; r.jerkAt = now; r.iv = 0; } else done = true;
+            else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : r.jerks ? 4 : 8)) {   // (not weighed: longer up, a heavy load of ore slides slowly; 4 s more after the shake)
+                if (r.jerks < 1) { r.jerks++; r.jerkAt = now; r.iv = 0; } else done = true;
             }
         }
         if (done || T > cap) {
-            if (((kg && !empty && r.tipRaises < 3) || (!kg && r.tipRaises < 2)) && r.tipRaises > 0 && now - r.tipT0 < 3 * cap) {   // (not weighed: it cannot tell what stuck, so always a second raise)   // still in it: down a little, and up again
-                if (kg) Log(1, "%s: %s still in the body: down a little and up again (%d of 2)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises); else Log(0, "%s: not weighed: down a little and up again, for what sticks", r.name.c_str());
+            // not weighed, it cannot see what stuck: a second raise only on what the body itself says. The angle not known (by time
+            // only), the body slow to get up (a heavy load pulling on the rams: more than the settings' tip time), or short of the
+            // full raise it goes to while it is held up: then once more. Up at once, and held right up: the load slid off it
+            const bool full = !m.o.bedKnown || m.o.bedMax <= 20 || m.o.bedDeg >= m.o.bedMax - 5;
+            const char* why = !m.o.bedKnown ? "its body angle is not known" : r.riseS > set.tipSeconds ? "its body was slow to go up" : !full ? "its body did not go right up" : nullptr;
+            if (((kg && !empty && r.tipRaises < 3) || (!kg && why && r.tipRaises < 2)) && r.tipRaises > 0 && now - r.tipT0 < 3 * cap) {   // still in it: down a little, and up again
+                if (kg) Log(1, "%s: %s still in the body: down a little and up again (%d of 2)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises); else Log(0, "%s: not weighed, and %s: down a little and up again, for what sticks", r.name.c_str(), why);
                 r.tipPh = 2; r.t0 = now; c.tip = -1; return;
             }
             r.st = Run::Lowering; r.t0 = now; r.upAt = -1; c.tip = -1;
@@ -876,7 +909,9 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     }
     // down, and never off with it up
     c.tip = -1; r.why = "lowering the body";
-    bool down = m.o.bedKnown ? m.o.bedDeg < 1.5 && T > 1 : T > set.tipSeconds;
+    // with the angle known it goes on once the body is under 6 deg: the rest comes down as it starts off (the body-down rule in Tick
+    // keeps lowering it, and holds it still while it is above 6 deg). Not known: by time, all the way down
+    bool down = m.o.bedKnown ? m.o.bedDeg < 6 : T > set.tipSeconds;
     if (!down && m.o.bedKnown && T > set.tipSeconds * 2.5) { r.why = "the body does not come down"; if (m.o.bedDeg > 6) return; }
     if (down || T > set.tipSeconds * 2.5) {
         c.tip = 0; TipDone(r, m, j);
@@ -2001,8 +2036,12 @@ std::string Board::State(bool full) {
     Json o = Json::Obj();
     // the routes and the log, the bulk of it, are copied under the lock and made into JSON after it
     std::vector<std::pair<size_t, std::vector<V2>>> paths; std::vector<LogLine> lines;
+    // the road links and the roads' condition, most of a full state's text: only what they are made from is taken under the
+    // lock (neither changes once made); their text is made after it, and kept until they are made afresh
+    std::shared_ptr<const Net> linksOf; std::shared_ptr<const RoadConds> condOf; bool hooked = false; Json works;
+    const double wall0 = WallMs(); double lockedWall = 0;
     {   // the state is put together under the lock; written out as text once the game's tick may run again
-    std::lock_guard<std::mutex> l(mu); const double cpu0 = ThreadCpuMs();
+    std::lock_guard<std::mutex> l(mu); const double cpu0 = ThreadCpuMs(), lw0 = WallMs();
     Revise();
     o.Set("t", now); o.Set("host", host); o.Set("seated", seated); o.Set("logSeq", logSeq); o.Set("planSeq", planSeq);   // planSeq: the plan changed, ask for it in full
     Json ms = Json::Arr();
@@ -2145,17 +2184,16 @@ std::string Board::State(bool full) {
             Json x = RoadJ(q); x.Set("src", "game"); x.Set("lanes", lanes == 0 ? "auto" : lanes == 1 ? "one" : "two"); add(x);
         }
         for (auto& r : roads) { Json x = RoadJ(r); x.Set("src", "board"); x.Set("lanes", r.oneLane ? "one" : "two"); add(x); }
-        Json lk = Json::Arr();
-        if (net) for (auto& l : net->links) { Json pts = Json::Arr(); for (V2 p : l) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); pts.Push(std::move(q)); } Json x = Json::Obj(); x.Set("pts", std::move(pts)); lk.Push(std::move(x)); }
-        o.Set("links", std::move(lk)); o.Set("groundKnown", ground != nullptr);
+        linksOf = net; o.Set("links", Json()); o.Set("groundKnown", ground != nullptr);   // (links, roadCond: filled in below)
         o.Set("roads", std::move(b));
-        if (conds) o.Set("roadCond", CondJ());
+        if (conds) { condOf = conds; hooked = (bool)fixHook; o.Set("roadCond", Json()); }
         o.Set("settings", SettingsJ());
         Json st = Json::Arr(); for (auto& s : sites) st.Push(SiteJ(s, true)); o.Set("sites", st);
         o.Set("waypoints", WaysJ());
     }
     lines.assign(log.begin(), log.end());
-    stateLockedMs = ThreadCpuMs() - cpu0;
+    works = WorksJ(); if (perfLast.t == Json::OBJ) o.Set("perf", perfLast);
+    stateLockedMs = ThreadCpuMs() - cpu0; lockedWall = WallMs() - lw0;
     }
     auto child = [](Json& j, const char* k) -> Json& { for (auto& kv : j.o) if (kv.first == k) return kv.second; return j; };
     Json& machines = child(o, "machines");
@@ -2166,8 +2204,23 @@ std::string Board::State(bool full) {
     Json lg = Json::Arr();
     for (auto& ln : lines) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); if (!ln.who.empty()) x.Set("who", ln.who); lg.Push(std::move(x)); }
     o.Set("log", std::move(lg));
-    o.Set("works", WorksJ());
-    return o.Dump();
+    o.Set("works", std::move(works));
+    if (full) {
+        std::lock_guard<std::mutex> pl(partsMu);
+        if (linksOf != linksTextOf || linksText.empty()) {
+            Json lk = Json::Arr();
+            if (linksOf) for (auto& l : linksOf->links) { Json pts = Json::Arr(); for (V2 p : l) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); pts.Push(std::move(q)); } Json x = Json::Obj(); x.Set("pts", std::move(pts)); lk.Push(std::move(x)); }
+            linksText = lk.Dump(); linksTextOf = linksOf;
+        }
+        child(o, "links") = Json::Raw(linksText);
+        if (condOf) {
+            if (condOf != condTextOf || hooked != condTextHooked) { condText = CondJOf(*condOf, hooked).Dump(); condTextOf = condOf; condTextHooked = hooked; }
+            child(o, "roadCond") = Json::Raw(condText);
+        }
+    }
+    std::string text = o.Dump();
+    { std::lock_guard<std::mutex> pl(perfMu); perfState.Add(WallMs() - wall0); perfStateLock.Add(lockedWall); if (full) perfStateFull++; }
+    return text;
 }
 std::string Board::Trails() {
     std::vector<std::pair<std::string, std::vector<V2>>> got;   // copied under the lock; made into JSON once the game's tick may run again

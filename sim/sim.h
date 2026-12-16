@@ -32,6 +32,7 @@ struct SimM {
     int spills = 0, stalls = 0; double spiltKg = 0, worstJolt = 0, joltT = -1, stallT = -1;
     // tipping: the game does not say what is in its body (kgHidden); what stays stuck in it whatever is done (stickKg)
     bool kgHidden = false; double stickKg = 0;
+    double bedMax = 0, axleBack = 0, bodySize = 1;   // as the glue gives a mod truck (0: not known / the stock hauler's 5.68 m)
     // walkers
     V2 walkTo; double pause = 0;
     Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }

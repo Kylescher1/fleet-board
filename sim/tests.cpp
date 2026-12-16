@@ -390,22 +390,24 @@ static int relevelMoves = 0, relevelGaveUp = 0, loadMovedN = 0;
 // refused there
 static void TestRelevel() {
     printf("a load place on a sideways slope: the truck moves on to flatter ground to be loaded, or the load place moves to level ground\n");
-    enum Kind { Narrow, Wide, Broad, Changes, Blind };
+    enum Kind { Narrow, Wide, Broad, Changes, Blind, Pour };
     struct Case { const char* what; double truth, map; Kind kind; } cs[] = {{"flat ground", 0, 0, Narrow}, {"tilted 12 deg", 0.2126, 0.2126, Narrow},
                                                                               {"tilted 12 deg, the map reads 8", 0.2126, 0.14, Narrow}, {"tilted 12 deg all round", 0.2126, 0.2126, Wide},
                                                                               {"tilted 12 deg, a slope 20 m wide", 0.2126, 0.2126, Broad}, {"level, then the ground under it changes", 0.2126, 0.2126, Changes},
-                                                                              {"a slope 20 m wide that the map does not show (as live: the map said level)", 0.2126, 0, Blind}};
+                                                                              {"a slope 20 m wide that the map does not show (as live: the map said level)", 0.2126, 0, Blind},
+                                                                              // (the map alone tilts under the stand as the first bucket of a load goes in: the place stays until that truck is loaded and gone)
+                                                                              {"level, the map changes as the first bucket goes in", 0, 0.2126, Pour}};
     int flatLoads = 0;
     for (const Case& c : cs) {
         auto pad = [c](double k) { return [c, k](double x, double z) {
             auto ramp = [](double v, double a, double b) { return Cl((v - a) / (b - a), 0.0, 1.0); };
-            const bool wide = c.kind == Wide, broad = c.kind == Broad || c.kind == Changes || c.kind == Blind;
+            const bool wide = c.kind == Wide, broad = c.kind == Broad || c.kind == Changes || c.kind == Blind || c.kind == Pour;
             double band = wide ? ramp(x, -70, -60) * (1 - ramp(x, 30, 40)) : broad ? ramp(x, -45, -41) * (1 - ramp(x, 16, 20)) : ramp(x, -20, -16) * (1 - ramp(x, -7, -3));
             const double half = wide ? 25 : broad ? 10 : 6;
             return k * Cl(z + 17, -half, half) * band; }; };
         auto flat = [](double, double) { return 0.0; };
         sim::World w; w.board.PlanOnOwnThread(false); w.bucketSeconds = 3; NavData d;
-        if (c.kind == Changes) { w.hills = MakeCostGrid(*Land(300, flat)); d.grid = Land(300, flat); }
+        if (c.kind == Changes || c.kind == Pour) { w.hills = MakeCostGrid(*Land(300, flat)); d.grid = Land(300, flat); }
         else { w.hills = MakeCostGrid(*Land(300, pad(c.truth))); d.grid = Land(300, pad(c.map)); }
         w.board.SetNav(d);
         relevelMoves = relevelGaveUp = loadMovedN = 0;
@@ -413,7 +415,7 @@ static void TestRelevel() {
         w.board.SetLog([](const char* l) { if (strstr(l, "moves on")) relevelMoves++; if (strstr(l, "move the load place to flatter ground")) relevelGaveUp++; if (strstr(l, "to level ground (")) loadMovedN++;
                                            if (getenv("FLEET_LOG") || strstr(l, "moves on") || strstr(l, "stands on a slope") || strstr(l, "level ground")) printf("      [%.0f] %s\n", lw->t, l); });
         w.Add("hauler_2", {-60, -17}, 90); w.Add("large_loader_2", {0, -7}, 0);
-        sim::FakeLoader L{"large_loader_2"}; L.waits = true; L.clears = 1; L.judges = true; w.loaders.push_back(L); w.Step(1.0 / 60);
+        sim::FakeLoader L{"large_loader_2"}; L.waits = true; L.clears = 1; L.judges = true; L.pours = c.kind == Pour; w.loaders.push_back(L); w.Step(1.0 / 60);
         int job = (int)Cmd(w.board, R"({"op":"job.set","loader":"large_loader_2"})")["id"].Num();
         int dg = (int)Cmd(w.board, R"({"op":"place.set","kind":"dig","x":0,"z":0,"h":0})")["id"].Num();
         int lp = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":-5,"z":-17,"h":90})")["id"].Num();
@@ -430,6 +432,9 @@ static void TestRelevel() {
             if (c.kind == Changes && changedAt < 0 && r.loads >= 2 && r.st == Run::ToDump) {   // the pit floor tilts under the stand
                 changedAt = w.t; loadsAtChange = r.loads; w.hills = MakeCostGrid(*Land(300, pad(c.truth))); NavData d2; d2.grid = Land(300, pad(c.map)); w.board.SetNav(d2);
             }
+            if (c.kind == Pour && changedAt < 0 && r.loads >= 1 && r.st == Run::Loading && r.bucketsIn == 0 && w.loaders[0].pouring) {   // (the map only: the truck stands level, and is being loaded)
+                changedAt = w.t; loadsAtChange = r.loads; NavData d2; d2.grid = Land(300, pad(c.map)); w.board.SetNav(d2);
+            }
         }
         const TruckRun& r = w.board.Runs().at("hauler_2"); const auto& F = w.loaders[0]; std::string card = StateOf(w.board)["jobs"][(size_t)0]["loaderStatus"].Str();
         Json pl; { Json st = StateOf(w.board); for (size_t i = 0; i < st["places"].Size(); i++) if ((int)st["places"][i]["id"].Num() == lp) pl = st["places"][i]; }
@@ -437,7 +442,11 @@ static void TestRelevel() {
         if (g0["notes"].Size()) printf("    ground check: %s\n", g0["notes"][(size_t)0].Str().c_str());
         printf("    %s: %d loads in 10 min (%.0f an hour); first at the load place after %.0f s, first bucket %.0f s after that; refused for its lean %d time(s) (%.0f deg at worst), moved on %d time(s), load place moved %d time(s) (%.0f m; ground check %d)%s\n",
                c.what, r.loads, r.loads * 6.0, firstAt, firstBucket < 0 ? -1.0 : firstBucket - firstAt, F.refusedLean, F.worstLeanDeg, relevelMoves, loadMovedN, movedBy, (int)g0["level"].Num(), relevelGaveUp ? "; gave up" : "");
-        if (c.truth == 0) { flatLoads = r.loads; CHECK(r.loads >= 5 && relevelMoves == 0 && F.refusedLean == 0 && loadMovedN == 0, "flat: loaded as before, nothing moved (%d loads)", r.loads); }
+        if (c.kind == Pour) {
+            printf("    the map changed at %.0f s; buckets dropped for the truck leaving under them: %d\n", changedAt, F.dropped);
+            CHECK(changedAt > 0 && F.dropped == 0, "the place does not move from under a truck as a bucket goes into it (%d bucket(s) dropped)", F.dropped);
+            CHECK(loadMovedN == 1 && r.loads >= loadsAtChange + 2, "it moves once that truck is loaded and gone, and loading goes on (%d move(s), %d loads after)", loadMovedN, r.loads - loadsAtChange);
+        } else if (c.truth == 0) { flatLoads = r.loads; CHECK(r.loads >= 5 && relevelMoves == 0 && F.refusedLean == 0 && loadMovedN == 0, "flat: loaded as before, nothing moved (%d loads)", r.loads); }
         else if (c.kind == Wide) {
             CHECK(r.loads == 0 && relevelGaveUp == 1 && relevelMoves <= 2 && loadMovedN == 0, "nowhere flatter within reach: it stays and says so once (%d loads, gave up %d)", r.loads, relevelGaveUp);
             CHECK(card.find("move the load place to flatter ground") != std::string::npos, "the card says to move the load place: %s", card.c_str());
@@ -727,6 +736,30 @@ static void TestLongLane() { LongLane({{2, 600, 0, true, true}, {3, 600, 0, true
 // Each site is level ground where `open` says (strips along lines, boxes) and steep banks everywhere else: in the cuttings
 // there is no going round and no passing. The same checks as the long road: no contact, never nose to nose on a one-lane
 // stretch, never all still for 2 minutes, every truck hauls.
+// time at the dump: from when the truck comes within 40 m of where it tips (on its way there) until it is 40 m off again on its way back,
+// sampled once a second. Backing in, lining up, creeping, the body up and down: all of it (the tip's own place is where it stood to tip)
+struct DumpDwell {
+    struct T { std::vector<std::pair<double, V2>> way; V2 tipAt; bool tipped = false; double gone = -1; fb::Run last = fb::Run::Idle; };
+    std::map<std::string, T> t; std::vector<double> d;
+    void Tick(sim::World& w) {
+        for (auto& kv : w.board.Runs()) {
+            auto* x = w.Find(kv.first); if (!x) continue; T& q = t[kv.first]; const fb::Run st = kv.second.st;
+            if (st == fb::Run::ToDump && q.last != fb::Run::ToDump && !q.tipped) q.way.clear();
+            if (st == fb::Run::ToDump || st == fb::Run::Tipping || st == fb::Run::Lowering) q.way.push_back({w.t, x->p});
+            if (st == fb::Run::Tipping && !q.tipped) { q.tipped = true; q.tipAt = x->p; }
+            if (q.tipped && st != fb::Run::Tipping && st != fb::Run::Lowering && (Dist(x->p, q.tipAt) > 40 || st == fb::Run::Loading)) {
+                double t0 = w.t; for (size_t i = q.way.size(); i-- > 0;) { if (Dist(q.way[i].second, q.tipAt) > 40) break; t0 = q.way[i].first; }
+                d.push_back(w.t - t0); q.tipped = false; q.way.clear();
+            }
+            q.last = st;
+        }
+    }
+    void Print(const char* what) const {
+        if (d.empty()) { printf("    at the dump (%s): no tips\n", what); return; }
+        std::vector<double> s = d; std::sort(s.begin(), s.end()); double m = 0; for (double v : s) m += v; m /= s.size();
+        printf("    at the dump (%s): %zu tips, mean %.1f s, median %.1f s, max %.1f s\n", what, s.size(), m, s[s.size() / 2], s.back());
+    }
+};
 namespace lay {
 struct Area { std::vector<V2> pts; double half = 0; bool box = false; };   // a strip `half` wide each side of a line (one point: a disc); box: two corners
 static Area Strip(std::vector<V2> p, double half) { return Area{p, half, false}; }
@@ -746,6 +779,8 @@ struct Scene {
     std::function<void(sim::World&)> setup;                                  // machines, places, jobs (after the first tick)
     std::function<void(sim::World&, int)> during;                            // what happens while they work: each second
     std::vector<std::string> trucks;
+    bool report = false;                                                     // a benchmark: the end-of-run line only, no checks (it does its own, in after)
+    std::function<void(sim::World&)> after;                                  // at the end, the world as it is then
 };
 static Json Do(sim::World& w, const std::string& j) { Json q; Json::Parse(j, q); Json r = w.board.Command(q); CHECK(r["ok"].Bool(), "%s: %s", j.c_str(), r.Dump().c_str()); return r; }
 static std::string N(double i) { char b[40]; snprintf(b, sizeof b, "%g", i); return b; }
@@ -789,9 +824,11 @@ static void RunScene(const Scene& S) {
         }
         if (const Net* n = w.board.TheNet()) for (auto& h : n->hints) printf("    road %d, section %d: %.0f m of one lane; a passing place beside %.1f,%.1f (its middle at %.1f,%.1f) would make it %.0f m and %.0f m (ground %.2f m off level there)\n", h.road + 1, h.sec, h.len, h.at.x, h.at.z, h.p.x, h.p.z, h.a, h.b, h.work);
     }
-    double clear = 1e9, quiet = 0, worst = 0, worstAt = 0; std::string near; int both = 0, stuck = 0, onLaneWait = 0; std::set<std::string> seen; bool said = false;
+    if (getenv("FLEET_UNWEIGHED")) for (auto& n : S.trucks) if (auto* x = w.Find(n)) x->kgHidden = true;   // as the delivered haulers live: the board cannot weigh them
+    double clear = 1e9, quiet = 0, worst = 0, worstAt = 0; std::string near; int both = 0, stuck = 0, onLaneWait = 0; std::set<std::string> seen; bool said = false; DumpDwell dwell;
     for (int i = 0; i < 60 * 60 * S.minutes; i++) {
         w.Step(1.0 / 60);
+        if (i % 60 == 0) dwell.Tick(w);
         if (i % 60 == 0 && S.during) S.during(w, i / 60);
         if (i % 10) continue;
         std::string who; double cl = w.MinClearance(&who); if (cl < clear) { clear = cl; near = who + " at " + std::to_string((int)w.t) + " s"; }
@@ -837,12 +874,36 @@ static void RunScene(const Scene& S) {
         if (quiet > 180 && !said) { said = true; printf("    JAM at %.0f s\n", w.t); for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      %s: %s, %s; at %.0f,%.0f h %.0f, s %.0f of %.0f, blocked by '%s'\n", kv.first.c_str(), RunName(kv.second.st), (kv.second.why + " | " + kv.second.waitingFor).c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str()); printf("        sPlan %.0f resvHold %.0f for '%s', backing %d backingIn %d turn %zu ask %d planning %d holdsGoal %d leaving %d v %.2f\n", kv.second.sPlan, kv.second.resvHold > 1e17 ? -1.0 : kv.second.resvHold, kv.second.resvFor.c_str(), (int)kv.second.backing, (int)kv.second.backingIn, kv.second.path.turn.size(), (int)kv.second.ask, (int)kv.second.planning, (int)kv.second.holdsGoal, kv.second.leaving, x->v); } }
     }
     int least = 99, total = 0; std::string per; for (auto& n : S.trucks) { auto it = w.board.Runs().find(n); int l = it == w.board.Runs().end() ? 0 : it->second.loads; total += l; least = std::min(least, l); per += " " + N(l); }
+    dwell.Print(S.name.c_str());
     printf("%s: %d loads in %.0f minutes (%s), all still for at most %.0f s (at %.0f), %d nose to nose, %d stuck, closest %.2f m (%s)\n", S.name.c_str(), total, S.minutes, per.c_str() + 1, worst, worstAt, both, stuck, clear, near.c_str());
+    if (S.after) S.after(w);
+    if (S.report) return;
     CHECK(!onLaneWait, "no wait on a one-lane road not yet gone onto: %d", onLaneWait);
     CHECK(least >= S.minLoads, "every truck hauls: %d", least); CHECK(clear > 0.3, "never touch: %.2f m, %s", clear, near.c_str()); CHECK(!both && !stuck && worst < 120, "%d nose to nose, %d stuck, all still for %.0f s", both, stuck, worst);
 }
 }  // namespace lay
 
+// NE-ORE's ground and roads (16 Dec, as the game has them): the open strips, the game's joins, the passing places, the pit and the dump yard
+static void NeOreGround(lay::Scene& S, bool boardLanes) {
+    using namespace lay;
+    const std::vector<std::vector<V2>> R = {
+    // Road 3 (game)
+    {{354.9, -605.0}, {346.0, -577.0}, {387.6, -549.8}, {367.0, -557.3}, {358.8, -533.7}, {359.2, -526.0}, {363.6, -515.1}, {365.7, -514.6}, {393.2, -519.7}, {400.6, -512.2}, {395.3, -506.7}, {412.0, -497.1}, {422.3, -467.1}, {421.7, -456.4}, {419.6, -449.7}, {414.1, -444.6}, {408.7, -441.7}, {388.1, -430.1}, {381.3, -424.5}, {373.2, -418.1}, {361.3, -408.2}, {352.6, -400.3}, {344.2, -391.0}, {338.4, -382.9}, {333.3, -369.4}, {327.5, -359.2}, {317.5, -348.2}, {310.4, -338.9}, {303.2, -328.7}, {298.1, -321.5}, {294.7, -314.4}, {292.9, -306.8}, {292.2, -301.1}, {293.0, -293.3}, {301.9, -281.8}, {305.9, -277.9}, {309.4, -274.3}, {313.8, -268.1}, {319.2, -257.6}, {318.6, -243.3}, {317.5, -234.2}, {311.1, -221.2}, {301.4, -210.8}, {290.4, -211.2}, {285.4, -210.0}, {280.7, -204.8}, {284.5, -195.3}, {287.4, -193.1}, {291.3, -190.9}, {295.8, -188.1}, {305.9, -180.9}, {309.5, -172.8}, {312.2, -167.2}, {316.1, -159.3}, {323.1, -141.0}, {321.6, -129.2}, {316.8, -119.1}, {312.0, -106.6}, {306.5, -95.9}, {300.7, -85.5}, {293.8, -72.8}, {286.7, -60.0}, {282.4, -53.6}, {276.0, -43.3}, {272.6, -36.4}, {270.0, -29.4}, {269.7, -21.9}, {271.3, -14.6}, {273.9, -6.8}, {275.2, 0.4}, {274.2, 9.4}, {266.8, 22.4}, {262.9, 37.7}, {262.6, 49.7}, {263.5, 65.0}, {263.3, 74.1}, {260.8, 82.0}, {257.1, 90.3}, {251.0, 98.1}, {244.7, 105.0}, {239.1, 111.0}, {236.6, 118.1}},
+    // Road 4 (game)
+    {{234.9, 123.9}, {238.0, 129.8}, {242.6, 131.1}, {245.4, 131.8}, {256.7, 133.3}, {261.7, 132.5}, {267.4, 130.2}, {283.2, 121.1}, {294.7, 119.8}, {304.0, 118.0}, {315.0, 113.3}, {321.6, 111.5}, {328.5, 114.2}, {334.2, 121.1}, {341.1, 130.0}, {346.1, 137.1}, {351.0, 144.4}, {356.2, 150.9}, {361.2, 157.3}, {367.3, 165.3}, {370.0, 172.4}},
+    // Road 1 (board)
+    {{334.2, 121.1}, {370.3, 168.9}, {368.5, 175.9}},
+    // Road 2 (board)
+    {{242.3, 104.7}, {249.3, 100.9}, {259.9, 92.1}, {263.1, 79.8}, {265.7, 64.7}, {264.0, 48.5}, {263.1, 38.1}, {264.6, 29.3}, {272.3, 14.7}},
+    // Road 3 (board)
+    {{292.3, -210.5}, {300.4, -207.2}},
+    };
+    for (size_t i = 0; i < R.size(); i++) { S.open.push_back(Strip(R[i], 4.2)); S.roads.push_back({R[i], boardLanes && i >= 2 ? 1 : 0}); }   // (boardLanes: the board's own roads marked one-lane, as in the live plan)
+    const std::vector<std::vector<V2>> J = {{{373.9, -554.8}, {365.0, -551.4}}, {{236.6, 118.1}, {234.9, 123.9}}, {{370.9, -529.3}, {359.1, -528.5}}, {{354.7, -545.1}, {361.9, -542.6}}, {{400.6, -512.2}, {406.5, -500.3}}, {{131.3, -4.2}, {124.1, -5.9}, {120.1, -1.9}, {118.9, 2.5}}, {{154.2, -5.2}, {163.4, -2.4}}, {{249.2, -22.9}, {269.7, -21.9}}, {{407.8, -531.6}, {408.1, -519.9}, {406.1, -517.9}, {400.6, -512.2}}, {{348.2, -584.0}, {354.1, -563.9}, {358.1, -555.9}, {362.1, -551.9}, {365.0, -551.4}}, {{-104.2, -178.9}, {-96.1, -174.2}}};   // the game's joins between roads
+    for (auto& j : J) S.open.push_back(Strip(j, 4.2));
+    S.open.push_back(Strip({{306, -96}, {276, -43}}, 8.5)); S.open.push_back(Strip({{262, 132}, {304, 118}}, 8.5));   // where two can pass
+    S.open.push_back(lay::Box({345, -560}, {425, -500})); S.open.push_back(lay::Box({300, 168}, {378, 216}));               // the pit and the dump yard
+}
 // ---- Kyle's NE-ORE haul (16 Dec), its roads as the game has them: Load 1 at the end of a 526 m one-lane stretch (no passing
 // place on it), the dump 730 m away. One truck is loaded while the next comes: that one must not wait its turn back at the dump
 // or before the long stretch, but come on to the yard by the load place (FLEET_ONLY=valley)
@@ -856,23 +917,7 @@ static void TestValleyWait(bool bay = false) {
 }
 static void TestValleyWaitAt(bool floor, bool bay) {
     using namespace lay; Scene S; S.name = floor ? "valley floor: NE-ORE, Load 1 on the pit floor" : "valley: NE-ORE, a 526 m one-lane stretch to the load"; if (bay) S.name += ", with a lay-by half way along it"; S.minutes = 40; S.checkFrom = 60;
-    const std::vector<std::vector<V2>> R = {
-    // Road 3 (game)
-    {{354.9, -605.0}, {346.0, -577.0}, {387.6, -549.8}, {367.0, -557.3}, {358.8, -533.7}, {359.2, -526.0}, {363.6, -515.1}, {365.7, -514.6}, {393.2, -519.7}, {400.6, -512.2}, {395.3, -506.7}, {412.0, -497.1}, {422.3, -467.1}, {421.7, -456.4}, {419.6, -449.7}, {414.1, -444.6}, {408.7, -441.7}, {388.1, -430.1}, {381.3, -424.5}, {373.2, -418.1}, {361.3, -408.2}, {352.6, -400.3}, {344.2, -391.0}, {338.4, -382.9}, {333.3, -369.4}, {327.5, -359.2}, {317.5, -348.2}, {310.4, -338.9}, {303.2, -328.7}, {298.1, -321.5}, {294.7, -314.4}, {292.9, -306.8}, {292.2, -301.1}, {293.0, -293.3}, {301.9, -281.8}, {305.9, -277.9}, {309.4, -274.3}, {313.8, -268.1}, {319.2, -257.6}, {318.6, -243.3}, {317.5, -234.2}, {311.1, -221.2}, {301.4, -210.8}, {290.4, -211.2}, {285.4, -210.0}, {280.7, -204.8}, {284.5, -195.3}, {287.4, -193.1}, {291.3, -190.9}, {295.8, -188.1}, {305.9, -180.9}, {309.5, -172.8}, {312.2, -167.2}, {316.1, -159.3}, {323.1, -141.0}, {321.6, -129.2}, {316.8, -119.1}, {312.0, -106.6}, {306.5, -95.9}, {300.7, -85.5}, {293.8, -72.8}, {286.7, -60.0}, {282.4, -53.6}, {276.0, -43.3}, {272.6, -36.4}, {270.0, -29.4}, {269.7, -21.9}, {271.3, -14.6}, {273.9, -6.8}, {275.2, 0.4}, {274.2, 9.4}, {266.8, 22.4}, {262.9, 37.7}, {262.6, 49.7}, {263.5, 65.0}, {263.3, 74.1}, {260.8, 82.0}, {257.1, 90.3}, {251.0, 98.1}, {244.7, 105.0}, {239.1, 111.0}, {236.6, 118.1}},
-    // Road 4 (game)
-    {{234.9, 123.9}, {238.0, 129.8}, {242.6, 131.1}, {245.4, 131.8}, {256.7, 133.3}, {261.7, 132.5}, {267.4, 130.2}, {283.2, 121.1}, {294.7, 119.8}, {304.0, 118.0}, {315.0, 113.3}, {321.6, 111.5}, {328.5, 114.2}, {334.2, 121.1}, {341.1, 130.0}, {346.1, 137.1}, {351.0, 144.4}, {356.2, 150.9}, {361.2, 157.3}, {367.3, 165.3}, {370.0, 172.4}},
-    // Road 1 (board)
-    {{334.2, 121.1}, {370.3, 168.9}, {368.5, 175.9}},
-    // Road 2 (board)
-    {{242.3, 104.7}, {249.3, 100.9}, {259.9, 92.1}, {263.1, 79.8}, {265.7, 64.7}, {264.0, 48.5}, {263.1, 38.1}, {264.6, 29.3}, {272.3, 14.7}},
-    // Road 3 (board)
-    {{292.3, -210.5}, {300.4, -207.2}},
-    };
-    for (auto& r : R) { S.open.push_back(Strip(r, 4.2)); S.roads.push_back({r, 0}); }
-    const std::vector<std::vector<V2>> J = {{{373.9, -554.8}, {365.0, -551.4}}, {{236.6, 118.1}, {234.9, 123.9}}, {{370.9, -529.3}, {359.1, -528.5}}, {{354.7, -545.1}, {361.9, -542.6}}, {{400.6, -512.2}, {406.5, -500.3}}, {{131.3, -4.2}, {124.1, -5.9}, {120.1, -1.9}, {118.9, 2.5}}, {{154.2, -5.2}, {163.4, -2.4}}, {{249.2, -22.9}, {269.7, -21.9}}, {{407.8, -531.6}, {408.1, -519.9}, {406.1, -517.9}, {400.6, -512.2}}, {{348.2, -584.0}, {354.1, -563.9}, {358.1, -555.9}, {362.1, -551.9}, {365.0, -551.4}}, {{-104.2, -178.9}, {-96.1, -174.2}}};   // the game's joins between roads
-    for (auto& j : J) S.open.push_back(Strip(j, 4.2));
-    S.open.push_back(Strip({{306, -96}, {276, -43}}, 8.5)); S.open.push_back(Strip({{262, 132}, {304, 118}}, 8.5));   // where two can pass
-    S.open.push_back(lay::Box({345, -560}, {425, -500})); S.open.push_back(lay::Box({300, 168}, {378, 216}));               // the pit and the dump yard
+    NeOreGround(S, false);
     if (bay) S.open.push_back(Strip({{297.0, -312}, {296.4, -301}, {297.4, -290}}, 6.5));
     S.trucks = {"hauler_2", "hauler_3", "hauler_4"}; const int more = getenv("FLEET_TRUCKS") ? atoi(getenv("FLEET_TRUCKS")) - 3 : 0;   // (FLEET_TRUCKS=5: what more trucks would haul)
     for (int i = 0; i < more; i++) S.trucks.push_back("hauler_" + N(5 + i));
@@ -3083,7 +3128,7 @@ static bool StepUntil(sim::World& w, double seconds, std::function<bool()> done,
     return false;
 }
 // a hand-loaded round to the dump: `atTip` once, the tick it gets there; returns the front's distance off the mark (along its heading) when the body starts up
-struct TipRound { bool tipped = false; double eUp = 99, maxAhead = 0; int raises = 0; };
+struct TipRound { bool tipped = false; double eUp = 99, maxAhead = 0, secs = 0, bedMoving = 0; int raises = 0; };   // secs: from stopping at the tip to driving off
 static TipRound TipOnce(sim::World& w, double kg, std::function<void(sim::SimM&)> atTip = nullptr, V2 mark = {0, 120}) {
     TipRound out; auto* x = w.Find("hauler_2");
     if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; })) return out;
@@ -3091,12 +3136,13 @@ static TipRound TipOnce(sim::World& w, double kg, std::function<void(sim::SimM&)
     Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
     if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Tipping; })) return out;
     if (atTip) atTip(*x);
-    bool wasUp = false; V2 p0 = x->p; bool rose = false;
-    out.tipped = StepUntil(w, 240, [&] { return StateOfTruck(w) == Run::ToLoad; }, [&] {
+    bool wasUp = false; V2 p0 = x->p; bool rose = false; const double t0 = w.t;
+    out.tipped = StepUntil(w, 240, [&] { return StateOfTruck(w) == Run::ToLoad; }, [&] { out.secs = w.t - t0; if (StateOfTruck(w) != Run::Tipping && std::fabs(x->v) > 0.05) out.bedMoving = std::max(out.bedMoving, x->bed);
         if (x->bed > 3 && !rose) { rose = true; out.eUp = Dot(x->p - mark, Dir(x->hf)); p0 = x->p; }
         if (rose) out.maxAhead = std::max(out.maxAhead, Dist(x->p, p0));
         bool up = x->bed > 30; if (up && !wasUp) out.raises++; wasUp = up;
     });
+    for (int k = 0; k < 8 * 60; k++) { w.Step(1.0 / 60); if (std::fabs(x->v) > 0.05) out.bedMoving = std::max(out.bedMoving, x->bed); }   // driving off: the body the rest of the way down
     return out;
 }
 static void TestSureTip() {
@@ -3104,7 +3150,7 @@ static void TestSureTip() {
     {   // off the mark when it stops: it creeps back onto it before the body goes up (into a feeder: within half a metre)
         sim::World w; TipJob(w, true);
         TipRound r = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Dir(x.hf) * 1.6; });
-        printf("    1.6 m past where it should stand: %.2f m off when the body went up\n", r.eUp);
+        printf("    1.6 m past where it should stand: %.2f m off when the body went up, %.1f s at the tip\n", r.eUp, r.secs);
         CHECK(r.tipped, "tipped and went on");
         CHECK(std::fabs(r.eUp) < 0.5, "corrected onto the mark before tipping: %.2f m off", r.eUp);
         CHECK(LogHas(w.board, "creeps back"), "said it crept back");
@@ -3116,13 +3162,13 @@ static void TestSureTip() {
         TipRound r2 = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Dir(x.hf) * 1.6; });
         CHECK(r2.tipped && LogHas(w.board, "touched the hopper"), "learned where the hopper is (%.2f m)", r2.eUp);
         TipRound r3 = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Dir(x.hf) * 1.6; });
-        double lip = r3.eUp - 1.0; printf("    against a hopper 1 m short: then %.2f m from it when tipping\n", lip);
+        double lip = r3.eUp - 1.0; printf("    against a hopper 1 m short: then %.2f m from it when tipping, %.1f s at the tip\n", lip, r3.secs);
         CHECK(r3.tipped && lip > -0.05 && lip < 0.5, "stands by the hopper, not against it: %.2f m", lip);
     }
     {   // the load sticks (3 t stays in whatever is done): two more raises at most, flagged, and not sent to tip it again
         sim::World w; TipSite s = TipJob(w, false); w.Find("hauler_2")->stickKg = 3000;
         TipRound r = TipOnce(w, 10000);
-        printf("    3 t stuck: %d raises\n", r.raises);
+        printf("    3 t stuck: %d raises, %.1f s at the tip\n", r.raises, r.secs);
         CHECK(r.tipped, "goes on after all");
         CHECK(r.raises >= 2 && r.raises <= 3, "raised again, bounded: %d", r.raises);
         CHECK(LogHas(w.board, "stayed in the body"), "said so");
@@ -3138,8 +3184,9 @@ static void TestSureTip() {
     {   // the game does not say what is in the body: by the body's angle and time; into a feeder it never pulls ahead
         sim::World w; TipJob(w, true); w.Find("hauler_2")->kgHidden = true;
         TipRound r = TipOnce(w, 10000);
-        printf("    not weighed: tipped %s, %.2f m off, moved %.2f m with the body up\n", r.tipped ? "yes" : "no", r.eUp, r.maxAhead);
-        CHECK(r.tipped && r.raises == 2, "tipped, and raised once more for what sticks (%d)", r.raises);
+        printf("    not weighed: tipped %s, %.2f m off, moved %.2f m with the body up, %.1f s at the tip\n", r.tipped ? "yes" : "no", r.eUp, r.maxAhead, r.secs);
+        CHECK(r.tipped && r.raises == 1, "tipped: up at once and held right up, so not raised again (%d)", r.raises);
+        CHECK(r.bedMoving < 6.5, "never drives with the body up: %.1f deg at most while moving", r.bedMoving);
         CHECK(r.maxAhead < 0.3, "the tail stays over the hopper: %.2f m", r.maxAhead);
         Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
         CHECK(tip["left"].t == Json::NUL && !tip["weighed"].Bool(), "what is left not claimed: %s", tip.Dump().c_str());
@@ -3211,15 +3258,16 @@ static void TestSureTip() {
         bool knocked = false;
         std::function<void()> knock = [&] { const TruckRun& r = w.board.Runs().at("hauler_2"); if (mode == 1 && !knocked && r.backingIn && x->p.z < 70) { knocked = true; x->p.x += 5; x->v = 0; } };
         auto touches = [&] { int n = 0; Json lg = StateOf(w.board)["log"]; for (size_t i = 0; i < lg.Size(); i++) n += lg[i]["text"].Str().find("touched the hopper") != std::string::npos; return n; };
+        DumpDwell dwell; int fr = 0; std::function<void()> tick = [&] { if (fr++ % 60 == 0) dwell.Tick(w); knock(); };
         if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; })) { CHECK(false, "mode %d: loads", mode); continue; }
         x->kg = 10000; for (int k = 0; k < 60; k++) w.Step(1.0 / 60); Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
-        bool at = StepUntil(w, 200, [&] { return StateOfTruck(w) == Run::Tipping; }, knock);
+        bool at = StepUntil(w, 200, [&] { return StateOfTruck(w) == Run::Tipping; }, tick);
         double e = Dot(x->p - V2{0, 60}, Dir(x->hf));
         printf("    %s: at the tip %.2f m in front of the mark, %.2f m to the side\n", mode == 2 ? "a heap 2.5 m short" : mode ? "knocked off its line" : "an apron 1 m short", e, x->p.x);
         if (mode == 2) { CHECK(touches() == 0, "a heap 2.5 m out is not learned as the hopper"); continue; }
         if (mode == 0) {
             CHECK(at && touches() == 1 && std::fabs(e - 1.0) < 0.1, "stopped at the apron in 1.5 s, learned it (%.2f m)", e);
-            StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::ToLoad; });
+            StepUntil(w, 150, [&] { return !dwell.d.empty(); }, tick);
             TipRound r2 = TipOnce(w, 10000, nullptr, V2{0, 60});
             printf("    the next load: %.2f m from the apron, touched it %d times in all\n", r2.eUp - 1.0, touches());
             CHECK(r2.tipped && touches() == 1 && r2.eUp - 1.0 > 0.05 && r2.eUp - 1.0 < 0.5, "next time it stops short of it: %.2f m", r2.eUp - 1.0);
@@ -3227,6 +3275,8 @@ static void TestSureTip() {
             CHECK(knocked && at && LogHas(w.board, "pulls forward") && !LogHas(w.board, "tries again in 30 s"), "pulled forward and backed in again");
             CHECK(std::fabs(e) < 0.6 && std::fabs(x->p.x) < 0.9, "onto the same mark (%.2f m, %.2f m to the side)", e, x->p.x);
         }
+        StepUntil(w, 150, [&] { return !dwell.d.empty(); }, tick);
+        dwell.Print(mode ? "backing in to a feeder, knocked off its line" : "backing in to a feeder, apron 1 m short");
     }
 }
 
@@ -3723,7 +3773,7 @@ static void TestDigFail() {
 // 3: a tall bank really stands where it would go: it stays
 static void TestDigAdvance() {
     printf("the dig place follows the face along its line\n");
-    for (int c = 0; c < 4; c++) {
+    for (int c = 0; c < 5; c++) {
         sim::World w; w.board.PlanOnOwnThread(false); w.Quarry(3, false);
         if (c == 2) { w.earth = Land(700, [](double x, double z) { return std::fabs(x) <= 15 && z >= 1 && z <= 30 ? 3.0 : 0.0; }); w.Resurvey();
                       w.earth = Land(700, [](double x, double z) { return std::fabs(x) <= 15 && z >= 9 && z <= 30 ? 3.0 : 0.0; }); }   // (no new survey)
@@ -3731,6 +3781,10 @@ static void TestDigAdvance() {
         if (c == 1) { w.ore = OreLand(300, [](double x, double z) { return std::fabs(x) <= 10 && z >= -2 && z <= 4 ? 1.0 : 0.0; }); w.OreSurvey(); }
         Cmd(w.board, R"({"op":"job.start","id":1})");
         for (int k = 0; k < 60 * 60; k++) w.Step(1.0 / 60);
+        if (c == 4) {   // a grade set by hand, rising 5% along the dig line: the place moves along the same plane
+            Json st = StateOf(w.board); int id = 0; for (size_t i = 0; i < st["places"].Size(); i++) if (st["places"][i]["kind"].Str() == "dig") id = (int)st["places"][i]["id"].Num();
+            char g[160]; snprintf(g, sizeof g, R"({"op":"place.set","id":%d,"grade":1.0,"gradeSlope":5,"onGrade":true})", id); Cmd(w.board, g);
+        }
         FleetLoaderOrder a; CHECK(w.board.LoaderOrder("large_loader_2", &a), "case %d: an order", c);
         double x = 0, z = 0; const double ask = c == 3 ? 10 : c == 2 ? 8 : 4; int r = w.board.DigAdvance("large_loader_2", ask, &x, &z);
         FleetLoaderOrder b; w.board.LoaderOrder("large_loader_2", &b);
@@ -3742,6 +3796,12 @@ static void TestDigAdvance() {
         }
         if (c == 2) { CHECK(r == 1 && std::fabs(along - 8) < 0.01, "case 2: dug back since the survey: it moves"); continue; }
         if (c == 3) { CHECK(!r && std::fabs(along) < 0.01 && Logged(w.board, "the ground there is poor"), "case 3: a bank stands there: it stays, and says why"); continue; }
+        if (c == 4) {
+            double gs = 0; const int og = w.board.DigGrade("large_loader_2", &gs);
+            printf("  case 4: grade %.2f m at the place before, %.2f m after, rising %.1f%%\n", a.grade_y, b.grade_y, gs * 100);
+            CHECK(r == 1 && a.has_grade && b.has_grade && og && std::fabs(gs - 0.05) < 1e-9 && std::fabs(b.grade_y - (a.grade_y + 0.05 * along)) < 0.005, "case 4: the grade at the place goes up its own slope with it: the same plane (%.2f, then %.2f, %.1f m on)", a.grade_y, b.grade_y, along);
+            continue;
+        }
         CHECK(r == 1 && std::fabs(along - 4) < 0.01 && std::fabs(side) < 0.01 && std::fabs(x - b.dig_x) < 1e-9 && std::fabs(z - b.dig_z) < 1e-9, "case 0: moved 4 m along its own line, and said where to");
         CHECK(a.order_version == b.order_version && std::fabs(b.dig_heading - a.dig_heading) < 1e-9, "case 0: not a new order (the loader goes on without stopping)");
         CHECK(Logged(w.board, "moves Dig 1 4 m along its line to the face"), "case 0: logged");
@@ -3788,7 +3848,47 @@ static void TestOreOnSlope() {
     CHECK(note.find("ironstone") != std::string::npos || note.find("rusty_ore") != std::string::npos, "digging the ore: %s", note.c_str());
 }
 
+// NE-ORE, December 2026: the dig line ran up an ore bank (ore on top of nearly all of it, deeper than is read) and the loads sold
+// as dirt: the loader cuts to its grade from where the ground first stands above it, and a floor of dirt lay 0.8 m over the grade
+// in front of the bank. The card goes by what the bucket cuts, says what the last bites were, and moves nothing for it
+static void TestOreApron() {
+    printf("ore first: a dirt floor over the grade in front of an ore bank\n");
+    Board b; b.PlanOnOwnThread(false);
+    double apron = 0.8, bank = 0;   // m of dirt over the grade (0) in front of the bank (z >= 10); m dug off the bank's first 4 m
+    auto land = [&] {
+        auto y = [&](double x, double z) { (void)x; return z < 10 ? apron : 0.8 + (z - 10) * 0.5 - (z < 14 ? bank : 0); };
+        NavData d; d.grid = Land(200, y); auto o = OreLand(200, [&](double x, double z) { (void)x; return z >= 10 || apron <= 0 ? 20.0 : 0.0; });
+        o->gap.assign(o->ore.size(), 0); o->under.assign(o->ore.size(), 0);
+        for (int k = 0; k < o->h; k++) for (int i = 0; i < o->w; i++) { size_t n = (size_t)k * o->w + i; o->y[n] = d.grid->y[n]; if (o->z0 + k < 10 && apron > 0) { o->gap[n] = (uint8_t)std::lround(apron / OreGrid::STEP); o->under[n] = 255; } }
+        d.ore = o; b.SetNav(d);
+    };
+    Snapshot sn; double t = 1; auto tick = [&] { sn.t = t += 3; b.Tick(sn); };
+    land(); tick();
+    Json r = Cmd(b, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":7,"h":0,"grade":0})");
+    CHECK(r["ok"].Bool(), "%s", r.Dump().c_str());
+    {   // the job runs: the board moves no dig place for what the bucket cuts or what came out (the note is advice)
+        int job = (int)r["job"].Num(); char buf[200]; int dump = (int)Cmd(b, R"({"op":"place.set","kind":"dump","x":-80,"z":-40,"h":0})")["id"].Num();
+        snprintf(buf, sizeof buf, R"({"op":"job.set","id":%d,"dump":%d,"addTruck":"hauler_2"})", job, dump); Cmd(b, buf);
+        snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(b, buf)["ok"].Bool(), "start");
+    }
+    tick(); tick();
+    auto note = [&] { return StateOf(b)["jobs"][(size_t)0]["oreNote"].Str(); };
+    std::string n1 = note(); printf("  %s\n", n1.c_str());
+    CHECK(n1.find("digging dirt") == 0 && n1.find("further up the bank") != std::string::npos, "ore up the bank, dirt under the bucket: it says dirt: %s", n1.c_str());
+    CHECK(n1.find("m of it") == std::string::npos && n1.find("moved") == std::string::npos, "and no depth of ore: %s", n1.c_str());
+    apron = 0; land(); tick(); tick();   // the dirt is cut away down to the grade: ore under it, and the bank
+    std::string n2 = note(); printf("  %s\n", n2.c_str());
+    CHECK(n2.find("digging rusty_ore (over 12 m of it; ~100% ore in what it cuts first)") == 0, "the dirt gone: ore, deeper than is read: %s", n2.c_str());
+    CHECK(n2.find("last bites ~0% ore") != std::string::npos && n2.find("move the dig place") != std::string::npos, "what came out was dirt, and it says so: %s", n2.c_str());
+    bank = 1; land(); tick(); tick();    // a metre off the bank: ore
+    std::string n3 = note(); printf("  %s\n", n3.c_str()); size_t at = n3.find("last bites ~"); double pc = at == std::string::npos ? -1 : atof(n3.c_str() + at + 12);
+    CHECK(pc >= 50 && pc <= 65, "then ore: the last 15 m3 before and these 20 (%.0f%%): %s", pc, n3.c_str());
+    CHECK(Logged(b, "the ore is not where the bucket cuts") && !Logged(b, "moved"), "logged once as advice, and nothing moved");
+    FleetLoaderOrder o; CHECK(b.LoaderOrder("large_loader_2", &o) && std::fabs(o.dig_x) < 1e-6 && std::fabs(o.dig_z - 7) < 1e-6, "the dig place is where it was put (%.1f, %.1f)", o.dig_x, o.dig_z);
+}
+
 #include "tests_digger.inl"
+#include "tests_goal.inl"
 
 // FLEET_SHARD=i/n (CI): run only every n-th test of the default list, starting at the i-th (0-based), so n processes
 // together run them all. FLEET_TIME=1: how long each test took.
@@ -3803,14 +3903,15 @@ static void RunTest(void (*test)(), const char* name) {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    if (const char* o = getenv("FLEET_ONLY"); o && !strcmp(o, "goal")) { TestGoalBench(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     if (const char* o = getenv("FLEET_ONLY"); o && !strcmp(o, "clearsway")) { TestLoaderClearsWay(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
     if (const char* sh = getenv("FLEET_SHARD")) { if (sscanf(sh, "%d/%d", &shardI, &shardN) != 2 || shardN < 1 || shardI < 0 || shardI >= shardN) { fprintf(stderr, "FLEET_SHARD=i/n, 0 <= i < n\n"); return 2; } }
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") { TestExcavatorJob(); TestExcavatorAutoSetup(); } if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "valley") TestValleyWait(); if (s == "valleybay") TestValleyWait(true); if (s == "bays") TestBays(); if (s == "pitexit") TestPitExit(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "ore") { TestOreNames(); TestOreSite(); TestOreDigPlace(); TestOreHaul(); TestOreOnSlope(); TestDigFail(); TestDigAdvance(); } if (s == "digfail") { TestDigFail(); TestDigAdvance(); } if (s == "digadvance") TestDigAdvance(); if (s == "oreslope") TestOreOnSlope(); if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "flatback") TestBackInFlat(); if (s == "stuckattip") TestStuckAtTip(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "relevel") TestRelevel(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") { TestExcavatorJob(); TestExcavatorAutoSetup(); } if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "valley") TestValleyWait(); if (s == "valleybay") TestValleyWait(true); if (s == "bays") TestBays(); if (s == "pitexit") TestPitExit(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "ore") { TestOreApron(); TestOreNames(); TestOreSite(); TestOreDigPlace(); TestOreHaul(); TestOreOnSlope(); TestDigFail(); TestDigAdvance(); } if (s == "digfail") { TestDigFail(); TestDigAdvance(); } if (s == "digadvance") TestDigAdvance(); if (s == "oreslope") TestOreOnSlope(); if (s == "oreapron") TestOreApron(); if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "flatback") TestBackInFlat(); if (s == "stuckattip") TestStuckAtTip(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "relevel") TestRelevel(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     T(TestJson); T(TestCommands); T(TestHandLoading); T(TestSureTip); T(TestLineUp); T(TestBackInFlat); T(TestStuckAtTip); T(TestNoRoads); T(TestPersonAndSeat); T(TestSafetyRegressions); T(TestDrainAndStats); T(TestOldSpotterPlan); T(TestTeam);
     T(TestStakedRoads); T(TestBays); T(TestGoto); T(TestLoaderFar); T(TestExcavatorJob); T(TestExcavatorAutoSetup); T(TestGrading); T(TestFeed); T(TestClear); T(TestHardGround); T(TestTerrain); T(TestChanges); T(TestBeyondEnd); T(TestLoaderWaits); T(TestRelevel); T(TestManualPaths); T(TestHeldBehind);
-    if (!smoke) { T(TestTwoTrucks); T(TestPits); T(TestRealGround); T(TestStuck); T(TestTwitch); T(TestMoving); T(TestTurns); T(TestGhostWalkers); T(TestRemote); T(TestSiteCommands); T(TestSiteGround); T(TestSiteHaul); T(TestOreNames); T(TestOreSite); T(TestOreDigPlace); T(TestOreHaul); T(TestOreOnSlope); T(TestDigFail); T(TestDigAdvance); T(TestFillCommands); T(TestFillHaul); T(TestRoadCondition); T(TestRoll); T(TestRegrade); T(TestRough); T(TestWander); }
+    if (!smoke) { T(TestTwoTrucks); T(TestPits); T(TestRealGround); T(TestStuck); T(TestTwitch); T(TestMoving); T(TestTurns); T(TestGhostWalkers); T(TestRemote); T(TestSiteCommands); T(TestSiteGround); T(TestSiteHaul); T(TestOreNames); T(TestOreSite); T(TestOreDigPlace); T(TestOreHaul); T(TestOreOnSlope); T(TestOreApron); T(TestDigFail); T(TestDigAdvance); T(TestFillCommands); T(TestFillHaul); T(TestRoadCondition); T(TestRoll); T(TestRegrade); T(TestRough); T(TestWander); }
     if (!quick && !smoke) T(TestLongLane);
     T(TestLoaderClearsWay);
     if (!quick && !smoke) T(TestHaul);

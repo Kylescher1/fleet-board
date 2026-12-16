@@ -312,7 +312,14 @@ void WebServer::Handle(intptr_t sk, const std::string& peer) {
         } else if (!team.Check(tq, to, who)) {   // several people at once (team.h): who this is, and whether they may
             ok = Reply(c, to.code, to.type.c_str(), to.body, "", keepAlive);
         } else if (method == "GET" && path == "/api/state") {
-            std::string resp; { std::lock_guard<std::mutex> lk(boardApiMu); resp = b->State(query.find("full=1") != std::string::npos); }
+            // several askers at once (two pages, the haul strip, a script) share one state: the board is asked, and locked against the
+            // game's tick, at most once in STATE_KEEP_MS for each kind; a command or a new plan is seen at once all the same
+            std::string resp; {
+                std::lock_guard<std::mutex> lk(boardApiMu); StateKept& k = stateKept[query.find("full=1") != std::string::npos ? 1 : 0];
+                const double nowMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                if (k.at < 0 || nowMs < k.at || nowMs - k.at >= STATE_KEEP_MS) { k.text = b->State(&k == &stateKept[1]); k.at = nowMs; }
+                resp = k.text;
+            }
             resp = team.WithState(std::move(resp), tq, port);
             ok = Reply(c, 200, J, resp, "", keepAlive);
         } else if (method == "GET" && path == "/api/trails") {
@@ -328,7 +335,7 @@ void WebServer::Handle(intptr_t sk, const std::string& peer) {
             if (!marked) { Reply(c, 403, "text/plain", "missing the X-Fleet-Board header"); return; }
             if (path == "/api/plan") {
                 std::string err; bool loaded = false;
-                { std::lock_guard<std::mutex> lk(boardApiMu); loaded = b->LoadPlan(body, &err, who); }
+                { std::lock_guard<std::mutex> lk(boardApiMu); loaded = b->LoadPlan(body, &err, who); stateKept[0].at = stateKept[1].at = -1; }
                 Json o = Json::Obj(); o.Set("ok", loaded); if (!loaded) o.Set("error", err);
                 ok = Reply(c, loaded ? 200 : 400, J, o.Dump(), "", keepAlive);
             } else {
@@ -337,7 +344,7 @@ void WebServer::Handle(intptr_t sk, const std::string& peer) {
                     Json o = Json::Obj(); o.Set("ok", false); o.Set("error", "bad JSON: " + err);
                     ok = Reply(c, 400, J, o.Dump(), "", keepAlive);
                 } else {
-                    Json r; { std::lock_guard<std::mutex> lk(boardApiMu); r = b->Command(cmd, who); }
+                    Json r; { std::lock_guard<std::mutex> lk(boardApiMu); r = b->Command(cmd, who); stateKept[0].at = stateKept[1].at = -1; }
                     ok = Reply(c, 200, J, r.Dump(), "", keepAlive);
                 }
             }

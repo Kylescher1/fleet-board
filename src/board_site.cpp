@@ -11,6 +11,18 @@
 // surface down), a site with ore on top anywhere passes over its points with none, and a point is done once its ore is dug out
 // (under 15% of its cell still shows ore on top). A job's own dig place (OreTick) moves onto ore within 25 m when it digs none,
 // and a grade is not cut below the ore's bottom. Settings::oreFirst turns all of it off. Material not known: as before.
+//
+// What a loader gets is what its bucket cuts, not what shows up the bank (CutOre). At NE-ORE (December 2026) one dig place, at
+// (404.1, -542.5) facing 128, had ore on top of the samples from 4 m up its line on ("11.9 m of it" on the card) and its loads
+// sold as 95% dirt: Steady Loader cuts to the grade from where the ground first stands above it (its "foot", up to 5 m SHORT of
+// the dig point), and the first metres there were the pit's dirt floor. (The next place, at (404, -546) facing 120, with ore
+// on top from the point on, sold 98% ore.) So the card tells the ore's share by volume of the first truckloads the loader cuts: along the dig line from 6 m short of the point, what stands above the
+// cut (the grade; without one, the floor it comes in on), each sample's column taken from its layers (ore on top, what is not
+// ore under it, ore under that). And what did come out is watched (OreBites): where the ground came down between two surveys
+// along the dig line, and what those columns were made of: "last bites ~x% ore" on the card, as advice (the board moves no dig
+// place for it, and whether it stays or moves onto ore goes by the samples with ore on top, as before). NOT YET CHECKED against
+// the game: that the layers are what they are taken for (GET /api/layers shows them). By the top material alone the two places
+// above came out as 68% and 84..93% in what is cut first, and 44% (sold: about 13%) and 91% (sold: 98%) in what came down. The depth of the ore is read up to 12.7 m only: more than that is "over 12 m".
 #include "nav.h"
 #include <cstdio>
 #include <cstring>
@@ -202,10 +214,10 @@ Board::OreLook Board::OreIn(V2 p, double h, double a0, double a1, double half) c
     for (double a : {a0, a1}) for (double b : {-half, half}) { V2 c = p + u * a + v * b; lo[0] = std::min(lo[0], c.x); hi[0] = std::max(hi[0], c.x); lo[1] = std::min(lo[1], c.z); hi[1] = std::max(hi[1], c.z); }
     int i0 = std::max(0, (int)std::floor((lo[0] - g.x0) / g.step)), i1 = std::min(g.w - 1, (int)std::ceil((hi[0] - g.x0) / g.step));
     int k0 = std::max(0, (int)std::floor((lo[1] - g.z0) / g.step)), k1 = std::min(g.h - 1, (int)std::ceil((hi[1] - g.z0) / g.step));
-    std::map<int, int> all, ores; int ore = 0, ny = 0; double th = 0, fl = 0, sy = 0; int nfl = 0;
+    std::map<int, int> all, ores; int ore = 0, ny = 0, deepN = 0; double th = 0, fl = 0, sy = 0; int nfl = 0;
     auto take = [&](size_t i) {
         o.n++; int m = g.top[i]; all[m]++; float t = g.ore[i]; if (i < g.y.size()) { sy += g.y[i]; ny++; }
-        if (t > 0) { ore++; ores[m]++; th += t; if (i < g.y.size()) { fl += g.y[i] - t; nfl++; } }
+        if (t > 0) { ore++; ores[m]++; th += t; if (t >= OreGrid::CAP) deepN++; else if (i < g.y.size()) { fl += g.y[i] - t; nfl++; } }   // (ore at the cap: deeper than is read, its bottom not known)
     };
     for (int k = k0; k <= k1; k++) for (int i = i0; i <= i1; i++) {
         V2 d = V2{g.x0 + i * g.step, g.z0 + k * g.step} - p; double a = Dot(d, u), b = Dot(d, v);
@@ -217,11 +229,77 @@ Board::OreLook Board::OreIn(V2 p, double h, double a0, double a1, double half) c
         if (i < 0 || k < 0 || i >= g.w || k >= g.h) return o;
         take((size_t)k * g.w + i);
     }
-    o.known = true; o.frac = (double)ore / o.n; o.thick = ore ? th / ore : 0; o.floor = nfl ? fl / nfl : NAN; o.y = ny ? sy / ny : NAN;
+    o.known = true; o.frac = o.onTop = (double)ore / o.n; o.thick = ore ? th / ore : 0; o.deep = deepN * 2 > ore; o.floor = nfl && !o.deep ? fl / nfl : NAN; o.y = ny ? sy / ny : NAN;
     const std::map<int, int>& from = o.frac >= 0.2 ? ores : all; int best = -1, bn = 0;
     for (auto& kv : from) if (kv.second > bn) { bn = kv.second; best = kv.first; }
     o.top = best >= 0 && best < (int)g.mats.size() && !g.mats[best].empty() ? g.mats[best] : "material " + std::to_string(best);
     return o;
+}
+// how much of the top c m of a sample's column is ore (m): its layers from the top down
+static double OreOfCut(const OreGrid& g, size_t i, double c) {
+    double r0 = g.ore[i], gap = 1e9, under = 0;
+    if (i < g.gap.size() && i < g.under.size()) { gap = g.gap[i] == 255 ? 1e9 : g.gap[i] * OreGrid::STEP; under = g.under[i] == 255 ? 1e9 : g.under[i] * OreGrid::STEP; }
+    if (r0 >= OreGrid::CAP) r0 = 1e9;
+    return std::min(c, r0) + Cl(c - r0 - gap, 0.0, under);
+}
+// What a loader digging at p, facing h, cuts first: the look along the dig line as OreIn (0..8 m), with frac made the ore's share
+// by volume of the first 30 m3 (two or three truckloads) that stand above its cut, from 6 m short of the point on, 1.75 m each
+// side. The cut: the grade (gy at p, rising gs a metre); without one, the floor it comes in on (the ground 3 to 6 m short of the
+// point). Where the ground it comes in on is 1.25 m or more above the grade (at NE-ORE it was 0.6), where its bucket meets the
+// ground is not known from the map: taken as at the point. Nothing above the cut (flat ground, no grade): as OreIn.
+Board::OreLook Board::CutOre(V2 p, double h, bool graded, double gy, double gs) const {
+    OreLook o = OreIn(p, h, 0, 8, 2); if (!o.known || !oreGrid) return o;
+    const OreGrid& g = *oreGrid; size_t N = (size_t)g.w * g.h; if (g.y.size() < N) return o;
+    V2 u = Dir(h), v = Left(h); const double A0 = -6, A1 = 8, HALF = 1.75, VOL = 30;
+    struct C { double a; size_t i; }; std::vector<C> cs; double in = 0; int nin = 0;
+    int i0 = std::max(0, (int)std::floor((p.x - 10 - g.x0) / g.step)), i1 = std::min(g.w - 1, (int)std::ceil((p.x + 10 - g.x0) / g.step));
+    int k0 = std::max(0, (int)std::floor((p.z - 10 - g.z0) / g.step)), k1 = std::min(g.h - 1, (int)std::ceil((p.z + 10 - g.z0) / g.step));
+    for (int k = k0; k <= k1; k++) for (int i = i0; i <= i1; i++) {
+        V2 d = V2{g.x0 + i * g.step, g.z0 + k * g.step} - p; double a = Dot(d, u), b = Dot(d, v);
+        if (a < A0 - 1e-6 || a > A1 + 1e-6 || std::fabs(b) > HALF + 1e-6) continue;
+        size_t n = (size_t)k * g.w + i; cs.push_back({a, n}); if (a <= -3) { in += g.y[n]; nin++; }
+    }
+    if (cs.empty() || !nin) return o;
+    in /= nin; double from = A0;
+    double least = graded && !std::isnan(o.floor) && o.onTop >= 0.5 ? o.floor : -1e18;   // (a grade is not cut below the ore's bottom: OreTick)
+    if (!graded) { gy = in; gs = 0; } else if (in - std::max(gy + gs * -4.5, least) >= 1.25) from = -0.51;
+    std::sort(cs.begin(), cs.end(), [](const C& x, const C& y) { return x.a < y.a; });
+    double vol = 0, ore = 0, cell = g.step * g.step; std::map<int, int> dirt;
+    for (auto& c : cs) {
+        if (c.a < from) continue;
+        double d = g.y[c.i] - std::max(gy + gs * c.a, least); if (d < 0.1) continue;
+        double oc = OreOfCut(g, c.i, d); vol += d * cell; ore += oc * cell; if (oc < d / 2) dirt[g.ore[c.i] > 0 ? -1 : g.top[c.i]]++;
+        if (vol >= VOL) break;
+    }
+    if (vol < 2) return o;
+    o.cutVol = vol; o.frac = ore / vol;
+    if (o.frac < 0.35 && IsOre(o.top)) {   // ore up the bank, but not in what it cuts: named by what it does cut
+        int best = -1, bn = 0; for (auto& kv : dirt) if (kv.first >= 0 && kv.second > bn) { bn = kv.second; best = kv.first; }
+        o.top = best >= 0 && best < (int)g.mats.size() && !g.mats[best].empty() ? g.mats[best] : "what lies under a skin of " + o.top;
+    }
+    return o;
+}
+// What came out of the ground along the dig line since the survey before: the samples that came down 5 cm or more (from 8 m
+// short of the point to 8 m on, 2.5 m each side), each by what its column was made of then. Kept for the last 15 m3 or so.
+void Board::OreBites(Job& j, const Place* dig) {
+    if (!dig || Dist(dig->p, j.biteAt) > 0.1 || std::fabs(Wrap(dig->h - j.biteH)) > 0.01) { j.biteVol = j.biteOre = 0; if (dig) { j.biteAt = dig->p; j.biteH = dig->h; } j.biteSeq = oreSeq; return; }
+    if (j.biteSeq == oreSeq) return;
+    bool next = oreSeq == j.biteSeq + 1; j.biteSeq = oreSeq;
+    if (!next || !oreGrid || !orePrev) return;
+    const OreGrid &a = *orePrev, &b = *oreGrid; size_t N = (size_t)b.w * b.h;
+    if (a.w != b.w || a.h != b.h || a.step != b.step || a.x0 != b.x0 || a.z0 != b.z0 || a.y.size() < N || b.y.size() < N || a.ore.size() < N) return;
+    V2 u = Dir(dig->h), v = Left(dig->h); double cell = b.step * b.step, vol = 0, ore = 0;
+    int i0 = std::max(0, (int)std::floor((dig->p.x - 10 - b.x0) / b.step)), i1 = std::min(b.w - 1, (int)std::ceil((dig->p.x + 10 - b.x0) / b.step));
+    int k0 = std::max(0, (int)std::floor((dig->p.z - 10 - b.z0) / b.step)), k1 = std::min(b.h - 1, (int)std::ceil((dig->p.z + 10 - b.z0) / b.step));
+    for (int k = k0; k <= k1; k++) for (int i = i0; i <= i1; i++) {
+        V2 d = V2{b.x0 + i * b.step, b.z0 + k * b.step} - dig->p; double al = Dot(d, u), si = Dot(d, v);
+        if (al < -8 || al > 8 || std::fabs(si) > 2.5) continue;
+        size_t n = (size_t)k * b.w + i; double c = a.y[n] - b.y[n]; if (c < 0.05) continue;
+        vol += c * cell; ore += OreOfCut(a, n, c) * cell;
+    }
+    if (vol <= 0 || vol > 60) return;   // (more than any bucket takes between two surveys: not digging, the map read afresh)
+    j.biteVol += vol; j.biteOre += ore;
+    if (j.biteVol > 15) { double k = 15 / j.biteVol; j.biteVol *= k; j.biteOre *= k; }
 }
 Board::OreLook Board::SiteOre(const DigSite& s, int i) const {
     if (i < 0 || i >= (int)s.cells.size()) return OreLook();
@@ -292,13 +370,14 @@ int Board::DigAdvance(const char* loader, double by, double* x, double* z) {
     if (!(Dist(dig->p, j->advAt) < 0.1)) j->advFrom = dig->p;   // put or moved there some other way: it follows the face from there
     if (ground && CheckSpot(*ground, PlaceKind::Dig, to, dig->h).level >= 2) no = "the ground there is poor";
     else if (lp && Dist(to, lp->p) > Dist(dig->p, lp->p) && Dist(to, lp->p) > Dist(j->advFrom, lp->p) + 8) { snprintf(b, sizeof b, "that is more than 8 m further from %s than where it was put (move the load spot along)", lp->name.c_str()); no = b; }
-    else if (set.oreFirst && oreGrid) { OreLook now = DigOre(*dig), there = OreIn(to, dig->h, 0, 8, 2); if (now.known && now.frac >= 0.35 && there.known && there.frac < 0.35) no = "the ore ends there"; }
+    else if (set.oreFirst && oreGrid) { OreLook now = DigOre(*dig), there = OreIn(to, dig->h, 0, 8, 2); if (now.known && now.onTop >= 0.35 && there.known && there.frac < 0.35) no = "the ore ends there"; }
     if (!no.empty()) {
         if (no != j->advNo) Log(1, "%s: %s's face has gone back %.0f m along its line, but %s stays where it is: %s", j->name.c_str(), loader, by, dig->name.c_str(), no.c_str());
         j->advNo = no; return 0;
     }
     j->advNo.clear();
     const V2 was = dig->p; const double wasH = dig->h; dig->p = to; PlacePathsMoved(*dig, was, wasH);
+    if (dig->hasGrade && dig->onGrade && dig->gradeGroup < 0) dig->grade += dig->gradeSlope / 100 * by;   // a grade set by hand is given at the place, rising along its line: the same plane from where it is now (Steady Loader keeps it too, core.h FollowFace)
     j->oreMoved = true; j->oreSetTo = to; if (Dist(j->oreFloorAt, was) < 0.1) j->oreFloorAt = to;   // (home stays where it was set; the ore's bottom found there holds)
     snprintf(b, sizeof b, "moved %.0f m along its line %s", std::fabs(by), by > 0 ? "to the face as it was dug back" : "back toward a spill");
     Log(0, "%s: %s moves %s %.0f m along its line %s", j->name.c_str(), loader, dig->name.c_str(), std::fabs(by), by > 0 ? "to the face" : "back toward the spill");
@@ -395,18 +474,31 @@ void Board::OreTick() {
         Place* dig = FindPlace(j.dig); if (dig && dig->kind != PlaceKind::Dig) dig = nullptr;
         std::string note; char b[200];
         OreLook L = dig ? DigOre(*dig) : OreLook();
+        OreBites(j, dig);
+        // what the last bites were (once 8 m3, a truckload's half, or more of them was seen): told on the card, as advice. The board
+        // moves nothing for it: where the loader digs is the user's to say
+        bool bites = j.biteVol >= 8; double biteShare = bites ? j.biteOre / j.biteVol : 1; bool poor = bites && biteShare < 0.6;   // (0.6: between the two places at NE-ORE, 44% where the loads sold as dirt and 91% where they sold as ore)
+        if (poor && !j.bitePoorSaid && j.active) { j.bitePoorSaid = true; Log(1, "%s: the last bites at %s were ~%.0f%% ore (%.0f m3 seen come out of the ground): the ore is not where the bucket cuts", j.name.c_str(), dig->name.c_str(), 100 * biteShare, j.biteVol); }
+        if (!bites || biteShare >= 0.75) j.bitePoorSaid = false;
+        auto thickWords = [&](const OreLook& K) { char t[48]; if (K.deep) snprintf(t, sizeof t, "over %.0f m of it", std::floor(OreGrid::CAP)); else snprintf(t, sizeof t, "%.1f m of it", K.thick); return std::string(t); };
+        auto biteWords = [&] { char t[96] = ""; if (bites) snprintf(t, sizeof t, "; last bites ~%.0f%% ore%s", 100 * biteShare, poor ? ": move the dig place onto the ore?" : ""); return std::string(t); };
         // the ore's bottom along the dig line: found while it is mostly ore, and kept for that dig place while it is dug (as the ore
         // goes, less of the line shows it, but the bottom is where it was)
         if (!dig || !L.known || Dist(dig->p, j.oreFloorAt) > 0.1) j.oreFloorSeen = NAN;
-        if (L.known && L.frac >= 0.5 && !std::isnan(L.floor)) j.oreFloorSeen = L.floor;
+        if (L.known && L.onTop >= 0.5 && !std::isnan(L.floor)) j.oreFloorSeen = L.floor;   // (onTop: by the samples up the line, as the bottom is)
         if (dig) j.oreFloorAt = dig->p;
         double floor = j.oreFloorSeen;
         bool atFloor = !std::isnan(floor) && !std::isnan(L.y) && L.y <= floor + 0.25;   // dug down to the ore's bottom: what is left is under it
-        if (L.known && L.frac >= STAY && !atFloor) {
-            snprintf(b, sizeof b, "digging %s (%.1f m of it)", L.top.c_str(), L.thick); note = b;
+        if (L.known && L.onTop >= STAY && !atFloor) {   // (by the samples with ore on top, as before: what it cuts is for the card only)
+            if (L.cutVol > 0 && L.frac < STAY) snprintf(b, sizeof b, "digging %s (~%.0f%% ore in what it cuts first there: the ore is further up the bank)", L.top.c_str(), 100 * L.frac);
+            else if (L.cutVol > 0) snprintf(b, sizeof b, "digging %s (%s; ~%.0f%% ore in what it cuts first)", L.top.c_str(), thickWords(L).c_str(), 100 * L.frac);
+            else snprintf(b, sizeof b, "digging %s (%s)", L.top.c_str(), thickWords(L).c_str());
+            note = b;
             if (j.oreMoved && Dist(dig->p, j.oreSetTo) < 0.1) { snprintf(b, sizeof b, ": moved %.0f m onto it from where it was set", Dist(dig->p, j.oreHome)); note += b; }
+            note += biteWords();
         } else if (L.known) {
             note = atFloor ? "down to the bottom of the " + L.top : "digging " + L.top;
+            note += biteWords();
             if (set.oreFirst && !j.site) {
                 // where the dig place was set: the board's own moves are measured from there, so it never wanders off step by step
                 V2 home = DigHome(j, *dig); double gy, gs; bool graded = GradeOf(*dig, gy, gs) && (dig->hasGrade || dig->gradeGroup >= 0); const Place* lp = FindPlace(j.load); if (lp && lp->kind != PlaceKind::Load) lp = nullptr;

@@ -18,6 +18,9 @@ build/fleet_sim: $(call o,$(CORE) sim/sim.cpp sim/main.cpp src/web.cpp src/web_p
 # the traffic benchmark: many machines close together (sim/congest.cpp)
 build/congest: $(call o,$(CORE) sim/sim.cpp sim/congest.cpp)
 	@mkdir -p build && $(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
+# what the board costs the game's thread over a long session (sim/perf.cpp)
+build/perf: $(call o,$(CORE) sim/sim.cpp sim/perf.cpp)
+	@mkdir -p build && $(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 congest: build/congest
 	./build/congest
 test: build/tests

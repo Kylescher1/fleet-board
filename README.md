@@ -427,11 +427,46 @@ make test                 # the simulator checks (make && ./build/tests quick: w
 ./build/fleet_sim         # the board on a simulated quarry: http://127.0.0.1:8787/ (--trucks N, --speed X, --nojob, --surface: a damaged Pit road, --lan: others on the network too)
 FLEET_ONLY=team ./build/tests   # several people: roles, PIN, refused commands, versions, who did what
 FLEET_ONLY=soak ./build/tests   # an hour on a mixed site (FLEET_SOAK_MIN, FLEET_SOAK_SEED): see "What has been checked"
+FLEET_ONLY=goal ./build/tests   # the goal benchmark: NE-ORE live, 3 haulers + loader, dumps/h and where the time goes (below)
 node tools/page_smoke.js  # the page in a browser against build/fleet_sim (Node + Playwright)
 make dll                  # cross-build fleet_board.dll with MinGW
 # Dashboard smoke test with Chrome installed and fleet_sim running on --port 18919
 npm install --prefix build --ignore-scripts playwright-core@1.66.0
 NODE_PATH="$PWD/build/node_modules" node tools/page_test.cjs
 ```
+
+### The goal benchmark (`FLEET_ONLY=goal`)
+
+The owner's goal is 3 haulers and 1 wheel loader on NE-ORE making at least 12 dumps an hour, each a full 3-bucket load. `FLEET_ONLY=goal ./build/tests` puts that site in the simulator as closely as it can (`sim/tests_goal.inl`):
+
+- the roads from the game, with the board's own roads one-lane as in the live plan;
+- Load 1 on the pit floor at about (380, -534), facing 90; Dig 1 at (405.1, -542.9), facing 128;
+- Dump 1 at (314.4, 204.4), facing 93.4, lined up with a feeder that the trucks back in to;
+- lanes at 22 km/h and roads at 30 km/h;
+- `hauler_2`, the stock hauler, which is weighed;
+- two mod trucks that are not weighed: 1.7 + 4.0 m and 1.8 + 4.3 m, with bodies that tip to 56 degrees;
+- the stand-in loader, which waits full, makes way and judges the truck's stance. It loads 3 buckets of 5.2 t, and each bucket takes 70 to 100 s.
+
+At the end it prints a table:
+
+- dumps/h over the whole run, and at steady state (from the first dump to the last);
+- full loads and t/h;
+- the loader's ceiling: 3 buckets back to back, as dumps/h;
+- loader idle %;
+- for each truck: dumps, cycle time and the share of its time spent loading, waiting at or near the load, hauling, tipping, returning and waiting elsewhere;
+- the waits by reason, and each truck's longest stop;
+- deadlocks: over 2 minutes with no truck moving, no bucket going in and no body up.
+
+The run fails only on a smoke threshold: under 4 dumps/h, or a deadlock. The numbers are for comparing one change against another.
+
+These knobs change the run:
+
+- `BENCH_MIN`: simulated minutes (default 60; the first dump comes after about 12 minutes).
+- `BENCH_BUCKET=lo,hi`: seconds a bucket.
+- `BENCH_FIRST`: seconds for the first bucket into a truck when the loader is already full.
+- `BENCH_SEED`.
+- `BENCH_LOAD=x,z,h` and `BENCH_DIG=x,z,h`: move the places.
+- `FLEET_LOG=1`: the board's log.
+
 
 `src/web_page.cpp` is made from `web/index.html` by `tools/embed.py` (make does it). The DLL serves `web\index.html` from disk when it is there, so you can edit the page while the game runs.

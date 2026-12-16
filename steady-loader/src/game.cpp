@@ -314,6 +314,11 @@ int Prove(Unit& u, const In& in, Out& o) {
     return 0;
 }
 
+// what it costs the game's thread (wall-clock ms; nothing is decided by it): its whole tick, and a loader's own step (Core::Tick,
+// the way search in it capped at planMs a tick). Every 3600 ticks (a minute) a "cost:" line goes to the mod's log
+struct Cost { double sum = 0, max = 0; int n = 0; void Add(double ms) { sum += ms; if (ms > max) max = ms; n++; } double Avg() const { return n ? sum / n : 0; } };
+Cost costTick, costCore; int costTicks = 0;
+double WallMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine, bool lost) {
     speaking = u.name;
     In in; std::string bad; bool ok = ReadLoader(u.m, in, bad), seated = u.idx == sc.seat;
@@ -417,9 +422,10 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         u.core.mayAdvance = [&u](double by) {
             if (!u.ordered) return true;
             double x = 0, z = 0; if (!u.link.DigAdvance(u.name.c_str(), by, &x, &z)) return false;
-            u.ox = x; u.oz = z; ml->Log(MOD, "%s: its dig place moves %.1f m along its line, to %.1f, %.1f", u.name.c_str(), by, x, z); return true;
+            u.ox = x; u.oz = z; if (u.hasGy && u.onGrade) u.gy += u.gs * by;   // (the grade at the place goes along its slope with it: the board's next order is not read as a new dig place)
+            ml->Log(MOD, "%s: its dig place moves %.1f m along its line, to %.1f, %.1f", u.name.c_str(), by, x, z); return true;
         };
-        Out out = u.core.Tick(in); Write(u, row, out); wrote = engine = true; u.core.mayAdvance = nullptr;
+        const double c0 = WallMs(); Out out = u.core.Tick(in); costCore.Add(WallMs() - c0); Write(u, row, out); wrote = engine = true; u.core.mayAdvance = nullptr;
         if (u.ordered && ++u.planTick % 10 == 0) {   // its way, for the board's trucks to keep out of (six times a second)
             std::vector<V2> way; u.core.Planned(way); std::vector<double> xz; for (V2 q : way) { xz.push_back(q.x); xz.push_back(q.z); }
             u.link.PutPlan(u.name.c_str(), xz.data(), (int)way.size(), 2.0, u.ox, u.oz, 9);
@@ -495,7 +501,7 @@ void Keys(const Scene& sc, bool lost, bool kStop, bool kGo, bool kSet) {        
     else { u->own = true; u->waitOut = u->idx == sc.seat; ml->Toast(u->waitOut ? "Steady Loader: get out and stand clear, then it starts" : "Steady Loader: starts. Stand clear"); }
 }
 
-void OnTick(uintptr_t site) {
+void TickSite(uintptr_t site) {
     if (!site || !B) return;
     if (site != lastSite) { lastSite = site; units.clear(); figures.clear(); still.clear(); modTrucks.clear(); run.clear(); runSite = 0; saidLost = false; diggers.clear(); digSeen.clear(); }
     digNow.clear();
@@ -607,6 +613,12 @@ void OnTick(uintptr_t site) {
         TickUnit(*units[t.name], site, sc, cb + B->row * (size_t)t.idx, mine, lost);
     }
     TickDiggers(site, sc, cb, nctl, lost);
+}
+void OnTick(uintptr_t site) {
+    const double t0 = WallMs(); TickSite(site); costTick.Add(WallMs() - t0);
+    if (++costTicks < 3600) return;
+    if (ml) ml->Log(MOD, "cost: %d ticks, ms avg/max: whole tick %.2f/%.2f, a working loader's step %.2f/%.2f over %d steps (its way search takes at most 1.5 ms of a tick)", costTicks, costTick.Avg(), costTick.max, costCore.Avg(), costCore.max, costCore.n);
+    costTick = costCore = Cost(); costTicks = 0;
 }
 
 // ---- the step without the loader's help, as Fleet Board does it: a loader older than the game gives no events on it, but its

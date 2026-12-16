@@ -75,7 +75,7 @@ void Board::SetNav(NavData d) {
     }
     if (d.grid && d.grid != navGrid) { navGrid = d.grid; gridDirty = true; condDirty = true; }
     if (d.fine != fineGround) { fineGround = d.fine; condDirty = true; }
-    oreGrid = d.ore;
+    if (d.ore != oreGrid) { orePrev = oreGrid; oreGrid = d.ore; oreSeq++; }
 }
 void Board::RoadsChanged() {
     graphDirty = true; condDirty = true;
@@ -106,7 +106,7 @@ void Board::PumpNav() {
         }
         if (!a.ok) {
             if (IsSpot(r.goal)) SpotFailed(r.goal);   // a fill spot it cannot get to: after twice, another
-            if (r.st == Run::ToLoad) if (Job* j = FindJob(r.job); j && j->load == r.goal && now - j->loadMovedAt < 60 && now >= j->loadMovedAt)   // the board just moved the load place there (board_level.cpp): somewhere else
+            if (r.st == Run::ToLoad) if (Job* j = FindJob(r.job); j && j->load == r.goal && now - j->loadMovedAt < 60 && now >= j->loadMovedAt && a.why.rfind("no way to back out", 0) != 0 && a.why.rfind("no room to", 0) != 0 && a.why.rfind("it stands", 0) != 0)   // (not for where the truck itself stands: boxed in, no room to turn)   // the board just moved the load place there (board_level.cpp): somewhere else
                 if (Place* lp = FindPlace(r.goal); lp && MoveLoadLevel(*j, *lp, 1.0, std::string("the trucks could not get to where it was: ") + a.why)) continue;
             if (a.why != r.lastFail) Log(2, "%s: cannot get to %s: %s", r.name.c_str(), to.c_str(), a.why.c_str());
             r.lastFail = a.why; r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "cannot get to " + to + ": " + a.why; continue;
