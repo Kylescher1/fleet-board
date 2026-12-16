@@ -355,7 +355,7 @@ public:
     bool Start(const In& in) {
         if (!dig.set) { Say("Set the dig place first"); return false; }
         st = Stats(); why.clear(); contactKnown = false; for (auto& l : lanes) l = Lane(); doneTruck = loadTruck = -1; bucketsIn = 0; emptyN = 0; nB = 0; tryN = 0; held = false; holdT = 0; stuck = 0; iv = 0; honkT = 0; more = 0; noWay = 0;
-        leg = THINK; thinking = false; boxed = 0; rest0 = 0; freed = 0; tried.clear(); keeper = WayKeeper();
+        leg = THINK; thinking = false; boxed = 0; rest0 = 0; freed = 0; tried.clear(); loose[0] = loose[1] = 0; escN = 0; failedAt.clear(); keeper = WayKeeper();
         if (OverTruck(in)) { Pose s{in.org + Dir(in.h) * AXLE_Z, in.h, in.g}; line = {s.p, in.h}; dumpLift = in.lift; Go(LEAVE, "starting with the bucket over a truck"); } else
         if (in.kg > 0.5 * cfg.bucketKg) Go(BACKED(in) ? WAIT : BACK, "starting with a full bucket"); else { PickLane(); Go(TO_DIG, "start"); NewDrive(); }
         return true;
@@ -406,7 +406,7 @@ public:
             Track(in, s, o); Speed(in, down ? 1.0 : a < -1.5 ? 0.6 : 0, o);
             if (down || lies || (T() > 6 && flat && e > -0.35)) {
                 if (!down) { shift = onGrade ? Cl(shift - e, 0, 3.0) : Cl(shift - e, -0.6, 1.2); Log("the bucket lies on the ground %+.2f m from the grade: digs from there", shift); }
-                Go(PUSH, "bucket on the ground"); touch = 0; touched = false; rise = 0; best = in.kg; grow = t; noseMax = 0; lowN = 0; cutAt = a; kgIn = in.kg; vTop = 0; }
+                Go(PUSH, "bucket on the ground"); touch = 0; touched = false; rise = 0; best = in.kg; grow = t; noseMax = 0; lowN = 0; cutAt = a; kgIn = in.kg; vTop = 0; pushFar = 0; pushStall = false; pushKgEnd = in.kg; }
             else if (T() > 9) {                           // it hangs: off again and at it from a little further back, then beside there
                 Log("the bucket stays %.2f m over the ground (boom %.0f, bucket %.0f, nose %.0f deg)", -e, in.lift / DEG, in.tilt / DEG, in.pitch / DEG);
                 if (++lowN > 4) Fail("the bucket does not get down to the ground"); else { if (lowN == 2 || lowN == 4) lane = (lane + 1) % 3; bite = 2; more = 1.0 * lowN; Go(BACK, "tries it again"); } } break; }
@@ -416,7 +416,7 @@ public:
             // (on grade it holds the slice it came down at: level with the grade, or one slice under the ground over it)
             if (!onGrade) { double ds = std::max(0.0, a - cutAt); cutAt = std::max(cutAt, a); shift += Cl(-shift, -0.16 * ds, 0.16 * ds); }
             Nose(nose); if (nose > 2.2 * DEG) rise = std::min(0.45, rise + 0.35 * DT); else rise = std::max(0.0, rise - 0.08 * DT);
-            Edge(in, s, o, 0.03 + rise + shift, -7 * DEG); Track(in, s, o);
+            Edge(in, s, o, 0.03 + rise + shift - (onGrade ? 0 : lanes[lane].deep), -7 * DEG); Track(in, s, o);
             // the face: where material starts to come in, or where it slows against something having been well under way. (Not merely
             // slow: it starts the push nearly standing, and with what an earlier bite left in the bucket that once read as the face, 9 m
             // short of it.) Where the face is, only a bite that brought something says (in CURL)
@@ -425,8 +425,19 @@ public:
             bool known = contactKnown && a < contact - 2.0; Speed(in, known ? 1.8 : 1.4, o); if (touched) { o.drive = 0.75; o.brake = 0; }
             if (nose > 5 * DEG) o.drive = std::min(o.drive, 0.35);
             stall = touched && in.v < 0.15 ? stall + DT : 0;
-            if (in.kg > kgIn + curlFrac * (cfg.bucketKg - kgIn) || stall > 0.35 || (touched && a - touch > 2.2 + (lanes[lane].poor ? 1.2 : 0))) { Go(FILL, "material in"); best = in.kg; grow = t; }
-            else if (a > 9) Fail("no material found along the dig line");
+            // how far past the face: 2.2 m, and on while the bucket still fills as it goes (a thin bed of ore on a bench, live 16 Dec: 1.3 to
+            // 1.5 t a bite of a 5.2 t bucket, three bites a bucket; every bite is a back-out and a lowering more). On at most to 6 m
+            if (touched && a - pushA >= 0.6) { pushGain = in.kg - pushKg; pushA = a; pushKg = in.kg; }
+            if (!touched) { pushA = a; pushKg = in.kg; pushGain = 1e9; }
+            const double reach = 2.2 + (lanes[lane].poor ? 1.2 : 0), far = touched ? a - touch : 0;
+            const bool fills = pushGain >= 150 && nose < 4 * DEG && far < PUSH_MAX;
+            // a pile's face slows it as the bucket fills, and the curl does the rest there (curlFrac). On a bed it goes on at speed with
+            // the bucket filling as it goes: there it pushes on till the bucket is nearly full (the curl adds little to a bed)
+            const bool bedFills = fills && touched && in.v > 0.5 && in.kg < BED_FILL * cfg.bucketKg;
+            const bool half = in.kg > kgIn + curlFrac * (cfg.bucketKg - kgIn) && !bedFills;
+            if (half || stall > 0.35 || (touched && far > reach && !fills)) { if (far > reach + 0.3) Log("pushed %.1f m into it, %.0f kg in", far, in.kg);
+                pushFar = far; pushStall = stall > 0.35; pushKgEnd = in.kg; Go(FILL, "material in"); best = in.kg; grow = t; }
+            else if (a > 9 && (!touched || far > PUSH_MAX + 0.5)) Fail("no material found along the dig line");
             else if (T() > 25) { char b[160]; snprintf(b, sizeof b, "gets nowhere into the pile in lane %d (%.0f kg in the bucket)", lane, in.kg);
                 if (Poor(b, "it does not get into the pile: move the dig place")) { o.brake = 1; return o; } Go(BACK, "gets nowhere, tries it again"); } break; }
         case FILL: {                                      // boom up and bucket in together, the pile's answer decides how fast
@@ -445,6 +456,14 @@ public:
                 // in; and when it keeps coming up empty whatever lane it takes, it asks for another dig place
                 const double frac = in.kg / cfg.bucketKg, gain = (in.kg - kgIn) / cfg.bucketKg, room = 1 - kgIn / cfg.bucketKg;
                 const bool poor = gain < std::min(LOW, 0.5 * room); nB++;
+                // a bite that came in thin but did come in (a bed of ore on the floor: the edge rode over it, 10 cm of it a bite): the next one
+                // there cuts deeper, 10 cm at a time to 30 cm; one that fills well eases off again
+                // (by the first bite of a bucket: a long push, the front staying down, and the bucket still short: deeper; a stall, the front
+                // coming up, or a bucket full in well under the whole way: shallower again)
+                if (touched && !onGrade && kgIn < 0.2 * cfg.bucketKg) { Lane& L = lanes[lane]; const double was = L.deep, perM = (pushKgEnd - kgIn) / std::max(0.5, pushFar);
+                    if (pushStall || noseMax > 6 * DEG || (frac >= FULL && pushFar < 0.6 * PUSH_MAX)) L.deep = std::max(0.0, L.deep - DEEP_STEP);
+                    else if (pushFar > 4.0 && frac < FULL && gain > 0.05 && noseMax < 4 * DEG) L.deep = std::min(DEEP_MAX, L.deep + DEEP_STEP);
+                    if (L.deep != was) Log("lane %d: %.0f kg that bite, %.0f kg a metre over %.1f m: cuts %.0f cm under the ground next", lane, in.kg - kgIn, perM, pushFar, L.deep * 100); }
                 if (!poor && touched) { contact = touch; contactKnown = true; lanes[lane].at = touch; lanes[lane].known = true; }   // a bite that brought something: the face is there
                 const bool take = bite == 3 || frac >= FULL || (nB >= MAXB && frac >= 0.5);   // (bite 3: too steep there, it takes what it has)
                 if (!take && poor) {
@@ -546,10 +565,14 @@ private:
     static constexpr double ENTRY = 4.2;                  // the dig line's straight part starts this far before the place
     static constexpr double RUNIN = 3.7;                  // where the bucket must be up by, before the truck
     enum Leg { THINK, WAY, FWD, ESC };
-    struct Lane { bool known = false, lean = false; double at = 0, kg = 0; int n = 0, poor = 0; } lanes[3];   // poor: buckets it came up (nearly) empty from there
+    struct Lane { bool known = false, lean = false; double at = 0, kg = 0, deep = 0; int n = 0, poor = 0; } lanes[3];   // deep: how far under the ground the edge cuts there (light bites: deeper)   // poor: buckets it came up (nearly) empty from there
     SlipMeter meter; Planner pl; Leg leg = THINK; size_t at = 0; double hold = 0, t = 0, t0 = 0, iv = 0, holdT = 0, stuck = 0, dumpLift = 0.7, dumpTilt = TILT_MIN, low = 0;
     double steepT = 0, shift = 0, armL = 0, armT = 0, cutAt = 0; int steepN = 0, lastDir = 1, rests = 0, lowN = 0; unsigned tick2 = 0;
-    double edgeTilt = 0, edgeLift = 0, rise = 0, best = 0, grow = 0, noseMax = 0, touch = 0, contact = 0, stall = 0, kg0 = 0, bed0 = 0, shakeT = 0, honkT = 0; bool touched = false, contactKnown = false, holdHinge = false;
+    // a bed of ore on the floor (not a pile): pushes on up to PUSH_MAX m past where it came in while the bucket fills, till BED_FILL of
+    // it. One that went far (over 4 m) and still left the bucket short: the next bite there cuts DEEP_STEP deeper, to DEEP_MAX under the
+    // ground (with a load in, the bucket tipped no further than -8 deg, it reaches some 4 cm under it whatever is asked)
+    static constexpr double PUSH_MAX = 9.0, BED_FILL = 0.92, DEEP_STEP = 0.05, DEEP_MAX = 0.10;
+    double pushA = 0, pushKg = 0, pushGain = 1e9, pushFar = 0, pushKgEnd = 0; bool pushStall = false; double edgeTilt = 0, edgeLift = 0, rise = 0, best = 0, grow = 0, noseMax = 0, touch = 0, contact = 0, stall = 0, kg0 = 0, bed0 = 0, shakeT = 0, honkT = 0; bool touched = false, contactKnown = false, holdHinge = false;
     double more = 0, kgIn = 0, vTop = 0; int noWay = 0;   // kgIn: in the bucket already as this bite went in
     // a lane that gave (next to) nothing: not that one again soon, and the next one pushed further in. So many in a row whatever the
     // lane: there is nothing to dig here, it stops and says so (on the board). True: it has stopped
@@ -646,7 +669,7 @@ private:
         for (auto& b : in.others) if (Dist2(b.c, s.p) < 35.0 * 35.0 && fp.ClearBox(BoxFast(b), 0)) v.push_back(b);
         return v;
     }
-    void NewDrive() { leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; }
+    void NewDrive() { leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; escN = 0; failedAt.clear(); }
     // the hinge angle that keeps it on the way for the next few metres: each angle is tried in the mind with the same
     // Move() the way was planned with, so the front half's swing while the hinge turns is expected, not "corrected"
     double Ahead(const Pose& s, const std::vector<Step>& p, double u, double v, const std::vector<Box>& obs) const {
@@ -702,9 +725,10 @@ private:
         double best = -1; for (int dir : {-1, 1}) for (int n = -3; n <= 3; n++) { double g = n * 11 * DEG; for (double far : {1.0, 2.0, 3.5, 5.0}) {
             if (far == 1.0 && !tried.empty() && std::find(tried.begin(), tried.end(), dir * 10 + n) != tried.end()) break;
             if (Hits(s, 0, dir, g, obs, far, true)) break; Pose q = s; for (double d = 0; d < far; d += 0.1) Move(q, dir * 0.1, 1.0, g, slip);
-            double w = Gap(q, obsF) + 0.15 * far - 0.004 * fabs(n) + 0.3 * (dir != escDir); if (w > best) { best = w; escG = g; escTo = far; bestDir = dir; escId = dir * 10 + n; } } }
+            double w = Gap(q, obsF) + 0.15 * far - 0.004 * fabs(n); for (V2 f : failedAt) if (Dist2(q.p, f) < 2.5 * 2.5) w -= 1.0; if (w > best) { best = w; escG = g; escTo = far; bestDir = dir; escId = dir * 10 + n; } } }
         if (best < 0) { if (tried.empty()) return false; tried.clear(); return Escape(s, obs); } escDir = bestDir; escFrom = s.p; escT = t; leg = ESC; Log("moves %.1f m %s to get more room", escTo, escDir > 0 ? "forward" : "back"); return true;
     }
+    int loose[2] = {0, 0}, escN = 0; std::vector<V2> failedAt;   // loose: the looser search first (the strict one found nothing last time), to the pile / the truck
     int boxed = 0; double rest0 = 0; std::vector<int> tried; int escId = 0, freed = 0; double escG = 0, escTo = 0, escT = 0; V2 escFrom; int escDir = 0, bestDir = 0;
     bool BackClear(const In& in, const Pose& s, double want) const {
         scratchFast.clear(); scratchFast.reserve(in.trucks.size() * 2 + in.others.size());
@@ -720,7 +744,11 @@ private:
         if (leg == THINK) {
             Brake(in, o); if (fabs(in.v) > 0.08 || t < rest0) return 0;
             if (!thinking) { if (++legs > 8) return -1; meter.Commit(slip); pl.ground = ground; pl.steepLim = 17 * DEG; pl.anyLine = noWay > 0; aligned = false; thinking = true; relaxed = false;
-                Room rm{dig.p - Dir(dig.h) * 3, ls[0].p, cfg.room}; V2 d = s.p; if (!rm.In(d)) rm.r = 1e9; pl.Start(s, ls, slip, obs, rm, need, strict ? RUNIN : 0); way = rm; }
+                Room rm{dig.p - Dir(dig.h) * 3, ls[0].p, cfg.room}; V2 d = s.p; if (!rm.In(d)) rm.r = 1e9; way = rm;
+                // the strict search found nothing the last time this way and the looser one did (live, 16 Dec: before nearly every trip
+                // to the truck, 16000 places for nothing first): the looser one straight away. The strict one again every 4th time
+                int& lz = loose[strict]; if (lz > 0 && lz++ % 4 != 0) { relaxed = true; way.r += 10; pl.steepLim = 24 * DEG; pl.anyLine = true; pl.Start(s, ls, slip, obs, way, std::max(0.8, need - 1), strict ? RUNIN : 0); }
+                else pl.Start(s, ls, slip, obs, rm, need, strict ? RUNIN : 0); }
             // as much of the search as fits in a millisecond and a half of the game's frame (it used to be 30 places a tick: a search
             // that came to nothing stood the loader still for 9 s, with a full bucket and the truck waiting)
             // (2400 places a tick at most; in the game also no more than planMs of the frame, a cap for a slow PC. The tests set planMs 0:
@@ -728,9 +756,12 @@ private:
             { using C = std::chrono::steady_clock; auto t0 = C::now(); const auto cap = std::chrono::microseconds((long long)(planMs * 1000)); int done = 0; do { pl.Work(40); done += 40; } while (pl.Busy() && done < 2400 && (planMs <= 0 || C::now() - t0 < cap)); }
             if (pl.Busy()) return 0;
             if (!pl.found) Log("no way found%s: %d places looked at, %s, %.1f m from the line's end", relaxed ? " (looser too)" : "", pl.looked, pl.Left() > 0 ? "nowhere left to go" : "gave up looking", std::hypot(s.p.x - ls[0].p.x, s.p.z - ls[0].p.z));
-            if (!pl.found && !relaxed) { relaxed = true; way.r += 10; pl.steepLim = 24 * DEG; pl.anyLine = true; pl.Start(s, ls, slip, obs, way, std::max(0.8, need - 1), strict ? RUNIN : 0); return 0; }
+            if (pl.found) { if (!relaxed) loose[strict] = 0; escN = 0; failedAt.clear(); }
+            if (!pl.found && !relaxed) { loose[strict] = 1; relaxed = true; way.r += 10; pl.steepLim = 24 * DEG; pl.anyLine = true; pl.Start(s, ls, slip, obs, way, std::max(0.8, need - 1), strict ? RUNIN : 0); return 0; }
             thinking = false; if (!pl.found) {
-                if (Escape(s, obs)) return 0;
+                // a few metres for more room till a way is found, never back to where it found none (three times at most; live: it rocked
+                // 5 m forward and back for minutes with trucks crowding the pit); then it waits for room, or gives up
+                failedAt.push_back(s.p); if (escN < 3 && Escape(s, obs)) { escN++; return 0; }
                 // boxed in by things that may move on (a truck queueing behind it): wait for that, two minutes at most
                 bool others = false; for (size_t i = 1; i < obs.size(); i++) if (Dist2(obs[i].c, s.p) < 144.0) others = true;
                 if (others && boxed < 24) {
