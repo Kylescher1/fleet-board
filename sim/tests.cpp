@@ -3730,20 +3730,26 @@ static void TestOreApron() {
     };
     Snapshot sn; double t = 1; auto tick = [&] { sn.t = t += 3; b.Tick(sn); };
     land(); tick();
-    Json r = Cmd(b, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":7,"h":0,"grade":0})");   // (not started: the dig place stays where it is put)
+    Json r = Cmd(b, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":7,"h":0,"grade":0})");
     CHECK(r["ok"].Bool(), "%s", r.Dump().c_str());
+    {   // the job runs: the board moves no dig place for what the bucket cuts or what came out (the note is advice)
+        int job = (int)r["job"].Num(); char buf[200]; int dump = (int)Cmd(b, R"({"op":"place.set","kind":"dump","x":-80,"z":-40,"h":0})")["id"].Num();
+        snprintf(buf, sizeof buf, R"({"op":"job.set","id":%d,"dump":%d,"addTruck":"hauler_2"})", job, dump); Cmd(b, buf);
+        snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(b, buf)["ok"].Bool(), "start");
+    }
     tick(); tick();
     auto note = [&] { return StateOf(b)["jobs"][(size_t)0]["oreNote"].Str(); };
     std::string n1 = note(); printf("  %s\n", n1.c_str());
     CHECK(n1.find("digging dirt") == 0 && n1.find("further up the bank") != std::string::npos, "ore up the bank, dirt under the bucket: it says dirt: %s", n1.c_str());
-    CHECK(n1.find("m of it") == std::string::npos, "and no depth of ore: %s", n1.c_str());
+    CHECK(n1.find("m of it") == std::string::npos && n1.find("moved") == std::string::npos, "and no depth of ore: %s", n1.c_str());
     apron = 0; land(); tick(); tick();   // the dirt is cut away down to the grade: ore under it, and the bank
     std::string n2 = note(); printf("  %s\n", n2.c_str());
-    CHECK(n2.find("digging rusty_ore (over 12 m of it)") == 0, "the dirt gone: ore, deeper than is read: %s", n2.c_str());
+    CHECK(n2.find("digging rusty_ore (over 12 m of it; ~100% ore in what it cuts first)") == 0, "the dirt gone: ore, deeper than is read: %s", n2.c_str());
     CHECK(n2.find("last bites ~0% ore") != std::string::npos && n2.find("move the dig place") != std::string::npos, "what came out was dirt, and it says so: %s", n2.c_str());
     bank = 1; land(); tick(); tick();    // a metre off the bank: ore
     std::string n3 = note(); printf("  %s\n", n3.c_str()); size_t at = n3.find("last bites ~"); double pc = at == std::string::npos ? -1 : atof(n3.c_str() + at + 12);
     CHECK(pc >= 50 && pc <= 65, "then ore: the last 15 m3 before and these 20 (%.0f%%): %s", pc, n3.c_str());
+    CHECK(Logged(b, "the ore is not where the bucket cuts") && !Logged(b, "moved"), "logged once as advice, and nothing moved");
     FleetLoaderOrder o; CHECK(b.LoaderOrder("large_loader_2", &o) && std::fabs(o.dig_x) < 1e-6 && std::fabs(o.dig_z - 7) < 1e-6, "the dig place is where it was put (%.1f, %.1f)", o.dig_x, o.dig_z);
 }
 

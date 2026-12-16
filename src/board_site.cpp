@@ -12,15 +12,17 @@
 // (under 15% of its cell still shows ore on top). A job's own dig place (OreTick) moves onto ore within 25 m when it digs none,
 // and a grade is not cut below the ore's bottom. Settings::oreFirst turns all of it off. Material not known: as before.
 //
-// What a loader gets is what its bucket cuts, not what shows up the bank (CutOre). At NE-ORE (December 2026) the dig line ran up
-// an ore bank (97% of the samples 0..8 m on had ore on top, "12.7 m of it") and the loads sold as 95% dirt: Steady Loader cuts to
-// the grade from where the ground first stands above it, there 2 to 5 m SHORT of the dig point, through a floor of dirt lying
-// 0.5 to 1 m over the grade, and its bucket was full before it came to the bank. So a dig place is judged by the ore's share by
-// volume of the first truckloads the loader cuts there: along the dig line from 6 m short of the point, what stands above the
+// What a loader gets is what its bucket cuts, not what shows up the bank (CutOre). At NE-ORE (December 2026) one dig place, at
+// (404.1, -542.5) facing 128, had ore on top of the samples from 4 m up its line on ("11.9 m of it" on the card) and its loads
+// sold as 95% dirt: Steady Loader cuts to the grade from where the ground first stands above it (its "foot", up to 5 m SHORT of
+// the dig point), and the first metres there were the pit's dirt floor. (The next place, at (404, -546) facing 120, with ore
+// on top from the point on, sold 98% ore.) So the card tells the ore's share by volume of the first truckloads the loader cuts: along the dig line from 6 m short of the point, what stands above the
 // cut (the grade; without one, the floor it comes in on), each sample's column taken from its layers (ore on top, what is not
 // ore under it, ore under that). And what did come out is watched (OreBites): where the ground came down between two surveys
 // along the dig line, and what those columns were made of: "last bites ~x% ore" on the card, as advice (the board moves no dig
-// place for it). The depth of the ore is read up to 12.7 m only: more than that is "over 12 m".
+// place for it, and whether it stays or moves onto ore goes by the samples with ore on top, as before). NOT YET CHECKED against
+// the game: that the layers are what they are taken for (GET /api/layers shows them). By the top material alone the two places
+// above came out as 68% and 84..93% in what is cut first, and 44% (sold: about 13%) and 91% (sold: 98%) in what came down. The depth of the ore is read up to 12.7 m only: more than that is "over 12 m".
 #include "nav.h"
 #include <cstdio>
 #include <cstring>
@@ -474,9 +476,9 @@ void Board::OreTick() {
         OreBites(j, dig);
         // what the last bites were (once 8 m3, a truckload's half, or more of them was seen): told on the card, as advice. The board
         // moves nothing for it: where the loader digs is the user's to say
-        bool bites = j.biteVol >= 8; double biteShare = bites ? j.biteOre / j.biteVol : 1; bool poor = bites && biteShare < STAY;
+        bool bites = j.biteVol >= 8; double biteShare = bites ? j.biteOre / j.biteVol : 1; bool poor = bites && biteShare < 0.6;   // (0.6: between the two places at NE-ORE, 44% where the loads sold as dirt and 91% where they sold as ore)
         if (poor && !j.bitePoorSaid && j.active) { j.bitePoorSaid = true; Log(1, "%s: the last bites at %s were ~%.0f%% ore (%.0f m3 seen come out of the ground): the ore is not where the bucket cuts", j.name.c_str(), dig->name.c_str(), 100 * biteShare, j.biteVol); }
-        if (!bites || biteShare >= GO) j.bitePoorSaid = false;
+        if (!bites || biteShare >= 0.75) j.bitePoorSaid = false;
         auto thickWords = [&](const OreLook& K) { char t[48]; if (K.deep) snprintf(t, sizeof t, "over %.0f m of it", std::floor(OreGrid::CAP)); else snprintf(t, sizeof t, "%.1f m of it", K.thick); return std::string(t); };
         auto biteWords = [&] { char t[96] = ""; if (bites) snprintf(t, sizeof t, "; last bites ~%.0f%% ore%s", 100 * biteShare, poor ? ": move the dig place onto the ore?" : ""); return std::string(t); };
         // the ore's bottom along the dig line: found while it is mostly ore, and kept for that dig place while it is dug (as the ore
@@ -486,13 +488,15 @@ void Board::OreTick() {
         if (dig) j.oreFloorAt = dig->p;
         double floor = j.oreFloorSeen;
         bool atFloor = !std::isnan(floor) && !std::isnan(L.y) && L.y <= floor + 0.25;   // dug down to the ore's bottom: what is left is under it
-        if (L.known && L.frac >= STAY && !atFloor) {
-            snprintf(b, sizeof b, "digging %s (%s)", L.top.c_str(), thickWords(L).c_str()); note = b;
+        if (L.known && L.onTop >= STAY && !atFloor) {   // (by the samples with ore on top, as before: what it cuts is for the card only)
+            if (L.cutVol > 0 && L.frac < STAY) snprintf(b, sizeof b, "digging %s (~%.0f%% ore in what it cuts first there: the ore is further up the bank)", L.top.c_str(), 100 * L.frac);
+            else if (L.cutVol > 0) snprintf(b, sizeof b, "digging %s (%s; ~%.0f%% ore in what it cuts first)", L.top.c_str(), thickWords(L).c_str(), 100 * L.frac);
+            else snprintf(b, sizeof b, "digging %s (%s)", L.top.c_str(), thickWords(L).c_str());
+            note = b;
             if (j.oreMoved && Dist(dig->p, j.oreSetTo) < 0.1) { snprintf(b, sizeof b, ": moved %.0f m onto it from where it was set", Dist(dig->p, j.oreHome)); note += b; }
             note += biteWords();
         } else if (L.known) {
             note = atFloor ? "down to the bottom of the " + L.top : "digging " + L.top;
-            if (L.cutVol > 0 && L.frac < STAY && L.onTop >= 0.5 && !atFloor) { snprintf(b, sizeof b, " (%.0f%% ore in what it cuts first there: the ore is further up the bank)", 100 * L.frac); note += b; }
             note += biteWords();
             if (set.oreFirst && !j.site) {
                 // where the dig place was set: the board's own moves are measured from there, so it never wanders off step by step
