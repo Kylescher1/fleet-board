@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "../steady-loader/src/ready.h"
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
@@ -190,7 +191,27 @@ void World::Step(double dt) {
         else {
             V2 dig{o.dig_x, o.dig_z}; L.dig_h = o.dig_heading;
             const FleetLoaderTruck* ready = nullptr;
-            for (int i = 0; i < o.truck_count; i++) if (o.trucks[i].ready && !L.refuses && (L.loading.empty() || L.loading == o.trucks[i].name)) ready = &o.trucks[i];
+            std::string veto, vkey;
+            for (int i = 0; i < o.truck_count; i++) if (o.trucks[i].ready && !L.refuses && (L.loading.empty() || L.loading == o.trucks[i].name)) {
+                if (L.judges) if (SimM* tr = Find(o.trucks[i].name)) {   // as Steady Loader (game.cpp ReadHauler, ready.h)
+                    V2& sp = L.stillP[tr->name]; int& sn = L.stillN[tr->name]; if (Dist(sp, tr->p) > 0.05) { sp = tr->p; sn = 0; } else sn++;
+                    sl::Stance st; st.stillN = sn; const CostGrid* gr = hills ? hills.get() : board.Ground();
+                    if (gr) {   // its rear frame: behind the hinge, along its rear heading
+                        const Geometry G = tr->G(); const double hr = tr->HR(); const V2 hinge = tr->p - Dir(tr->hf) * G.lf, f = Dir(hr), l = Left(hr); double sx = 0, sz = 0; int n = 0;
+                        for (double a = -G.lr - 2; a <= 0.01; a += 0.5) for (double w : {-1.4, 0.0, 1.4}) { V2 q = hinge + f * a + l * w; if (!gr->In(q, 1)) continue; int k = gr->At(q); sx += gr->gx[k]; sz += gr->gz[k]; n++; }
+                        if (n) { sx /= n; sz /= n; double al = sx * f.x + sz * f.z, cr = sx * l.x + sz * l.z, k = 1 / std::sqrt(1 + al * al + cr * cr); st.roll = cr * k; st.pitch = al * k; }
+                    }
+                    const bool begun = L.loading == tr->name && L.bucketsIn > 0; sl::Readiness rd = sl::Judge(st, begun);
+                    if (!rd.ready) { if (vkey.empty()) { vkey = tr->name + "/" + std::to_string((int)rd.why); veto = sl::WhyNotTaken(tr->name, rd, true, 0, 45); }
+                                     if (rd.why == sl::NotReady::Leans || rd.why == sl::NotReady::Nose) L.worstLeanDeg = std::max(L.worstLeanDeg, rd.deg); continue; }
+                }
+                ready = &o.trucks[i];
+            }
+            if (L.judges) {   // its reason, once the same one has lasted 2 s (game.cpp: u.veto)
+                if (vkey != L.vetoKey) { L.vetoKey = vkey; L.vetoT = t; L.problem.clear(); }
+                else if (!vkey.empty() && t - L.vetoT > 2 && L.problem.empty()) { L.problem = veto; if (veto.find("deg") != std::string::npos) L.refusedLean++; }
+                else if (!vkey.empty() && !L.problem.empty() && L.problem != veto && veto.find("deg") != std::string::npos) L.problem = veto;
+            }
             if (!ready && !L.loading.empty()) { if (L.pouring) L.dropped++; L.pouring = false; L.loading.clear(); L.bucketsIn = 0; }   // the truck went
             if (!ready && L.waits) {
                 // as Steady Loader: to the pile, 5 s there, and full back out 7 m to wait for a truck

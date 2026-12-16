@@ -47,6 +47,9 @@ struct FakeLoader {
     bool pours = false, pouring = false; int dropped = 0;
     // refuses: it does not take a truck the board calls ready, and says why in its report's problem ("" as an older Steady Loader)
     bool refuses = false; std::string problem;
+    // judges: as Steady Loader does (ready.h), it takes a truck only when it has stood still a second and stands about level: its lean
+    // read off the ground under the truck's rear frame (World::hills, else the board's ground); refused for 2 s, it says why (problem)
+    bool judges = false; std::map<std::string, V2> stillP; std::map<std::string, int> stillN; std::string vetoKey; double vetoT = -1; int refusedLean = 0; double worstLeanDeg = 0;
     // waits: as Steady Loader does, full it backs out 7 m from the pile and waits there for a truck (not to and fro as above).
     // clears: and, as Steady Loader does now (core.h MakeWay, from the board's FleetBoardLoadWay), it does not wait on the trucks'
     // way in, and moves clear for a truck that has stood waiting for it for 10 s. madeWay: how often it did (2: only that, as if neither the way in nor the truck's way were known)
