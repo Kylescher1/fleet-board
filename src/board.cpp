@@ -198,6 +198,8 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     PumpNav(); PumpCond();
     for (auto it = badSpots.begin(); it != badSpots.end();) if (now > it->until || it->t > now + 1) { Log(0, "the bad ground at %.0f, %.0f (%s) is no longer avoided: its time is up", it->p.x, it->p.z, it->what.c_str()); it = badSpots.erase(it); } else ++it;
     SiteTick();   // an ore site: on to its next dig point when this one is dug
+    DigFailTick();   // the loader found nothing to dig: its dig place to the nearest face (board_site.cpp)
+    OreTick();    // ore first: a job's dig place onto ore close by, and what it digs for the card (board_site.cpp)
     DiggerTick();   // an excavator just set up: its job's places fitted to its reach, and the job that waited for it starts (board_digger.cpp)
 
     BringLoaders();   // a job's loader that is far from its dig
@@ -1624,7 +1626,8 @@ int Board::LoaderOrder(const char* loader, FleetLoaderOrder* out) {
     auto br = runs.find(loader); const bool brought = (br != runs.end() && br->second.bring) || LoaderFar(*j);   // the board drives it there first
     out->active = j->active && !j->paused && loaderNeeded && host && !brought && !(seated == loader && !set.driveWhileSeated);
     snprintf(out->job, sizeof out->job, "%s", j->name.c_str());
-    out->dig_x = dig->p.x; out->dig_z = dig->p.z; out->dig_heading = dig->h; { double gy, gs; bool g = GradeOf(*dig, gy, gs); out->has_grade = g && (dig->hasGrade || dig->gradeGroup >= 0); out->grade_y = gy; }
+    out->dig_x = dig->p.x; out->dig_z = dig->p.z; out->dig_heading = dig->h; { double gy, gs; bool g = GradeOf(*dig, gy, gs); out->has_grade = g && (dig->hasGrade || dig->gradeGroup >= 0); out->grade_y = gy;
+        if (out->has_grade && !std::isnan(j->oreFloor) && j->oreFloor > gy) out->grade_y = j->oreFloor; }   // ore first: not below the ore's bottom (OreTick)
     if (const Place* lp = FindPlace(j->load)) { out->load_x = lp->p.x; out->load_z = lp->p.z; out->load_heading = lp->h; }
     out->buckets_per_truck = j->trucks.empty() ? j->buckets : 0;   // of the truck that stands there (set below)
     for (auto& t : j->trucks) {
@@ -1665,7 +1668,11 @@ void Board::LoaderReport(const char* loader, const FleetLoaderReport* rep) {
             lr.bucketPeak = 0;
         }
     }
-    if (lr.rep.problem[0] && prevProblem != lr.rep.problem) Log(2, "%s: %s", loader, lr.rep.problem);
+    {   // nothing to dig there (Steady Loader's words, core.h Fail/Poor and game.cpp SetDig): the board finds it another place (DigFailTick)
+        std::string p = lr.rep.problem;
+        lr.failNow = p.find("no material") != std::string::npos || p.find("move the dig place") != std::string::npos || p.find("no pile") != std::string::npos;
+        if (lr.rep.problem[0] && prevProblem != lr.rep.problem) { Log(2, "%s: %s", loader, lr.rep.problem); if (lr.failNow) lr.failAt = now; }
+    }
 }
 bool Board::Pouring(const std::string& loader, const std::string& truck) const {
     auto it = loaders.find(loader); if (it == loaders.end() || it->second.repT < 0 || now - it->second.repT > 3) return false;
@@ -1777,7 +1784,7 @@ Json Board::SettingsJ() const {
     Json o = Json::Obj();
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
-    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("lineSide", set.lineSide); o.Set("lineDeg", set.lineDeg); o.Set("driveWhileSeated", set.driveWhileSeated);
+    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("lineSide", set.lineSide); o.Set("lineDeg", set.lineDeg); o.Set("driveWhileSeated", set.driveWhileSeated); o.Set("oreFirst", set.oreFirst);
     o.Set("gradeSpeed", set.gradeSpeed); o.Set("bladeSeconds", set.bladeSeconds); o.Set("bladeWidth", set.bladeWidth); o.Set("gradeEveryTrips", set.gradeEveryTrips); o.Set("feedBelow", set.feedBelow);
     o.Set("vibInput", set.vibInput); o.Set("vibValue", set.vibValue); o.Set("rollYield", set.rollYield);
     Json rl = Json::Arr(); for (auto& n : set.rollers) rl.Push(n); o.Set("rollers", rl);
@@ -1792,6 +1799,7 @@ void Board::ReadSettings(const Json& j) {
     num("gradeSpeed", set.gradeSpeed, 1, 12); num("bladeSeconds", set.bladeSeconds, 0.5, 10); num("bladeWidth", set.bladeWidth, 1.5, 8); num("gradeEveryTrips", set.gradeEveryTrips, 5, 500); num("feedBelow", set.feedBelow, 0.3, 8);
     num("bladeRate", set.bladeRate, 0.05, 2); if (j.Has("bladeOk") && j["bladeOk"].t == Json::NUM) set.bladeOk = (int)Cl(j["bladeOk"].n, -1, 0xE0);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
+    if (j.Has("oreFirst")) set.oreFirst = j["oreFirst"].Bool();
     if (j.Has("vibInput") && j["vibInput"].t == Json::NUM) { int k = (int)std::lround(j["vibInput"].n); set.vibInput = k < 0 || k > 56 || k == 0 || k == 1 || k == 4 || k == 5 || k == 12 || k == 13 ? -1 : k; }   // never drive, steer, brake, park or the tracks
     num("vibValue", set.vibValue, -1, 1); num("rollYield", set.rollYield, 10, 600);
     if (j.Has("rollers") && j["rollers"].t == Json::ARR) { set.rollers.clear(); for (size_t i = 0; i < j["rollers"].Size() && i < 32; i++) if (!j["rollers"][i].Str().empty()) set.rollers.push_back(j["rollers"][i].Str().substr(0, 60)); }
@@ -1893,7 +1901,7 @@ std::string Board::State(bool full) {
     o.Set("machines", std::move(ms));
     Json js = Json::Arr();
     for (auto& jb : jobs) {
-        Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (jb.startAfterSetup) x.Set("settingUp", true); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
+        Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (!jb.oreNote.empty()) x.Set("oreNote", jb.oreNote); if (!jb.digMoved.empty()) { auto li = loaders.find(jb.loader); if (now - jb.digMovedAt < 300 || (li != loaders.end() && li->second.rep.problem[0])) x.Set("digMoved", jb.digMoved); } if (jb.startAfterSetup) x.Set("settingUp", true); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
         int loads = 0, tips = 0, flagged = 0, retries = 0, misses = 0, posed = 0, lineups = 0; double leftKg = 0, sideSum = 0, turnSum = 0, sideMax = 0, turnMax = 0;
         double td = 0, tl = 0, tu = 0, tw = 0, tb = 0;
         for (auto& t : jb.trucks) {

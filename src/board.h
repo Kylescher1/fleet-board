@@ -63,7 +63,17 @@ struct NavGrid {                     // w x h samples, row after row along x: sa
 struct GameRoad { std::string key, name; std::vector<V2> pts; std::vector<double> grade; };   // one unbroken run of grade sticks; key keeps it apart from the others. grade: each stick's height (may be empty)
 struct FineGround;                   // roadcond.h: the game's heights at full resolution along the roads
 struct GradeStick { int group = 0; V2 p; double y = 0; };   // one grade stick: its group (the colour it was set with in the game, 0..7) and grade height
-struct NavData { std::shared_ptr<const NavGrid> grid; std::vector<GameRoad> roads; std::shared_ptr<const FineGround> fine; std::vector<GradeStick> sticks; };
+// the ground's top material, for digging ore rather than dirt (survey.cpp reads it; board_site.cpp uses it). Its own samples
+// (as NavGrid's, but kept apart so ore being dug out does not make the route planner start over)
+struct OreGrid {
+    int w = 0, h = 0; double step = 0, x0 = 0, z0 = 0;
+    std::vector<uint8_t> top;        // the top layer's material: its id, an index into mats
+    std::vector<float> ore;          // m of ore from the surface down (layers of ore one under the other); 0: the top layer is not ore
+    std::vector<float> y;            // the ground's height
+    std::vector<std::string> mats;   // the site's materials by id ("dirt", "rusty_ore", ...)
+};
+bool IsOre(const std::string& material);   // the ONE test of what counts as ore: "rusty_ore", "blue_ore_2", "quartz", "quartz_gravel"...
+struct NavData { std::shared_ptr<const NavGrid> grid; std::vector<GameRoad> roads; std::shared_ptr<const FineGround> fine; std::vector<GradeStick> sticks; std::shared_ptr<const OreGrid> ore; };
 // ---- what the board asks of a machine this tick. Values as the game's inputs take them.
 struct Controls {
     std::string name;
@@ -102,6 +112,8 @@ struct Road {
 };
 // a point a job's legs pass through (manual.cpp), facing h when hasH
 struct Waypoint { int id = 0; std::string name; V2 p; bool hasH = false; double h = 0; };
+struct OreLook { bool known = false; int n = 0; double frac = 0, thick = 0, floor = NAN, y = NAN; std::string top; };   // frac: of the samples, those with ore on top; thick: their mean ore; floor: the ore's bottom, mean; y: the ground, mean; top: the most common top (ore, when frac >= 0.2)
+struct DigSpot { V2 p; double h = 0; OreLook ore; int level = 0; bool face = false, isOre = false; };   // a dig place found for a job (Board::FindDigSpot)
 struct Job {
     int id = 0; std::string name;
     std::string loader;              // the machine that digs and loads ("" = the trucks are loaded by hand: press Send)
@@ -113,6 +125,11 @@ struct Job {
     double activeS = 0;              // total seconds the job has been actively running (not paused)
     int site = 0;                    // an ore site the loader works through (DigSite): the board moves the dig place from point to point
     std::vector<int> viaLoad, viaDump;   // waypoints the way to the load place, and to the dump, passes through, in order (manual.cpp)
+    // (not saved) ore first (board_site.cpp, OreTick): what its dig place digs, for the card; the ore's bottom there (a grade is not
+    // cut below it); and when the board moved the dig place onto ore, where it was set (home) and where it was put (setTo)
+    double oreLookAt = -1e9; bool oreFound = false, oreInWay = false; DigSpot oreFoundSpot;   // (OreTick: the last search)
+    std::vector<V2> digFailed; std::string digMoved; double digMovedAt = -1e9;   // (not saved) dig points the loader found nothing at; the last time the board moved the dig place for it, and why (DigFailTick)
+    std::string oreNote; double oreFloor = NAN, oreFloorSeen = NAN, oreAt = -1e9, oreMovedAt = -1e9; V2 oreHome, oreSetTo, oreFloorAt; bool oreMoved = false;   // oreFloor: as told (to 10 cm); oreFloorSeen: as found at oreFloorAt
     bool startAfterSetup = false;    // (not saved) Start was pressed with an excavator not set up: its setup runs, then the job starts (board_digger.cpp)
 };
 // an ore site: an area the loader digs out one dig point after another (board_site.cpp). The points are made from the outline:
@@ -129,6 +146,7 @@ struct DigSite {
     double y0 = NAN; int loadsAt = 0;       // the ground over the current point when it was started; truckloads taken from it
     V2 loadFor; double loadForH = 0; bool loadForSet = false;   // the dig point the load spot was last put for: it keeps its place against that
     int lastSum = -1;                // (not saved) the job's truckloads counted so far
+    int hasOre = -1; double oreAt = -1e9;   // (not saved) whether any of its points has ore on top (-1: not known), as last looked at
     double oldH = 0, oldStep = 6;    // (not saved) the heading and spacing the cells were made with
 };
 // a roll job: a roller drives a stretch of road slowly, back and forth, in overlapping strips across its width, N passes each.
@@ -175,6 +193,8 @@ struct Settings {
     double lineDeg = 3;              // deg: and so with its back half more crooked than this against the mark
     double wander = 0.6;             // m: each trip's line up to this much to the side of the last, where there is room, so wheels do not all run in the same ruts (0: off)
     bool driveWhileSeated = false;   // false: a machine you sit in is yours, the board leaves it alone
+    bool oreFirst = true;            // dig ore rather than dirt where the ground's material is known (board_site.cpp): ore sites pass over
+                                     // points with no ore on top, a job's dig place moves onto ore close by, a grade is not cut below the ore
     // road works (board_works.cpp)
     double gradeSpeed = 5;           // km/h: a dozer on a grading pass
     double bladeSeconds = 2.5;       // how long the blade is driven up after a pass (and 1.6 times that down before one)
@@ -324,6 +344,8 @@ struct LoaderRun {
     std::vector<V2> planP; std::vector<float> planT; V2 zoneP; double zoneR = 0, planAt = -1;
     double bucketPeak = 0;           // the most its bucket held on its way to the truck it loads (bucket_kg is 0 again once it is in)
     double waitSince = -1;           // since when it has said "full, waiting for a truck" (-1: it says something else)
+    bool failNow = false; double failSeenT = -1e9;   // it says so now; when the board last acted on it
+    double failAt = -1, failSeen = -1;   // when it last said its dig place has nothing to dig ("no material found along the dig line"...), and the last such the board acted on (DigFailTick)
 };
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
@@ -468,6 +490,7 @@ private:
     std::shared_ptr<const CostGrid> ground; std::shared_ptr<NavOut> navOut; std::unique_ptr<NavWorker> worker; bool ownThread = true;
     double planDelay = 0, planCpu = 0; std::vector<std::pair<double, RouteAnswer>> lateAnswers;
     // road condition: worked out on the worker's thread, at most every 2 s, when the ground, the fine ground or the roads changed
+    std::shared_ptr<const OreGrid> oreGrid;   // the ground's material (null: not known)
     std::shared_ptr<const FineGround> fineGround; std::shared_ptr<const RoadConds> conds; std::shared_ptr<CondOut> condOut;
     bool condDirty = false, condBusy = false; double condAt = -1e9; int condVer = 0; std::function<Json(const RoadFixAsk&)> fixHook;
     void PumpCond(); Json CondJ() const; Json RoadFix(const Json& c);
@@ -611,6 +634,21 @@ private:
     double SiteGround(const DigSite& s, int i) const;             // the mean ground height over a point's cell (NAN: not known)
     void SiteGo(Job& j, DigSite& s, const char* why);             // the job's dig place (and when it has gone far, its load spot) to the current point
     void SiteTick();                                              // dug down, or enough loads: on to the next point
+    // ore first (board_site.cpp): the ground's material over a strip ahead of a dig point, facing u: along it from a0 to a1, half wide
+    using OreLook = fb::OreLook; using DigSpot = fb::DigSpot;
+    OreLook OreIn(V2 p, double h, double a0, double a1, double half) const;
+    OreLook DigOre(const Place& dig) const { return OreIn(dig.p, dig.h, 0, 8, 2); }   // along the dig line, as far as the loader looks for the pile
+    OreLook SiteOre(const DigSite& s, int i) const;               // over a point's cell
+    int SiteNext(Job& j, DigSite& s, int from);                   // the next point to dig from `from` on (passing over those down to grade or with no ore); size(): none
+    bool SiteOreKnown(DigSite& s);                                // the site has ore on top somewhere (so points without it are passed over)
+    void OreTick();                                               // plain jobs: the card's note, the ore floor, and the dig place onto ore close by
+    double FaceAt(V2 p, double h) const;                          // how far the ground ahead of a dig point (2 to 8 m along its line) stands over its foot (NAN: not known)
+    bool DigTried(const Job& j, V2 p) const;                      // the loader found nothing to dig near there before
+    V2 DigHome(Job& j, const Place& dig);                         // where the user last put the job's dig place (the board's moves are measured from there)
+    void DigMovedTo(Job& j, Place& dig, V2 to, double h);         // the board moves it (ore first, nothing to dig)
+    bool FindDigSpot(const Job& j, const Place& dig, V2 home, double near, double reachLoad, double minOre, bool preferOre, DigSpot& out, bool* inWay) const;
+    bool Diggable(V2 p, double h, bool graded) const;             // a loader gets something there: a grade to cut to, or a face
+    void DigFailTick();                                           // the loader says there is nothing to dig at its dig place: the board moves it to the nearest face (ore first)
     std::string SetJobSite(Job& j, int id);
     Json SiteJ(const DigSite& s, bool progress) const;
     Json SiteCommand(const std::string& op, const Json& c);       // site.set, site.del, site.skip, site.reset

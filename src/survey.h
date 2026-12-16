@@ -49,6 +49,9 @@ private:
     // reusable scratch buffers owned exclusively by Survey::Loop thread (avoids multi-MB reallocations every 3-10 s)
     std::vector<uint8_t> rowBuf, bandBuf, treeBuf; std::vector<float> srBuf, wrBuf;
     uint32_t navGroundVer = 0, navTreeVer = 0, navGen = 0;
+    // ore first (the survey thread's own): which material ids are ore (from their names, IsOre), and per sample the ore from the
+    // surface down, in 5 cm (0: the top layer is not ore); oreVer goes up when that changes
+    uint32_t oreMask = 0, oreVer = 0, navOreVer = 0; std::vector<std::string> matNames; std::vector<uint8_t> oreT, oreRow;
     // for the board's way-finding (TakeNav)
     std::atomic<uint32_t> epoch{0};
     std::mutex navMu; uint32_t navEpoch = 0;   // separate from potentially large HTTP tile copies
