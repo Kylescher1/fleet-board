@@ -90,11 +90,17 @@ struct Place {
     // where they come from (they back up to a spot, the load goes out behind). autoH: h follows the job's load spot until it is set
     std::vector<V2> area; double spacing = 10; bool hasTarget = false; double target = 0; bool autoH = true;
     std::vector<FillSpot> spots;
+    // drawn by hand (manual.cpp): the last of the way in, ending on the mark, and the first of the way out, from it. Forwards, or
+    // backing (…Rev: the line is the one the back of the truck goes along). Empty: the planner finds its own way
+    std::vector<V2> entry, exit; bool entryRev = false, exitRev = false;
 };
 struct Road {
     int id = 0; std::string name; std::vector<V2> pts;
     bool oneLane = true;             // one lane: traffic both ways, one direction at a time (passing at its ends)
+    bool exact = false;              // an exact line (manual.cpp): driven as drawn, no keeping right or wandering; always one lane
 };
+// a point a job's legs pass through (manual.cpp), facing h when hasH
+struct Waypoint { int id = 0; std::string name; V2 p; bool hasH = false; double h = 0; };
 struct Job {
     int id = 0; std::string name;
     std::string loader;              // the machine that digs and loads ("" = the trucks are loaded by hand: press Send)
@@ -105,6 +111,7 @@ struct Job {
     bool active = false, paused = false, draining = false;
     double activeS = 0;              // total seconds the job has been actively running (not paused)
     int site = 0;                    // an ore site the loader works through (DigSite): the board moves the dig place from point to point
+    std::vector<int> viaLoad, viaDump;   // waypoints the way to the load place, and to the dump, passes through, in order (manual.cpp)
 };
 // an ore site: an area the loader digs out one dig point after another (board_site.cpp). The points are made from the outline:
 // rows across the way it digs, the row at the edge it comes from first, each row walked from one end to the other and back
@@ -222,6 +229,8 @@ struct Path {
     // Each leg is the front axle's line with its heading and the curve it is steered on (1/m, + left) at each point
     struct Leg { std::vector<V2> p; std::vector<float> h, k; bool rev = false; };
     std::vector<Leg> turn;
+    std::vector<double> viaS; int viaFrom = 0;   // manual.cpp: where it passes each of the leg's waypoints (numbered from viaFrom on)
+    double manualS = -1;                     // and where a drawn way into the place begins (-1: none): no queueing nor going round from there on
     std::vector<std::pair<double, double>> ride;   // planned paths: (s, v): no faster than v from 6 m before s to 6 m past it, for the ground under the wheels (potholes, ruts, bumps)
     double Length() const { return pts.empty() ? 0 : pts.back().s; }
     V2 At(double s) const;
@@ -240,6 +249,8 @@ struct TruckRun {
     double t0 = 0, stuckT = 0, lastMoveT = 0; V2 lastMoveP; bool loaded = false, sendNow = false;
     int bucketsIn = 0, loads = 0; double kgAtLoad = 0;
     int trips = 0;                   // legs to a new place: each one's line wanders to another side (WanderOf)
+    int viaDone = 0;                 // the leg's waypoints passed so far (manual.cpp): a new way on this leg starts at the next one
+    int viaGoal = 0; Run viaSt = Run::Idle;   // the leg they were counted on (a spell blocked in between is the same leg)
     std::map<int, V2> exits;         // and where it comes off each: a section stays its own until all of it is off, whatever way it takes from there
     std::set<int> held;              // section locks it holds
     bool holdsGoal = false;          // it has the load/dump place's turn
@@ -303,6 +314,7 @@ struct LoaderRun {
     // its plan (FleetBoardPutPlan): the line it will drive, with when it gets to each point, and the ground it works on
     std::vector<V2> planP; std::vector<float> planT; V2 zoneP; double zoneR = 0, planAt = -1;
     double bucketPeak = 0;           // the most its bucket held on its way to the truck it loads (bucket_kg is 0 again once it is in)
+    double waitSince = -1;           // since when it has said "full, waiting for a truck" (-1: it says something else)
 };
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
@@ -369,7 +381,7 @@ struct RoadWear {
 struct LogLine { double t; int level; std::string text; std::string who; };   // level 0 info, 1 notice, 2 problem; who: the person whose command it came from
 struct Actor { std::string id, name; };   // who sent a command: the web server knows them (web.h, Team); "" = this computer's own tools
 
-struct Net; struct CostGrid; class NavWorker; struct NavOut; struct RouteAnswer;   // nav.h
+struct Net; struct CostGrid; class NavWorker; struct NavOut; struct RouteAnswer; struct RouteAsk; struct ManualAsk;   // nav.h, manual.h
 struct RoadConds; struct RoadFixAsk; struct CondOut;           // roadcond.h
 class Board {
 public:
@@ -540,7 +552,7 @@ private:
     std::map<std::string, Ver> vers; int planSeq = 0; Actor actor;   // actor: whose command runs now
     void Revise(); Json Stale(const Json& c); void Tell(const Json& c, const Json& r, const std::string& oldName);
     const Ver* VerOf(const std::string& key) const { auto it = vers.find(key); return it == vers.end() ? nullptr : &it->second; }
-    std::string LoaderStatus(const Job& j) const;
+    std::string LoaderStatus(const Job& j) const; std::string WaitsFor(const Job& j) const;
     bool LoaderFar(const Job& j) const; Dest BringTo(const Job& j, const Place& dig, int tryN) const; void BringLoaders();   // a job's loader that starts far from its dig
 
     // ---- road works (board_works.cpp)
@@ -585,6 +597,17 @@ private:
     bool DiggerBand(const std::string& n, double& lo, double& hi) const;   // how far from it it digs (set up: as digger.h's Start takes it)
     void DiggerSnapDig(const std::string& n, V2& dig);                // a dig place too near or too far: moved into that
     std::string DiggerDigOff(const std::string& n, V2 dig) const;     // "" or why it cannot dig there
+    // ---- ways drawn by hand (manual.cpp): entry and exit paths of places, waypoints, exact roads
+    std::vector<Waypoint> ways;
+    Json ManualCommand(const std::string& op, const Json& c);     // way.set, way.del, path.check
+    std::string ManualPlaceRead(Place& pl, const Json& c, V2 oldP, double oldH, std::vector<std::string>& warn);   // place.set's entry, exit, entryRev, exitRev ("": fine)
+    std::string ManualJobRead(Job& j, const Json& c);             // job.set's viaLoad, viaDump
+    void ManualPlaceJ(const Place& p, Json& o) const; void ManualPlaceState(const Place& p, Json& o) const;
+    void ManualJobJ(const Job& j, Json& o) const; void ManualJobFrom(Job& j, const Json& q) const;
+    void ManualToPlan(Json& plan) const; void ManualFromPlan(const Json& plan); Json WaysJ() const;
+    std::shared_ptr<const ManualAsk> ManualFor(const TruckRun& r, const MachineView& m, RouteAsk& q) const;   // what AskRoute hands the planner for this leg
+    void ViaPassed(TruckRun& r) const;                            // the leg's waypoints it has driven past
+    static void PlacePathsMoved(Place& pl, V2 oldP, double oldH); // a place moved and turned some other way than place.set: its drawn ways go with it
     // fill sites (board_fill.cpp). A truck bound for one goes to one of its spots: the goal SPOT0 + site * 1024 + spot
     static constexpr int SPOT0 = 1 << 24;
     static bool IsSpot(int goal) { return goal >= SPOT0; }

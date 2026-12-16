@@ -21,7 +21,7 @@ if not exist build mkdir build
 where python >nul 2>nul && python tools\embed.py web\index.html src\web_page.cpp
 if errorlevel 1 (where py >nul 2>nul && py -3 tools\embed.py web\index.html src\web_page.cpp)
 cl /nologo /O2 /MT /EHa /std:c++20 /utf-8 /DNDEBUG /W3 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /Isdk /Isrc ^
-   src\game.cpp src\board.cpp src\board_digger.cpp src\board_route.cpp src\board_works.cpp src\nav.cpp src\regrade.cpp src\board_roll.cpp src\roadcond.cpp src\board_fill.cpp src\board_site.cpp src\team.cpp src\json.cpp src\web.cpp src\web_page.cpp src\survey.cpp ^
+   src\game.cpp src\board.cpp src\board_digger.cpp src\board_route.cpp src\board_works.cpp src\nav.cpp src\regrade.cpp src\board_roll.cpp src\roadcond.cpp src\board_fill.cpp src\board_site.cpp src\manual.cpp src\team.cpp src\json.cpp src\web.cpp src\web_page.cpp src\survey.cpp ^
    /Fobuild\ /Fe:build\fleet_board.dll /LD /link user32.lib ws2_32.lib shell32.lib
 if errorlevel 1 (echo Build failed. & exit /b 1)
 

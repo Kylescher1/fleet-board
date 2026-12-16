@@ -365,6 +365,7 @@ body.viewer #tools .tool:not([data-tool=select]) { opacity: .35; pointer-events:
       <button class="tool" data-tool="fill" title="A fill site: click its corners and double-click, or drag a box. Trucks tip over all of it, a spot at a time (I)"><span class="sw" style="background:var(--fill)"></span><span class="lbl">Fill site</span> <kbd>I</kbd></button>
       <button class="tool" data-tool="park" title="A place to park machines (P)"><span class="sw" style="background:var(--park)"></span><span class="lbl">Park</span> <kbd>P</kbd></button>
       <button class="tool" data-tool="road" title="Draw a road: click along it, double-click to finish (R)">&#x301C; <span class="lbl">Road</span> <kbd>R</kbd></button>
+      <button class="tool" data-tool="way" title="A waypoint: a point a job's trucks must pass, set in the job. Drag to set the way they face there (W)"><span class="sw" style="background:#c2306f"></span><span class="lbl">Waypoint</span> <kbd>W</kbd></button>
       <button class="tool" data-tool="site" title="An ore site: a loader digs out the whole area, point by point. Click its corners, or drag a rectangle (A)"><span class="sw" style="background:#7d4bb3"></span><span class="lbl">Ore site</span> <kbd>A</kbd></button>
     </div>
     <div id="topright">
@@ -1392,7 +1393,7 @@ function draw() {
     }
   }
   labelBoxes = []; mapLabels = []; machineBoxes = [];
-  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); drawSurface(); drawRolls(); drawSites(); if (ui.trails) drawTrails(); drawPlaces(); drawBadSpots(); drawPaths(); drawSell(); drawMachines(); drawDraft(); oreLabels();
+  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); drawSurface(); drawRolls(); drawSites(); if (ui.trails) drawTrails(); drawPlaces(); manualDraw(); drawBadSpots(); drawPaths(); drawSell(); drawMachines(); drawDraft(); oreLabels();
   placeNames();   // names last, so none is hidden under a machine
   updateScale();
 }
@@ -1937,11 +1938,14 @@ cv.addEventListener("pointerdown", (e) => {
   if (ui.tool === "road") { addRoadPoint(w, e.detail >= 2); return; }
   if (ui.tool === "site") { sitePress(w, e, px, py); return; }
   if (ui.tool === "fill") { fillPress(w, px, py, e.detail >= 2); return; }
+  if (ui.tool === "mpath") { mpPress(w, e.detail >= 2); return; }
+  if (ui.tool === "way") { drag = { kind: "mp-new", w0: w, px, py, h: null }; markDirty(); return; }
   if (ui.tool !== "select") {
     if (ui.tool === "send" && !machine(ui.sendWho)) { pickSender(e.clientX, e.clientY, (m) => startSend(m.name)); return; }
     if (ui.tool === "dig" && !ui.digLoader) { pickLoaderThen(e.clientX, e.clientY, () => {}); return; }
     drag = { kind: "new", w0: w, px, py, h: defaultHeading(w) }; markDirty(); return;
   }
+  if (manualDown(px, py, w)) return;   // a waypoint, or a point of a place's drawn way
   const hit = hitTest(px, py);
   if (hit && (hit.type === "place" || (hit.type === "road" && hit.part === "pt")) && !iManage()) { select(hit); drag = { kind: "pan", px, py, cx: view.cx, cz: view.cz, moved: false }; return; }   // a watcher looks, and moves only the map
   if (hit && hit.type === "place") { select(hit); const p = placeById(hit.id); drag = { kind: hit.part === "turn" ? "turn" : "move", id: p.id, px, py, ox: p.x, oz: p.z, w0: w, moved: false }; return; }
@@ -1958,6 +1962,7 @@ cv.addEventListener("pointermove", (e) => {
     if (drag.kind === "pan") { if (Math.hypot(px - drag.px, py - drag.py) > 3) { drag.moved = true; ui.follow = false; $("bFollow").classList.remove("on"); } view.cx = drag.cx - MX() * (px - drag.px) / view.s; view.cz = drag.cz - (py - drag.py) / view.s; cv.className = "grabbing"; markDirty(); return; }
     if (drag.kind === "new") { if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.turned = true; if (drag.turned) drag.h = headingFrom(mouse.w[0] - drag.w0[0], mouse.w[1] - drag.w0[1]); markDirty(); return; }
     if (drag.kind === "siterect") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.moved = true; markDirty(); return; }
+    if (drag.kind.startsWith("mp-")) { manualMove(drag, e); return; }
     if (drag.kind === "fillbox") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 8) drag.moved = true; markDirty(); return; }
     const p = placeById(drag.id);
     if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; markDirty(); return; }
@@ -1975,6 +1980,7 @@ cv.addEventListener("pointerup", async (e) => {
   const d = drag; drag = null; cv.className = ui.tool !== "select" ? "crosshair" : ""; markDirty();
   if (!d) return;
   if (d.kind === "siterect") { siteRelease(d); return; }
+  if (d.kind.startsWith("mp-")) { await manualUp(d); return; }
   if (d.kind === "new" && ui.tool === "send") { const r = await sendTo(ui.sendWho, { x: d.w0[0], z: d.w0[1], ...(d.turned ? { h: d.h } : {}) }); if (r.ok) setTool("select"); return; }
   if (d.kind === "new") { await createPlace(ui.tool, d.w0, d.h); return; }
   if (d.kind === "fillbox") { if (!d.moved) { ui.fillPts.push([d.w0[0], d.w0[1]]); setHint(); return; } const [a, b] = [d.w0, d.w1]; await createFill([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]); return; }
@@ -1984,7 +1990,8 @@ cv.addEventListener("pointerup", async (e) => {
 });
 cv.addEventListener("pointerleave", () => { hideGroundTip(); $("coords").textContent = ""; if ($("rampAt")) $("rampAt").style.display = "none"; $("tip").style.display = "none"; if (ui.hover || ui.tool !== "select") markDirty(); ui.hover = null; mouse.over = false; });
 cv.addEventListener("wheel", (e) => { e.preventDefault(); const r = cv.getBoundingClientRect(); const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1), k = Math.exp(-Math.max(-400, Math.min(400, dy)) * (e.ctrlKey ? .01 : .0015)); hideGroundTip(); zoomAt(e.clientX - r.left, e.clientY - r.top, k, 150); }, { passive: false });
-cv.addEventListener("dblclick", (e) => { if (ui.tool === "road") finishRoad(); if (ui.tool === "site") finishSite(); if (ui.tool === "fill") finishFill(); });
+cv.addEventListener("dblclick", (e) => { if (ui.tool === "mpath") return;   // (its second press finishes it)
+  if (ui.tool === "road") finishRoad(); if (ui.tool === "site") finishSite(); if (ui.tool === "fill") finishFill(); });
 let spaceDown = false;
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && e.shiftKey) { e.preventDefault(); stopAll(); return; }   // first of all: it works while typing too
@@ -1993,6 +2000,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === " ") { spaceDown = true; e.preventDefault(); return; }
   const k = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (manualKey(k, e)) return;   // E, X, W and drawing a way (B, Enter, Backspace, Esc)
   if (k === "escape") { if (ui.tool === "road" && ui.roadPts.length) { ui.roadPts = []; setHint(); markDirty(); return; } if (ui.pick) { cancelPick(); return; } const idle = ui.tool === "select" && $("menu").style.display !== "block" && !$("modal").classList.contains("show"); hideMenu(); closeModal(); setTool("select"); if (idle && ui.sel) select(null); return; }
   if (k === "enter" && ui.tool === "road") { finishRoad(); return; }
   if (k === "enter" && ui.tool === "fill") { finishFill(); markDirty(); return; }
@@ -2094,6 +2102,7 @@ function setTool(t) {
   if (t !== "road") ui.roadPts = [];
   if (t !== "site") ui.sitePts = [];
   if (t !== "fill") ui.fillPts = [];
+  if (t !== "mpath") ui.mp = null;
   ui.tool = t;
   document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("on", b.dataset.tool === t));
   cv.className = t === "select" ? "" : "crosshair";
@@ -2132,6 +2141,7 @@ function setHint(extra) {
       + hintButtons(n ? [["finish", "Finish", "Enter", "pri", n < 2], ["back", "Undo point", "Esc"], lane] : [lane, ["cancel", "Done", "Esc"]]);
   }
   else if (ui.tool === "site") s = siteHint();
+  else if (ui.tool === "mpath" || ui.tool === "way") s = manualHint();
   if (extra) s = extra;
   h.innerHTML = s; placeToasts();
   h.querySelectorAll("[data-h3]").forEach((el) => (el.onclick = HINT3[el.dataset.h3]));
@@ -2308,7 +2318,7 @@ async function deleteItem(s) {
     const p = placeById(s.id); if (!p) return;
     const links = []; for (const j of S.jobs) for (const f of ["dig", "load", "dump"]) if (j[f] === p.id) links.push({ id: j.id, name: j.name, f, ran: j.active });
     const ran = links.filter((l) => l.ran); if (ran.length && !confirm(`${ran.map((l) => l.name).join(", ")} is using ${p.name} and stops without it. Delete it?`)) return;
-    const keep = { kind: p.kind, name: p.name, x: p.x, z: p.z, h: p.h, ...(p.grade != null ? { grade: p.grade } : {}), ...(p.kind === "fill" ? { pts: p.pts, step: p.step, target: p.target, h: p.autoH ? null : p.h } : {}) };
+    const keep = { kind: p.kind, name: p.name, x: p.x, z: p.z, h: p.h, ...(p.grade != null ? { grade: p.grade } : {}), ...(p.kind === "fill" ? { pts: p.pts, step: p.step, target: p.target, h: p.autoH ? null : p.h } : {}), ...(p.entry ? { entry: p.entry, entryRev: p.entryRev } : {}), ...(p.exit ? { exit: p.exit, exitRev: p.exitRev } : {}) };
     if (!(await api("place.del", { id: p.id })).ok) return;
     gone();
     offerUndo(`${p.name} deleted${links.length ? ": " + links.map((l) => l.name).join(", ") + (links.length > 1 ? " need" : " needs") + " another" : ""}`, async () => {
@@ -2318,7 +2328,7 @@ async function deleteItem(s) {
     });
   } else if (s.type === "road") {
     const r = roadById(s.id); if (!r) return; if (isStaked(r)) { toast(STAKED); return; }
-    const keep = { name: r.name, oneLane: r.oneLane, pts: r.pts.map((q) => [q[0], q[1]]) }, label = r.label;
+    const keep = { name: r.name, oneLane: r.oneLane, exact: !!r.exact, pts: r.pts.map((q) => [q[0], q[1]]) }, label = r.label;
     if (!(await api("road.del", { id: r.id })).ok) return;
     gone(); offerUndo(`${label} deleted`, async () => { const q = await api("road.set", keep); if (q.ok) { select({ type: "road", id: q.id }); toast(`${label} is back`); } });
   }
@@ -2493,6 +2503,7 @@ function pickLoaderThen(x, y, then) {
   openMenu(x, y, [{ head: "Which loader digs?" }, ...loaders.map((m) => ({ html: `<span class="dot" style="background:${KIND_COLOR.loader}"></span>${esc(nice(m.name))}`, fn: () => { ui.digLoader = m.name; setTool("dig"); then(); } }))]);
 }
 function openMapMenu(x, y, w) {
+  if (manualMenu(x, y, w)) return;
   const loaders = S.machines.filter((m) => digsFor(m)), items = [];
   const hit = hitTest(x - cv.getBoundingClientRect().left, y - cv.getBoundingClientRect().top);
   const who = ui.sel && ui.sel.type === "machine" && movable(machine(ui.sel.id)) ? machine(ui.sel.id) : null;   // the machine a right-click sends
@@ -2512,7 +2523,7 @@ function openMapMenu(x, y, w) {
   if (hit && hit.type === "place") {
     const p = placeById(hit.id); items.push({ head: p.name });
     sendItem("to " + esc(p.name), (m) => sendTo(m.name, { place: p.id, x: p.x, z: p.z }), [p.x, p.z]);
-    items.push("-", { text: "Open it", fn: () => select(hit) }, { text: "Delete", fn: () => deleteItem(hit) });
+    items.push("-", { text: "Open it", fn: () => select(hit) }, ...manualPlaceItems(p), { text: "Delete", fn: () => deleteItem(hit) });
     openMenu(x, y, items); return;
   }
   const here = (m) => sendTo(m.name, { x: w[0], z: w[1] });
@@ -2520,6 +2531,7 @@ function openMapMenu(x, y, w) {
     const r = roadById(hit.id); items.push({ head: r.label }); sendItem("here", here, w);
     items.push("-", { text: "Open it", fn: () => select(hit) });
     if (!r.old) items.push({ text: r.oneLane ? "Make it two lanes" : "Make it one lane", fn: () => api("road.set", { id: r.id, oneLane: !r.oneLane }) });
+    if (!r.old && !isStaked(r)) items.push(manualRoadItem(r));
     items.push({ text: "Start a road here", fn: () => roadFrom(w) });
     if (!isStaked(r)) items.push({ text: "Delete", fn: () => deleteItem(hit) });
     openMenu(x, y, items); return;
@@ -2536,7 +2548,7 @@ function openMapMenu(x, y, w) {
   items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.dump}"></span>Dump spot here`, fn: () => createPlace("dump", w, defaultHeading(w)) });
   items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.fill}"></span>Fill site from here…`, fn: () => { setTool("fill"); ui.fillPts = [[w[0], w[1]]]; setHint(); } });
   items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.park}"></span>Park place here`, fn: () => createPlace("park", w, defaultHeading(w)) });
-  items.push("-", { text: "Start a road here", fn: () => roadFrom(w) });
+  items.push("-", { text: "Start a road here", fn: () => roadFrom(w) }, { html: `<span class="dot" style="background:${MP.way}"></span>Waypoint here<span class="r">W</span>`, fn: () => api("way.set", { x: w[0], z: w[1] }) });
   openMenu(x, y, items);
 }
 function roadFrom(w) { setTool("road"); ui.roadPts = [snapPoint(w)]; setHint(); }
@@ -3019,6 +3031,7 @@ function jobSetupHtml(j, loaders, missing) {
   if (!j.active) h += `<li class="${missing.length ? "" : "now"}"><span class="n">${steps.length + 1}</span><div class="b"><div class="hd"><b>Start</b><span class="v">${missing.length ? (missing.length > 1 ? "once the steps above are done" : "needs " + missing[0]) : j.trucks.length ? "all set" : "trucks can come later"}</span></div>${missing.length ? "" : `<div class="bd"><button class="btn go jstart" data-jact="job.start">&#x25B6; Start ${esc(j.name)}</button></div>`}</div></li>`;
   h += `</ol>`;
   if (j.loader) h += `<div class="field small" style="margin-top:8px"><span>Fill each truck with</span><input type="number" min="1" max="20" value="${j.buckets}" data-jf="buckets" aria-label="Buckets per truck" style="width:56px"><span>buckets</span></div>`;
+  h += manualJobHtml(j);
   return h + `<div class="btns"><button class="btn danger sm" data-jdel="1">Delete this job</button></div>`;
 }
 // dig, load, dump side by side, each with who is there or on the way
@@ -3192,6 +3205,7 @@ function bindWorks(P) {
 }
 function bindJobCard(card, id) {
   const on = (sel, fn) => card.querySelectorAll(sel).forEach((el) => (el.onclick = () => fn(el, jobById(id) || { trucks: [] })));
+  bindManualJob(card, id);
   on("[data-pick]", (el) => startPick(id, el.dataset.pick));
   on("[data-pickfill]", () => { startPick(id, "dump"); setTool("fill"); ui.pick = { job: id, field: "dump" }; setHint(); renderSide(true); });
   on("[data-jcancel]", cancelPick);
@@ -3231,6 +3245,7 @@ function placesHtml() {
   group("sites", "Ore sites", [...(S.sites || [])].sort(byLabel((s) => s.name)), "site", siteRow3, siteCard);
   group("drawn", "Roads drawn here", roads.filter((r) => !isStaked(r)), "road", roadRow3, roadCard, "None yet. Draw one (R), or record one by driving it (right-click a machine).");
   group("staked", "Roads staked in the game", roads.filter(isStaked), "road", roadRow3, roadCard, "None yet. Stake one in the game with grade sticks.");
+  h += manualWaysHtml();
   if (roads.length) h += `<div class="muted" style="padding:8px 4px 0">Trucks find their own way along these, and across gaps between them (the lighter stretches on the map). To close a gap your own way, draw a road (R) across it.</div>`;
   return h;
 }
@@ -3254,6 +3269,7 @@ function addFrom3(k, el) {   // the same as the tool in the top bar
 }
 let cardShown3 = "";
 function bindPlaces3(P) {
+  bindManual(P);
   P.querySelectorAll("[data-add3]").forEach((el) => (el.onclick = () => addFrom3(el.dataset.add3, el)));
   P.querySelectorAll("[data-ren3]").forEach((el) => (el.onclick = (e) => { e.stopPropagation(); const road = el.dataset.ren3[0] === "r", id = +el.dataset.ren3.slice(1); select({ type: road ? "road" : "place", id }); const i = $("pane").querySelector(road ? `[data-rname="${id}"]` : `[data-pname="${id}"]`); if (i) { i.focus(); i.select(); } }));
   P.querySelectorAll("[data-turn3]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); if (p) api("place.set", { id: p.id, h: p.h + +el.dataset.turn3 }); }));
@@ -3288,6 +3304,7 @@ function placeCard(p) {
   if (p.kind === "dig" && (p.gradeGroup ?? -1) < 0) h += `<span>On grade</span><span class="field"><label><input type="checkbox" data-pongrade="${p.id}" ${p.onGrade ? "checked" : ""}> dig on grade</label> <input type="number" step="0.5" min="-12" max="12" value="${p.gradeSlope ?? 0}" data-pslope="${p.id}" style="width:60px" ${p.onGrade ? "" : "disabled"} aria-label="slope, percent"> <span class="muted">% slope into the pile</span></span><span></span><span class="muted">${p.onGrade ? "The bucket holds the cut height and slope: it takes high ground down 0.15 m a pass until it is on grade, and does not follow dips." : "Off: the bucket follows the ground where it digs."}</span>`;
   h += `<span>Where</span><span>x ${p.x.toFixed(0)} · z ${p.z.toFixed(0)}</span></div>`;
   h += groundNote(p);
+  h += manualPlaceHtml(p);
   h += `<div class="muted">Drag it on the map to move it, drag its round handle to turn it (Shift: 15° steps).</div><div class="btns"><button class="btn sm" data-center="1">Show on the map</button>${p.kind === "dump" ? `<button class="btn sm" data-lineup="${p.id}" title="Move it to the side so that its line runs through the feeder or crusher behind it (the way it faces is kept)">Line up with feeder</button>` : ""}<button class="btn danger sm" data-del="1">Delete</button></div></div>`;
   return h;
 }
@@ -3298,6 +3315,7 @@ function roadCard(r) {
   h += `<span>Length</span><span>${Math.round(runLen(r.pts))} m</span></div>`;
   if (r.old) h += `<div class="note">The mod in the game is older than this page and only shows this road. Restart the game, and trucks will follow it.</div>`;
   else h += `<div class="muted">${r.oneLane ? "One lane: trucks going one way take turns with those coming the other way, and wait " + (S.settings.holdDist || 12) + " m before it." : "Two lanes: trucks keep right and pass each other."}</div>`;
+  h += manualRoadHtml(r);
   if (bad > 1) h += `<div class="need"><b>${bad} m of it can't be driven</b>It is too steep there, under water, or a tree or a drop is too close.</div>`;
   h += `<div class="muted" style="margin-top:6px">${staked ? STAKED + "." : "Drag its points to reshape it. Drop a point on another road, anywhere along it, to join them."}</div>`;
   h += `<div class="btns"><button class="btn sm" data-showr3="1">Show on the map</button>${r.old ? "" : `<button class="btn sm" data-rollr3="${r.id}" title="A roller drives it slowly, forward and back, in strips across it">Roll this road</button>`}${staked ? "" : `<button class="btn danger sm" data-del="1">Delete</button>`}</div>`;
@@ -3505,7 +3523,7 @@ const KEY = (...a) => a.map((k) => `<kbd>${k}</kbd>`).join(" + ");
 // the keyboard and mouse, as the help lists them: [group, [[keys, what it does]]]
 const HELP_KEYS = [
   ["Safety, works at any moment", [[KEY("Shift", "Esc"), "<b>STOP ALL</b>: stop every job and brake everything the board drives"]]],
-  ["Tools", [[KEY("V"), "Select and move"], [KEY("G"), "Send a machine to a point"], [KEY("D"), "Dig here"], [KEY("L"), "Load spot"], [KEY("U"), "Dump spot"], [KEY("P"), "Park place"], [KEY("R"), "Draw a road"], [KEY("A"), "Ore site: a loader digs out an area"], [KEY("O"), "One lane or two, for the road you draw or have selected"],
+  ["Tools", [[KEY("V"), "Select and move"], [KEY("G"), "Send a machine to a point"], [KEY("D"), "Dig here"], [KEY("L"), "Load spot"], [KEY("U"), "Dump spot"], [KEY("P"), "Park place"], [KEY("R"), "Draw a road"], [KEY("A"), "Ore site: a loader digs out an area"], [KEY("O"), "One lane or two, for the road you draw or have selected"], [KEY("W"), "Waypoint: a point a job's trucks pass"], [KEY("E") + " " + KEY("X"), "Draw the selected place's way in, way out (" + KEY("B") + ": forwards or backing)"],
     [KEY("Enter"), "Finish the road"], [KEY("Backspace"), "Take the road's last point back"], [KEY("Esc"), "Cancel; pressed again, let go of what is selected"], [KEY("Del"), "Delete the selected place or road"]]],
   ["Map", [["Drag, or " + KEY("Space") + " and drag", "Move the map"], ["Wheel, or " + KEY("+") + " " + KEY("−"), "Zoom"], [KEY("0"), "Show everything"], [KEY("F"), "Follow the selected machine"], [KEY("T"), "Show where machines have driven"], ["Right-click", "Everything you can do at that spot, or with that machine"], [KEY("Shift") + " while turning", "Turn a place in steps of 15°"]]],
   ["Panel", [[["1", "2", "3", "4"].map((k) => KEY(k)).join(" "), "Fleet, Jobs, Places, Settings"], [KEY("?"), "This help"]]],
@@ -3529,7 +3547,10 @@ const HELP = [
   ["roads", "Roads", () => `<p>Trucks find their own way along every road on the map, whether you staked it in the game with grade sticks or drew it here ${KEY("R")}, and across gaps between roads.</p>
     <p>To draw one, click along it and double-click to finish. Start or end on any other road, anywhere along it, to join them. To close a gap your own way, draw a road over it.</p>
     <p>You can also record one: right-click a machine, pick <b>Record a road as it drives</b>, and drive it.</p>
-    <p>Mark narrow roads <b>one lane</b> ${KEY("O")} and trucks take turns on them. On two lanes they keep right and pass each other.</p>`],
+    <p>Mark narrow roads <b>one lane</b> ${KEY("O")} and trucks take turns on them. On two lanes they keep right and pass each other.</p>
+    <h4>Your own way</h4><p>Select a load, dump or park place and press ${KEY("E")} to draw its <b>way in</b>: click where trucks start on it and along it; it ends on the mark. ${KEY("X")} draws its <b>way out</b>, from the mark. ${KEY("B")} switches between driving it forwards and <b>backing</b> along it (the line is then the one the back of the truck takes, as into a feeder). Trucks find their own way to its start, then drive it as drawn. A bend too tight for a hauler is refused, saying why.</p>
+    <p><b>Waypoints</b> ${KEY("W")}: points a job's trucks pass, in order, on the way to the load or the dump (set them in the job). Drag one to move it, drag its arrow to set the way trucks face there.</p>
+    <p>A road marked <b>exact line</b> (its card, or right-click it) is driven exactly as drawn: no keeping right, no wandering. It is one lane.</p>`],
   ["safe", "Staying safe", () => `<p>Machines on jobs stop for people and for anything in their way.</p>
     <p>Getting into a machine takes it back from the board until you get out. (A setting lets the board go on driving it.)</p>
     <p><b>STOP ALL</b> ${KEY("Shift", "Esc")} stops every job and brakes everything the board drives. It works at any moment, also while you type or read this.</p>
@@ -3589,7 +3610,7 @@ addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === "?") { e.stopPropagation(); if (helpAt === "welcome") openHelp(); else closeModal(); return; }
   if (e.target.closest && e.target.closest(".hp-nav") && /^Arrow/.test(e.key)) { const i = HELP.findIndex((q) => q[0] === helpAt), n = (i + (/Down|Right/.test(e.key) ? 1 : HELP.length - 1)) % HELP.length; e.preventDefault(); e.stopPropagation(); openHelp(HELP[n][0]); return; }
-  if (/^[vgdluprft01234]$/i.test(e.key)) { closeModal(); return; }
+  if (/^[vgdluprft01234wex]$/i.test(e.key)) { closeModal(); return; }
   e.stopPropagation();
 }, true);
 
@@ -3784,6 +3805,207 @@ async function deleteSite(id) {
   if (!(await api("site.del", { id })).ok) return;
   if (ui.sel && ui.sel.type === "site" && ui.sel.id === id) select(null);
   offerUndo(`${s.name} deleted`, async () => { const r = await api("site.set", keep); if (r.ok) { select({ type: "site", id: r.id }); toast(`${s.name} is back, not yet dug`); } });
+}
+
+// ======================================================================================================== drawn ways (manual.cpp)
+// Entry and exit paths of places, waypoints a job's legs pass, exact roads. Self-contained: the rest of the page calls in through
+// manualDraw, manualHit/Down/Move/Up, manualKey, manualMenu, manualHint and the …Html/bind… functions below.
+//   E: draw the selected place's entry path (from where it starts, towards the place; it ends on the mark by itself)
+//   X: draw its exit path (from the mark on). B while drawing: forwards / backing. Enter or double-click: done. Esc: a point back.
+//   W: put a waypoint (drag to set the way it faces). Drag waypoints and path points to move them; right-click them for more.
+const MP = { entry: "#0b8a74", exit: "#8a4fd0", way: "#c2306f", exact: "#1d1a16", bad: "#d33" };
+const mpWays = () => S.waypoints || [];
+const mpWay = (id) => mpWays().find((w) => w.id === id);
+const mpPlaceOk = (p) => p && p.kind !== "fill" && p.kind !== "dig";
+async function mpCheck(pts, rev) {   // can it be driven? (the board's own check: turns a hauler makes, ground)
+  try { const r = await fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json", "X-Fleet-Board": "1" }, body: JSON.stringify({ op: "path.check", pts, rev }) }); return await r.json(); } catch (e) { return null; }
+}
+function mpFull(mp) {   // the line as it will be saved: an entry ends on the mark, an exit starts on it
+  const p = placeById(mp.place); if (!p) return mp.pts;
+  const pts = mp.pts.map((q) => [q[0], q[1]]), at = [p.x, p.z], far = (q) => Math.hypot(q[0] - at[0], q[1] - at[1]) > 1;
+  if (mp.kind === "entry") { if (!pts.length || far(pts[pts.length - 1])) pts.push(at); else pts[pts.length - 1] = at; }
+  else if (!pts.length || far(pts[0])) pts.unshift(at); else pts[0] = at;
+  return pts;
+}
+function mpStart(kind, p) {
+  if (!mpPlaceOk(p)) { toast("Entry and exit paths are for load, dump and park places: select one first (click it), then press " + (kind === "entry" ? "E" : "X"), true); return; }
+  if (!iManage()) return;
+  setTool("mpath"); ui.mp = { kind, place: p.id, rev: kind === "entry" ? p.kind === "dump" : false, pts: [], check: null };
+  select({ type: "place", id: p.id }); setHint(); markDirty();
+}
+async function mpRecheck() {
+  const mp = ui.mp; if (!mp) return; const pts = mpFull(mp); if (pts.length < 2) { mp.check = null; setHint(); return; }
+  const r = await mpCheck(pts, mp.rev); if (ui.mp === mp) { mp.check = r; setHint(); markDirty(); }
+}
+function mpPress(w, dbl) {
+  const mp = ui.mp; if (!mp) return;
+  if (dbl) { mpFinish(); return; }
+  mp.pts.push([w[0], w[1]]); mpRecheck(); setHint(); markDirty();
+}
+async function mpFinish() {
+  const mp = ui.mp; if (!mp) return; const pts = mpFull(mp);
+  if (pts.length < 2) { toast("Click at least one point first", true); return; }
+  const r = await api("place.set", { id: mp.place, [mp.kind]: pts, [mp.kind + "Rev"]: mp.rev });
+  if (!r.ok) return;   // (the reason is shown; the line stays to be put right)
+  ui.mp = null; setTool("select"); select({ type: "place", id: mp.place });
+  (r.warnings || []).forEach((t) => toast(t, true));
+}
+function mpPop() { const mp = ui.mp; if (!mp) return false; if (!mp.pts.length) { setTool("select"); return true; } mp.pts.pop(); mpRecheck(); setHint(); markDirty(); return true; }
+function manualHint() {
+  if (ui.tool === "way") return stepHint("Waypoint", ["Press where trucks must pass", "drag the way they face there (or just click), let go"], drag && drag.kind === "mp-new" ? 1 : 0, "Then add it to a job's way to the load or the dump, in Jobs.") + hintButtons([["cancel", "Done", "Esc"]]);
+  const mp = ui.mp, p = mp && placeById(mp.place); if (!p) return "";
+  const n = mp.pts.length, c = mp.check, say = c ? (c.good ? `<span style="color:#7fd99b">can be driven</span>` : `<span style="color:#ff9a8a">${esc(c.why || (c.warnings || [])[0] || "")}</span>`) : "";
+  const title = `${mp.kind === "entry" ? "Way in to" : "Way out of"} ${esc(p.name)} · ${mp.rev ? "backing" : "forwards"}`;
+  const steps = mp.kind === "entry" ? ["Click where the truck starts on it", "click along it", "Enter: it ends on the mark"] : ["It starts on the mark", "click along it", "Enter or double-click the end"];
+  return stepHint(title, steps, n ? 1 : 0, (mp.rev ? "The line is the one the <b>back</b> of the truck goes along. " : "") + say)
+    + hintButtons([["mpfin", "Finish", "Enter", "pri", !n && mp.kind === "exit"], ["mprev", mp.rev ? "Forwards" : "Backing", "B"], ["cancel", "Cancel", "Esc"]]);
+}
+HINT3.mpfin = () => mpFinish(); HINT3.mprev = () => { if (ui.mp) { ui.mp.rev = !ui.mp.rev; mpRecheck(); setHint(); markDirty(); } };
+function manualKey(k, e) {   // true: taken
+  if (ui.tool === "mpath" && ui.mp) {
+    if (k === "enter") { mpFinish(); return true; }
+    if (k === "backspace" || k === "escape") { e.preventDefault(); return mpPop(); }
+    if (k === "b") { HINT3.mprev(); return true; }
+  }
+  if (k === "w") { if (iManage()) setTool("way"); return true; }
+  if (k === "e" || k === "x") { const p = ui.sel && ui.sel.type === "place" && placeById(ui.sel.id); mpStart(k === "e" ? "entry" : "exit", p); return true; }
+  return false;
+}
+// ---- on the map
+function mpArrowsAlong(pts, col) {   // which way it is driven, every 40 px or so
+  const q = pts.map((p) => toS(p[0], p[1])); let at = 20;
+  for (let i = 1; i < q.length; i++) {
+    const [ax, ay] = q[i - 1], [bx, by] = q[i], d = Math.hypot(bx - ax, by - ay); if (!d) continue;
+    for (; at < d; at += 46) { const x = ax + (bx - ax) * at / d, y = ay + (by - ay) * at / d, dx = (bx - ax) / d, dy = (by - ay) / d; cx.beginPath(); cx.moveTo(x + dx * 5, y + dy * 5); cx.lineTo(x - dx * 4 - dy * 4, y - dy * 4 + dx * 4); cx.lineTo(x - dx * 4 + dy * 4, y - dy * 4 - dx * 4); cx.closePath(); cx.fillStyle = col; cx.fill(); }
+    at -= d;
+  }
+}
+function mpLine(pts, col, rev, lw, bad) {
+  cx.save(); cx.lineJoin = cx.lineCap = "round";
+  pathLine(pts); cx.strokeStyle = "rgba(255,255,255,.85)"; cx.lineWidth = lw + 3; cx.setLineDash([]); cx.stroke();
+  pathLine(pts); cx.strokeStyle = bad ? MP.bad : col; cx.lineWidth = lw; cx.setLineDash(rev ? [8, 5] : []); cx.stroke(); cx.setLineDash([]);
+  mpArrowsAlong(pts, bad ? MP.bad : col); cx.restore();
+}
+function mpDot(x, z, col, r = 4.5) { const [a, b] = toS(x, z); cx.beginPath(); cx.arc(a, b, r, 0, 7); cx.fillStyle = "#fff"; cx.fill(); cx.lineWidth = 2; cx.strokeStyle = col; cx.stroke(); }
+function manualDraw() {
+  for (const r of S.roads || []) if (r.exact && r.pts && r.pts.length > 1) {   // an exact road: a thin black line down its middle, dashed white
+    cx.save(); pathLine(r.pts); cx.strokeStyle = MP.exact; cx.lineWidth = 2.5; cx.stroke(); pathLine(r.pts); cx.strokeStyle = "#fff"; cx.lineWidth = 1; cx.setLineDash([4, 4]); cx.stroke(); cx.restore();
+  }
+  const selP = ui.sel && ui.sel.type === "place" ? ui.sel.id : null, drawing = ui.mp ? ui.mp.place : null;
+  for (const p of S.places) for (const k of ["entry", "exit"]) {
+    const pts = p[k]; if (!pts || pts.length < 2 || (drawing === p.id && ui.mp.kind === k)) continue;
+    const bad = (p.pathWarn || []).some((t) => t.startsWith(k + " path") && /too tight|turns back|nothing can drive|off the map/.test(t));
+    mpLine(pts, MP[k], p[k + "Rev"], selP === p.id ? 3.2 : 2.2, bad);
+    if (selP === p.id) pts.forEach((q, i) => { if ((k === "entry" && i === pts.length - 1) || (k === "exit" && i === 0)) return; mpDot(q[0], q[1], MP[k]); });
+  }
+  for (const w of mpWays()) {   // waypoints: a diamond, its name, and the way it faces
+    const [a, b] = toS(w.x, w.z), s = 7; cx.save();
+    if (w.h != null) { const [dx, dy] = dirS(w.h); arrow(a, b, dx, dy, 22, MP.way, 2); }
+    cx.beginPath(); cx.moveTo(a, b - s); cx.lineTo(a + s, b); cx.lineTo(a, b + s); cx.lineTo(a - s, b); cx.closePath(); cx.fillStyle = MP.way; cx.fill(); cx.lineWidth = 2; cx.strokeStyle = "#fff"; cx.stroke();
+    cx.font = "600 11px system-ui, sans-serif"; cx.fillStyle = "#26231d"; cx.strokeStyle = "rgba(255,255,255,.9)"; cx.lineWidth = 3; cx.strokeText(w.name, a + 10, b - 8); cx.fillText(w.name, a + 10, b - 8); cx.restore();
+  }
+  const mp = ui.mp; if (ui.tool === "mpath" && mp) {   // the line being drawn, the pointer's point on the end
+    let pts = mp.pts.slice(); if (mouse.w && mouse.over) pts.push([mouse.w[0], mouse.w[1]]);
+    pts = mpFull({ ...mp, pts }); const bad = mp.check && !mp.check.good;
+    if (pts.length > 1) mpLine(pts, MP[mp.kind], mp.rev, 3, bad);
+    mp.pts.forEach((q) => mpDot(q[0], q[1], MP[mp.kind]));
+  }
+  if (ui.tool === "way" && drag && drag.kind === "mp-new") { const [a, b] = toS(drag.w0[0], drag.w0[1]); if (drag.h != null) { const [dx, dy] = dirS(drag.h); arrow(a, b, dx, dy, 22, MP.way, 2); } mpDot(drag.w0[0], drag.w0[1], MP.way, 6); }
+}
+function manualHit(px, py) {   // a waypoint (or its heading handle), or a point of the selected place's paths
+  for (const w of mpWays()) {
+    const [a, b] = toS(w.x, w.z); if (w.h != null) { const [dx, dy] = dirS(w.h); if (Math.hypot(px - a - dx * 22, py - b - dy * 22) < 8) return { type: "way", id: w.id, part: "turn" }; }
+    if (Math.hypot(px - a, py - b) < 10) return { type: "way", id: w.id, part: "body" };
+  }
+  const p = ui.sel && ui.sel.type === "place" && placeById(ui.sel.id);
+  if (p) for (const k of ["entry", "exit"]) (p[k] || []).forEach((q, i) => { if ((k === "entry" && i === p[k].length - 1) || (k === "exit" && i === 0)) return; const [a, b] = toS(q[0], q[1]); if (Math.hypot(px - a, py - b) < 8) p._hit = { type: "mpt", place: p.id, which: k, i }; });
+  if (p && p._hit) { const h = p._hit; delete p._hit; return h; }
+  return null;
+}
+function manualDown(px, py, w) {   // the select tool: true when it grabbed one of ours
+  const h = manualHit(px, py); if (!h || !iManage()) return false;
+  if (h.type === "way") { const x = mpWay(h.id); drag = { kind: h.part === "turn" ? "mp-turn" : "mp-way", id: h.id, w0: w, ox: x.x, oz: x.z, moved: false }; return true; }
+  drag = { kind: "mp-pt", place: h.place, which: h.which, i: h.i, moved: false }; return true;
+}
+function manualMove(d, e) {
+  if (d.kind === "mp-new") { if (Math.hypot(mouse.x - d.px, mouse.y - d.py) > 6) d.h = headingFrom(mouse.w[0] - d.w0[0], mouse.w[1] - d.w0[1]); setHint(); markDirty(); return; }
+  if (d.kind === "mp-way") { const x = mpWay(d.id); if (x) { d.moved = true; x.x = d.ox + mouse.w[0] - d.w0[0]; x.z = d.oz + mouse.w[1] - d.w0[1]; } }
+  if (d.kind === "mp-turn") { const x = mpWay(d.id); if (x) { d.moved = true; x.h = headingFrom(mouse.w[0] - x.x, mouse.w[1] - x.z); if (e.shiftKey) x.h = Math.round(x.h / 15) * 15; } }
+  if (d.kind === "mp-pt") { const p = placeById(d.place); if (p && p[d.which]) { d.moved = true; p[d.which][d.i] = [mouse.w[0], mouse.w[1]]; } }
+  markDirty();
+}
+async function manualUp(d) {
+  if (d.kind === "mp-new") { const r = await api("way.set", { x: d.w0[0], z: d.w0[1], ...(d.h != null ? { h: d.h } : {}) }); if (r.ok) toast("Waypoint placed: add it to a job's way in Jobs", false, { ok: true }); return; }
+  if (!d.moved) return;
+  if (d.kind === "mp-way") { const x = mpWay(d.id); await api("way.set", { id: d.id, x: x.x, z: x.z }); return; }
+  if (d.kind === "mp-turn") { const x = mpWay(d.id); await api("way.set", { id: d.id, h: x.h }); return; }
+  if (d.kind === "mp-pt") { const p = placeById(d.place); const r = await api("place.set", { id: p.id, [d.which]: p[d.which] }); (r.warnings || []).forEach((t) => toast(t, true)); }
+}
+function manualMenu(x, y, w) {   // right-click on a waypoint or a path point: true when it opened a menu
+  const r = cv.getBoundingClientRect(), h = manualHit(x - r.left, y - r.top); if (!h) return false;
+  const items = [];
+  if (h.type === "way") {
+    const wp = mpWay(h.id); items.push({ head: `Waypoint ${wp.name}` });
+    items.push({ text: "Rename…", fn: () => { const n = prompt("Name of this waypoint", wp.name); if (n) api("way.set", { id: wp.id, name: n }); } });
+    if (wp.h != null) items.push({ text: "Any way it faces there", fn: () => api("way.set", { id: wp.id, h: null }) });
+    else items.push({ text: "Give it a way to face (then drag its arrow)", fn: () => api("way.set", { id: wp.id, h: 0 }) });
+    items.push("-", { text: "Delete", fn: () => api("way.del", { id: wp.id }) });
+  } else {
+    const p = placeById(h.place), pts = p[h.which]; items.push({ head: `${p.name}: ${h.which} path, point ${h.i + 1}` });
+    items.push({ text: "Delete this point", fn: () => { const n = pts.filter((_, i) => i !== h.i); api("place.set", { id: p.id, [h.which]: n.length >= 2 ? n : null }); } });
+    if (h.i + 1 < pts.length) items.push({ text: "Add a point after it", fn: () => { const n = pts.slice(); const a = n[h.i], b = n[h.i + 1]; n.splice(h.i + 1, 0, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); api("place.set", { id: p.id, [h.which]: n }); } });
+  }
+  openMenu(x, y, items); return true;
+}
+function manualPlaceItems(p) {   // more lines for a place's right-click menu
+  if (!mpPlaceOk(p) || !iManage()) return [];
+  const a = [{ html: `<span class="dot" style="background:${MP.entry}"></span>${p.entry ? "Draw its way in again" : "Draw its way in…"}<span class="r">E</span>`, fn: () => mpStart("entry", p) },
+    { html: `<span class="dot" style="background:${MP.exit}"></span>${p.exit ? "Draw its way out again" : "Draw its way out…"}<span class="r">X</span>`, fn: () => mpStart("exit", p) }];
+  if (p.entry) a.push({ text: p.entryRev ? "Way in: drive it forwards" : "Way in: back along it", fn: () => api("place.set", { id: p.id, entryRev: !p.entryRev, entry: p.entry }) }, { text: "Remove its way in", fn: () => api("place.set", { id: p.id, entry: null }) });
+  if (p.exit) a.push({ text: "Remove its way out", fn: () => api("place.set", { id: p.id, exit: null }) });
+  return a;
+}
+function manualRoadItem(r) { return { text: r.exact ? "Let trucks keep right on it again" : "Drive it exactly on its line", fn: () => api("road.set", { id: r.id, exact: !r.exact }) }; }
+// ---- the side panel
+function manualPlaceHtml(p) {
+  if (!mpPlaceOk(p)) return "";
+  const line = (k, label, key) => { const pts = p[k]; const len = pts ? Math.round(runLen(pts)) : 0;
+    return `<span>${label}</span><span class="fx">${pts ? `<span style="color:${MP[k]}">&#x25CF;</span> ${len} m, ${p[k + "Rev"] ? "backing" : "forwards"} <button class="btn sm" data-mpre="${k}">Redraw</button><button class="btn sm" data-mprev="${k}" title="Forwards, or backing along it (the line is then the one the back of the truck goes along)">${p[k + "Rev"] ? "Forwards" : "Backing"}</button><button class="btn sm" data-mpclr="${k}">Remove</button>` : `<span class="muted">its own way</span> <button class="btn sm" data-mpre="${k}">Draw <kbd>${key}</kbd></button>`}</span>`; };
+  let h = `<div class="kv" style="margin-top:6px">${line("entry", "Way in", "E")}${line("exit", "Way out", "X")}</div>`;
+  for (const t of p.pathWarn || []) h += `<div class="need" style="margin-top:4px">${esc(t)}</div>`;
+  return h;
+}
+function manualRoadHtml(r) {
+  if (r.old || isStaked(r)) return "";
+  return `<div class="field" style="margin-top:6px"><label title="Trucks drive its line as drawn: no keeping right, no wandering. It is then one lane: one way at a time."><input type="checkbox" data-mpexact="${r.id}" ${r.exact ? "checked" : ""}> exact line: drive it as drawn</label></div>`;
+}
+function manualWaysHtml() {
+  const ws = mpWays(); if (!ws.length) return `<div class="muted" style="padding:8px 4px 0">Waypoints (W): points a job's trucks must pass on their way, set in the job.</div>`;
+  const k = "pl3ways", open = folds[k] !== false;
+  let h = `<button class="fold grp3" data-fold="${k}" aria-expanded="${open}">Waypoints<span class="r">${ws.length}</span></button>`;
+  if (open) h += ws.map((w) => `<div class="row p3"><span style="color:${MP.way}">&#x25C6;</span> <input value="${esc(w.name)}" data-mpwname="${w.id}" maxlength="40" style="width:90px" aria-label="waypoint name"> <span class="muted">${w.h != null ? "faces " + Math.round(w.h) + "°" : "any way"}</span> <button class="btn sm" data-mpwshow="${w.id}">Show</button><button class="btn danger sm" data-mpwdel="${w.id}">Delete</button></div>`).join("");
+  return h;
+}
+function bindManual(P) {
+  const sel = () => ui.sel && ui.sel.type === "place" && placeById(ui.sel.id);
+  P.querySelectorAll("[data-mpre]").forEach((el) => (el.onclick = () => mpStart(el.dataset.mpre, sel())));
+  P.querySelectorAll("[data-mprev]").forEach((el) => (el.onclick = () => { const p = sel(), k = el.dataset.mprev; if (p) api("place.set", { id: p.id, [k + "Rev"]: !p[k + "Rev"], [k]: p[k] }); }));
+  P.querySelectorAll("[data-mpclr]").forEach((el) => (el.onclick = () => { const p = sel(); if (p) api("place.set", { id: p.id, [el.dataset.mpclr]: null }); }));
+  P.querySelectorAll("[data-mpexact]").forEach((el) => (el.onchange = () => api("road.set", { id: +el.dataset.mpexact, exact: el.checked })));
+  P.querySelectorAll("[data-mpwname]").forEach((el) => { el.onchange = () => api("way.set", { id: +el.dataset.mpwname, name: el.value }); el.onkeydown = (e) => { if (e.key === "Enter") el.blur(); }; });
+  P.querySelectorAll("[data-mpwshow]").forEach((el) => (el.onclick = () => { const w = mpWay(+el.dataset.mpwshow); if (w) centerOn(w.x, w.z); }));
+  P.querySelectorAll("[data-mpwdel]").forEach((el) => (el.onclick = () => api("way.del", { id: +el.dataset.mpwdel })));
+}
+function manualJobHtml(j) {   // the waypoints on its way to the load and to the dump
+  const ws = mpWays(); if (!ws.length && !(j.viaLoad || j.viaDump)) return `<div class="muted small" style="margin-top:8px">To make its trucks pass certain points, put waypoints on the map (W).</div>`;
+  const row = (f, label) => { const ids = j[f] || [];
+    return `<div class="field small" style="margin-top:6px;flex-wrap:wrap"><span>${label}</span>${ids.map((id, i) => `<span class="jchip" style="padding:1px 6px">${esc(mpWay(id)?.name || "?")}<button class="btn sm" data-mpvrm="${f}:${i}" aria-label="take it out" style="padding:0 4px">&times;</button></span>`).join(" &rarr; ") || "<span class='muted'>its own way</span>"}
+      <select data-mpvadd="${f}" aria-label="${label}: add a waypoint"><option value="">+ waypoint…</option>${ws.map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join("")}</select></div>`; };
+  return row("viaLoad", "To the load via") + row("viaDump", "To the dump via");
+}
+function bindManualJob(card, id) {
+  card.querySelectorAll("[data-mpvadd]").forEach((el) => (el.onchange = () => { const j = jobById(id), f = el.dataset.mpvadd; if (j && el.value) api("job.set", { id, [f]: [...(j[f] || []), +el.value] }); }));
+  card.querySelectorAll("[data-mpvrm]").forEach((el) => (el.onclick = () => { const j = jobById(id), [f, i] = el.dataset.mpvrm.split(":"); if (j) api("job.set", { id, [f]: (j[f] || []).filter((_, k) => k !== +i) }); }));
 }
 
 new ResizeObserver(resize).observe(cv); resize();

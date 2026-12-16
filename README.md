@@ -93,6 +93,17 @@ There is one kind of road. The ones you staked in the game with grade sticks and
 - **One lane or two:** press O, or use the road's card. On **one-lane** roads trucks take turns, and wait 12 m before the end that is in use.
 - **Change a road:** drag the points of a road you drew. A road staked in the game can be switched between one and two lanes here, but to move or remove it, move its grade sticks in the game.
 
+### Your own way: ways in and out, waypoints, exact roads
+
+Where the trucks' own way is not what you want, draw it:
+
+- **Way in to a place** (E, with a load, dump or park place selected; or right-click the place): click where trucks start on it and along it; it ends on the place's mark by itself (Enter or double-click). Trucks find their own way to its start, then drive it as drawn. **B** switches between driving it forwards and **backing** along it: the line is then the one the back of the truck takes, as into a feeder or over an edge, and it is used instead of the board's own way of backing in. The place turns to face the way its last stretch comes in.
+- **Way out** (X): the same, from the mark on, for leaving the place.
+- **Waypoints** (W): points a job's trucks pass in order, on the way to the load or to the dump. Put them on the map (drag to set the way trucks face there, or just click), then add them to the job's "To the load via" / "To the dump via". A new way found half way (stuck, the ground changed) goes on from the next one.
+- **Exact line**: tick it on a drawn road's card (or right-click it). Trucks drive it exactly as drawn: no keeping right, no wandering, no moving over for ruts. It is always one lane.
+
+Drag the points of a way to change it, right-click a point to delete it or add one after it. Each line is checked against a hauler's tightest turn and the ground while you draw it: a bend too tight is refused, saying where and by how much; the card shows other warnings (water, a drop, little room beside it). A truck that turns wider than a hauler is stopped with the same reason rather than driven off the line.
+
 Each place can be dragged to move it, and turned by its round handle (Shift snaps to 15° steps). Right-click the map for more. Press **?** for the keys.
 
 ### Grade a road with a dozer
