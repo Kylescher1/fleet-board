@@ -254,6 +254,70 @@ int Board::SiteNext(Job& j, DigSite& s, int from) {
 // the nearest a point comes to a stretch
 static double SegDist(V2 p, V2 a, V2 b) { V2 d = b - a; double l2 = Dot(d, d), t = l2 > 0 ? Cl(Dot(p - a, d) / l2, 0.0, 1.0) : 0; return Dist(p, a + d * t); }
 
+double Board::FaceAt(V2 p, double h) const {
+    if (!navGrid) return NAN;
+    const NavGrid& g = *navGrid; if (g.w < 2 || g.h < 2 || !(g.step > 0) || (int)g.y.size() < g.w * g.h) return NAN;
+    auto at = [&](V2 q) { int i = (int)std::lround((q.x - g.x0) / g.step), k = (int)std::lround((q.z - g.z0) / g.step); return i < 0 || k < 0 || i >= g.w || k >= g.h ? NAN : (double)g.y[(size_t)k * g.w + i]; };
+    double foot = at(p); if (std::isnan(foot)) return NAN;
+    V2 u = Dir(h), v = Left(h); double top = -1e9; int n = 0;
+    for (double a = 2; a <= 8.01; a += 1) for (double b = -1.5; b <= 1.51; b += 1.5) { double y = at(p + u * a + v * b); if (!std::isnan(y)) { top = std::max(top, y - foot); n++; } }
+    return n ? top : NAN;
+}
+bool Board::DigTried(const Job& j, V2 p) const { for (V2 q : j.digFailed) if (Dist(p, q) < 4) return true; return false; }
+
+void Board::DigFailTick() {
+    const double REACH = 40, FACE = 0.8;   // m it looks about the dig place; m the ground ahead must stand over the foot to be a face
+    for (auto& j : jobs) {
+        if (j.loader.empty() || !j.active || IsDigger(j.loader)) continue;
+        auto lit = loaders.find(j.loader); if (lit == loaders.end()) continue;
+        LoaderRun& lr = lit->second; if (lr.failAt < 0 || lr.failAt <= lr.failSeen) continue;
+        lr.failSeen = lr.failAt;
+        Place* dig = FindPlace(j.dig); if (!dig || dig->kind != PlaceKind::Dig) continue;
+        std::string why = lr.rep.problem;
+        j.digFailed.push_back(dig->p); if (j.digFailed.size() > 16) j.digFailed.erase(j.digFailed.begin());
+        if (DigSite* s = j.site ? FindSite(j.site) : nullptr) {   // an ore site: that point is done with, on to the next
+            if (s->cur >= 0 && s->cur < (int)s->cells.size()) {
+                s->done[s->cur] = 1; Log(1, "%s: %s point %d: nothing to dig there (%s), on to the next", j.name.c_str(), s->name.c_str(), s->cur + 1, why.c_str());
+                int next = SiteNext(j, *s, s->cur + 1);
+                if (next < (int)s->cells.size()) { s->cur = next; SiteGo(j, *s, "next"); j.digMoved = "nothing to dig at the last point: on to the next"; j.digMovedAt = now; continue; }
+                s->cur = (int)s->cells.size(); Log(1, "%s: %s has nothing more to dig", j.name.c_str(), s->name.c_str());
+            }
+            continue;
+        }
+        // the nearest dig point (the same heading) with a face ahead of it, ore first; reachable from the same load spot, not in its way
+        V2 u = Dir(dig->h); const Place* lp = FindPlace(j.load); if (lp && lp->kind != PlaceKind::Load) lp = nullptr;
+        double gy, gs; bool graded = GradeOf(*dig, gy, gs) && (dig->hasGrade || dig->gradeGroup >= 0);   // cut to a grade: no face needed
+        double reach = lp ? Dist(dig->p, lp->p) + 25 : 1e18;
+        double step = navGrid ? navGrid->step : oreGrid ? oreGrid->step : 1; if (!(step > 0.25)) step = 1;
+        struct C { double d; V2 p; bool ore; };
+        std::vector<C> cand;
+        for (double x = -REACH; x <= REACH; x += step) for (double z = -REACH; z <= REACH; z += step) {
+            V2 q = dig->p + V2{x, z}; double d = Dist(q, dig->p);
+            if (d > REACH || d < 3 || DigTried(j, q) || (lp && Dist(q, lp->p) > reach)) continue;
+            if (lp) { V2 bed = lp->p - Dir(lp->h) * 4.8, a = q - u * 6, e = q + u * 8; if (SegDist(lp->p, a, e) < 6 || SegDist(bed, a, e) < 6) continue; }
+            double f = FaceAt(q, dig->h); bool face = !std::isnan(f) && f >= FACE;
+            bool ore = false; if (set.oreFirst && oreGrid) ore = OreIn(q, dig->h, 0, 8, 2).frac >= 0.6;
+            if (!graded && !face) continue;            // a loader digs into a pile: without a grade it needs one
+            if (graded && !face && !ore) continue;     // cutting to a grade: where there is ore to cut, or a face
+            cand.push_back({d - (ore ? 1000 : 0), q, ore});   // ore first, then the nearest
+        }
+        std::sort(cand.begin(), cand.end(), [](const C& a, const C& b) { return a.d < b.d; });
+        bool done = false;
+        for (auto& c : cand) {
+            if (ground && CheckSpot(*ground, PlaceKind::Dig, c.p, dig->h).level >= 2) continue;
+            V2 was = dig->p; double d = Dist(c.p, was); dig->p = c.p; PlacePathsMoved(*dig, was, dig->h);
+            loaders[j.loader].orderVersion++;
+            char b[200]; snprintf(b, sizeof b, "moved %.0f m to %s: nothing to dig where it was", d, c.ore ? "ore" : "a face");
+            Log(1, "%s: %s moves its dig place %.0f m to %s (where it was: %s)", j.name.c_str(), j.loader.c_str(), d, c.ore ? "ore" : "a face", why.c_str());
+            j.digMoved = b; j.digMovedAt = now; done = true; break;
+        }
+        if (!done) {
+            Log(2, "%s: %s found nothing to dig and there is no face within %.0f m it can dig from its load spot: move the dig place", j.name.c_str(), j.loader.c_str(), REACH);
+            j.digMoved = "nothing to dig there, and no face within 40 m: move the dig place"; j.digMovedAt = now;
+        }
+    }
+}
+
 void Board::OreTick() {
     const double REACH = 25, STAY = 0.35, GO = 0.6;   // m from where the dig place was set; ore on top along the dig line to stay, and to move there
     for (auto& j : jobs) {
@@ -286,7 +350,7 @@ void Board::OreTick() {
                 for (int k = k0; k <= k1; k++) for (int i = i0; i <= i1; i++) {
                     if (!(g.ore[(size_t)k * g.w + i] > 0)) continue;
                     V2 q = V2{g.x0 + i * g.step, g.z0 + k * g.step} - u * 1.0;
-                    if (Dist(q, home) > REACH || (lp && Dist(q, lp->p) > reach) || Dist(q, dig->p) < 1) continue;
+                    if (Dist(q, home) > REACH || (lp && Dist(q, lp->p) > reach) || Dist(q, dig->p) < 1 || DigTried(j, q)) continue;
                     cand.push_back({Dist(q, dig->p), q});
                 }
                 std::sort(cand.begin(), cand.end(), [](const std::pair<double, V2>& a, const std::pair<double, V2>& c) { return a.first < c.first; });

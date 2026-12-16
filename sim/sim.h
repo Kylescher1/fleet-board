@@ -45,6 +45,9 @@ struct FakeLoader {
     // pours: each bucket goes into the body over its last 1.5 s ("dumping", as Steady Loader says), not all at once; a truck that
     // stops being ready meanwhile makes it give the bucket up (dropped: as Steady Loader's "the truck moved while dumping")
     bool pours = false, pouring = false; int dropped = 0;
+    // thin: as Steady Loader at a dig place with nothing to dig, its buckets come up empty where there is neither ore (World::ore)
+    // nor a face in the earth (World::earth) along the dig line; 3 in a row and it stops, saying so, until its dig place moves
+    bool thin = false; int emptyN = 0, empties = 0; V2 thinAt; bool thinSet = false;
     double bucketOre = 0;   // of the last bucket, the share that was ore (World::ore: taken as it goes into the truck, a stand-in's simplification)
     // refuses: it does not take a truck the board calls ready, and says why in its report's problem ("" as an older Steady Loader)
     bool refuses = false; std::string problem;
@@ -91,7 +94,9 @@ public:
     // first, else dirt; what goes into the trucks is counted (as the game's sell point weighs ore and dirt). The board sees it in
     // a survey every `surveyEvery` seconds after it changed
     std::shared_ptr<OreGrid> ore; bool oreDirty = false; double lastOreSurvey = -1e9, oreKg = 0, dirtKg = 0, bucketM3 = 2.9;
-    double DigBucket(V2 dig, double h);   // takes a bucket at the dig place: the share of it that is ore
+    double DigBucket(V2 dig, double h);
+    bool FaceAhead(V2 dig, double h) const;
+    void Bucket(FakeLoader& L, SimM& tr, V2 dig, double h);   // the earth 2 to 8 m along the dig line stands 0.8 m or more over its foot   // takes a bucket at the dig place: the share of it that is ore
     void OreSurvey();
     void Resurvey();
     double EarthY(V2 p) const;

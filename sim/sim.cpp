@@ -119,6 +119,17 @@ void World::OreSurvey() {
     if (earth) { Resurvey(); lastOreSurvey = t; oreDirty = false; return; }
     NavData d; d.sticks = sticks; d.ore = std::make_shared<OreGrid>(*ore); board.SetNav(d); lastOreSurvey = t; oreDirty = false;   // (no grid: the board keeps its own)
 }
+void World::Bucket(FakeLoader& L, SimM& tr, V2 dig, double h) {   // a bucket into the truck: ore or dirt, or (thin) nothing
+    double f = DigBucket(dig, h);
+    if (L.thin && f <= 0 && !FaceAhead(dig, h)) { L.emptyN++; L.empties++; return; }
+    L.emptyN = 0; L.bucketOre = f; tr.kg += 5200; oreKg += 5200 * f; dirtKg += 5200 * (1 - f);
+}
+bool World::FaceAhead(V2 dig, double h) const {
+    if (!earth) return false;
+    double foot = EarthY(dig), top = -1e9; V2 u = Dir(h), v = Left(h);
+    for (double a = 2; a <= 8.01; a += 1) for (double b = -1.5; b <= 1.51; b += 1.5) top = std::max(top, EarthY(dig + u * a + v * b) - foot);
+    return top >= 0.8;
+}
 double World::DigBucket(V2 dig, double h) {
     if (!ore || ore->w < 1) return 0;
     OreGrid& g = *ore; V2 u = Dir(h), v = Left(h); std::vector<std::pair<double, size_t>> at;
@@ -211,8 +222,15 @@ void World::Step(double dt) {
         FleetLoaderOrder o; FleetLoaderReport r{}; r.version = FLEET_LINK_VERSION;
         int have = board.LoaderOrder(L.name.c_str(), &o);
         L.goingTo = lm->p;
+        auto thinStop = [&] {   // (thin) nothing to dig here: stopped until the dig place moves
+            if (!L.thin) return false;
+            V2 at{o.dig_x, o.dig_z};
+            if (!L.thinSet || Dist(at, L.thinAt) > 0.05) { L.thinSet = true; L.thinAt = at; L.emptyN = 0; if (L.problem.find("move the dig place") != std::string::npos) L.problem.clear(); }
+            if (L.emptyN < 3) return false;
+            L.problem = "the bucket comes up empty: move the dig place"; L.state = "stopped"; L.loading.clear(); L.bucketsIn = 0; L.pouring = false; return true;
+        };
         if (!have || !o.active) { L.state = have ? "stopped" : "no job"; }
-        else {
+        else if (!thinStop()) {
             V2 dig{o.dig_x, o.dig_z}; L.dig_h = o.dig_heading;
             const FleetLoaderTruck* ready = nullptr;
             std::string veto, vkey;
@@ -272,9 +290,9 @@ void World::Step(double dt) {
                 V2 spot = tr ? bed + Left(tr->HR()) * 5.2 : dig;
                 V2 d = spot - lm->p; double l = Len(d); L.goingTo = L.still ? lm->p : spot; if (l > 0.05 && !L.still) lm->p = lm->p + d * (std::min(l, 2.5 * dt) / l);
                 if (tr) lm->hf = HeadingOf(bed - lm->p);
-                if (L.pours && !L.pouring && t - L.t0 > bucketSeconds - 1.5) { L.pouring = true; if (tr) { L.bucketOre = DigBucket(dig, o.dig_heading); tr->kg += 5200; oreKg += 5200 * L.bucketOre; dirtKg += 5200 * (1 - L.bucketOre); } }
+                if (L.pours && !L.pouring && t - L.t0 > bucketSeconds - 1.5) { L.pouring = true; if (tr) Bucket(L, *tr, dig, o.dig_heading); }
                 if (t - L.t0 > bucketSeconds) {
-                    L.t0 = t; L.bucketsIn++; if (tr && !L.pours) { L.bucketOre = DigBucket(dig, o.dig_heading); tr->kg += 5200; oreKg += 5200 * L.bucketOre; dirtKg += 5200 * (1 - L.bucketOre); } lm->kg = 0; L.pouring = false; L.full = false;
+                    L.t0 = t; L.bucketsIn++; if (tr && !L.pours) Bucket(L, *tr, dig, o.dig_heading); lm->kg = 0; L.pouring = false; L.full = false;
                     if (L.bucketsIn >= o.buckets_per_truck) { snprintf(r.done_truck, sizeof r.done_truck, "%s", L.loading.c_str()); L.loading.clear(); L.bucketsIn = 0; }
                 }
                 L.state = L.pouring ? "dumping" : "loading";
