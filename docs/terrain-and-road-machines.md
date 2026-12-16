@@ -51,6 +51,24 @@ material `IsOre` names ore, `src/board_site.cpp`), at the same ~1 m samples, as 
 **not been checked against the game** that layer 3 is the top, that a layer's thickness goes down as it is dug, or that
 loosened ore keeps its material id.
 
+What a live run at NE-ORE showed (16 December 2026, sales in `dirttown.log` against two map snapshots 18 minutes apart):
+- **The ore there is a body, not a skin.** Loads dug from the bank at (404, -546) facing 120 sold as 98% ore
+  (`rusty_ore_2 23.73 t dirt 0.37 t`). Samples with ore on top that were cut 0.5 to 2 m still had ore on top (88%).
+- **The ore's depth was never a measurement.** It is read in 5 cm steps into one byte, so "12.7 m of it" was the cap:
+  12.7 m or more. The card now says "over 12 m", and the ore's bottom is not taken from a capped depth.
+- **The top material follows the digging** (it is not stale): cut samples change material, and the floor where the bank
+  stood shows dirt.
+- **Loads can be dirt where the dig line is ore.** At (404.1, -542.5) facing 128 the loads sold 95% dirt while half the
+  samples along the next 8 m had ore on top: the loader cuts to its grade from where the ground first stands above
+  it (its "foot", logged 2 to 5 m short of the dig point), through the dirt floor in front of the bank. By the top
+  material alone, what came down there between the snapshots was 44% ore, and it sold at about 13%: the ore on top of
+  the floor at a bank's toe is likely a thin layer over dirt. That needs the layers themselves: `GET
+  /api/layers?x=&z=&h=&n=` gives the four ids and thicknesses and the surface at points along a line.
+- The board therefore goes by the ore's share by volume of what the loader cuts first (`Board::CutOre`), from three
+  runs per sample (ore on top, what is not ore under it, ore under that: `OreGrid::ore/gap/under`), and estimates
+  what the last bites took from the ground that came down between two surveys (`Board::OreBites`, "last bites ~x% ore"
+  on the job's card). The estimate is advice: the board moves no dig place for it.
+
 **Consequence for a road-condition survey:** ruts and potholes at the 0.25 m cell scale are lost by the survey's
 2-cell sampling and by the 1 m nav grid. A survey that looks for ruts must read `gSurface` at full resolution
 along the road, either with its own reader or with an `EVERY = 1` path. The existing code already treats wheel
