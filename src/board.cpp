@@ -198,6 +198,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     SiteTick();   // an ore site: on to its next dig point when this one is dug
 
     BringLoaders();   // a job's loader that is far from its dig
+    Coordinate();     // the trucks' plans against each other: who goes first where they meet (board_route.cpp)
 
     std::vector<Controls> out;
     for (auto& kv : runs) {
@@ -329,7 +330,7 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
 void Board::StopRun(TruckRun& r, const char* why) {
     ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
     if (r.controlling) r.releaseOnce = true;
-    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.giveWay.clear(); r.ask = r.planning = r.backing = r.backingIn = false; r.lastFail.clear(); r.turnSince = -1; r.upAt = -1;
+    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.resvHold = 1e18; r.resvFor.clear(); r.sPlan = -1; r.ask = r.planning = r.backing = r.backingIn = false; r.lastFail.clear(); r.turnSince = -1; r.upAt = -1;
     r.freeing = r.strict = r.stuckBlocked = false; r.unstuck = r.blockedN = 0; r.pushT = -1; r.bring = 0;
 }
 void Board::ReleaseGoal(TruckRun& r) {
@@ -365,7 +366,8 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
         r.goal = fullSite; r.resume = Run::ToDump; r.st = Run::Blocked; r.t0 = now; r.why = w; r.path = Path(); r.ask = r.planning = false; return;
     }
     if (!p && goal != -1) { r.st = Run::Idle; r.why = "no place to drive to"; return; }
-    if (goal != r.goal || st != r.st) r.trips++;   // a new trip, a new line (the same leg again keeps its line)
+    if (goal != r.goal || st != r.st) { r.trips++; r.ticket = now - (st == Run::ToDump ? 60 : 0); }   // a new trip, a new line (the same leg again keeps its line, and its place in the queue)
+    r.sPlan = -1;
     r.goal = goal; Place gp; GoalOf(r, gp); r.s = 0; r.st = st; r.t0 = now; r.stuckT = 0; r.backing = r.backingIn = false; r.planning = false; r.legWhy = why; r.backTries = 0; r.freeing = false; r.pushT = -1; r.tryT = 0;
     if (ground || navGrid) {   // worked out away from the game's tick; it stands braked until the answer is there
         r.path = Path(); r.ask = true; r.lastMoveT = now; r.lastMoveP = m.o.p; r.iv = 0; r.why = "finding the way to " + gp.name; return;
@@ -544,48 +546,7 @@ double Board::ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what
     // stopped for someone: it stays stopped a moment after they are clear, so it does not start and stop again as they walk
     if (personHeld) r.personT = now;
     else if (now - r.personT < 1.5 && std::fabs(m.o.v) < 0.3) { lim = 0; what = "a person"; by = ""; }
-    // crossings and merges: where another truck's route comes within 3.8 m of ours in the next 40 m, whichever gets
-    // there later gives way (equal: the name later in order), stopping short of the crossing
-    bool sampled = false; std::vector<V2> ours, ourOn, theirs, theirsOn; Box ourBox;
-    for (auto& kv : runs) {
-        const TruckRun& o = kv.second;
-        if (kv.first == r.name || o.path.pts.size() < 2 || !(o.st == Run::ToLoad || o.st == Run::ToDump || o.st == Run::ToPark)) continue;
-        const MachineView* om = Mach(kv.first); if (!om || now - om->seen > 1) continue;
-        if (Dist(om->o.p, m.o.p) > 90) continue;
-        double vm = std::max(std::fabs(m.o.v), 1.5), vo = std::max(std::fabs(om->o.v), 1.5);
-        bool found = false, crosses = false, yields = false;
-        // (speed only) both routes sampled once, every 2 m and 1 m on from each, the same points At gives; two that are boxed
-        // further apart than 3.8 m have no crossing
-        if (!sampled) {
-            sampled = true; PathWalk w(r.path);
-            for (double a = 2; a <= 40; a += 2) { if (r.s + a > r.path.Length()) break; V2 p = w.At(r.s + a); ours.push_back(p); ourOn.push_back(w.At(r.s + a + 1)); ourBox.Add(p); }
-        }
-        theirs.clear(); theirsOn.clear(); Box theirBox;
-        { PathWalk w(o.path); for (double b = 0; b <= 40; b += 2) { if (o.s + b > o.path.Length()) break; V2 p = w.At(o.s + b); theirs.push_back(p); theirsOn.push_back(w.At(o.s + b + 1)); theirBox.Add(p); } }
-        if (!ours.empty() && !theirs.empty() && !ourBox.Apart(theirBox, 3.8 + 0.01)) for (size_t ia = 0; ia < ours.size() && !found; ia++) {
-            const double a = 2 + 2.0 * ia; const V2 pm = ours[ia];
-            for (size_t ib = 0; ib < theirs.size(); ib++) {
-                const double b = 2.0 * ib; const V2 po = theirs[ib];
-                if (Dist(pm, po) > 3.8) continue;
-                // the same way along the same road is following, not crossing: the body check handles it
-                V2 dm = ourOn[ia] - pm, dd = theirsOn[ib] - po;
-                if (Len(dm) > 0.1 && Len(dd) > 0.1 && std::fabs(Dot(dm, dd)) / (Len(dm) * Len(dd)) > 0.85) { found = true; break; }   // oncoming in the other lane: not a crossing either
-                double tm = a / vm, to = b / vo;
-                bool yield = to < tm - 0.5 || (std::fabs(to - tm) <= 0.5 && r.name > kv.first);
-                if (o.held.size() && r.held.empty() && std::fabs(to - tm) < 2) yield = true;
-                if (o.giveWay == r.name) yield = false; else if (r.giveWay == kv.first) yield = true;
-                if (std::fabs(om->o.v) < 0.1 && !o.waitingFor.empty() && o.blockedBy != r.name) yield = false;   // it stands waiting for something else: go on
-                if (std::fabs(om->o.v) < 0.1 && o.blockedBy == r.name && now - o.blockedSince > 1) yield = false;   // it stands because this one is in its way: it cannot cross first, so go on (and clear its way)
-                if (yield) {
-                    yields = true; r.giveWay = kv.first; double gap = a - 1.5 - 3.8, keep = 2;
-                    double v = gap < keep ? 0 : std::sqrt(2 * 0.9 * (gap - keep));
-                    if (v < lim) { lim = v; what = kv.first + " (crossing)"; by = kv.first; }
-                }
-                found = true; crosses = true; break;
-            }
-        }
-        if (r.giveWay == kv.first && !(crosses && yields)) r.giveWay.clear();
-    }
+    // (where trucks' ways cross, who goes first is settled from their plans: Coordinate, board_route.cpp)
     if (lim < 0.3 && !by.empty()) { if (r.blockedBy != by) { r.blockedBy = by; r.blockedSince = now; } }
     else r.blockedBy.clear();
     return lim;
@@ -678,11 +639,24 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
     // into a feeder or crusher (tipInto): it stops where its tail met the hopper before (lipShort), and comes up to it slowly
     const bool plant = !tipInto.empty(); double lip = 0; if (plant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) lip = it->second;
     if (plant && left >= 0.25) want = std::min(want, 0.25 + 0.3 * std::max(0.0, left - lip - 0.5));
+    if (r.st == Run::ToDump && left < 3) want = std::min(want, 0.35 + 0.25 * left);   // at a crawl the last 3 m: it stops where it should, and straight
+    // there (on the mark, at the hopper, or against the foot of the place): is its tail on the mark's line and its back half straight?
+    // If not, forwards along the line and back in again (LineUp), three times at most; a full new route only if that cannot be done
+    auto arrive = [&]() {
+        c.drive = 0; c.brake = 1; Place gp; if (r.goal == -1 || !GoalOf(r, gp)) { r.inTries = 0; return true; }
+        double side = 0, turn = 0, ts = 0, tt = 0; PoseAt(m, gp, side, turn); LineTol(plant, ts, tt);
+        if (std::fabs(side) > ts || std::fabs(turn) > tt) {
+            bool blocked = false; const double err = std::fabs(side) / ts + std::fabs(turn) / tt;
+            if (r.lineTries > 0 && err > 0.8 * r.lineErr) { Log(1, "%s: lining up at %s gets it no closer (%.2f m, %.1f deg off): tips there", r.name.c_str(), to.c_str(), std::fabs(side), std::fabs(turn) / DEG); r.lineTries += 10; }   // (the same each time: no use going on)
+            else if (r.lineTries < 3) { r.lineErr = err; if (LineUp(r, m, to, plant, side, turn, blocked)) return false; }
+            if (!blocked && r.lineTries == 0 && (std::fabs(side) > 0.9 || std::fabs(turn) > 10 * DEG) && r.inTries < 2) {   // (no room along its line to pull forward: a new way in)
+                r.inTries++; int n = r.inTries, k = r.lineTries; Log(0, "%s: not straight at %s (%.1f m, %.0f deg off): once more", r.name.c_str(), to.c_str(), std::fabs(side), std::fabs(turn) / DEG); StartLeg(r, m, r.st, r.goal, "once more, to"); r.inTries = n; r.lineTries = k; return false; }
+        }
+        r.inTries = 0; r.posed = true; r.poseSide = side; r.poseTurn = turn; return true;
+    };
     if (left < std::max(0.25, lip)) {
         c.brake = 1; if (std::fabs(v) >= 0.1) return false;
-        Place gp; double off = std::fabs(lat), turn = GoalOf(r, gp) ? std::fabs(Wrap(hr - gp.h)) : 0;   // in crooked: out again and once more, twice at most
-        if ((off > 0.9 || turn > 10 * DEG) && r.inTries < 2 && r.goal != -1) { r.inTries++; int n = r.inTries; Log(0, "%s: not straight at %s (%.1f m, %.0f deg off): once more", r.name.c_str(), to.c_str(), off, turn / DEG); StartLeg(r, m, r.st, r.goal, "once more, to"); r.inTries = n; return false; }
-        r.inTries = 0; return true;
+        return arrive();
     }
     r.why = want < 0.3 && !what.empty() ? "waiting: " + what + " behind it" : "backing in to " + to;
     if (Dist(m.o.p, r.lastMoveP) > 1.0) { r.lastMoveP = m.o.p; r.lastMoveT = now; }
@@ -691,10 +665,10 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
     // the place, then and from now on (further out it is something else in the way: a heap, a bank; nothing is learned from that)
     if (plant && left < 1.5 && r.inPushT >= 0 && now - r.inPushT > 2.5 && std::fabs(lat) < 0.9) if (Place gp; GoalOf(r, gp) && std::fabs(Wrap(hr - gp.h)) < 12 * DEG) {
         lipShort[r.goal] = left + 0.3; r.inPushT = -1; r.tipTouched = true;
-        Log(0, "%s: at %s, touched the hopper %.1f m short of the mark: stops there from now on", r.name.c_str(), to.c_str(), left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
+        Log(0, "%s: at %s, touched the hopper %.1f m short of the mark: stops there from now on", r.name.c_str(), to.c_str(), left); return arrive(); }
     // it pushes against the foot of the place (a kerb, a ramp's lip, its own heap) a step short of it, in line: it is there
     if (left < 1.5 && now - r.lastMoveT > 5 && std::fabs(v) < 0.1 && std::fabs(lat) < 0.9) if (Place gp; GoalOf(r, gp) && std::fabs(Wrap(hr - gp.h)) < 12 * DEG) {
-        Log(0, "%s: at %s, %.1f m short of the mark: near enough", r.name.c_str(), to.c_str(), left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
+        Log(0, "%s: at %s, %.1f m short of the mark: near enough", r.name.c_str(), to.c_str(), left); return arrive(); }
     BackTo(r, v, want, 0.85, c);
     if (plant && left < 1.5 && std::fabs(v) < 0.05 && c.drive < -0.3) { if (r.inPushT < 0) r.inPushT = now; } else r.inPushT = -1;
     if (std::fabs(lat) > 4 || now - r.lastMoveT > 20) {
@@ -702,6 +676,26 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
         if (r.inFails >= 3 && left < 4 && std::fabs(lat) < 1.5) { Log(1, "%s: could not get onto the mark at %s (%d tries): tips %.1f m short of it", r.name.c_str(), to.c_str(), r.inFails, left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
         r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "could not back in"; Log(2, "%s: could not back in to %s (tries again in 30 s)", r.name.c_str(), to.c_str()); c.drive = 0; c.brake = 1; }
     return false;
+}
+// How it stands to the mark of a tip: its tail (behind its last axle) to the left of the mark's line (m), and its back half (the rear frame of
+// an articulated one: what the load goes out of) turned from the mark's heading
+void Board::PoseAt(const MachineView& m, const Place& gp, double& side, double& turn) const {
+    Geometry G = GeometryOf(m.o); bool hinge = m.o.steer == Obs::Steer::Hinge; double hr = hinge ? m.o.h - m.o.g : m.o.h;
+    V2 rear = hinge ? m.o.p - Dir(m.o.h) * G.lf - Dir(hr) * G.lr : m.o.p - Dir(m.o.h) * G.lf, tail = rear - Dir(hr) * 2.2;
+    side = Dot(tail - gp.p, Left(gp.h)); turn = Wrap(hr - gp.h);
+}
+// near enough: into a feeder or crusher the settings' (0.2 m, 3 deg); on a dump spot two and a half times that
+void Board::LineTol(bool plant, double& side, double& turn) const { double k = plant ? 1 : 2.5; side = set.lineSide * k; turn = set.lineDeg * DEG * k; }
+bool Board::LineUp(TruckRun& r, const MachineView& m, const std::string& to, bool plant, double side, double turn, bool& blocked) {
+    blocked = false; if (r.lineTries >= 3) return false;
+    if (!PullForward(r, m, to, true, &blocked)) {
+        Log(1, "%s: %.2f m to the side of the mark at %s, %.1f deg crooked, and %s: tips there", r.name.c_str(), std::fabs(side), to.c_str(), std::fabs(turn) / DEG,
+            blocked ? "no room ahead to pull forward and line up" : "no way to pull forward along its line (the ground, or it stands too far off it)");
+        return false;
+    }
+    r.lineTries++;
+    Log(0, "%s: %.2f m to the side of the mark at %s, %.1f deg crooked: pulls forward along its line and backs in again to line up (%d of 3)", r.name.c_str(), std::fabs(side), to.c_str(), std::fabs(turn) / DEG, r.lineTries);
+    (void)plant; return true;
 }
 
 // ---- tipping, closed loop. Before the body goes up: is the truck where the load should land (its tail over the hopper or the edge,
@@ -764,9 +758,12 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             return;
         }
         if (std::fabs(e) > tol) { r.tipMisses++; Log(1, "%s: still %.1f m off the mark at %s: tips there", r.name.c_str(), std::fabs(e), gp.name.c_str()); }
-        else if (tol < 1e8) {   // to one side, or crooked (backed in: it faces the way the place does): not put right by a creep, but said and counted
-            double side = Dot(m.o.p - gp.p, Left(m.o.h)), turn = r.path.backIn.empty() ? 0 : std::fabs(Wrap(m.o.h - gp.h));
-            if (std::fabs(side) > (plant ? 0.8 : 1.5) || turn > 12 * DEG) { r.tipMisses++; Log(1, "%s: %.1f m to the side of the mark at %s, %.0f deg crooked: tips there", r.name.c_str(), std::fabs(side), gp.name.c_str(), turn / DEG); }
+        if (tol < 1e8) {   // to one side, or crooked (backed in: its back half faces the way the place does). Backed in, BackIn has lined it up
+            // (LineUp) as well as it could: what is left is said and counted; driven in forwards it is not put right, and counted only when well off
+            double side = 0, turn = 0, ts = 0, tt = 0; PoseAt(m, gp, side, turn); LineTol(plant, ts, tt); const bool back = !r.path.backIn.empty();
+            r.posed = true; r.poseSide = side; r.poseTurn = back ? turn : 0;
+            if (!back) { ts = plant ? 0.8 : 1.5; tt = 1e9; }
+            if (std::fabs(e) <= tol && (std::fabs(side) > ts + 0.02 || std::fabs(r.poseTurn) > tt + 0.5 * DEG)) { r.tipMisses++; Log(1, "%s: %.2f m to the side of the mark at %s, %.1f deg crooked: tips there", r.name.c_str(), std::fabs(side), gp.name.c_str(), std::fabs(r.poseTurn) / DEG); }
         }
         r.tipPh = 1; r.t0 = now; r.tipP0 = m.o.p; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; T = 0;
         // (and up at once)
@@ -826,6 +823,9 @@ void Board::TipDone(TruckRun& r, const MachineView& m, const Job* j) {
     TruckRun::TipStat s; s.t = now; s.weighed = r.tipKgKnown; s.carried = r.tipCarried > 0 ? r.tipCarried : -1;
     s.left = r.tipKgKnown && m.o.kgKnown && std::isfinite(m.o.kg) ? std::max(0.0, m.o.kg) : -1;
     s.retries = std::max(0, r.tipRaises - 1); s.creeps = r.tipCreeps; s.misses = r.tipMisses;
+    s.posed = r.posed; s.side = r.poseSide; s.turn = r.poseTurn;
+    if (s.posed) { r.tipsPosed++; r.tipSideSum += std::fabs(s.side); r.tipTurnSum += std::fabs(s.turn); r.tipSideMax = std::max(r.tipSideMax, std::fabs(s.side)); r.tipTurnMax = std::max(r.tipTurnMax, std::fabs(s.turn)); }
+    s.lineups = std::min(3, r.lineTries % 10); r.lineUpsAll += s.lineups; r.lineTries = 0; r.lineErr = 0; r.posed = false;
     if (r.intoPlant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) {   // where it stopped for the hopper; a little closer each time it did not touch it, so a heap that has gone is not kept for ever
         s.lip = it->second; if (!r.tipTouched && (it->second -= 0.05) <= 0.05) lipShort.erase(it);
     }
@@ -847,21 +847,31 @@ void Board::TipDone(TruckRun& r, const MachineView& m, const Job* j) {
     r.bucketsIn = 0; r.estKg = 0; r.tipT0 = -1; r.tipPh = 0; r.inPulls = r.inFails = 0;
     if (IsSpot(r.goal)) SpotTipped(r.goal);
 }
-// backing in failed close to its mark (a heap, a wheel off the line): forwards along the mark's own line, clear of what stopped it,
-// and straight back in along it. Not a new route: that may take it the long way round the plant (it did: 173 m) and back
-bool Board::PullForward(TruckRun& r, const MachineView& m, const std::string& to) {
-    Place gp; if (r.goal == -1 || r.path.backIn.size() < 2 || !GoalOf(r, gp)) return false;
-    Geometry G = GeometryOf(m.o); const double k = m.o.steer == Obs::Steer::Hinge ? G.lf + G.lr : G.lf;   // front axle to the rear one the line is for
-    const V2 d = Dir(gp.h), rear = r.path.backIn.back();
+// backing in failed close to its mark (a heap, a wheel off the line), or it got there off the line or crooked (lineup): forwards along the
+// mark's own line, clear of what stopped it, and straight back in along it. Not a new route: that may take it the long way round the plant
+// (it did: 173 m) and back. Forwards it steers onto the line over the first part (that takes the offset out) and runs straight along it for
+// the rest, so that it stands in line at the staging point; back in, the straight is its body's length and some, for it to settle on
+bool Board::PullForward(TruckRun& r, const MachineView& m, const std::string& to, bool lineup, bool* blocked) {
+    Place gp; if (r.goal == -1 || !GoalOf(r, gp)) return false; if (!lineup && r.path.backIn.size() < 2) return false;
+    Geometry G = GeometryOf(m.o); const bool hinge = m.o.steer == Obs::Steer::Hinge; const double k = hinge ? G.lf + G.lr : G.lf;   // front axle to the rear one the line is for
+    const V2 d = Dir(gp.h), rear = r.path.backIn.size() >= 2 ? r.path.backIn.back() : gp.p - d * k;
     double at = Dot(m.o.p - rear, d) - k, side = std::fabs(Dot(m.o.p - rear, Left(gp.h)));
     if (Dist(m.o.p, rear) > 40 || at < -2 || side > 8 || std::fabs(Wrap(m.o.h - gp.h)) > 60 * DEG) return false;
-    const double s = std::max(at, 0.0) + 12; V2 A = rear + d * (k + s);
-    if (ground) for (double a = 0; a <= 1.0001; a += 0.1) { V2 q = m.o.p + (A - m.o.p) * a; if (!ground->In(q, 5) || ground->Mul(q, d, false, Load::Full) < 0) return false; }   // only over ground it can drive
+    const double run = std::max(12.0, G.len + (hinge ? 5.0 : 3.0)) + std::min(6.0, 3 * side), s = std::max(at, 0.0) + run;
+    const V2 A = rear + d * (k + s), J = rear + d * (k + std::max(at, 0.0) + 0.45 * run);
+    std::vector<V2> fw{m.o.p, m.o.p + (J - m.o.p) * 0.5, J, (J + A) * 0.5, A};
+    if (ground) for (size_t i = 0; i + 1 < fw.size(); i++) for (double a = 0; a < 1; a += 0.2) { V2 q = fw[i] + (fw[i + 1] - fw[i]) * a; if (!ground->In(q, 5) || ground->Mul(q, d, false, Load::Full) < 0) return false; }   // only over ground it can drive
+    if (lineup) for (auto& kv : mach) {   // and nobody in the way of its nose there (backing in failed: Follow stops for them as it goes)
+        const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || Ignored(kv.first, o)) continue;
+        V2 e = o.o.p - m.o.p; double a = Dot(e, d), w = std::fabs(Dot(o.o.p - rear, Left(gp.h)));
+        if (a > -1 && a < s + 4 && w < 3.8) { if (blocked) *blocked = true; return false; }
+    }
     Path P; P.direct = true;
-    for (V2 q : {m.o.p, m.o.p + (A - m.o.p) * 0.5, A}) { PathPt t; t.p = q; t.s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, q); P.pts.push_back(t); }
-    P.backIn = {rear + d * s, rear + d * (s * 0.5), rear};
-    r.path = P; r.s = 0; r.backingIn = false; r.backS = 0; r.inPulls++; r.iv = 0; r.inPushT = -1; r.lastMoveT = now; r.lastMoveP = m.o.p;
-    Log(1, "%s: could not back in to %s: pulls forward %.0f m along its line and backs in again (%d of 2)", r.name.c_str(), to.c_str(), Dist(m.o.p, A), r.inPulls);
+    for (V2 q : fw) { PathPt t; t.p = q; t.s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, q); P.pts.push_back(t); }
+    for (double b = s; b > 0.01; b -= 1.5) { P.backIn.push_back(rear + d * b); } P.backIn.push_back(rear);
+    if (r.st == Run::Tipping) { r.st = Run::ToDump; r.tipT0 = -1; }
+    r.path = P; r.s = 0; r.backingIn = false; r.backS = 0; r.iv = 0; r.inPushT = -1; r.lastMoveT = now; r.lastMoveP = m.o.p; if (!lineup) r.inPulls++;
+    if (!lineup) Log(1, "%s: could not back in to %s: pulls forward %.0f m along its line and backs in again (%d of 2)", r.name.c_str(), to.c_str(), Dist(m.o.p, A), r.inPulls);
     return true;
 }
 
@@ -1087,7 +1097,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         Place goalPlace; if (!GoalOf(r, goalPlace)) { StopRun(r, "its place was deleted"); return; }
         const Place* gp = &goalPlace;
         if (r.ask || r.planning) {   // no route yet: stand still
-            c.brake = 1; c.park = std::fabs(m.o.v) < 0.1 ? 1 : 0; r.why = "finding the way to " + gp->name; r.lastMoveT = now; r.lastMoveP = m.o.p;
+            r.sPlan = -1; c.brake = 1; c.park = std::fabs(m.o.v) < 0.1 ? 1 : 0; r.why = "finding the way to " + gp->name; r.lastMoveT = now; r.lastMoveP = m.o.p;
             if (r.ask && std::fabs(m.o.v) < 0.15 && !netBusy && !graphDirty && !gridDirty && ground) AskRoute(r, m);
             return;
         }
@@ -1242,6 +1252,9 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         }
         // a stretch of road being rolled ahead: short of it until the roller has pulled aside (it does, between passes)
         if (!rolls.empty()) { std::string rw; double at = RollHold(r, rw); if (at < sStop) { sStop = std::max(at, r.s); if (at - r.s < 30) r.waitingFor = rw; } }
+        // the others' plans: where its way meets one that goes first, it stops short, clear of that one's way (Coordinate)
+        r.sPlan = sStop;
+        if (r.resvHold < sStop) { sStop = std::max(r.s, r.resvHold); if (sStop - r.s < 25) r.waitingFor = "giving way to " + r.resvFor + " (their ways cross)"; }
         // speed: slower on one-lane stretches, and what is ahead
         double vmax = vmaxRoad;
         for (auto& sp : r.path.spans) if (r.s > sp.s0 - 5 && r.s < sp.s1) vmax = vmaxLane;
@@ -1291,7 +1304,11 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             bool inLine = driven && now - r.blockedSince < 60 && ((sameWay && o->second.yielding) || r.yielding || (bm && standsBefore(r, m, o->second, *bm)));
             if (waitsForMine) both = false;
             bool queue = inLine || (driven && !both && (o->second.goal == r.goal || std::fabs(Wrap(bm ? bm->o.h - m.o.h : 0)) < 60 * DEG));
-            if (bm && std::fabs(bm->o.v) < 0.1 && !queue && (!both || r.name > r.blockedBy || now - r.blockedSince > 30)) {
+            // one the board drives that has a plan on from where it stands (Coordinate's claim) moves off by itself: it is waited for,
+            // not gone round (two that went round each other in turn sent each other on ever longer ways). And of two that meet, only
+            // the one that gives way goes round, never the one that goes first
+            const bool willMove = driven && claims.count(r.blockedBy) && o->second.blockedBy != r.name && now - r.blockedSince < 45, mine = driven && GoesFirst(r.name, r.blockedBy);
+            if (bm && std::fabs(bm->o.v) < 0.1 && !queue && !willMove && !mine && (!both || r.name > r.blockedBy || now - r.blockedSince > 30)) {
                 r.dodgeAt = now + 30;
                 if (!ground) { if (SideStep(r, m, *bm)) return; }
                 else { r.ask = true; r.legWhy = "round " + r.blockedBy + ", to"; c.brake = 1; return; }
@@ -1320,7 +1337,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (!r.blockedBy.empty()) { r.blocker = r.blockedBy; r.blockerT = now; }
         bool legit = !r.waitingFor.empty() && r.waitingFor.rfind("waiting: ", 0) != 0;
         if (r.headT < 0 || legit || Dist(m.o.p, r.headP) > 5) { r.headP = m.o.p; r.headT = now; }
-        if (!r.blocker.empty() && now - r.blockerT < 10 && now - r.headT > (r.name > r.blocker ? 45 : 60) && now > r.dodgeAt) {
+        if (!r.blocker.empty() && now - r.blockerT < 10 && now - r.headT > (r.name > r.blocker ? 45 : 60) && now > r.dodgeAt && !GoesFirst(r.name, r.blocker)) {
             const MachineView* bm = Mach(r.blocker); r.headT = now; r.dodgeAt = now + 30;
             Log(1, "%s: no headway behind %s for %.0f s: goes round it", r.name.c_str(), r.blocker.c_str(), r.name > r.blocker ? 45.0 : 60.0);
             if (!ground) { if (bm && SideStep(r, m, *bm)) return; }
@@ -1637,7 +1654,7 @@ Json Board::SettingsJ() const {
     Json o = Json::Obj();
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
-    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("driveWhileSeated", set.driveWhileSeated);
+    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("lineSide", set.lineSide); o.Set("lineDeg", set.lineDeg); o.Set("driveWhileSeated", set.driveWhileSeated);
     o.Set("gradeSpeed", set.gradeSpeed); o.Set("bladeSeconds", set.bladeSeconds); o.Set("bladeWidth", set.bladeWidth); o.Set("gradeEveryTrips", set.gradeEveryTrips); o.Set("feedBelow", set.feedBelow);
     o.Set("vibInput", set.vibInput); o.Set("vibValue", set.vibValue); o.Set("rollYield", set.rollYield);
     Json rl = Json::Arr(); for (auto& n : set.rollers) rl.Push(n); o.Set("rollers", rl);
@@ -1648,7 +1665,7 @@ void Board::ReadSettings(const Json& j) {
     auto num = [&](const char* k, double& v, double lo, double hi) { if (j.Has(k) && j[k].t == Json::NUM) v = Cl(j[k].n, lo, hi); };
     num("maxSpeed", set.maxSpeed, 3, 50); num("laneSpeed", set.laneSpeed, 3, 50); num("keepDist", set.keepDist, 3, 40);
     num("holdDist", set.holdDist, 6, 60); num("waitDist", set.waitDist, 12, 120); num("tipSeconds", set.tipSeconds, 2, 60);
-    num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5);
+    num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5); num("lineSide", set.lineSide, 0.05, 1.5); num("lineDeg", set.lineDeg, 0.5, 15);
     num("gradeSpeed", set.gradeSpeed, 1, 12); num("bladeSeconds", set.bladeSeconds, 0.5, 10); num("bladeWidth", set.bladeWidth, 1.5, 8); num("gradeEveryTrips", set.gradeEveryTrips, 5, 500); num("feedBelow", set.feedBelow, 0.3, 8);
     num("bladeRate", set.bladeRate, 0.05, 2); if (j.Has("bladeOk") && j["bladeOk"].t == Json::NUM) set.bladeOk = (int)Cl(j["bladeOk"].n, -1, 0xE0);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
@@ -1713,10 +1730,12 @@ std::string Board::State(bool full) {
             if (r.lastTip.t >= 0) {   // its last tip: what it carried and what stayed in (kg; null: not weighed), raises after the first, creeps onto the mark, off the mark
                 const TruckRun::TipStat& ts = r.lastTip; Json q = Json::Obj();
                 q.Set("carried", ts.carried >= 0 ? Json(std::round(ts.carried)) : Json()); q.Set("left", ts.left >= 0 ? Json(std::round(ts.left)) : Json()); q.Set("weighed", ts.weighed);
-                q.Set("retries", ts.retries); q.Set("creeps", ts.creeps); q.Set("misses", ts.misses); q.Set("flagged", ts.flagged); q.Set("ago", std::floor(now - ts.t)); rr.Set("tip", std::move(q));
+                q.Set("retries", ts.retries); q.Set("creeps", ts.creeps); q.Set("misses", ts.misses); q.Set("flagged", ts.flagged); q.Set("ago", std::floor(now - ts.t));
+                if (ts.posed) { q.Set("side", std::round(ts.side * 100) / 100); q.Set("turn", std::round(ts.turn / DEG * 10) / 10); } q.Set("lineups", ts.lineups); rr.Set("tip", std::move(q));
             }
             if (!r.tipFlag.empty()) rr.Set("tipFlag", r.tipFlag);
             if (!r.blockedBy.empty()) { rr.Set("waitFor", r.blockedBy); rr.Set("waitSince", r.blockedSince); }
+            if (!r.resvFor.empty() && r.resvHold < 1e17) { V2 h = r.path.At(r.resvHold); Json q = Json::Arr(); q.Push(h.x); q.Push(h.z); rr.Set("givesWay", r.resvFor); rr.Set("holdAt", q); }   // where it stops to let that one by (Coordinate)
             if (!r.path.pts.empty() && r.st != Run::Loading && r.st != Run::Tipping && r.st != Run::Lowering && r.st != Run::Parked) {
                 std::vector<V2> pp; double last = -1e9;
                 for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; pp.push_back(p.p); }
@@ -1740,18 +1759,21 @@ std::string Board::State(bool full) {
     Json js = Json::Arr();
     for (auto& jb : jobs) {
         Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
-        int loads = 0, tips = 0, flagged = 0, retries = 0, misses = 0; double leftKg = 0;
+        int loads = 0, tips = 0, flagged = 0, retries = 0, misses = 0, posed = 0, lineups = 0; double leftKg = 0, sideSum = 0, turnSum = 0, sideMax = 0, turnMax = 0;
         double td = 0, tl = 0, tu = 0, tw = 0, tb = 0;
         for (auto& t : jb.trucks) {
             auto it = runs.find(t);
             if (it != runs.end()) {
                 loads += it->second.loads; tips += it->second.tips; flagged += it->second.tipsFlagged; retries += it->second.tipRetries; misses += it->second.tipMissesAll; leftKg += it->second.tipLeftKg;
+                const TruckRun& u = it->second; posed += u.tipsPosed; lineups += u.lineUpsAll; sideSum += u.tipSideSum; turnSum += u.tipTurnSum; sideMax = std::max(sideMax, u.tipSideMax); turnMax = std::max(turnMax, u.tipTurnMax);
                 td += it->second.tDriving; tl += it->second.tWaitLoad;
                 tu += it->second.tWaitDump; tw += it->second.tWaitLane; tb += it->second.tBlocked;
             }
         }
         x.Set("loads", loads);
-        { Json q = Json::Obj(); q.Set("n", tips); q.Set("flagged", flagged); q.Set("retries", retries); q.Set("misses", misses); q.Set("leftKg", std::round(leftKg)); x.Set("tips", std::move(q)); }   // how the tips went
+        { Json q = Json::Obj(); q.Set("n", tips); q.Set("flagged", flagged); q.Set("retries", retries); q.Set("misses", misses); q.Set("leftKg", std::round(leftKg));
+          q.Set("lineups", lineups); if (posed) { q.Set("sideAvg", std::round(sideSum / posed * 100) / 100); q.Set("sideMax", std::round(sideMax * 100) / 100); q.Set("turnAvg", std::round(turnSum / posed / DEG * 10) / 10); q.Set("turnMax", std::round(turnMax / DEG * 10) / 10); }   // how far off the mark (m; deg), over the tips that were measured
+          x.Set("tips", std::move(q)); }   // how the tips went
         double tot = td + tl + tu + tw + tb;
         Json st = Json::Obj();
         st.Set("totalS", std::round(tot));
@@ -1931,6 +1953,7 @@ void Board::Tell(const Json& c, const Json& r, const std::string& oldName) {
     }
     else if (op == "place.del" || op == "road.del" || op == "job.del") say("deleted " + name);
     else if (op == "place.better") say("moved " + name + " to better ground");
+    else if (op == "place.lineup") say("lined " + name + " up with " + r["plant"].Str());
     else if (op == "truck.send") say("sent " + c["name"].Str() + " on");
     else if (op == "machine.goto" || op == "truck.park") { const Place* p = FindPlace((int)c["place"].Num()); say("sent " + c["name"].Str() + " to " + (p ? p->name : c["label"].Str().empty() ? std::string("a point on the map") : c["label"].Str())); }
     else if (op == "settings.set") say("changed the driving settings");
@@ -1947,7 +1970,7 @@ void Board::JobChanged(Job& j) {
             auto cy = carry.find(t); bool had = r.loaded || r.bucketsIn > 0 || (cy != carry.end() && cy->second.loaded);
             if (cy != carry.end()) { r.bucketsIn = std::max(r.bucketsIn, cy->second.buckets); r.estKg = std::max(r.estKg, cy->second.est); carry.erase(cy); }
             StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = had; r.tDriving = r.tWaitLoad = r.tWaitDump = r.tWaitLane = r.tBlocked = 0;
-            r.tips = r.tipsFlagged = r.tipRetries = r.tipMissesAll = 0; r.tipLeftKg = 0;
+            r.tips = r.tipsFlagged = r.tipRetries = r.tipMissesAll = 0; r.tipLeftKg = 0; r.tipsPosed = r.lineUpsAll = 0; r.tipSideSum = r.tipTurnSum = r.tipSideMax = r.tipTurnMax = 0;
         }
     }
     for (auto it = runs.begin(); it != runs.end();) {
@@ -2003,6 +2026,21 @@ Json Board::CommandLocked(const Json& c) {
         Log(0, "%s moved %.0f m to better ground", pl->name.c_str(), Dist(at, pl->p)); pl->p = at; pl->h = h;
         for (auto& j : jobs) if (j.dig == pl->id || j.load == pl->id || j.dump == pl->id) JobChanged(j);
         return Ok();
+    }
+    if (op == "place.lineup") {   // a dump place by a feeder or crusher: its line through the plant's anchor, the way it faces kept (the game gives the plant's place only, not which way it lies)
+        Place* pl = FindPlace((int)c["id"].Num()); if (!pl) return Err("no such place"); if (pl->kind != PlaceKind::Dump) return Err("only a dump place lines up with a feeder");
+        const MachineView* best = nullptr; std::string bn; double bd = 1e9;
+        for (auto& kv : mach) {
+            static const char* const kinds[] = {"feeder", "crusher", "screener"}; bool plant = false; for (const char* k : kinds) if (kv.first.find(k) != std::string::npos) plant = true;
+            if (!plant || now - kv.second.seen > 5) continue;
+            V2 e = kv.second.o.p - pl->p; double back = -Dot(e, Dir(pl->h)), side = std::fabs(Dot(e, Left(pl->h)));
+            if (back > 0 && back < 30 && side < 10 && Len(e) < bd) { bd = Len(e); best = &kv.second; bn = kv.first; }
+        }
+        if (!best) return Err("no feeder or crusher behind " + pl->name + " (within 30 m behind it and 10 m to the side)");
+        double off = Dot(best->o.p - pl->p, Left(pl->h)); pl->p = pl->p + Left(pl->h) * off; lipShort.erase(pl->id);
+        Log(0, "%s lined up with %s: moved %.2f m to the side, so that its line runs through the middle of %s", pl->name.c_str(), bn.c_str(), std::fabs(off), bn.c_str());
+        for (auto& j : jobs) if (j.dig == pl->id || j.load == pl->id || j.dump == pl->id) JobChanged(j);
+        Json o = Ok(); o.Set("id", pl->id); o.Set("moved", std::round(off * 100) / 100); o.Set("plant", bn); return o;
     }
     if (op == "place.del") {
         int id = (int)c["id"].Num();

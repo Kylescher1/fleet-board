@@ -263,6 +263,7 @@ struct In {
     double g = 0, v = 0, lift = 0, tilt = 0, kg = 0;  // hinge (left +), speed, arm, bucket load
     double rearY = 0; V2 rearP;                       // the rear frame's origin
     std::vector<Truck> trucks; std::vector<V2> people; std::vector<Box> others;
+    std::vector<std::vector<V2>> passing;             // the board's trucks: the lines they will drive in the next seconds (FleetBoardGetPlan)
 };
 struct Out { double drive = 0, steer = 0, lift = 0, tilt = 0, brake = 0; bool honk = false; };
 struct Site { bool set = false; V2 p; double h = 0, y = 0, slope = 0; double slopeA() const { return atan(slope); } };
@@ -443,6 +444,8 @@ public:
         Safety(in, s, o); return o;
     }
     Line line; std::vector<Line> sides; double standoff = 3; int legs = 0; bool aligned = false;
+    // the way it drives now, its front axle's points from here on (none while it digs, turns to the pile or stands): for the board
+    void Planned(std::vector<V2>& out) const { out.clear(); if (leg != WAY) return; for (size_t i = at; i < pl.path.size() && out.size() < 48; i++) out.push_back(pl.path[i].s.p); }
 private:
     static constexpr double ENTRY = 4.2;                  // the dig line's straight part starts this far before the place
     static constexpr double RUNIN = 3.7;                  // where the bucket must be up by, before the truck
@@ -646,8 +649,10 @@ private:
                 scratchFast.clear(); Footprint fp = Footprint::From(s, false);
                 for (size_t i = 1; i < obs.size(); i++) { BoxFast bf(obs[i]); if (fp.ClearBox(bf, 0.5)) scratchFast.push_back(bf); }
                 bool hit = false; for (size_t i = at + 2; i < p.size() && i < at + 9; i++) if (!ClearFast(p[i].s, scratchFast, false, 0)) hit = true;
-                // a truck going by: it waits a few seconds for it before it plans the whole way again
-                if (hit) { if (wayHit < 0) wayHit = t; if (t - wayHit > 4) { wayHit = -1; Log("something stands on the way now: plans again"); leg = THINK; } } else wayHit = -1;
+                // a truck going by: it waits a few seconds for it before it plans the whole way again; longer (up to 15 s) while the
+                // board says one of its trucks is on its way through here (it will be gone: a new way round it would be the worse)
+                bool going = false; for (auto& w : in.passing) for (V2 q : w) for (size_t i = at + 1; i < p.size() && i < at + 9 && !going; i++) if (Dist2(q, p[i].s.p) < 4.0 * 4.0) going = true;
+                if (hit) { if (wayHit < 0) wayHit = t; if (t - wayHit > (going ? 15 : 4)) { wayHit = -1; Log("something stands on the way now: plans again"); leg = THINK; } } else wayHit = -1;
             }
             if (wayHit >= 0) { Brake(in, o); return 0; }
             {

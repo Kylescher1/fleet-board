@@ -22,6 +22,8 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
+#include <algorithm>
 
 class BoardLink {
 public:
@@ -35,6 +37,23 @@ public:
     }
     // on grade (and the slope, m per m) for `loader`; false: dig as the ground lies (also with a board too old to say)
     bool Grade(const char* loader, double* slope) { *slope = 0; return grade_ && grade_(loader, slope) == 1 && std::isfinite(*slope); }
+    // its plan for the board's trucks: the line its front will drive (at `speed` m/s), and the ground it digs on. A board too old
+    // to take it: nothing happens
+    void PutPlan(const char* loader, const double* xz, int n, double speed, double zx, double zz, double zr) {
+        if (!put_ || !loader) return;
+        FleetPlan p; std::memset(&p, 0, sizeof p); p.size = sizeof p; std::snprintf(p.name, sizeof p.name, "%s", loader); p.half_width = 1.6f;
+        p.zone_x = (float)zx; p.zone_z = (float)zz; p.zone_r = (float)zr; double t = 0;
+        for (int i = 0; i < n && p.count < FLEET_PLAN_PTS; i++) { if (i) t += std::hypot(xz[2 * i] - xz[2 * i - 2], xz[2 * i + 1] - xz[2 * i - 1]) / std::max(0.5, speed); p.pts[p.count++] = {(float)xz[2 * i], (float)xz[2 * i + 1], (float)t}; }
+        put_(loader, &p);
+    }
+    // the board's trucks near it, the lines they will drive (x, z pairs); none from a board too old to tell
+    template <class F> void TruckPlans(const char* loader, F each) {
+        if (!get_ || !loader) return;
+        for (int i = 0; i < 16; i++) {
+            FleetPlan p; std::memset(&p, 0, sizeof p); p.size = sizeof p; if (get_(loader, i, &p) != 1) break;
+            const int n = p.count < 0 ? 0 : p.count > FLEET_PLAN_PTS ? FLEET_PLAN_PTS : p.count; each(p.pts, n);
+        }
+    }
     // true once each time the job changed (a new dig place, other trucks...): re-read the order then
     bool Changed(const FleetLoaderOrder& o) {
         Slot* s = SlotFor(name_);
@@ -74,6 +93,8 @@ private:
         order_ = (FleetBoardLoaderOrderFn)(void*)GetProcAddress(h, "FleetBoardLoaderOrder");
         report_ = (FleetBoardLoaderReportFn)(void*)GetProcAddress(h, "FleetBoardLoaderReport");
         grade_ = (FleetBoardDigGradeFn)(void*)GetProcAddress(h, "FleetBoardDigGrade");   // newer boards only
+        put_ = (FleetBoardPutPlanFn)(void*)GetProcAddress(h, "FleetBoardPutPlan");        // newer still: plans both ways
+        get_ = (FleetBoardGetPlanFn)(void*)GetProcAddress(h, "FleetBoardGetPlan");
         return order_ && report_;
     }
     struct Slot { char name[48] = {}; unsigned lastVersion = 0; bool seen = false; };
@@ -83,5 +104,6 @@ private:
         std::snprintf(slots_[0].name, sizeof slots_[0].name, "%s", loader); slots_[0].seen = false; return &slots_[0];
     }
     FleetBoardLoaderOrderFn order_ = nullptr; FleetBoardLoaderReportFn report_ = nullptr; FleetBoardDigGradeFn grade_ = nullptr;
+    FleetBoardPutPlanFn put_ = nullptr; FleetBoardGetPlanFn get_ = nullptr;
     char name_[48] = {}; unsigned tries_ = 0; Slot slots_[4];
 };
