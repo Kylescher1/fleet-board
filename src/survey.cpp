@@ -98,7 +98,7 @@ void Survey::Loop() {
         bool page = now - askedAt < 12000, board = now - navAskedAt < 2000;   // who wants it: a page with the map, the board's way-finding
         if (!build || !s || !(page || board) || now < next + (page ? 0 : 7000)) continue;
         bool ok = false;
-        try { ok = Ground(s); Features(s); Trees(s); if (ok && board && load == epoch) { try { Strips(s); } catch (...) { } MakeNav(load); } } catch (...) { ok = false; }   // (no memory for it: try again later)
+        try { Features(s); ok = Ground(s); Trees(s); if (ok && board && load == epoch) { try { Strips(s); } catch (...) { } MakeNav(load); } } catch (...) { ok = false; }   // (no memory for it: try again later)
         if (ok && !told) { told = true; if (say) { char t[160]; snprintf(t, sizeof t, "survey: the ground read in %lld ms, %d x %d samples", NowMs() - now, sw, sh); say(t); } }
         next = NowMs() + (ok ? 3000 : page ? 1000 : -6000);
     }
@@ -122,6 +122,8 @@ bool Survey::Ground(uint64_t s) {
         sw = nw; sh = nh; tw = ntw; th_ = nth; step = st; x0 = nx0; z0 = nz0; gen++;
         tiles.assign((size_t)tw * th_ * TILE_BYTES, 0); tileVer.assign((size_t)tw * th_, 0);
     }
+    if (oreT.size() != (size_t)nw * nh) { oreT.assign((size_t)nw * nh, 0); oreVer++; }
+    oreRow.resize(nw);
     for (int ty = 0; ty < nth && run; ty++) {
         std::fill(bandBuf.begin(), bandBuf.end(), (uint8_t)0);
         for (int r = 0; r < T && ty * T + r < nh; r++) {
@@ -137,8 +139,12 @@ bool Survey::Ground(uint64_t s) {
                 uint8_t* o = bandBuf.data() + (size_t)(x / T) * TILE_BYTES; int k = r * T + x % T;
                 uint16_t q = (uint16_t)std::clamp((y - H_OFF) / H_STEP + 0.5f, 0.0f, 65535.0f); memcpy(o + k * 2, &q, 2);
                 o[T * T * 2 + k] = c[CELL_IDS + top] & 31;
+                float ore = 0; for (int L = top; L >= 0 && t[L] > 0 && (oreMask >> (c[CELL_IDS + L] & 31) & 1); L--) ore += t[L];   // ore layers one under the other, from the top
+                oreRow[x] = (uint8_t)(std::isfinite(ore) ? std::clamp(ore / 0.05f + 0.5f, 0.0f, 255.0f) : 0);
                 o[T * T * 3 + k] = d > 0 ? (uint8_t)std::clamp(d / W_STEP + 0.5f, 1.0f, 255.0f) : 0;
             }
+            uint8_t* to = oreT.data() + (size_t)(ty * T + r) * nw;
+            if (memcmp(to, oreRow.data(), nw)) { memcpy(to, oreRow.data(), nw); oreVer++; }
         }
         {
             std::lock_guard<std::mutex> l(mu); bool any = false;
@@ -170,13 +176,17 @@ bool Survey::Trees(uint64_t s) {
 }
 
 bool Survey::Features(uint64_t s) {
-    Json o = Json::Obj(), mats = Json::Arr(), roads = Json::Arr(); uint64_t v[2];
+    Json o = Json::Obj(), mats = Json::Arr(), roads = Json::Arr(); uint64_t v[2]; std::vector<std::string> names;
     if (Rd(s + build->materials, v) && v[1] > v[0] && (v[1] - v[0]) % MATERIAL == 0 && (v[1] - v[0]) / MATERIAL <= 64)
         for (uint64_t a = v[0]; a < v[1]; a += MATERIAL) {
             uint64_t str[2]; char nm[48] = {}; float price = 0; Json m = Json::Obj();
             if (Rd(a, str) && str[1] < sizeof nm) Read(str[0], nm, (size_t)str[1]);
-            Rd(a + MAT_PRICE, price); m.Set("name", std::string(nm)); m.Set("price", std::isfinite(price) ? (double)price : 0.0); mats.Push(m);
+            Rd(a + MAT_PRICE, price); m.Set("name", std::string(nm)); names.push_back(nm); m.Set("price", std::isfinite(price) ? (double)price : 0.0); mats.Push(m);
         }
+    if (!names.empty() && names != matNames) {   // which ids are ore (Ground counts their layers)
+        matNames = names; oreMask = 0; for (size_t i = 0; i < names.size() && i < 32; i++) if (IsOre(names[i])) oreMask |= 1u << i;
+        oreVer++;
+    }
     std::vector<GameRoad> found; std::vector<GradeStick> sticks;
     for (int i = 0; i < STICK_AREAS; i++) {
         int32_t mode = 0; uint64_t a = s + build->sticks + 0x20ull * i;
@@ -214,7 +224,24 @@ void Survey::MakeNav(uint32_t load) {
     for (size_t i = 0; roads && i < stickPts.size(); i++) roads = now.sticks[i].group == stickPts[i].group && Dist(now.sticks[i].p, stickPts[i].p) < 0.05 && std::fabs(now.sticks[i].y - stickPts[i].y) < 0.01;
     // Fast path: if no terrain tile, tree, or site generation changed since last NavGrid build, skip allocating & scanning the whole grid
     bool gridUnchanged = now.grid && gen == navGen && ver == navGroundVer && treeVer == navTreeVer;
-    if (gridUnchanged && roads && now.fine == fine) return;
+    bool oreChanged = false;
+    if (matNames.empty()) { if (now.ore) { now.ore.reset(); oreChanged = true; } }   // (the materials not read: not known)
+    else if (!now.ore || !gridUnchanged || oreVer != navOreVer) {   // the ground's material, for ore first: at the same samples as the grid
+        int k = std::max(1, (int)std::lround(1.0 / step)); auto o = std::make_shared<OreGrid>();
+        o->w = sw / k; o->h = sh / k; o->step = step * k; o->x0 = x0; o->z0 = z0; o->mats = matNames; size_t n = (size_t)o->w * o->h;
+        o->top.resize(n); o->ore.resize(n); o->y.resize(n);
+        for (int z = 0; z < o->h; z++) for (int x = 0; x < o->w; x++) {
+            int sx = x * k, sz = z * k; const uint8_t* t = tiles.data() + ((size_t)(sz / T) * tw + sx / T) * TILE_BYTES; int c = (sz % T) * T + sx % T; uint16_t q; memcpy(&q, t + c * 2, 2);
+            size_t i = (size_t)z * o->w + x, si = (size_t)sz * sw + sx;
+            o->y[i] = H_OFF + q * H_STEP; o->top[i] = t[T * T * 2 + c]; o->ore[i] = si < oreT.size() ? oreT[si] * 0.05f : 0;
+        }
+        const OreGrid* p = now.ore.get();
+        bool same = p && p->w == o->w && p->h == o->h && p->step == o->step && p->x0 == o->x0 && p->z0 == o->z0 && p->mats == o->mats && p->top == o->top;
+        for (size_t i = 0; same && i < n; i++) same = std::fabs(p->ore[i] - o->ore[i]) < 0.04f && std::fabs(p->y[i] - o->y[i]) < 0.04f;
+        navOreVer = oreVer;
+        if (!same) { now.ore = o; oreChanged = true; }
+    }
+    if (gridUnchanged && roads && now.fine == fine && !oreChanged) return;
     if (!gridUnchanged) {
         auto g = std::make_shared<NavGrid>(); int k = std::max(1, (int)std::lround(1.0 / step));   // (only this thread writes what is read here)
         g->w = sw / k; g->h = sh / k; g->step = step * k; g->x0 = x0; g->z0 = z0; size_t n = (size_t)g->w * g->h; g->y.resize(n); g->water.resize(n);
@@ -229,7 +256,7 @@ void Survey::MakeNav(uint32_t load) {
         for (size_t i = 0; same && i < n; i++) { same = std::fabs(now.grid->y[i] - g->y[i]) < 0.25f && std::fabs(now.grid->water[i] - g->water[i]) < 0.25f; if (std::fabs(now.grid->y[i] - g->y[i]) > 0.04f && ++moved >= 4) same = false; }
         for (size_t i = 0; same && i < g->trees.size(); i++) same = Dist(now.grid->trees[i], g->trees[i]) < 0.5;
         navGen = gen; navGroundVer = ver; navTreeVer = treeVer;
-        if (same && roads && now.fine == fine) return;
+        if (same && roads && now.fine == fine && !oreChanged) return;
         if (!same) now.grid = g;
     }
     now.fine = fine;

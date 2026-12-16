@@ -6,10 +6,17 @@
 // with the dug-out ground behind it (where its trucks stand). A point is done when the survey's ground over it has come
 // down by the site's depth (or to its grade), or, where the ground is not known or does not seem to change, after a set
 // number of truckloads from it.
+//
+// Ore first: where the survey knows the ground's material (OreGrid: the top layer's material, and how much ore lies from the
+// surface down), a site with ore on top anywhere passes over its points with none, and a point is done once its ore is dug out
+// (under 15% of its cell still shows ore on top). A job's own dig place (OreTick) moves onto ore within 25 m when it digs none,
+// and a grade is not cut below the ore's bottom. Settings::oreFirst turns all of it off. Material not known: as before.
 #include "nav.h"
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <cctype>
+#include <map>
 
 namespace fb {
 
@@ -62,7 +69,7 @@ void Board::SiteCells(DigSite& s, const V2* from) {
     s.done.assign(s.cells.size(), 0);
     for (size_t i = 0; i < s.cells.size(); i++) for (V2 m : oldMid) if (Dist(s.cells[i] + u * (st / 2), m) < 0.5 * std::max(st, oldStep)) s.done[i] = 1;
     s.oldH = s.h; s.oldStep = st;
-    s.cur = -1; s.y0 = NAN; s.loadsAt = 0;
+    s.cur = -1; s.y0 = NAN; s.loadsAt = 0; s.hasOre = -1;
 }
 
 double Board::SiteGround(const DigSite& s, int i) const {
@@ -128,24 +135,19 @@ void Board::SiteTick() {
         int sum = 0; for (auto& t : j.trucks) { auto it = runs.find(t); if (it != runs.end() && it->second.job == j.id) sum += it->second.loads + (it->second.loaded ? 1 : 0); }
         if (s->lastSum < 0 || sum < s->lastSum) s->lastSum = sum;   // (trucks taken off, a plan loaded: counted afresh)
         if (sum > s->lastSum) { s->loadsAt += sum - s->lastSum; s->lastSum = sum; }
-        if (s->cur < 0) { s->cur = 0; while (s->cur < (int)s->cells.size() && s->done[s->cur]) s->cur++; if (s->cur < (int)s->cells.size()) SiteGo(j, *s, "to dig first"); continue; }
+        if (s->cur < 0) { s->cur = SiteNext(j, *s, 0); if (s->cur < (int)s->cells.size()) SiteGo(j, *s, "to dig first"); continue; }
         if (s->cur >= (int)s->cells.size()) continue;
         if (const Place* d = FindPlace(j.dig); !d || d->kind != PlaceKind::Dig) { SiteGo(j, *s, "to dig (its dig place had gone)"); continue; }
         double y = SiteGround(*s, s->cur);
         if (std::isnan(s->y0) && !std::isnan(y)) s->y0 = y;
         bool down = !std::isnan(y) && (s->hasGrade ? y <= s->grade + 0.25 : !std::isnan(s->y0) && y <= s->y0 - s->depth);
-        if (!down && s->loadsAt < s->loads) continue;
+        bool noOre = false;   // ore first: the ore over this point is dug out (or it never had any)
+        if (!down && SiteOreKnown(*s)) { OreLook L = SiteOre(*s, s->cur); noOre = L.known && L.frac < 0.15; }
+        if (!down && !noOre && s->loadsAt < s->loads) continue;
         s->done[s->cur] = 1;
-        Log(0, "%s: %s point %d dug (%s)", j.name.c_str(), s->name.c_str(), s->cur + 1, down ? "the ground is down" : (std::to_string(s->loadsAt) + " truckloads").c_str());
-        // the next one not yet done; with a grade, any that are down to it already are passed over
-        int n = (int)s->cells.size(), next = s->cur + 1;
-        for (; next < n; next++) {
-            if (s->done[next]) continue;
-            double yn = SiteGround(*s, next);
-            if (s->hasGrade && !std::isnan(yn) && yn <= s->grade + 0.25) { s->done[next] = 1; continue; }
-            break;
-        }
-        if (next >= n) for (next = 0; next < n && s->done[next]; next++) {}   // one skipped earlier on
+        Log(0, "%s: %s point %d dug (%s)", j.name.c_str(), s->name.c_str(), s->cur + 1, down ? "the ground is down" : noOre ? "no ore left on top" : (std::to_string(s->loadsAt) + " truckloads").c_str());
+        // the next one not yet done; any down to the grade already, or with no ore on top, are passed over
+        int n = (int)s->cells.size(), next = SiteNext(j, *s, s->cur + 1);
         if (next >= n) {
             s->cur = n;
             Log(1, "%s: %s is dug out%s", j.name.c_str(), s->name.c_str(), j.active ? ", the job stopped" : "");
@@ -177,6 +179,142 @@ std::string Board::SetJobSite(Job& j, int id) {
     if (s->cur >= (int)s->cells.size()) Log(1, "%s is dug out already: press Start over on it to dig it again", s->name.c_str());
     else SiteGo(j, *s, "to dig first");
     return "";
+}
+
+// ---- ore first
+bool IsOre(const std::string& m) {
+    std::string s; for (char c : m) s += (char)std::tolower((unsigned char)c);
+    return s.find("ore") != std::string::npos || s.rfind("quartz", 0) == 0;   // rusty_ore, rusty_ore_2, blue_ore_2; quartz, quartz_gravel
+}
+
+Board::OreLook Board::OreIn(V2 p, double h, double a0, double a1, double half) const {
+    OreLook o; if (!oreGrid) return o;
+    const OreGrid& g = *oreGrid; size_t N = (size_t)g.w * g.h;
+    if (g.w < 1 || g.h < 1 || !(g.step > 0) || g.top.size() < N || g.ore.size() < N) return o;
+    V2 u = Dir(h), v = Left(h); double lo[2] = {1e18, 1e18}, hi[2] = {-1e18, -1e18};
+    for (double a : {a0, a1}) for (double b : {-half, half}) { V2 c = p + u * a + v * b; lo[0] = std::min(lo[0], c.x); hi[0] = std::max(hi[0], c.x); lo[1] = std::min(lo[1], c.z); hi[1] = std::max(hi[1], c.z); }
+    int i0 = std::max(0, (int)std::floor((lo[0] - g.x0) / g.step)), i1 = std::min(g.w - 1, (int)std::ceil((hi[0] - g.x0) / g.step));
+    int k0 = std::max(0, (int)std::floor((lo[1] - g.z0) / g.step)), k1 = std::min(g.h - 1, (int)std::ceil((hi[1] - g.z0) / g.step));
+    std::map<int, int> all, ores; int ore = 0; double th = 0, fl = 0; int nfl = 0;
+    auto take = [&](size_t i) {
+        o.n++; int m = g.top[i]; all[m]++; float t = g.ore[i];
+        if (t > 0) { ore++; ores[m]++; th += t; if (i < g.y.size()) { fl += g.y[i] - t; nfl++; } }
+    };
+    for (int k = k0; k <= k1; k++) for (int i = i0; i <= i1; i++) {
+        V2 d = V2{g.x0 + i * g.step, g.z0 + k * g.step} - p; double a = Dot(d, u), b = Dot(d, v);
+        if (a < a0 - 1e-6 || a > a1 + 1e-6 || std::fabs(b) > half + 1e-6) continue;
+        take((size_t)k * g.w + i);
+    }
+    if (!o.n) {   // samples further apart than the strip is wide: the nearest one to its middle
+        V2 c = p + u * ((a0 + a1) / 2); int i = (int)std::lround((c.x - g.x0) / g.step), k = (int)std::lround((c.z - g.z0) / g.step);
+        if (i < 0 || k < 0 || i >= g.w || k >= g.h) return o;
+        take((size_t)k * g.w + i);
+    }
+    o.known = true; o.frac = (double)ore / o.n; o.thick = ore ? th / ore : 0; o.floor = nfl ? fl / nfl : NAN;
+    const std::map<int, int>& from = o.frac >= 0.2 ? ores : all; int best = -1, bn = 0;
+    for (auto& kv : from) if (kv.second > bn) { bn = kv.second; best = kv.first; }
+    o.top = best >= 0 && best < (int)g.mats.size() && !g.mats[best].empty() ? g.mats[best] : "material " + std::to_string(best);
+    return o;
+}
+Board::OreLook Board::SiteOre(const DigSite& s, int i) const {
+    if (i < 0 || i >= (int)s.cells.size()) return OreLook();
+    return OreIn(s.cells[i], s.h, 0, s.step, s.step / 2);   // its cell: ahead of the point, a step each way
+}
+bool Board::SiteOreKnown(DigSite& s) {
+    if (!set.oreFirst || !oreGrid) return false;
+    if (s.hasOre == 1) return true;   // once seen it stays so: when all the ore is dug, what is left is not dug for its dirt
+    if (s.hasOre < 0 || now - s.oreAt > 5 || now < s.oreAt) {
+        s.oreAt = now; bool any = false, known = false;
+        for (int i = 0; i < (int)s.cells.size() && !any; i++) { OreLook L = SiteOre(s, i); known = known || L.known; any = L.known && L.frac >= 0.2; }
+        s.hasOre = any ? 1 : known ? 0 : -1;
+        if (any) Log(0, "%s: ore on top in places: the points with none are passed over", s.name.c_str());
+    }
+    return s.hasOre == 1;
+}
+int Board::SiteNext(Job& j, DigSite& s, int from) {
+    int n = (int)s.cells.size(), passed = 0; bool ore = SiteOreKnown(s);
+    auto pick = [&](int a, int b) {
+        for (int i = a; i < b; i++) {
+            if (s.done[i]) continue;
+            if (s.hasGrade) { double yn = SiteGround(s, i); if (!std::isnan(yn) && yn <= s.grade + 0.25) { s.done[i] = 1; continue; } }
+            if (ore) { OreLook L = SiteOre(s, i); if (L.known && L.frac < 0.15) { s.done[i] = 1; passed++; continue; } }
+            return i;
+        }
+        return -1;
+    };
+    int r = pick(std::max(0, from), n); if (r < 0) r = pick(0, n);   // (one skipped earlier on)
+    if (passed) Log(0, "%s: %s: %d point%s with no ore on top passed over", j.name.c_str(), s.name.c_str(), passed, passed == 1 ? "" : "s");
+    return r < 0 ? n : r;
+}
+
+void Board::OreTick() {
+    const double REACH = 25;   // m from where the dig place was set: how far it moves to find ore
+    for (auto& j : jobs) {
+        if (now - j.oreAt < 2 && now >= j.oreAt) continue;
+        j.oreAt = now;
+        Place* dig = FindPlace(j.dig); if (dig && dig->kind != PlaceKind::Dig) dig = nullptr;
+        std::string note; double floor = NAN; char b[200];
+        OreLook L = dig ? DigOre(*dig) : OreLook();
+        if (L.known && L.frac >= 0.2) {
+            snprintf(b, sizeof b, "digging %s (%.1f m of it)", L.top.c_str(), L.thick); note = b;
+            if (L.frac >= 0.5) floor = L.floor;
+            if (j.oreMoved && Dist(dig->p, j.oreSetTo) < 0.1) { snprintf(b, sizeof b, ": moved %.0f m onto it from where it was set", Dist(dig->p, j.oreHome)); note += b; }
+        } else if (L.known) {
+            note = "digging " + L.top;
+            if (set.oreFirst && !j.site) {
+                // where the dig place was set: the board's own moves are measured from there, so it never wanders off step by step
+                if (!j.oreMoved || Dist(dig->p, j.oreSetTo) > 0.1) { j.oreMoved = false; j.oreHome = dig->p; }
+                V2 home = j.oreHome; const Place* lp = FindPlace(j.load); if (lp && lp->kind != PlaceKind::Load) lp = nullptr;
+                double reach = lp ? Dist(home, lp->p) + 15 : 1e18;   // and no further from the load spot than that
+                // dig points just short of an ore sample, the nearest first; the first with mostly ore ahead along its dig line
+                const OreGrid& g = *oreGrid; V2 u = Dir(dig->h); std::vector<std::pair<double, V2>> cand;
+                int i0 = std::max(0, (int)std::floor((home.x - REACH - g.x0) / g.step)), i1 = std::min(g.w - 1, (int)std::ceil((home.x + REACH - g.x0) / g.step));
+                int k0 = std::max(0, (int)std::floor((home.z - REACH - g.z0) / g.step)), k1 = std::min(g.h - 1, (int)std::ceil((home.z + REACH - g.z0) / g.step));
+                for (int k = k0; k <= k1; k++) for (int i = i0; i <= i1; i++) {
+                    if (!(g.ore[(size_t)k * g.w + i] > 0)) continue;
+                    V2 q = V2{g.x0 + i * g.step, g.z0 + k * g.step} - u * 1.0;
+                    if (Dist(q, home) > REACH || (lp && Dist(q, lp->p) > reach) || Dist(q, dig->p) < 1) continue;
+                    cand.push_back({Dist(q, dig->p), q});
+                }
+                std::sort(cand.begin(), cand.end(), [](const std::pair<double, V2>& a, const std::pair<double, V2>& c) { return a.first < c.first; });
+                bool found = false; V2 to; OreLook T; int tried = 0;
+                for (auto& c : cand) {
+                    if (++tried > 400) break;
+                    OreLook o = OreIn(c.second, dig->h, 0, 8, 2); if (o.frac < 0.5) continue;
+                    if (ground && CheckSpot(*ground, PlaceKind::Dig, c.second, dig->h).level >= 2) continue;
+                    found = true; to = c.second; T = o; break;
+                }
+                bool canMove = j.active && !j.paused && !j.loader.empty() && !IsDigger(j.loader);   // (an excavator never drives its tracks)
+                if (!found) { snprintf(b, sizeof b, " \xe2\x80\x94 no ore within %.0f m", REACH); note += b; }
+                else if (canMove && (now - j.oreMovedAt >= 20 || now < j.oreMovedAt)) {
+                    V2 was = dig->p; double d = Dist(to, was); dig->p = to; PlacePathsMoved(*dig, was, dig->h);
+                    if (!j.oreMoved) { j.oreMoved = true; j.oreHome = was; }
+                    j.oreSetTo = to; j.oreMovedAt = now;
+                    if (!j.loader.empty()) loaders[j.loader].orderVersion++;
+                    Log(0, "%s: %s moved %.0f m onto %s (it was digging %s)", j.name.c_str(), dig->name.c_str(), d, T.top.c_str(), L.top.c_str());
+                    snprintf(b, sizeof b, "digging %s (%.1f m of it): moved %.0f m onto it from where it was set", T.top.c_str(), T.thick, Dist(to, j.oreHome)); note = b;
+                    if (T.frac >= 0.5) floor = T.floor;
+                } else {
+                    snprintf(b, sizeof b, " \xe2\x80\x94 %s %.0f m away%s", T.top.c_str(), Dist(to, dig->p), canMove ? "" : j.loader.empty() || IsDigger(j.loader) ? "" : ": the dig place moves onto it when the job runs");
+                    note += b;
+                }
+            }
+        }
+        // the ore's bottom: a grade is not cut below it (LoaderOrder). Changed by more than 15 cm only, so the loader is not
+        // told a new grade at every survey
+        double nf = set.oreFirst && !std::isnan(floor) ? std::ceil(floor * 10) / 10 : NAN;
+        if (std::isnan(nf) != std::isnan(j.oreFloor) || (!std::isnan(nf) && std::fabs(nf - j.oreFloor) > 0.15)) {
+            double was = j.oreFloor; j.oreFloor = nf;
+            if (dig && !j.loader.empty()) {   // told again only when the height it cuts to changes (a new one makes it start that dig afresh)
+                double gy, gs;
+                if (GradeOf(*dig, gy, gs) && (dig->hasGrade || dig->gradeGroup >= 0)) {
+                    double a = std::isnan(was) ? gy : std::max(gy, was), c = std::isnan(nf) ? gy : std::max(gy, nf);
+                    if (std::fabs(a - c) > 0.02) loaders[j.loader].orderVersion++;
+                }
+            }
+        }
+        j.oreNote = note;
+    }
 }
 
 Json Board::SiteJ(const DigSite& s, bool progress) const {
@@ -279,7 +417,7 @@ Json Board::SiteCommand(const std::string& op, const Json& c) {
         return ok(s->id);
     }
     if (op == "site.reset") {   // all of it again (it was dug, but not deep enough)
-        s->done.assign(s->cells.size(), 0); s->cur = j ? 0 : -1; s->y0 = NAN; s->loadsAt = 0;
+        s->done.assign(s->cells.size(), 0); s->cur = j ? 0 : -1; s->y0 = NAN; s->loadsAt = 0; s->hasOre = -1;
         if (j) SiteGo(*j, *s, "to dig (started over)");
         return ok(s->id);
     }

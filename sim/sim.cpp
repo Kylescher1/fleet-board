@@ -114,7 +114,30 @@ double World::EarthY(V2 p) const {
     const NavGrid& g = *earth; int i = (int)std::lround((p.x - g.x0) / g.step), k = (int)std::lround((p.z - g.z0) / g.step);
     if (i < 0 || k < 0 || i >= g.w || k >= g.h) return 0; return g.y[(size_t)k * g.w + i];
 }
-void World::Resurvey() { auto c = std::make_shared<NavGrid>(*earth); NavData d; d.grid = c; d.sticks = sticks; board.SetNav(d); lastSurvey = t; earthDirty = false; }
+void World::Resurvey() { auto c = std::make_shared<NavGrid>(*earth); NavData d; d.grid = c; d.sticks = sticks; if (ore) d.ore = std::make_shared<OreGrid>(*ore); board.SetNav(d); lastSurvey = t; earthDirty = false; }
+void World::OreSurvey() {
+    if (earth) { Resurvey(); lastOreSurvey = t; oreDirty = false; return; }
+    NavData d; d.sticks = sticks; d.ore = std::make_shared<OreGrid>(*ore); board.SetNav(d); lastOreSurvey = t; oreDirty = false;   // (no grid: the board keeps its own)
+}
+double World::DigBucket(V2 dig, double h) {
+    if (!ore || ore->w < 1) return 0;
+    OreGrid& g = *ore; V2 u = Dir(h), v = Left(h); std::vector<std::pair<double, size_t>> at;
+    for (int k = 0; k < g.h; k++) for (int i = 0; i < g.w; i++) {
+        size_t n = (size_t)k * g.w + i; if (!(g.ore[n] > 0)) continue;
+        V2 d = V2{g.x0 + i * g.step, g.z0 + k * g.step} - dig; double a = Dot(d, u), b = Dot(d, v);
+        if (a >= -0.5 && a <= 9 && std::fabs(b) <= 2.0) at.push_back({a, n});
+    }
+    std::sort(at.begin(), at.end());
+    double want = bucketM3, cell = g.step * g.step, got = 0;
+    for (auto& q : at) {
+        if (want - got < 1e-6) break;
+        double take = std::min((double)g.ore[q.second], (want - got) / cell);
+        g.ore[q.second] -= (float)take; g.y[q.second] -= (float)take; got += take * cell;
+        if (g.ore[q.second] < 0.01f) { g.ore[q.second] = 0; g.top[q.second] = 0; }   // dug through: the dirt under it (id 0)
+    }
+    if (got > 0) oreDirty = true;
+    return got / want;
+}
 
 // the blade: a strip a metre deep and 3.6 m wide, 3 m ahead of the dozer's place. Moving forward it cuts what stands above its edge
 // (as much as it can carry) and drops what it carries where the ground is below it. Standing, it rests on the ground
@@ -158,6 +181,7 @@ static void Jolts(SimM& x, double t, const CostGrid& g) {
 void World::Step(double dt) {
     t += dt;
     if (earth && earthDirty && t - lastSurvey > surveyEvery) Resurvey();
+    if (ore && oreDirty && t - lastOreSurvey > surveyEvery) OreSurvey();
     // people wander about where they stand
     for (auto& x : m) if (x.kind == Kind::Person) {
         if (x.pause > 0) { x.pause -= dt; continue; }
@@ -248,9 +272,9 @@ void World::Step(double dt) {
                 V2 spot = tr ? bed + Left(tr->HR()) * 5.2 : dig;
                 V2 d = spot - lm->p; double l = Len(d); L.goingTo = L.still ? lm->p : spot; if (l > 0.05 && !L.still) lm->p = lm->p + d * (std::min(l, 2.5 * dt) / l);
                 if (tr) lm->hf = HeadingOf(bed - lm->p);
-                if (L.pours && !L.pouring && t - L.t0 > bucketSeconds - 1.5) { L.pouring = true; if (tr) tr->kg += 5200; }
+                if (L.pours && !L.pouring && t - L.t0 > bucketSeconds - 1.5) { L.pouring = true; if (tr) { L.bucketOre = DigBucket(dig, o.dig_heading); tr->kg += 5200; oreKg += 5200 * L.bucketOre; dirtKg += 5200 * (1 - L.bucketOre); } }
                 if (t - L.t0 > bucketSeconds) {
-                    L.t0 = t; L.bucketsIn++; if (tr && !L.pours) tr->kg += 5200; lm->kg = 0; L.pouring = false; L.full = false;
+                    L.t0 = t; L.bucketsIn++; if (tr && !L.pours) { L.bucketOre = DigBucket(dig, o.dig_heading); tr->kg += 5200; oreKg += 5200 * L.bucketOre; dirtKg += 5200 * (1 - L.bucketOre); } lm->kg = 0; L.pouring = false; L.full = false;
                     if (L.bucketsIn >= o.buckets_per_truck) { snprintf(r.done_truck, sizeof r.done_truck, "%s", L.loading.c_str()); L.loading.clear(); L.bucketsIn = 0; }
                 }
                 L.state = L.pouring ? "dumping" : "loading";

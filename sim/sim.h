@@ -45,6 +45,7 @@ struct FakeLoader {
     // pours: each bucket goes into the body over its last 1.5 s ("dumping", as Steady Loader says), not all at once; a truck that
     // stops being ready meanwhile makes it give the bucket up (dropped: as Steady Loader's "the truck moved while dumping")
     bool pours = false, pouring = false; int dropped = 0;
+    double bucketOre = 0;   // of the last bucket, the share that was ore (World::ore: taken as it goes into the truck, a stand-in's simplification)
     // refuses: it does not take a truck the board calls ready, and says why in its report's problem ("" as an older Steady Loader)
     bool refuses = false; std::string problem;
     // judges: as Steady Loader does (ready.h), it takes a truck only when it has stood still a second and stands about level: its lean
@@ -85,6 +86,13 @@ public:
     double bladeRate = 0.35, bladeCap = 3.0, bladeMin = -0.4, bladeMax = 1.2;   // m/s, m3, m below and above the tracks
     double cutM3 = 0, fillM3 = 0;
     std::vector<GradeStick> sticks;   // grade sticks set in the game: in every survey
+    // the ground's material (sim only, off unless set): the top layer's material and how much ore lies on top. The stand-in
+    // loader's bucket takes ore from the strip ahead of its dig place (along the dig line, as Steady Loader digs), the nearest
+    // first, else dirt; what goes into the trucks is counted (as the game's sell point weighs ore and dirt). The board sees it in
+    // a survey every `surveyEvery` seconds after it changed
+    std::shared_ptr<OreGrid> ore; bool oreDirty = false; double lastOreSurvey = -1e9, oreKg = 0, dirtKg = 0, bucketM3 = 2.9;
+    double DigBucket(V2 dig, double h);   // takes a bucket at the dig place: the share of it that is ore
+    void OreSurvey();
     void Resurvey();
     double EarthY(V2 p) const;
     // wheel wear (off unless RutArea is called): every tyre that rolls over the ground presses it down perPass m (a full
