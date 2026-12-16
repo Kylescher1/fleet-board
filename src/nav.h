@@ -36,7 +36,7 @@ double RideJolt(const CostGrid& g, V2 p, V2 u, double off = 0);   // the worse o
 extern double (*RoadBend)(V2 p, V2 u);                  // extra bend (1/m) at p along u; nullptr: none
 
 // ---- the road net
-struct RoadIn { std::vector<V2> pts; int lanes = 1; };     // lanes 0: look at the ground (wide enough to pass, or not)
+struct RoadIn { std::vector<V2> pts; int lanes = 1; bool exact = false; };   // lanes 0: look at the ground (wide enough to pass, or not); exact: never merged into a road it runs along
 struct Net {
     struct Node { V2 p; std::vector<int> edges; };
     struct Edge { int a, b; double len; bool oneLane; int sec = -1; int road = -1; double cost = 0; int lanes = 1; };   // road -1: an automatic join
@@ -52,6 +52,7 @@ void MakeSpans(Path& p, const Net& n);                      // the one-lane sect
 bool Retag(Path& p, const Net& n, double fromS);            // the same path on another net; false: it needs a new one
 
 // ---- a route
+struct ManualAsk;                                      // manual.h: drawn ways in and out of places, points to pass, exact roads
 struct RouteAsk {
     std::string name; int id = 0;
     V2 from; double h = 0; V2 to; double toH = 0; bool hasH = true;
@@ -67,6 +68,7 @@ struct RouteAsk {
     bool mustBack = false;                                 // stuck: first back away from here, whatever lies ahead
     bool hard = false;                                     // and never closer than 3.4 m
     double wander = 0, wanderMax = 0;                      // this trip's line: wander (-1..1) x wanderMax m right of the usual one (left when < 0), where there is room
+    std::shared_ptr<const ManualAsk> manual;               // PlanManual (manual.cpp): what the user drew for this leg (null: nothing)
 };
 struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; };
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& net, const CostGrid& g);   // drives in forward, or backs in when only that can be done

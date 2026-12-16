@@ -154,6 +154,7 @@ bool IsStock(const std::string& s, const char* kind) {
 }
 const Spec* SpecOf(const std::string& n) { for (const Spec& s : SPECS) if (IsStock(n, s.name)) return &s; return nullptr; }
 #include "mod_truck.inl"
+#include "mod_digger.inl"
 std::map<uintptr_t, ModTruck> modTrucks;   // by machine
 uintptr_t exeBase = 0;
 ModTruck* ModTruckAt(uintptr_t m, const std::string& nm) {
@@ -166,6 +167,13 @@ ModTruck* ModTruckAt(uintptr_t m, const std::string& nm) {
         t.steer == MT_HINGE ? "bends in the middle" : t.steer == MT_WHEELS ? "steers its front wheels" : "on tracks", t.lf, t.lr, t.axleBack, t.bedMax, t.cDrive, t.cSteer, t.cTip, t.cBrake, t.cPark);
     return &t;
 }
+std::map<uintptr_t, ModDigger> modDiggers;   // mods' machines that are excavators (mod_digger.inl): Steady Loader works them for a job
+bool DiggerAt(uintptr_t m) {
+    if (!exeBase) exeBase = (uintptr_t)GetModuleHandleA(nullptr);
+    uintptr_t vt = 0, spec = 0; if (!build->dataVtable() || !Rd(m, vt) || vt != exeBase + build->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return false;
+    ModDigger& d = modDiggers[m]; if (d.spec != spec) d = ReadModDigger(m, spec);
+    return d.ok;
+}
 std::string WhyNot(const std::string& n) {   // a machine with no Spec
     auto has = [&](const char* s) { return n.find(s) != std::string::npos; };
     if (has("_tipper") || IsStock(n, "flatrack")) return "it is a body the hooklift carries, with no engine of its own";
@@ -173,7 +181,8 @@ std::string WhyNot(const std::string& n) {   // a machine with no Spec
     if (has("station")) return "it stands where it was put and has nothing to steer";
     if (has("crusher") || has("screener") || has("feeder") || has("trailer")) return "it is plant you tow or place, not something to drive to a point";
     if (has("dirtbike") || has("snowmobile")) return "it needs a rider to keep it up";
-    if (IsStock(n, "excavator") || IsStock(n, "medium_loader") || IsStock(n, "bandvagn")) return "its place and steering in the game are not mapped yet";
+    if (IsStock(n, "excavator")) return "the board does not drive it; as a job's loader Steady Loader may work it, if it can read its arm (its log says)";
+    if (IsStock(n, "medium_loader") || IsStock(n, "bandvagn")) return "its place and steering in the game are not mapped yet";
     return "it is not one of the game's own machines, so the board does not know its steering";
 }
 bool FigurePos(uintptr_t m, double c[3]) {
@@ -332,7 +341,7 @@ void OnTick(uintptr_t site) {
     snap.t = tick / 60.0;
     snap.reset = lastSite && (site != lastSite || snap.t < lastSiteTime - 0.5);
     if (site != lastSite || snap.reset) {
-        lastSite = site; figuresSeen.clear(); drives.clear(); modTrucks.clear();
+        lastSite = site; figuresSeen.clear(); drives.clear(); modTrucks.clear(); modDiggers.clear();
         saidLost = saidOwners = false; navSeen = 0;
         if (survey) survey->SetSite(site);
     }
@@ -405,7 +414,8 @@ void OnTick(uintptr_t site) {
                 else if (who != myPlayer) o.whyNot = who < 0 ? "in multiplayer, and it cannot be told whose game runs it" : snap.host ? "another player is using it" : "the host's game runs it";
                 else if (i >= nctl) o.whyNot = "its control inputs were not found"; else o.drivable = true;
             } else o.whyNot = "its place in the game could not be read";
-        } else if (mt && !mt->why.empty() && mt->bed >= 0) o.whyNot = mt->why;
+        } else if (mt && DiggerAt(m)) { o.kind = Kind::Excavator; o.whyNot = "an excavator: the board does not drive it, but Steady Loader can work it as a job's loader once it is set up (Controls lab)"; }
+        else if (mt && !mt->why.empty() && mt->bed >= 0) o.whyNot = mt->why;
         if (sp) {
             Pose f, r; const Frames at2 = build->*sp->at; bool two = at2.rear != 0;
             // the game's own answer for its place must be at one of the two frames, or these are not the frames
@@ -430,7 +440,7 @@ void OnTick(uintptr_t site) {
                 else if (i >= nctl) o.whyNot = "its control inputs were not found";
                 else o.drivable = true;
             } else { sp = nullptr; o.whyNot = "its place and heading could not be read"; }
-        } else if (!mt || (!mt->ok && mt->bed < 0)) o.whyNot = WhyNot(nm);
+        } else if (o.kind != Kind::Excavator && (!mt || (!mt->ok && mt->bed < 0))) o.whyNot = WhyNot(nm);
         if (!posOk) {
             if (!atOk) continue;
             o.p = {at[0], at[2]}; o.y = at[1];
@@ -552,6 +562,12 @@ extern "C" __declspec(dllexport) int FleetBoardLoaderOrder(const char* loader, F
 }
 extern "C" __declspec(dllexport) int FleetBoardDigGrade(const char* loader, double* slope) {
     return (board && loader && slope) ? board->DigGrade(loader, slope) : 0;
+}
+extern "C" __declspec(dllexport) int FleetBoardDiggerGet(const char* machine, FleetDiggerSetup* out) {
+    return (board && machine && out) ? board->DiggerGet(machine, out) : 0;
+}
+extern "C" __declspec(dllexport) void FleetBoardDiggerPut(const char* machine, const FleetDiggerSetup* in) {
+    if (board && machine && in) board->DiggerPut(machine, in);
 }
 extern "C" __declspec(dllexport) void FleetBoardLoaderReport(const char* loader, const FleetLoaderReport* rep) {
     if (board && loader && rep) board->LoaderReport(loader, rep);

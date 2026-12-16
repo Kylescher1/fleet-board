@@ -8,6 +8,7 @@
 // trucks going the same way (they follow each other). Sections that follow each other on a route with no room to
 // wait between them (under 30 m) are taken together or not at all, so two trucks can never meet nose to nose.
 #include "nav.h"
+#include "manual.h"
 #include <algorithm>
 #include <cfloat>
 #include <chrono>
@@ -120,7 +121,7 @@ void Board::PumpNav() {
     if (!graphDirty && !gridDirty) return;
     std::vector<RoadIn> in;
     for (auto& r : staked) { auto p = prefs.find(r.key); in.push_back(RoadIn{r.pts, p == prefs.end() ? 0 : p->second.lanes}); }
-    for (auto& r : roads) in.push_back(RoadIn{r.pts, r.oneLane ? 1 : 2});
+    for (auto& r : roads) in.push_back(RoadIn{r.pts, r.oneLane || r.exact ? 1 : 2, r.exact});
     if (!navGrid) { for (auto& r : in) if (!r.lanes) r.lanes = 1; graphDirty = false; InstallNet(BuildNet(in, nullptr), nullptr); return; }
     if (netBusy) return;
     if (!worker) worker = std::make_unique<NavWorker>(ownThread);
@@ -213,6 +214,7 @@ std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
         Stand st; st.name = kv.first;
         if (person) { st.name = "a person"; st.pts = {o.o.p}; st.soft = 9; st.hard = 5; }   // (a truck stops for someone within 3 m of its way: more than that)
         else if (Plant(kv.first)) { st.pts = {o.o.p}; st.soft = 7.5; st.hard = 5; }   // long, and which way it lies is not known
+        else if (own && o.o.kind == Kind::Excavator) { st.pts = {o.o.p}; st.hard = DiggerKeep(kv.first); st.soft = st.hard + 0.8; }   // its own excavator: the truck stands right beside it (board_digger.cpp)
         else if (!o.o.headingKnown || o.o.kind == Kind::Other) { st.pts = {o.o.p}; st.soft = 7; st.hard = 5; }
         else {
             Geometry og = GeometryOf(o.o); V2 nose = o.o.p + Dir(o.o.h) * 1.6, hinge = o.o.p - Dir(o.o.h) * og.lf, tail = hinge - Dir(o.o.h - o.o.g) * (og.lr + 2.2);
@@ -248,7 +250,8 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     if (!worker) worker = std::make_unique<NavWorker>(ownThread);
     if (!navOut) navOut = std::make_shared<NavOut>();
     auto out = navOut; auto n = net; auto g = ground;
-    worker->Post([=] { RouteAnswer a = PlanRoute(q, *n, *g); std::lock_guard<std::mutex> l(out->mu); out->routes.push_back(std::move(a)); });
+    q.manual = ManualFor(r, m, q);   // what the user drew for this leg (manual.cpp): it goes that way
+    worker->Post([=] { RouteAnswer a = PlanManual(q, *n, *g); std::lock_guard<std::mutex> l(out->mu); out->routes.push_back(std::move(a)); });
     if (!ownThread) { std::lock_guard<std::mutex> l(out->mu); if (!out->routes.empty()) planCpu += out->routes.back().ms; }
 }
 
@@ -258,6 +261,8 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
 void Board::LookAhead(TruckRun& r, const MachineView& m) {
     if (!ground || !net || !r.path.planned || r.backing || r.backingIn || r.ask || r.planning || r.peeking || now < r.peekAt || !r.held.empty()) return;
     r.peekAt = now + 0.5; const double L = r.path.Length(); if (L - r.s < 30) return;
+    if (r.path.manualS >= 0 && r.s + 100 > r.path.manualS) return;   // nor round anything on or near a drawn way, nor past a waypoint (manual.cpp)
+    for (double v : r.path.viaS) if (v > r.s - 5 && v < r.s + 100) return;
     for (auto& sp : r.path.spans) if (sp.s1 > r.s - 15 && sp.s0 < r.s + 95) return;
     double hit = 1e9; std::string who;
     for (const Stand& st : Standing(r, true))
@@ -298,6 +303,8 @@ bool Board::TakePeek(TruckRun& r, RouteAnswer& a) {
     for (const PathPt& t : a.path.pts) add(t);
     if (ground) for (size_t k = n0 ? n0 - 1 : 0; k + 1 < P.pts.size(); k++) { V2 d = P.pts[k + 1].p - P.pts[k].p; if (Len(d) > 0.3) P.pts[k].bad = ground->Mul(P.pts[k].p, d * (1 / Len(d)), true) < 0; }
     P.sOffRoad = a.path.sOffRoad >= 0 ? a.path.sOffRoad + off : -1; MakeSpans(P, *net);
+    for (double v : a.path.viaS) P.viaS.push_back(v + off);
+    P.viaFrom = a.path.viaFrom; P.manualS = a.path.manualS >= 0 ? a.path.manualS + off : -1;
     Log(0, "%s: goes round %s, which stands in its way ahead (%+.0f m)", r.name.c_str(), r.peekFor.c_str(), now2 - left);
     r.s -= O.pts[i0].s; r.path = std::move(P); r.peekLate = 0; r.noRound.clear(); r.peekNo.erase(r.peekFor);
     return true;
@@ -490,6 +497,7 @@ V2 Board::EndOf(const Path& p, const Span& sp) const {
 }
 double Board::GoalHold(const TruckRun& r) const {
     double L = r.path.Length(), hold = L - set.waitDist;
+    if (r.path.manualS >= 0) hold = std::min(hold, r.path.manualS - 4);   // not on a drawn way in: before it
     // where it backs in, the whole ground it turns on is left free, or the one coming out meets the one waiting
     if (!r.path.backIn.empty()) for (const PathPt& q : r.path.pts) {
         bool in = false; for (V2 b : r.path.backIn) if (Dist(b, q.p) < 24) { in = true; break; }
