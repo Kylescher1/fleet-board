@@ -22,7 +22,7 @@ struct World {
     Pose p; double v = 0, gcmd = 0, lift = -32 * DEG, tilt = 41 * DEG, kg = 0, nose = 0, slope = 0, kf, kr, lag, face[3], dv = 0; double hitT = 0, minGap = 99; Truck k; double dig_h; V2 dig_p; int removed = 0; bool person = false; V2 man; bool manHeld = false; double manMin = 99; char part[160] = "";
     // SETTLE=<sin of the truck's nose-up lean>: the truck is judged as game.cpp judges one (ready.h). Each lump of a tonne that
     // lands in its body sinks it a few centimetres (it has not "stood still" for a second after) and tips it 0.6 deg on its springs
-    Stance st; double lump = 0;
+    Stance st; double lump = 0; double rich[3] = {1, 1, 1};   // how much of what the bucket scoops is material, per lane (THIN)
     double Y(V2 q) const { return slope * Dot(q - dig_p, Dir(dig_h)); }
     V2 Org() const { return p.p - Dir(p.h) * AXLE_Z; }
     V2 RearO() const { V2 h = p.p - Dir(p.h) * HALF; return h - Dir(p.h - p.g) * 0.88; }
@@ -42,7 +42,7 @@ struct World {
         In now = See(); double lipY = now.y + LipY(lift, tilt) * cos(now.pitch) + LipZ(lift, tilt) * sin(now.pitch) - Y(lip);
         double pen = cos(p.h - dig_h) > 0.8 ? al - face[ln] : -1; double res = 0;
         nose = 0;
-        if (pen > 0 && lipY < 1.2 + pen) { res = (0.8 + 2.4 * pen * pen) * (kg > 4800 ? 1.4 : 1) * (tilt > 25 * DEG ? 1.3 : 1); double take = std::max(0.0, v) * 2300 * DT * Cl(1.2 - lipY, 0.2, 1.2) * cos(std::max(0.0, tilt)) + std::max(0.0, o.tilt) * 500 * DT * Cl(pen, 0, 1.5); if (kg < 5600) kg += take; if (lipY < 0) nose = Cl(-lipY * 0.4, 0, 0.15); }
+        if (pen > 0 && lipY < 1.2 + pen) { res = (0.8 + 2.4 * pen * pen) * (kg > 4800 ? 1.4 : 1) * (tilt > 25 * DEG ? 1.3 : 1) * std::max(0.15, rich[ln]); double take = std::max(0.0, v) * 2300 * DT * Cl(1.2 - lipY, 0.2, 1.2) * cos(std::max(0.0, tilt)) + std::max(0.0, o.tilt) * 500 * DT * Cl(pen, 0, 1.5); if (kg < 5600) kg += take * rich[ln]; if (lipY < 0) nose = Cl(-lipY * 0.4, 0, 0.15); }
         if (lipY < -0.03) nose = std::max(nose, Cl(-lipY * 0.4, 0, 0.15));
         if (v > 0) a -= res; else if (res > 4.0 * dv && fabs(v) < 0.02) a = std::min(a, 0.0);
         double brk = o.brake * 3.5 * DT; v += a * DT; v = fabs(v) < brk ? 0 : v - (v > 0 ? brk : -brk);
@@ -93,8 +93,44 @@ static int MakeWayCase() {
     }
     printf("makeway: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
 }
+// THIN=1: the pile at the dig place is gone, only a skin of dirt left (live, Dec: a 307 kg bucket of a 5200 kg one taken as a dig, and
+// it waited for a truck with it for minutes). 0: nothing in any lane: it tries the other lanes, then stops and says to move the dig
+// place, never waiting for a truck with next to nothing in the bucket (a skin: what it scrapes up from lane after lane may make one
+// bucket, then it stops). 1: only the middle lane is bare: one light bucket, then it digs beside it and loads the truck as ever.
+// 2: hard bare ground, the bucket gets nowhere: the same, by way of "gets nowhere"
+static std::vector<std::string> thinLog; static void LogThin(const char* s) { thinLog.push_back(s); if (verbose) printf("   %s\n", s); }
+static int ThinCase() {
+    int bad = 0; verbose = getenv("VERBOSE") != nullptr;
+    for (int which = 0; which < 3; which++) {
+        rng.seed(91); thinLog.clear();
+        World w; w.dig_h = 0; w.dig_p = {0, 0}; w.slope = 0; w.kf = 0.9; w.kr = 1.0; w.lag = 0.1; for (auto& f : w.face) f = 0.3;
+        if (which != 1) for (auto& q : w.rich) q = which == 0 ? 0.04 : 0.01; else w.rich[0] = 0.04;
+        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogThin; k.planMs = PlanMs(); k.dig = Core::Mark(w.See());
+        w.p.p = w.dig_p - Dir(w.dig_h) * 7;
+        auto Park = [&] { w.k.id++; w.k.kg = 0; w.k.ready = true; w.k.p = {12, -6}; w.k.h = 0; w.k.y = 1.1; w.Boxes(); };
+        w.k.id = 0; Park();
+        if (!k.Start(w.See())) { printf("thin %d: did not start\n", which); bad++; continue; }
+        double t = 0, leave = -1, lightWait = 0; bool lanes[3] = {false, false, false}; int dn = 0;
+        while (t < 900 && k.state != OFF && k.st.dumps < 4) {
+            if (k.state == PUSH) lanes[k.lane] = true;
+            if (k.state == WAIT && w.kg < 0.3 * k.cfg.bucketKg) lightWait += DT;
+            Out o = k.Tick(w.See()); w.Step(o); t += DT;
+            if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
+            if (k.st.digs > dn) { dn = k.st.digs; w.face[k.lane] += 0.25; }
+        }
+        int light = 0; for (auto& l : thinLog) if (l.find("light bucket") != std::string::npos && l.find(" kg") != std::string::npos) light++;
+        int tried = lanes[0] + lanes[1] + lanes[2];
+        printf("thin %d (%s): %.0f s, %s%s%s, %d digs, %d dumps, %d light buckets logged, %d lanes tried, waited for a truck with a light bucket %.1f s, touched the truck %.2f s\n", which,
+               which == 0 ? "a skin of dirt everywhere" : which == 1 ? "the middle lane bare" : "bare hard ground everywhere", t, Name(k.state), k.state == OFF ? ": " : "", k.why.c_str(), k.st.digs, k.st.dumps, light, tried, lightWait, w.hitT);
+        if (lightWait > 0 || w.hitT > 0) { printf("   FAILED: waited for a truck with next to nothing, or touched it\n"); bad++; }
+        if (which != 1 && (k.state != OFF || k.why.find("move the dig place") == std::string::npos || tried < 2 || k.st.dumps > 1 || t > 600)) { printf("   FAILED: did not try other lanes and then ask for another dig place\n"); bad++; }
+        if (which == 1 && (k.st.dumps < 4 || light < 1 || tried < 2)) { printf("   FAILED: did not get over the bare lane and load the truck\n"); bad++; }
+    }
+    printf("thin: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
+}
 int main(int c, char** a) {
     if (getenv("MAKEWAY")) return MakeWayCase();
+    if (getenv("THIN")) return ThinCase();
     const double settle = getenv("SETTLE") ? atof(getenv("SETTLE")) : 0;
     int runs = c > 1 ? atoi(a[1]) : 300; int one = c > 2 ? atoi(a[2]) : -1; bool crowd = c > 3 && !strcmp(a[3], "people");
     int done = 0, fails = 0, touches = 0, dumps = 0, digs = 0, gate = 0, rep = 0, light = 0; double sm = 0, hm = 0, sp = 0, kmin = 1e9, kmax = 0, ksum = 0, tt = 0, man = 99, worst = 0; std::vector<double> cyc, sides;

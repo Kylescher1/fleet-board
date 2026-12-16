@@ -49,6 +49,8 @@ jobs:
           done
           # full and waiting where the trucks come in (or a truck waits for it): it makes way, and still loads the truck
           MAKEWAY=1 ./build/loader-sim
+          # the pile is gone at the dig place (or one lane bare): never a near-empty bucket for a truck; other lanes, then it asks for another place
+          THIN=1 ./build/loader-sim
           g++ -std=c++17 -O2 -Wall -Wextra -Isteady-loader/src steady-loader/test/ready.cpp -o build/loader-ready
           ./build/loader-ready
 
