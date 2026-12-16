@@ -236,7 +236,7 @@ static void TestHandLoading() {
     for (int k = 0; k < 60 * 5; k++) w.Step(1.0 / 60);
     CHECK(w.board.Runs().at("hauler_2").st == Run::ToDump, "goes after Send (%s)", RunName(w.board.Runs().at("hauler_2").st));
     // arrival accuracy at the load place on the way round: measured on the next arrival
-    for (int k = 0; k < 60 * 120 && w.board.Runs().at("hauler_2").st != Run::Loading; k++) w.Step(1.0 / 60);
+    for (int k = 0; k < 60 * 180 && w.board.Runs().at("hauler_2").st != Run::Loading; k++) w.Step(1.0 / 60);   // (180 s: an empty truck the board has never seen loaded tips as not weighed, twice)
     auto* tr = w.Find("hauler_2");
     double off = Dist(tr->p, V2{0, 40}), hd = std::fabs(Wrap(tr->hf - 0)) / DEG;
     printf("    back at the load place: %.2f m off, %.1f deg off\n", off, hd);
@@ -2977,7 +2977,7 @@ static void TestSureTip() {
         sim::World w; TipJob(w, true); w.Find("hauler_2")->kgHidden = true;
         TipRound r = TipOnce(w, 10000);
         printf("    not weighed: tipped %s, %.2f m off, moved %.2f m with the body up\n", r.tipped ? "yes" : "no", r.eUp, r.maxAhead);
-        CHECK(r.tipped && r.raises == 1, "tipped once (%d)", r.raises);
+        CHECK(r.tipped && r.raises == 2, "tipped, and raised once more for what sticks (%d)", r.raises);
         CHECK(r.maxAhead < 0.3, "the tail stays over the hopper: %.2f m", r.maxAhead);
         Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
         CHECK(tip["left"].t == Json::NUL && !tip["weighed"].Bool(), "what is left not claimed: %s", tip.Dump().c_str());

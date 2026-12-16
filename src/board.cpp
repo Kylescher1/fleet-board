@@ -853,13 +853,13 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             else if (t > (drop ? 3.5 : 3.0) && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; }
         } else if (r.upAt >= 0) {
             if (empty) done = now - r.kgFellAt > 1.5;
-            else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : 4)) {
-                if (r.jerks < 1) { r.jerks++; r.jerkAt = now; r.iv = 0; } else done = true;
+            else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : 8)) {   // (not weighed: longer up, a heavy load of ore slides slowly)
+                if (r.jerks < (kg ? 1 : 2)) { r.jerks++; r.jerkAt = now; r.iv = 0; } else done = true;
             }
         }
         if (done || T > cap) {
-            if (kg && !empty && r.tipRaises < 3 && r.tipRaises > 0 && now - r.tipT0 < 3 * cap) {   // still in it: down a little, and up again
-                Log(1, "%s: %s still in the body: down a little and up again (%d of 2)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises);
+            if (((kg && !empty && r.tipRaises < 3) || (!kg && r.tipRaises < 2)) && r.tipRaises > 0 && now - r.tipT0 < 3 * cap) {   // (not weighed: it cannot tell what stuck, so always a second raise)   // still in it: down a little, and up again
+                if (kg) Log(1, "%s: %s still in the body: down a little and up again (%d of 2)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises); else Log(0, "%s: not weighed: down a little and up again, for what sticks", r.name.c_str());
                 r.tipPh = 2; r.t0 = now; c.tip = -1; return;
             }
             r.st = Run::Lowering; r.t0 = now; r.upAt = -1; c.tip = -1;
