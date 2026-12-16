@@ -94,17 +94,18 @@ static int MakeWayCase() {
     printf("makeway: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
 }
 // THIN=1: the pile at the dig place is gone, only a skin of dirt left (live, Dec: a 307 kg bucket of a 5200 kg one taken as a dig, and
-// it waited for a truck with it for minutes). 0: nothing in any lane: it tries the other lanes, then stops and says to move the dig
+// it waited for a truck with it for minutes; it is to go to the truck full). 0: nothing in any lane: it tries the other lanes, then stops and says to move the dig
 // place, never waiting for a truck with next to nothing in the bucket (a skin: what it scrapes up from lane after lane may make one
 // bucket, then it stops). 1: only the middle lane is bare: one light bucket, then it digs beside it and loads the truck as ever.
-// 2: hard bare ground, the bucket gets nowhere: the same, by way of "gets nowhere"
+// 2: hard bare ground, the bucket gets nowhere: the same, by way of "gets nowhere". 3: a good pile: one bite a bucket, as ever.
+// 4: a thin pile, a third of a bucket a bite: it digs on (bite after bite, what is in stays in) until the bucket is full
 static std::vector<std::string> thinLog; static void LogThin(const char* s) { thinLog.push_back(s); if (verbose) printf("   %s\n", s); }
 static int ThinCase() {
     int bad = 0; verbose = getenv("VERBOSE") != nullptr;
-    for (int which = 0; which < 3; which++) {
+    for (int which = 0; which < 5; which++) {
         rng.seed(91); thinLog.clear();
         World w; w.dig_h = 0; w.dig_p = {0, 0}; w.slope = 0; w.kf = 0.9; w.kr = 1.0; w.lag = 0.1; for (auto& f : w.face) f = 0.3;
-        if (which != 1) for (auto& q : w.rich) q = which == 0 ? 0.04 : 0.01; else w.rich[0] = 0.04;
+        if (which == 1) w.rich[0] = 0.04; else for (auto& q : w.rich) q = which == 0 ? 0.04 : which == 2 ? 0.01 : which == 3 ? 1 : 0.35;
         w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogThin; k.planMs = PlanMs(); k.dig = Core::Mark(w.See());
         w.p.p = w.dig_p - Dir(w.dig_h) * 7;
         auto Park = [&] { w.k.id++; w.k.kg = 0; w.k.ready = true; w.k.p = {12, -6}; w.k.h = 0; w.k.y = 1.1; w.Boxes(); };
@@ -113,18 +114,25 @@ static int ThinCase() {
         double t = 0, leave = -1, lightWait = 0; bool lanes[3] = {false, false, false}; int dn = 0;
         while (t < 900 && k.state != OFF && k.st.dumps < 4) {
             if (k.state == PUSH) lanes[k.lane] = true;
-            if (k.state == WAIT && w.kg < 0.3 * k.cfg.bucketKg) lightWait += DT;
+            if (k.state == WAIT && w.kg < 0.5 * k.cfg.bucketKg) lightWait += DT;
             Out o = k.Tick(w.See()); w.Step(o); t += DT;
             if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
             if (k.st.digs > dn) { dn = k.st.digs; w.face[k.lane] += 0.25; }
         }
-        int light = 0; for (auto& l : thinLog) if (l.find("light bucket") != std::string::npos && l.find(" kg") != std::string::npos) light++;
+        int light = 0, more = 0; for (auto& l : thinLog) { if (l.find("light bite") != std::string::npos && l.find(" kg") != std::string::npos) light++; if (l.find("not full yet") != std::string::npos) more++; }
         int tried = lanes[0] + lanes[1] + lanes[2];
         printf("thin %d (%s): %.0f s, %s%s%s, %d digs, %d dumps, %d light buckets logged, %d lanes tried, waited for a truck with a light bucket %.1f s, touched the truck %.2f s\n", which,
-               which == 0 ? "a skin of dirt everywhere" : which == 1 ? "the middle lane bare" : "bare hard ground everywhere", t, Name(k.state), k.state == OFF ? ": " : "", k.why.c_str(), k.st.digs, k.st.dumps, light, tried, lightWait, w.hitT);
+               which == 0 ? "a skin of dirt everywhere" : which == 1 ? "the middle lane bare" : which == 2 ? "bare hard ground everywhere" : which == 3 ? "a good pile" : "a thin pile, a third of a bucket a bite", t, Name(k.state), k.state == OFF ? ": " : "", k.why.c_str(), k.st.digs, k.st.dumps, light, tried, lightWait, w.hitT);
+        printf("   extra bites %d, kg a dig min %.0f mean %.0f\n", more, k.st.digs ? k.st.kgMin : 0, k.st.digs ? k.st.kgSum / k.st.digs : 0);
         if (lightWait > 0 || w.hitT > 0) { printf("   FAILED: waited for a truck with next to nothing, or touched it\n"); bad++; }
-        if (which != 1 && (k.state != OFF || k.why.find("move the dig place") == std::string::npos || tried < 2 || k.st.dumps > 1 || t > 600)) { printf("   FAILED: did not try other lanes and then ask for another dig place\n"); bad++; }
+        if (which < 3 && which != 1 && (k.state != OFF || k.why.find("move the dig place") == std::string::npos || tried < 2 || k.st.dumps > 1 || t > 600)) { printf("   FAILED: did not try other lanes and then ask for another dig place\n"); bad++; }
         if (which == 1 && (k.st.dumps < 4 || light < 1 || tried < 2)) { printf("   FAILED: did not get over the bare lane and load the truck\n"); bad++; }
+        // where it says the pile's face is (the foot of each dig): at the face (0.3 m on, +0.25 a dig), never metres short of it
+        double footMin = 1e9; for (auto& l : thinLog) { size_t q = l.find("foot at "); if (q != std::string::npos) footMin = std::min(footMin, atof(l.c_str() + q + 8)); }
+        if (footMin < 1e8) printf("   nearest foot of a dig %+.1f m (the face at +0.3 m or further)\n", footMin);
+        if (footMin < -1.5) { printf("   FAILED: took the face for metres short of where it is\n"); bad++; }
+        if (which == 3 && (k.st.dumps < 4 || more || light)) { printf("   FAILED: a full bucket did not go straight to the truck\n"); bad++; }
+        if (which == 4 && (k.st.dumps < 4 || !more || k.st.kgMin < 0.8 * k.cfg.bucketKg)) { printf("   FAILED: did not dig on until the bucket was full\n"); bad++; }
     }
     printf("thin: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
 }
