@@ -1,5 +1,6 @@
 // Tests core.h against a made-up loader whose physics differ from what the core assumes.
 #include "core.h"
+#include "ready.h"
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -13,9 +14,12 @@ static double tickMax = 0; static long long tickN = 0, tickOver = 0;
 #include <cstring>
 using namespace sl;
 static std::mt19937 rng; static double U(double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); }
-static bool verbose; static void LogIt(const char* s) { if (verbose) printf("   %s\n", s); }
+static bool verbose; static int movedWhileDumping = 0; static void LogIt(const char* s) { if (strstr(s, "the truck moved while dumping")) movedWhileDumping++; if (verbose) printf("   %s\n", s); }
 struct World {
     Pose p; double v = 0, gcmd = 0, lift = -32 * DEG, tilt = 41 * DEG, kg = 0, nose = 0, slope = 0, kf, kr, lag, face[3], dv = 0; double hitT = 0, minGap = 99; Truck k; double dig_h; V2 dig_p; int removed = 0; bool person = false; V2 man; bool manHeld = false; double manMin = 99; char part[160] = "";
+    // SETTLE=<sin of the truck's nose-up lean>: the truck is judged as game.cpp judges one (ready.h). Each lump of a tonne that
+    // lands in its body sinks it a few centimetres (it has not "stood still" for a second after) and tips it 0.6 deg on its springs
+    Stance st; double lump = 0;
     double Y(V2 q) const { return slope * Dot(q - dig_p, Dir(dig_h)); }
     V2 Org() const { return p.p - Dir(p.h) * AXLE_Z; }
     V2 RearO() const { V2 h = p.p - Dir(p.h) * HALF; return h - Dir(p.h - p.g) * 0.88; }
@@ -48,17 +52,23 @@ struct World {
     }
 };
 int main(int c, char** a) {
+    const double settle = getenv("SETTLE") ? atof(getenv("SETTLE")) : 0;
     int runs = c > 1 ? atoi(a[1]) : 300; int one = c > 2 ? atoi(a[2]) : -1; bool crowd = c > 3 && !strcmp(a[3], "people");
     int done = 0, fails = 0, touches = 0, dumps = 0, digs = 0, gate = 0, rep = 0, light = 0; double sm = 0, hm = 0, sp = 0, kmin = 1e9, kmax = 0, ksum = 0, tt = 0, man = 99, worst = 0; std::vector<double> cyc, sides;
     int from = getenv("SIMFROM") ? atoi(getenv("SIMFROM")) : 0; for (int r = from; r < from + runs; r++) {
         if (one >= 0 && r != one) continue; rng.seed(1000 + r); verbose = one >= 0;
         World w; w.dig_h = U(-PI, PI); w.dig_p = {U(-50, 50), U(-50, 50)}; w.slope = U(-0.05, 0.05); w.kf = U(0.72, 1.02); w.kr = U(0.85, 1.12); w.lag = U(0.05, 0.25); for (auto& f : w.face) f = U(-0.4, 0.8);
         w.p = {w.dig_p, w.dig_h, 0}; w.gcmd = 0;
-        auto Park = [&]() { w.k.kg = 0; w.k.ready = true; w.k.id++; for (int n = 0; n < 500; n++) { double ang = U(-75, 75) * DEG + PI, dist = U(15, 28); w.k.p = w.dig_p + Dir(w.dig_h + ang) * dist; w.k.h = U(-PI, PI); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
+        auto Park = [&]() { w.k.kg = 0; w.k.ready = true; w.k.id++; w.st = Stance(); w.st.stillN = w.st.settledN = 100; w.st.pitch = settle; w.lump = 0; for (int n = 0; n < 500; n++) { double ang = U(-75, 75) * DEG + PI, dist = U(15, 28); w.k.p = w.dig_p + Dir(w.dig_h + ang) * dist; w.k.h = U(-PI, PI); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
             bool ok = std::hypot(w.k.p.x - w.p.p.x, w.k.p.z - w.p.p.z) > 13; for (double q = -12; q < 3; q += 1) { V2 c = w.dig_p + Dir(w.dig_h) * q; if (Inside(w.k.rear, c, 3) || Inside(w.k.front, c, 3)) ok = false; } if (ok) break; } };
         w.k.id = 0; Core k; k.log = LogIt; k.dig = Core::Mark(w.See()); if (getenv("ONGRADE")) { k.onGrade = true; k.dig.slope = 0; k.dig.y -= atof(getenv("ONGRADE")); } w.p.p = w.p.p - Dir(w.dig_h) * 7; w.p.p = w.p.p + Left(w.dig_h) * U(-1.5, 1.5); w.p.h += U(-0.3, 0.3); Park();
         if (!k.Start(w.See())) continue; double t = 0, leave = -1, last = 0; St firstHit = OFF; double hitAt = 0, hitS = 0, hitZ = 0; int dn = 0; w.person = crowd;
         while (t < 1200 && k.state != OFF && k.st.dumps < 8) {
+            if (settle > 0) {
+                w.st.stillN++; w.st.settledN++; if (w.k.kg - w.lump > 1000) { w.lump = w.k.kg; w.st.stillN = 0; w.st.pitch += 0.01; }
+                bool begun = !getenv("NOBEGUN") && k.loadTruck == w.k.id && (k.bucketsIn > 0 || k.state == TO_TRUCK || k.state == DUMP || k.state == LEAVE);   // as game.cpp has it (NOBEGUN: as it was before)
+                w.k.ready = Judge(w.st, begun).ready;
+            }
             if (crowd) { double ph = t * 0.05; V2 to = (w.dig_p + w.k.p) * 0.5 + V2{6 * sin(ph), 6 * cos(ph * 1.3)}; V2 d = to - w.man; double l = std::hypot(d.x, d.z), st = 1.4 * DT; w.man = t == 0 || l < st ? to : w.man + d * (st / l); }   // walks there (a new truck far off must not make him jump)
             double t0 = NowMs(); Out o = k.Tick(w.See()); double ms = NowMs() - t0; tickN++; if (ms > 1) tickOver++; tickMax = std::max(tickMax, ms); double ht = w.hitT; w.manHeld = k.held; w.Step(o); t += DT; if (w.hitT > ht && ht == 0) { firstHit = k.state; hitAt = Along(k.line, w.p.p); V2 d = w.Org() - w.k.p; hitS = Dot(d, Left(w.k.h)); hitZ = Dot(d, Dir(w.k.h)); } if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
             if (one >= 0 && (int)(t * 60) % 60 == 0 && c > 4) printf("%.0f %s v %.2f along %.2f side %.2f g %.0f kg %.0f lift %.0f tilt %.0f\n", t, Name(k.state), w.v, Along(k.DigLine(0), w.p.p), Side(k.DigLine(0), w.p.p), w.p.g / DEG, w.kg, w.lift / DEG, w.tilt / DEG);
@@ -72,5 +82,6 @@ int main(int c, char** a) {
     printf("digs %d  kg min %.0f mean %.0f max %.0f  nose>10deg %d\n", digs, kmin, digs ? ksum / digs : 0, kmax, light);
     printf("dumps %d  re-plans before the truck %d (of them given up on the run-in %d)  worst side %.2f m  worst angle %.1f deg  spilled %.0f kg per dump\n", dumps, rep, gate, sm, hm / DEG, dumps ? sp / dumps : 0);
     if (from) printf("from run %d\n", from); if (done) printf("mean time per cycle %.0f s\n", tt / done / 8); if (crowd) printf("person nearest to the machine's outline while it rolls %.2f m\n", man);
-    printf("longest tick %.2f ms, over 1 ms %lld of %lld\n", tickMax, tickOver, tickN); return fails || touches;
+    if (settle > 0) printf("buckets given up (the truck moved while dumping) %d\n", movedWhileDumping);
+    printf("longest tick %.2f ms, over 1 ms %lld of %lld\n", tickMax, tickOver, tickN); return fails || touches || (settle > 0 && movedWhileDumping > 0);
 }

@@ -173,7 +173,7 @@ void World::Step(double dt) {
         else {
             V2 dig{o.dig_x, o.dig_z}; L.dig_h = o.dig_heading;
             const FleetLoaderTruck* ready = nullptr;
-            for (int i = 0; i < o.truck_count; i++) if (o.trucks[i].ready && (L.loading.empty() || L.loading == o.trucks[i].name)) ready = &o.trucks[i];
+            for (int i = 0; i < o.truck_count; i++) if (o.trucks[i].ready && !L.refuses && (L.loading.empty() || L.loading == o.trucks[i].name)) ready = &o.trucks[i];
             if (!ready && !L.loading.empty()) { if (L.pouring) L.dropped++; L.pouring = false; L.loading.clear(); L.bucketsIn = 0; }   // the truck went
             if (!ready) {
                 // dig: in and out at the pile, the bucket fills
@@ -199,7 +199,7 @@ void World::Step(double dt) {
         }
         snprintf(r.state, sizeof r.state, "%s", L.state.c_str());
         snprintf(r.loading, sizeof r.loading, "%s", L.loading.c_str());
-        r.buckets_in = L.bucketsIn; r.bucket_kg = lm->kg;
+        r.buckets_in = L.bucketsIn; r.bucket_kg = lm->kg; snprintf(r.problem, sizeof r.problem, "%s", L.problem.c_str());
         board.LoaderReport(L.name.c_str(), &r);
     }
     // the board drives; anything it did not write to this tick keeps its last inputs (as the game's machines do)
