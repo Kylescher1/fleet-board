@@ -882,6 +882,22 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     P.planned = true; P.back = back; P.direct = !onNet; MakeSpans(P, n); return done("");
 }
 
+// How much a slope is to be shunned where a truck backs in: the line it reverses along and, most of all, where it stops and changes
+// direction, its body standing on the ground there (along, and across worse: a truck that leans as it backs is what goes wrong).
+// From a few % (5 along, 4 across) on; nothing refused, so where all of it slopes it still backs in, over the least of it
+static double TiltOver(double along, double cross) { return std::max(0.0, std::fabs(along) - 0.05) + 2 * std::max(0.0, std::fabs(cross) - 0.04); }
+static double LineTilt(const CostGrid& g, V2 p, double h) {   // a metre of the reverse line at p, heading h
+    if (!g.In(p, 1)) return 0; int i = g.At(p); V2 d = Dir(h); return TiltOver(g.gx[i] * d.x + g.gz[i] * d.z, g.gx[i] * d.z - g.gz[i] * d.x);
+}
+static double PoseTilt(const CostGrid& g, V2 front, double h, double wb) {   // the body standing with its front axle at `front`, facing h
+    V2 d = Dir(h), l = Left(h); double sx = 0, sz = 0, worst = 0; int k = 0;
+    for (double s : {1.0, 0.0, -0.5 * wb, -wb, -wb - 2}) for (double w : {-1.2, 0.0, 1.2}) {
+        V2 p = front + d * s + l * w; if (!g.In(p, 1)) continue; int i = g.At(p); sx += g.gx[i]; sz += g.gz[i]; k++;
+        worst = std::max(worst, TiltOver(g.gx[i] * d.x + g.gz[i] * d.z, g.gx[i] * d.z - g.gz[i] * d.x));
+    }
+    if (!k) return 0; sx /= k; sz /= k; return TiltOver(sx * d.x + sz * d.z, sx * d.z - sz * d.x) + 0.3 * worst;   // how it stands, and the worst under a wheel
+}
+constexpr double LINE_TILT = 40, POSE_TILT = 1200;   // cost per metre (and at the stop) of 1 (100%) over: at 17% along some 5 a metre and 150 at the stop
 // Backing in to a tip: searched from the place outwards, the way it would drive out of it: straight first (so that it comes in
 // straight), then bends of any size either way, over ground that carries it. Where such a line starts well for the way it comes
 // from, it drives there forwards and reverses along it. One change of direction, at most some 45 m of reversing. The straight at the
@@ -896,12 +912,16 @@ static RouteAnswer PlanBackIn(const RouteAsk& q, const Net& n, const CostGrid& g
 static RouteAnswer PlanBackInOut(const RouteAsk& q, const Net& n, const CostGrid& g, double OUT) {
     double t0 = NowMs(); RouteAnswer A; A.name = q.name; A.id = q.id; A.why = "no way to back in"; if (!g.In(q.to, 5) || !g.In(q.from, 5)) return A;
     std::vector<uint8_t> extra; Field f(g); f.road = &n.onRoad; f.load = q.loaded ? Load::Full : Load::Empty; f.soft = {{q.from, 7}, {q.to, 4}};
-    if (!q.avoid.empty()) { MarkAvoid(f, q, extra); f.hard = true; }
+    // never backed into a machine; but a spot a truck got stuck on close to the mark (as it backed in, or pulled out) shut the place to
+    // it, and it gave up ("drive it out yourself"): when there is no other way (not hard) it is only dear, kept off the spot itself
+    if (!q.avoid.empty()) { RouteAsk s = q; if (!q.hard) for (auto& a : s.avoid) if (a.ground) a.hard = 0; MarkAvoid(f, s, extra); f.hard = true; }
     f.Run({q.from});
     struct Nd { V2 p; double h, len, c; int prev; double k; }; std::vector<Nd> nd; const double R = q.radius * 1.15, DS = 1.5;
     using Q = std::pair<double, int>; std::priority_queue<Q, std::vector<Q>, std::greater<Q>> pq; std::unordered_map<long long, double> best;
     auto key = [&](const Nd& a) { long long x = std::llround(a.p.x), z = std::llround(a.p.z), t = std::llround(a.h / (12 * DEG)); t = (t % 30 + 30) % 30; return ((x + 100000) * 1000000 + (z + 100000)) * 30 + t; };
     struct Cand { double c; int i; }; std::vector<Cand> cs; nd.push_back({q.to, q.toH, 0, 0, -1, 0}); pq.push({0, 0}); const double tail = q.wb + 1;
+    auto stand = [&](const Nd& a) {   // where it stops to change direction, and the last of the line up to there (also in the order: a flat place some tens of metres further on beats a slope)
+        double c = POSE_TILT * PoseTilt(g, a.p + Dir(a.h) * tail, a.h, q.wb); for (double s = 1; s <= tail; s += 1) c += LINE_TILT * LineTilt(g, a.p + Dir(a.h) * s, a.h); return c; };
     auto clear = [&](V2 p, double h) { double m = f.Mul(p, Dir(h)); if (m < 0) return -1.0; for (double w : {-1.3, 1.3}) if (Dist(p, q.to) > 2.5 && f.Mul(p + Left(h) * w, Dir(h)) < 0) m += 6; return m; };
     while (!pq.empty() && nd.size() < 60000) {
         auto [c0, i] = pq.top(); pq.pop(); Nd a = nd[i]; { auto it = best.find(key(a)); if (it != best.end() && it->second < c0 - 1e-6) continue; }
@@ -910,13 +930,13 @@ static RouteAnswer PlanBackInOut(const RouteAsk& q, const Net& n, const CostGrid
             V2 start = a.p + Dir(a.h) * tail, run = start - Dir(a.h) * (R + 4); if (ok && g.In(run, 5)) {
                 double d = f.d[f.I(run)]; if (d < FLT_MAX) {   // which way it comes there: against it means a turn first
                     int at = f.I(run), pv = at; for (int k = 0; k < 4 && f.prev[pv] >= 0; k++) pv = f.prev[pv];
-                    double off = pv == at ? 0 : std::fabs(Wrap(HeadingOf(f.P(at) - f.P(pv)) - a.h)); cs.push_back({d + c0 + 14 * std::max(0.0, off - 0.5), i}); } }
+                    double off = pv == at ? 0 : std::fabs(Wrap(HeadingOf(f.P(at) - f.P(pv)) - a.h)); cs.push_back({d + c0 + stand(a) + 14 * std::max(0.0, off - 0.5), i}); } }
         }
         if (a.len >= 45) continue;
-        for (double b : {0.0, 0.5, -0.5, 1.0, -1.0}) {
+        for (double b : {0.0, 0.5, -0.5, 1.0, -1.0}) {   // (slope counted past the straight at the end, which is the same for all)
             if (a.len < OUT && b != 0) continue; Nd e = a; double k = b / R; e.h = Wrap(a.h + k * DS); e.p = a.p + Dir(a.h + k * DS * 0.5) * DS; if (std::fabs(Wrap(e.h - q.toH)) > 170 * DEG) continue;
             double m = clear(e.p, e.h), m2 = f.Mul(a.p + Dir(a.h + k * DS * 0.25) * (DS * 0.5), Dir(a.h)); if (m < 0 || m2 < 0) continue;
-            e.len = a.len + DS; e.prev = i; e.k = b; e.c = a.c + DS * (2 + 0.6 * m + 0.4 * std::fabs(b)) + 1.2 * std::fabs(b - a.k); long long kk = key(e); auto it = best.find(kk); if (it != best.end() && it->second <= e.c) continue;
+            e.len = a.len + DS; e.prev = i; e.k = b; e.c = a.c + DS * (2 + 0.6 * m + 0.4 * std::fabs(b) + (a.len >= OUT ? LINE_TILT * LineTilt(g, e.p, e.h) : 0)) + 1.2 * std::fabs(b - a.k); long long kk = key(e); auto it = best.find(kk); if (it != best.end() && it->second <= e.c) continue;
             best[kk] = e.c; nd.push_back(e); pq.push({e.c, (int)nd.size() - 1});
         }
     }
@@ -929,12 +949,12 @@ static RouteAnswer PlanBackInOut(const RouteAsk& q, const Net& n, const CostGrid
     for (const Cand& c : cs) {
         if (tries >= 12 || (tries >= 3 && NowMs() - t0 > 2500)) break; const Nd& a = nd[c.i]; bool near = false;
         for (int t : tried) if (Dist(nd[t].p, a.p) < 5 && std::fabs(Wrap(nd[t].h - a.h)) < 25 * DEG) near = true; if (near) continue;
-        if (0.75 * a.c + Dist(near0, a.p) * 0.9 > gotC) continue;
+        const double st = stand(a); if (0.75 * a.c + st + Dist(near0, a.p) * 0.9 > gotC) continue;
         tried.push_back(c.i); tries++; RouteAsk b = ask(a); if (far && order.empty()) {   // how it comes to the place
             RouteAnswer F = PlanForward(b, n, g); if (!F.ok) continue; const Path& P = F.path; double s = 0; for (double x = 0; x < P.Length(); x += 2) if (Dist(P.At(x), q.to) > 70) s = x; near0 = P.At(s); nearH = HeadingOf(P.At(s + 2) - P.At(s)); }
         if (far) { b.from = near0; b.h = nearH; b.canBack = false; }
         RouteAnswer B = PlanForward(b, n, g); if (!B.ok) continue;
-        double cost = 0.75 * a.c + B.path.Length() + (B.path.back > 0 ? 10 + 2 * B.path.back : 0); order.push_back({cost, c.i}); gotC = std::min(gotC, cost);
+        double cost = 0.75 * a.c + st + B.path.Length() + (B.path.back > 0 ? 10 + 2 * B.path.back : 0); order.push_back({cost, c.i}); gotC = std::min(gotC, cost);
     }
     std::sort(order.begin(), order.end());
     for (auto& o : order) {
@@ -1178,14 +1198,14 @@ static RouteAnswer PlanOnce(const RouteAsk& q, const Net& n, const CostGrid& g) 
     for (double out : {8.0, 14.0}) for (int side : {0, 1, -1}) for (double ang : {30.0, 60.0, 90.0}) {
         if (!side && ang > 30) continue;
         std::vector<V2> l; V2 p = q.to; double h = q.toH, bend = side ? ang * DEG : 0, len = out + R * bend + q.wb + 1; bool ok = true;
-        for (double s = 0; ok && s <= len; s += 1) {
+        double tilt = 0; for (double s = 0; ok && s <= len; s += 1) {
             l.push_back(p); double k = s >= out && s < out + R * bend ? side / R : 0;
-            if (f.Mul(p, Dir(h)) < 0) ok = false;
+            if (f.Mul(p, Dir(h)) < 0) ok = false; if (s >= out) tilt += LINE_TILT * LineTilt(g, p, h);
             h += k * 0.5; p = p + Dir(h); h += k * 0.5;
         }
         if (!ok) continue;
         V2 run = l.back() - Dir(h) * 9; double c = f.d[f.I(run)]; if (c >= FLT_MAX) continue;
-        std::reverse(l.begin(), l.end()); cs.push_back({c + 3 * len + (side ? 0 : 30), l, h});
+        std::reverse(l.begin(), l.end()); cs.push_back({c + 3 * len + (side ? 0 : 30) + tilt + POSE_TILT * PoseTilt(g, l.front(), h, q.wb), l, h});
     }
     std::sort(cs.begin(), cs.end(), [](const Cand& a, const Cand& b) { return a.c < b.c; });
     for (size_t i = 0; i < cs.size() && i < 6; i++) {

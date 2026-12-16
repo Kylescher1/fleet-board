@@ -61,8 +61,8 @@ struct RouteAsk {
     bool loaded = false;                                   // with a full body: gentle climbs, little side slope, firm ground
     // machines standing about (points along their bodies): keep `second` metres from them where it can, and never nearer than `hard`
     // (-1: 3.4 m, 5 m from one kept 7-8 m from; none past 8 m). A road that runs that close goes round them over the ground beside it
-    struct Avoid { V2 first; double second; double hard = -1; double Hard() const { return hard >= 0 ? hard : second < 8 ? (second > 7 ? 5.0 : 3.4) : 0; } };
-    std::vector<Avoid> avoid;
+    struct Avoid { V2 first; double second; double hard = -1; bool ground = false; double Hard() const { return hard >= 0 ? hard : second < 8 ? (second > 7 ? 5.0 : 3.4) : 0; } };
+    std::vector<Avoid> avoid;                              // (ground: a spot a truck got stuck on, not a machine)
     bool backFirst = false;                                // a tip: back in whenever that can be done (what is tipped comes out behind)
     bool noBackOut = false;                                // somebody is behind it: forwards if that can be done at all
     bool mustBack = false;                                 // stuck: first back away from here, whatever lies ahead

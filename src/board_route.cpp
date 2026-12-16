@@ -244,7 +244,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     if (from) q.noBackOut = true;   // (on its way: from a point ahead of it, forwards)
     else { std::string what; const bool behind = BehindLimit(m, what) < 1.0; q.noBackOut = now < r.noBackUntil || behind; if (behind && now < r.noBackUntil) q.noBackStraight = true; }   // (something right behind it that held it before: not even straight back)
     if (r.mustBack && !from) { q.mustBack = q.canBack; r.mustBack = false; }
-    for (auto& b : badSpots) q.avoid.push_back({b.p, r.strict ? 7.5 : b.r});   // ground trucks got stuck on, that the map does not show (the careful way: a wider berth)
+    for (auto& b : badSpots) q.avoid.push_back({b.p, r.strict ? 7.5 : b.r, -1, true});   // ground trucks got stuck on, that the map does not show (the careful way: a wider berth)
     if (r.strict) q.loaded = true;                              // stuck more than once on this leg: the careful way, as if loaded
     if (from) { r.peeking = true; r.peekId = q.id; }
     else { r.ask = false; r.planning = true; r.peeking = false; }
