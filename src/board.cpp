@@ -1053,6 +1053,25 @@ bool Board::Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, 
         }
     }
     if (hinge) HingeRate(r, m, c);
+    // its whole body against every other machine's (the checks above look only behind and ahead of it): a turn swings the body
+    // sideways, and one turning round at a dump swung into a truck that stood beside it. Closer than 0.6 m between bodies (3.6 m
+    // between their middle lines) and closing: it stops, and after 8 s works the rest out again from where it stands
+    if (left >= 0.3 && (c.drive != 0)) {
+        const std::vector<V2> mine = BodyAt(m.o, m.o.p, m.o.h, m.o.g); double dmin = 1e9; std::string who;
+        for (auto& kv : mach) {
+            const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || o.o.kind == Kind::Person || Dist(o.o.p, m.o.p) > 30) continue;
+            for (V2 b : BodyAt(o.o, o.o.p, o.o.h, o.o.g)) for (V2 q : mine) if (double d = Dist(b, q); d < dmin) { dmin = d; who = kv.first; }
+        }
+        const bool closing = r.swingT >= 0 && now - r.swingT < 0.5 && dmin < r.swingD - 0.005;
+        r.swingD = dmin; r.swingT = now;
+        if (dmin >= 3.8) r.swingHold = false; else if (dmin < 3.6 && closing) r.swingHold = true;   // (held till they are apart again)
+        if (r.swingHold) {
+            c.drive = 0; c.brake = 1; r.why = "waiting: " + who + " beside it"; r.lastMoveT = now;
+            if (r.behindT <= 0) r.behindT = now;
+            if (now - r.behindT > 8 && std::fabs(v) < 0.1) { r.behindT = 0; r.swingHold = false; r.noBackUntil = now + 60; Log(1, "%s: turning round would swing it into %s: a way on from where it stands", r.name.c_str(), who.c_str()); return again(("clear of " + who + ", again to").c_str()); }
+            return true;
+        }
+    }
     if (ground && left >= 0.3 && r.backS > 0.5) {   // the body close to a wall or a drop, whatever the plan said: stop here and plan the rest again
         V2 hg = m.o.p - Dir(m.o.h) * G.lf, rd = Dir(hinge ? m.o.h - m.o.g : m.o.h) * -1.0; V2 rear = hinge ? hg + rd * G.lr : hg;
         for (V2 b : {m.o.p + Dir(m.o.h) * 1.2, m.o.p, hg, rear, rear + rd * 2.4}) if (ground->In(b, 1) && ground->ledgeD[ground->At(b)] < 0.7) {

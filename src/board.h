@@ -274,7 +274,7 @@ struct TruckRun {
     bool peeking = false; int peekId = 0; double peekAt = 0, peekS = 0; int peekLate = 0; std::string peekFor, noRound; std::map<std::string, double> peekNo;
     double vCap = 0;                 // no faster than this, m/s (0: the settings' speeds): a dozer grading
     bool ask = false; int planId = 0; bool planning = false; std::string legWhy, lastFail;   // a route is wanted, or being worked out: it stands braked
-    bool mustBack = false; V2 stuckAt; double behindT = 0, noBackUntil = 0, swapT = 0;   // stuck: backs away from there and finds another way
+    bool mustBack = false; V2 stuckAt; double behindT = 0, noBackUntil = 0, swapT = 0, swingD = 1e9, swingT = -1; bool swingHold = false;   // swing: how close its body came to another's while turning round, last look   // stuck: backs away from there and finds another way
     // stuck at run time (Unstick): how often on this leg, since when it pushes without moving, how long it has tried without headway; backing up its own track (freeLine, for
     // the rear axle); a stricter way asked for (as if loaded: gentle climbs, firm ground; a wider berth); blocked by it, and how often;
     // headway: where it was headT ago, and the last machine that held it up (blocker, blockerT): no headway behind one for long, it goes round
