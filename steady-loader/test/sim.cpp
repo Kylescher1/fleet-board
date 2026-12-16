@@ -22,7 +22,7 @@ struct World {
     Pose p; double v = 0, gcmd = 0, lift = -32 * DEG, tilt = 41 * DEG, kg = 0, nose = 0, slope = 0, kf, kr, lag, face[3], dv = 0; double hitT = 0, minGap = 99; Truck k; double dig_h; V2 dig_p; int removed = 0; bool person = false; V2 man; bool manHeld = false; double manMin = 99; char part[160] = "";
     // SETTLE=<sin of the truck's nose-up lean>: the truck is judged as game.cpp judges one (ready.h). Each lump of a tonne that
     // lands in its body sinks it a few centimetres (it has not "stood still" for a second after) and tips it 0.6 deg on its springs
-    double bed = 0, cutMax = 0, cutSum = 0, cutLen = 0;   // BED: kg a metre at a skim of the surface; the deepest cut, the mean one
+    double bed = 0, bedLen = 1e9, cutMax = 0, cutSum = 0, cutLen = 0;   // BED: kg a metre at a skim of the surface; the deepest cut, the mean one
     Stance st; double lump = 0; double rich[3] = {1, 1, 1};   // how much of what the bucket scoops is material, per lane (THIN)
     double Y(V2 q) const { return slope * Dot(q - dig_p, Dir(dig_h)); }
     V2 Org() const { return p.p - Dir(p.h) * AXLE_Z; }
@@ -48,7 +48,7 @@ struct World {
             // (the edge a few cm over it) brings ~0.6 t a metre of loose ore; every cm the edge cuts under it 50 kg a metre more. What is
             // in the bucket holds it back, more so the deeper it cuts; cut too deep, the front comes up on it. What spills off the
             // heap: a bucket near its heap takes in less and less
-            if (pen > 0 && lipY < 0.25) {
+            if (pen > 0 && pen < bedLen && lipY < 0.25) {
                 double cut = Cl(-lipY, 0, 0.6), skim = Cl((0.25 - lipY) / 0.22, 0, 1), full = kg / 5200.0;
                 res = (0.35 + 9.0 * cut + 1.3 * full * full + 4.0 * cut * full) * (tilt > 25 * DEG ? 1.3 : 1) * skim;
                 double perM = (bed * skim + 5000 * cut) * Cl(1.15 - 0.85 * full * full, 0, 1) * cos(std::max(0.0, tilt));
@@ -161,7 +161,8 @@ static int BedCase() {
     double inSt[12] = {0}; double ktot = 0, ttot = 0; double tSum = 0, kgBite = 0, rutMax = 0, cutMean = 0; int trucks = 0, bites = 0, buckets = 0, noseUp = 0, runs = 0;
     for (int r = 0; r < 6; r++) {
         rng.seed(500 + r); thinLog.clear();
-        World w; w.bed = perM; w.dig_h = U(-PI, PI); w.dig_p = {U(-30, 30), U(-30, 30)}; w.slope = U(-0.03, 0.03); w.kf = U(0.75, 1.0); w.kr = U(0.9, 1.1); w.lag = U(0.05, 0.2); for (auto& f : w.face) f = U(0.0, 0.6);
+        World w; w.bed = perM; if (getenv("BEDLEN")) w.bedLen = atof(getenv("BEDLEN"));   // BEDLEN=<m>: the ore ends so far past its face
+        w.dig_h = U(-PI, PI); w.dig_p = {U(-30, 30), U(-30, 30)}; w.slope = U(-0.03, 0.03); w.kf = U(0.75, 1.0); w.kr = U(0.9, 1.1); w.lag = U(0.05, 0.2); for (auto& f : w.face) f = U(0.0, 0.6);
         w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogThin; k.planMs = PlanMs(); k.dig = Core::Mark(w.See()); k.cfg.buckets = 3;
         w.p.p = w.dig_p - Dir(w.dig_h) * 7;
         auto Park = [&] { w.k.id++; w.k.kg = 0; w.k.ready = true; w.k.want = 3; w.k.p = w.dig_p + Dir(w.dig_h + PI * 0.72) * 14; w.k.h = w.dig_h + PI * 0.5; w.k.y = w.Y(w.k.p) + 1.1; w.Boxes(); };
