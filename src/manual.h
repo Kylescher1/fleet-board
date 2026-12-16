@@ -6,6 +6,10 @@
 //   exit:  the first of the way out of a place, from its mark; forwards, or backing (exitRev, the back of the truck's line again).
 //   via:   points a job's leg passes through, in order, each with the way it faces there or not.
 //   exact: roads drawn as "exact line": driven on their line as drawn, no keeping right, no wandering, no moving over for ruts.
+//   route: a job's leg drawn whole (from by the place it leaves to by the one it goes to). The truck joins it (at its start, or
+//          where it is when it is on it already), drives it as drawn, and the planner takes it from its end into the place as ever
+//          (to the start of the place's entry path, backing in to a tip...). The ends are cut back near the places (routeFrom: the
+//          place it leaves; the place it goes to: the end of the leg) so those pieces have room. routeTwo: keep right of it.
 #pragma once
 #include "nav.h"
 
@@ -18,7 +22,8 @@ struct ManualAsk {
     std::vector<V2> exit; bool exitRev = false; std::string exitPlace;
     std::vector<std::vector<V2>> exact;                    // the lines of the exact roads
     std::string badEntry;                                  // the entry path cannot be used: why (the route is refused)
-    bool Any() const { return !via.empty() || entry.size() >= 2 || exit.size() >= 2 || !exact.empty() || !badEntry.empty(); }
+    std::vector<V2> route; bool routeTwo = false; std::string routeName; V2 routeFrom{NAN, NAN};
+    bool Any() const { return !via.empty() || entry.size() >= 2 || exit.size() >= 2 || !exact.empty() || !badEntry.empty() || route.size() >= 2; }
 };
 
 // can a drawn line be driven? A corner of a polyline is rounded with an arc; that arc must fit between the corner's neighbours
@@ -32,4 +37,5 @@ double TurnRadius(const Geometry& G, Obs::Steer s);       // the tightest a mach
 RouteAnswer PlanManual(const RouteAsk& q, const Net& n, const CostGrid& g);   // q.manual: as above; without it, PlanRoute
 void SnapExact(Path& p, const std::vector<std::vector<V2>>& exact);         // the stretches on exact roads back onto their line
 void ReadPlacePaths(Place& x, const Json& q);                                // a saved place's entry and exit paths (as they were saved)
+std::vector<V2> RouteLine(const std::vector<V2>& drawn, double radius);       // a job's drawn route as the net has it: rounded, a point every 3 m or so
 }  // namespace fb

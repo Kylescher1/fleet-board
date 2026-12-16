@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 
 namespace fb {
 namespace {
@@ -34,6 +35,16 @@ std::vector<V2> From(const std::vector<V2>& l, double s0, V2 start) {   // the l
     for (size_t i = 0; i + 1 < l.size(); i++) { s += Dist(l[i], l[i + 1]); if (s > s0 + 0.5) o.push_back(l[i + 1]); }
     return o;
 }
+std::vector<V2> OffsetRight(const std::vector<V2>& l, double off) {   // the line moved off to its right (a lane of a two-lane road)
+    std::vector<V2> o; const size_t n = l.size();
+    for (size_t i = 0; i < n; i++) { V2 d = Unit(l[std::min(n - 1, i + 1)] - l[i ? i - 1 : 0]); o.push_back(l[i] + V2{-d.z, d.x} * off); }
+    return o;
+}
+V2 AtLine(const std::vector<V2>& l, double s, V2* dir = nullptr) {   // the point s metres along the line, and its way there
+    for (size_t i = 0; i + 1 < l.size(); i++) { double L = Dist(l[i], l[i + 1]); if (s <= L || i + 2 == l.size()) { if (dir) *dir = Unit(l[i + 1] - l[i]); return l[i] + (l[i + 1] - l[i]) * (L > 1e-9 ? Cl(s / L, 0, 1) : 0); } s -= L; }
+    if (dir) *dir = V2{0, 1};
+    return l.empty() ? V2{0, 0} : l.back();
+}
 double EndH(const Path& P) { double L = P.Length(); return HeadingOf(P.At(L) - P.At(std::max(0.0, L - 3))); }
 PathPt Pt(V2 p) { PathPt t; t.p = t.q = p; return t; }
 // s along the points again, from scratch; whatever is kept by s (the ride's caps, where it leaves the roads, the waypoints) moved with it
@@ -50,6 +61,7 @@ void Reindex(Path& P) {
     if (P.sOffRoad >= 0) P.sOffRoad = map(P.sOffRoad);
     for (auto& v : P.viaS) v = map(v);
     if (P.manualS >= 0) P.manualS = map(P.manualS);
+    if (P.routeS0 >= 0) { P.routeS0 = map(P.routeS0); P.routeS1 = map(P.routeS1); }
 }
 }  // namespace
 
@@ -120,14 +132,13 @@ void SnapExact(Path& P, const std::vector<std::vector<V2>>& exact) {
 
 // ---------------------------------------------------------------------------------------------------------------
 // the pieces of a leg, each planned as any route is, and the drawn lines, as one path
-RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
-    if (!q0.manual || !q0.manual->Any()) return PlanRoute(q0, n, g);
+static RouteAnswer PlanManualOnce(const RouteAsk& q0, const Net& n, const CostGrid& g) {
     const double t0 = Ms(); const ManualAsk& M = *q0.manual; RouteAsk q = q0; q.manual = nullptr;
     RouteAnswer A; A.name = q.name; A.id = q.id;
     auto fail = [&](const std::string& why) { A.ok = false; A.why = why; A.ms = Ms() - t0; return A; };
     const double Rmin = q.radius / 1.15, wb = std::max(2.5, q.wb);
     if (!M.badEntry.empty()) return fail(M.badEntry);
-    if (M.via.empty() && M.entry.size() < 2 && M.exit.size() < 2) {   // exact roads only
+    if (M.via.empty() && M.entry.size() < 2 && M.exit.size() < 2 && M.route.size() < 2) {   // exact roads only
         A = PlanRoute(q, n, g); if (A.ok) { SnapExact(A.path, M.exact); MakeSpans(A.path, n); } A.ms = Ms() - t0; return A;
     }
     Path out; out.planned = true; out.direct = true; bool first = true; V2 cur = q.from; double curH = q.h;
@@ -170,28 +181,25 @@ RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
             first = false; out.direct = false;
         }
     }
-    // the pieces: to each waypoint, then to the place (or to where its entry path starts)
+    // the pieces: to each waypoint, then to the place (or to where its entry path starts). A drawn route instead of the waypoints:
+    // to where it joins it, along it, and from its end on to the place
     struct Target { V2 p; double h = 0; bool hasH = false, via = false; std::string name; };
-    std::vector<Target> ts;
-    for (auto& v : M.via) ts.push_back({v.p, v.h, v.hasH, true, v.name});
     Target fin{q0.to, q0.toH, q0.hasH, false, ""};
     if (!entry.empty()) {
         V2 e0 = entry[0], e1 = entry[std::min<size_t>(2, entry.size() - 1)];
         if (!rev) fin = {e0, HeadingOf(e1 - e0), true, false, "the start of its entry path"};
         else { double h = HeadingOf(e0 - e1); fin = {e0 + Dir(h) * (wb + 1), h, true, false, "the start of its entry path"}; }
     }
-    ts.push_back(fin);
-    for (size_t k = 0; k < ts.size(); k++) {
-        const Target& t = ts[k]; const bool last = k + 1 == ts.size();
+    std::string err;
+    auto go = [&](const Target& t, bool last) {   // a planned piece from where `out` ends to t
         RouteAsk b = q; b.from = cur; b.h = curH; b.to = t.p; b.toH = t.h; b.hasH = t.hasH; b.backFirst = last && entry.empty() && q.backFirst;
         if (!first) { b.noBackOut = true; b.mustBack = false; }
-        if (Dist(cur, t.p) < 1.5 && (!t.hasH || std::fabs(Wrap(curH - t.h)) < 15 * DEG)) { if (t.via) out.viaS.push_back(out.Length()); continue; }   // there already
+        if (Dist(cur, t.p) < 1.5 && (!t.hasH || std::fabs(Wrap(curH - t.h)) < 15 * DEG)) { if (t.via) out.viaS.push_back(out.Length()); return true; }   // there already
         RouteAnswer P = PlanRoute(b, n, g);
         std::string what = t.via ? "on the way to " + t.name : t.name.empty() ? "" : "on the way to " + t.name;
-        if (!P.ok) return fail(what.empty() ? P.why : what + ": " + P.why);
-        if (!first && (P.path.back > 0 || !P.path.backOut.empty() || !P.path.turn.empty()))
-            return fail((what.empty() ? std::string("from the last point it must pass") : what) + ": it would have to back up or turn round on the way, and it cannot do that half way");
-        if ((!last || !entry.empty()) && !P.path.backIn.empty()) return fail(what + ": it cannot get there facing the way it should");
+        if (!P.ok) { err = what.empty() ? P.why : what + ": " + P.why; return false; }
+        if (!first && (P.path.back > 0 || !P.path.backOut.empty() || !P.path.turn.empty())) { err = (what.empty() ? std::string("from the last point it must pass") : what) + ": it would have to back up or turn round on the way, and it cannot do that half way"; return false; }
+        if ((!last || !entry.empty()) && !P.path.backIn.empty()) { err = what + ": it cannot get there facing the way it should"; return false; }
         SnapExact(P.path, M.exact);
         if (first) { out.back = P.path.back; out.backOut = P.path.backOut; out.turn = P.path.turn; }
         const double off0 = out.pts.empty() ? 0 : out.pts.back().s; size_t i0 = 0;
@@ -203,6 +211,38 @@ RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
         if (last) out.backIn = P.path.backIn;
         if (t.via) out.viaS.push_back(out.Length());
         cur = out.pts.back().p; curH = t.hasH ? t.h : EndH(out); first = false;
+        return true;
+    };
+    std::vector<V2> RL;   // the drawn route as it is driven: rounded, cut back near the places, to the right of it on two lanes
+    if (M.route.size() >= 2) {
+        char b[200]; const std::string rn = "its job's drawn route";
+        LineCheck c = CheckLine(M.route, Rmin, &g, false, q.loaded);
+        if (!c.ok) return fail(rn + ": " + c.why);
+        if (c.groundBad) return fail(rn + ": " + c.warn.front());
+        RL = SmoothLine(M.route, q.radius);
+        for (auto& a : q.avoid) if (a.ground) { double off = 9; Along(RL, a.first, &off, nullptr); if (off < 3) { snprintf(b, sizeof b, "%s: a truck got stuck on it at %.0f, %.0f", rn.c_str(), a.first.x, a.first.z); return fail(b); } }
+        if (M.routeTwo) RL = OffsetRight(RL, q.laneOffset);
+        size_t k0 = 0, k1 = RL.size();   // (the planner takes it from a little way off each place: room to turn out of it, and into it)
+        if (std::isfinite(M.routeFrom.x)) while (k0 < RL.size() && Dist(RL[k0], M.routeFrom) < 10) k0++;
+        while (k1 > k0 && Dist(RL[k1 - 1], fin.p) < 15) k1--;
+        RL = k1 > k0 ? std::vector<V2>(RL.begin() + k0, RL.begin() + k1) : std::vector<V2>();
+        if (RL.size() < 2 || LenOf(RL) < 8) RL.clear();
+    }
+    if (!RL.empty()) {
+        double off = 1e9; V2 d; double s = Along(RL, cur, &off, &d), L = LenOf(RL); const double dh = std::fabs(Wrap(HeadingOf(d) - curH));
+        if (!(off < 3 && L - s > 3 && dh < 40 * DEG)) {   // to where it joins it: its start, or on ahead when it is beside it already (never back to its start)
+            double sj = off < 20 && dh < 60 * DEG && L - s > 30 ? s + 20 : 0; V2 dj; V2 pj = AtLine(RL, sj, &dj);
+            if (!go({pj, HeadingOf(dj), true, false, "its drawn route"}, false)) return fail(err);
+            s = sj;
+        }
+        out.routeS0 = out.Length(); addPts(From(RL, s, out.pts.empty() ? cur : out.pts.back().p)); out.routeS1 = out.Length();
+        cur = RL.back(); curH = HeadingOf(RL.back() - RL[RL.size() - 2]); first = false;
+        if (!go(fin, true)) return fail(err);
+    } else {
+        std::vector<Target> ts;
+        for (auto& v : M.via) ts.push_back({v.p, v.h, v.hasH, true, v.name});
+        ts.push_back(fin);
+        for (size_t k = 0; k < ts.size(); k++) if (!go(ts[k], k + 1 == ts.size())) return fail(err);
     }
     // the drawn way in
     if (!entry.empty()) {
@@ -223,6 +263,25 @@ RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
     if (out.pts.size() < 2) { V2 p = out.pts.empty() ? q.from : out.pts.back().p; out.pts.clear(); PathPt a = Pt(p), b = Pt(p + Dir(curH) * 0.5); b.s = 0.5; out.pts = {a, b}; }
     out.viaFrom = M.viaFrom; MakeSpans(out, n);
     A.ok = true; A.why.clear(); A.path = std::move(out); A.ms = Ms() - t0; return A;
+}
+
+// a job's drawn route that cannot be driven this time (the ground under it, a truck stuck on it, no way onto it or on from it): the
+// planner's own way instead, and a line in the log saying why
+RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
+    if (!q0.manual || !q0.manual->Any()) return PlanRoute(q0, n, g);
+    if (q0.manual->route.size() < 2) return PlanManualOnce(q0, n, g);
+    RouteAnswer A = PlanManualOnce(q0, n, g); if (A.ok) return A;
+    auto M = std::make_shared<ManualAsk>(*q0.manual); M->route.clear(); RouteAsk q = q0; q.manual = M;
+    RouteAnswer B = PlanManual(q, n, g); B.ms += A.ms;
+    B.note = "leaves the drawn route of " + q0.manual->routeName + " to the planner this time: " + A.why;
+    return B;
+}
+
+std::vector<V2> RouteLine(const std::vector<V2>& drawn, double R) {
+    std::vector<V2> l = SmoothLine(drawn, R), o; if (l.size() < 2) return l;
+    double since = 0; o.push_back(l[0]);
+    for (size_t i = 1; i < l.size(); i++) { since += Dist(l[i - 1], l[i]); if (since >= 3 || i + 1 == l.size()) { o.push_back(l[i]); since = 0; } }
+    return o;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -305,11 +364,48 @@ void Board::ManualJobJ(const Job& j, Json& o) const {
     auto ids = [](const std::vector<int>& v) { Json a = Json::Arr(); for (int i : v) a.Push(i); return a; };
     if (!j.viaLoad.empty()) o.Set("viaLoad", ids(j.viaLoad));
     if (!j.viaDump.empty()) o.Set("viaDump", ids(j.viaDump));
+    if (j.route.Any()) {
+        Json r = Json::Obj(); if (j.route.toDump.size() >= 2) r.Set("toDump", PtsJ(j.route.toDump)); if (j.route.toLoad.size() >= 2) r.Set("toLoad", PtsJ(j.route.toLoad));
+        r.Set("both", j.route.both); r.Set("twoLane", j.route.twoLane); o.Set("route", r);
+    }
 }
 void Board::ManualJobFrom(Job& j, const Json& q) const {
     for (auto [k, v] : {std::make_pair("viaLoad", &j.viaLoad), std::make_pair("viaDump", &j.viaDump)}) { v->clear(); for (size_t i = 0; i < q[k].Size() && v->size() < 16; i++) if (int id = (int)q[k][i].Num(); id > 0) v->push_back(id); }
+    j.route = Job::Route(); const Json& r = q["route"];
+    if (r.t == Json::OBJ) {
+        j.route.toDump = PtsFrom(r["toDump"]); j.route.toLoad = PtsFrom(r["toLoad"]); j.route.both = r["both"].Bool(); j.route.twoLane = r["twoLane"].Bool();
+        if (j.route.toDump.size() < 2) j.route.toDump.clear();
+        if (j.route.toLoad.size() < 2) j.route.toLoad.clear();
+    }
+}
+// job.set's route: {toDump: [[x, z]...] or null, toLoad: ..., both, twoLane}; the keys given are set, the rest kept; null: no route
+static std::string ReadRoute(Job::Route& nr, const Json& R) {
+    if (R.t == Json::NUL) { nr = Job::Route(); return ""; }
+    if (R.t != Json::OBJ) return "route: {toDump: [[x, z], ...], toLoad: [...], both: true or false, twoLane: true or false}, or null";
+    for (auto [k, l, what] : {std::make_tuple("toDump", &nr.toDump, "the route to the dump"), std::make_tuple("toLoad", &nr.toLoad, "the route back to the load")}) {
+        if (!R.Has(k)) continue;
+        if (R[k].t == Json::NUL) { l->clear(); continue; }
+        if (R[k].t != Json::ARR) return std::string(what) + ": a list of [x, z] points, or null";
+        if (R[k].Size() > 200) return std::string(what) + ": 200 points at most";
+        for (size_t i = 0; i < R[k].Size(); i++) if (R[k][i].Size() < 2 || !std::isfinite(R[k][i][(size_t)0].Num()) || !std::isfinite(R[k][i][(size_t)1].Num())) return std::string(what) + ": point " + std::to_string(i + 1) + " is not [x, z]";
+        std::vector<V2> p = PtsFrom(R[k]);
+        if (p.empty() && R[k].Size() == 0) { l->clear(); continue; }
+        if (p.size() < 2) return std::string(what) + ": two points or more";
+        LineCheck c = CheckLine(p, HaulerR(), nullptr, false, false); if (!c.ok) return std::string(what) + ": " + c.why;
+        *l = p;
+    }
+    if (R.Has("both")) nr.both = R["both"].Bool();
+    if (R.Has("twoLane")) nr.twoLane = R["twoLane"].Bool();
+    return "";
 }
 std::string Board::ManualJobRead(Job& j, const Json& c) {
+    if (c.Has("route")) {
+        Job::Route nr = j.route; if (std::string e = ReadRoute(nr, c["route"]); !e.empty()) return e;
+        auto same = [](const std::vector<V2>& a, const std::vector<V2>& b) { if (a.size() != b.size()) return false; for (size_t i = 0; i < a.size(); i++) if (Dist(a[i], b[i]) > 1e-6) return false; return true; };
+        const bool changed = !same(nr.toDump, j.route.toDump) || !same(nr.toLoad, j.route.toLoad) || nr.both != j.route.both || nr.twoLane != j.route.twoLane;
+        j.route = nr;
+        if (changed) { j.routeWarnGen = -1; RoadsChanged(); for (auto& kv : runs) if (kv.second.job == j.id) kv.second.routeOff = false; }   // (its roads in the net; and a new try at it)
+    }
     for (auto [k, v] : {std::make_pair("viaLoad", &j.viaLoad), std::make_pair("viaDump", &j.viaDump)}) {
         if (!c.Has(k)) continue;
         std::vector<int> ids;
@@ -322,6 +418,32 @@ std::string Board::ManualJobRead(Job& j, const Json& c) {
         *v = ids;
     }
     return "";
+}
+void Board::ManualJobState(const Job& j, Json& o) const {
+    if (!j.route.Any()) return;
+    if (j.routeWarnGen != groundGen || !ground) {   // (looked at again when the ground is new)
+        j.routeWarn.clear(); j.routeWarnGen = groundGen; const double R = HaulerR(); char b[200];
+        for (int leg = 0; leg < 2; leg++) {
+            const std::vector<V2>& l = leg ? j.route.Back() : j.route.toDump; if (l.size() < 2) continue;
+            const std::string name = leg ? (j.route.both ? "the way back (the same route)" : "the route back to the load") : "the route to the dump";
+            LineCheck k = CheckLine(l, R, ground.get(), false, !leg);
+            if (!k.ok) j.routeWarn.push_back(name + ": " + k.why);
+            for (auto& w : k.warn) j.routeWarn.push_back(name + ": " + w);
+            if (!ground) continue;
+            Path P; double s = 0; std::vector<V2> sm = SmoothLine(l, R * 1.15);
+            for (size_t i = 0; i < sm.size(); i++) { if (i) s += Dist(sm[i - 1], sm[i]); PathPt t; t.p = t.q = sm[i]; t.s = s; P.pts.push_back(t); }
+            RouteLook lk = LookAt(P, *ground); const double steep = leg ? 0.20 : 0.12;
+            if (lk.up > steep) { snprintf(b, sizeof b, "%s: it climbs %.0f%% at its steepest (%s)", name.c_str(), 100 * lk.up, leg ? "steep even empty" : "steep for a full truck: slow, it may spill or stall"); j.routeWarn.push_back(b); }
+            if (lk.cross > 0.15) { snprintf(b, sizeof b, "%s: it leans %.0f%% sideways at the worst", name.c_str(), 100 * lk.cross); j.routeWarn.push_back(b); }
+            if (lk.bog >= 3) { snprintf(b, sizeof b, "%s: %.0f m of it on soft ground", name.c_str(), lk.bog); j.routeWarn.push_back(b); }
+        }
+    }
+    Json w = Json::Arr(); for (auto& x : j.routeWarn) w.Push(x); o.Set("routeWarn", w);
+}
+void Board::ManualRoads(std::vector<RoadIn>& in) const {
+    const double R = HaulerR() * 1.15;
+    for (auto& j : jobs) for (const std::vector<V2>* l : {&j.route.toDump, j.route.both ? nullptr : &j.route.toLoad})
+        if (l && l->size() >= 2) in.push_back(RoadIn{RouteLine(*l, R), j.route.twoLane ? 2 : 1, true});
 }
 Json Board::WaysJ() const {
     Json a = Json::Arr();
@@ -375,11 +497,19 @@ Json Board::ManualCommand(const std::string& op, const Json& c) {
 std::shared_ptr<const ManualAsk> Board::ManualFor(const TruckRun& r, const MachineView& m, RouteAsk& q) const {
     auto M = std::make_shared<ManualAsk>();
     for (auto& rd : roads) if (rd.exact && rd.pts.size() >= 2) M->exact.push_back(rd.pts);
+    for (auto& x : jobs) if (!x.route.twoLane) for (const std::vector<V2>* l : {&x.route.toDump, &x.route.toLoad}) if (l->size() >= 2) M->exact.push_back(RouteLine(*l, HaulerR() * 1.15));
     const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
     if (j) {
         const std::vector<int>* v = r.st == Run::ToLoad ? &j->viaLoad : r.st == Run::ToDump ? &j->viaDump : nullptr;
         if (v) for (size_t k = (size_t)std::max(0, r.viaDone); k < v->size(); k++) for (auto& w : ways) if (w.id == (*v)[k]) M->via.push_back({w.p, w.h, w.hasH, w.name});
         M->viaFrom = r.viaDone;
+        // its drawn route for this leg (the waypoints stay for when it cannot be driven)
+        const std::vector<V2>* rl = r.routeOff ? nullptr : r.st == Run::ToDump ? &j->route.toDump : r.st == Run::ToLoad ? &j->route.Back() : nullptr;
+        if (rl && rl->size() >= 2) {
+            M->route = *rl; if (r.st == Run::ToLoad && j->route.both) std::reverse(M->route.begin(), M->route.end());
+            M->routeTwo = j->route.twoLane; M->routeName = j->name;
+            if (const Place* from = FindPlace(r.st == Run::ToDump ? j->load : j->dump)) M->routeFrom = from->p;
+        }
     }
     if (const Place* pl = r.goal > 0 ? FindPlace(r.goal) : nullptr; pl && pl->kind != PlaceKind::FillSite && pl->entry.size() >= 2) {
         M->entry = pl->entry;

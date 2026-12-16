@@ -402,7 +402,7 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
     }
     if (!p && goal != -1) { r.st = Run::Idle; r.why = "no place to drive to"; return; }
     if (st != Run::ToLoad) { r.relevels = 0; r.levelTried.clear(); }   // (a new visit to the load place: re-levelling afresh)
-    if (goal != r.viaGoal || st != r.viaSt) { r.viaDone = 0; r.viaGoal = goal; r.viaSt = st; }   // (waypoints: counted per leg)
+    if (goal != r.viaGoal || st != r.viaSt) { r.viaDone = 0; r.viaGoal = goal; r.viaSt = st; r.routeOff = false; }   // (waypoints: counted per leg)
     if (goal != r.goal || st != r.st) { r.trips++; r.ticket = now - (st == Run::ToDump ? 60 : 0); }   // a new trip, a new line (the same leg again keeps its line, and its place in the queue)
     r.sPlan = -1; r.queueFor = 0;
     if (goal != r.goal || st != r.st) r.clearOf.clear();   // (a new way to the same place keeps clear of the same one)
@@ -2108,7 +2108,7 @@ std::string Board::State(bool full) {
     o.Set("machines", std::move(ms));
     Json js = Json::Arr();
     for (auto& jb : jobs) {
-        Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (!jb.oreNote.empty()) x.Set("oreNote", jb.oreNote); if (!jb.digMoved.empty()) { auto li = loaders.find(jb.loader); if (now - jb.digMovedAt < 300 || (li != loaders.end() && li->second.rep.problem[0])) x.Set("digMoved", jb.digMoved); } if (jb.startAfterSetup) x.Set("settingUp", true); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
+        Json x = JobJ(jb); ManualJobState(jb, x); x.Set("loaderStatus", LoaderStatus(jb)); if (!jb.oreNote.empty()) x.Set("oreNote", jb.oreNote); if (!jb.digMoved.empty()) { auto li = loaders.find(jb.loader); if (now - jb.digMovedAt < 300 || (li != loaders.end() && li->second.rep.problem[0])) x.Set("digMoved", jb.digMoved); } if (jb.startAfterSetup) x.Set("settingUp", true); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
         int loads = 0, tips = 0, flagged = 0, retries = 0, misses = 0, posed = 0, lineups = 0; double leftKg = 0, sideSum = 0, turnSum = 0, sideMax = 0, turnMax = 0;
         double td = 0, tl = 0, tu = 0, tw = 0, tb = 0;
         for (auto& t : jb.trucks) {
@@ -2512,6 +2512,7 @@ Json Board::CommandLocked(const Json& c) {
     if (op == "job.del") {
         int id = (int)c["id"].Num(); Job* j = FindJob(id); if (!j) return Err("no such job");
         DiggerWithdraw(*j, "its job was deleted");
+        if (j->route.Any()) RoadsChanged();   // (its drawn route leaves the net)
         j->trucks.clear(); j->active = false; JobChanged(*j);
         jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [&](const Job& x) { return x.id == id; }), jobs.end());
         return Ok();

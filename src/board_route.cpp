@@ -100,6 +100,7 @@ void Board::PumpNav() {
         TruckRun& r = it->second; if (r.peeking && r.peekId == a.id) { r.peeking = false; if (r.planId == a.id) { if (r.peekWay) TakeWay(r, a); else TakePeek(r, a); } continue; }   // a way round something ahead
         if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
+        if (!a.note.empty()) { if (!r.routeOff) Log(1, "%s: %s", r.name.c_str(), a.note.c_str()); r.routeOff = true; }   // (its job's drawn route could not be driven: not again this leg)
         if (!a.ok && r.queueFor) {   // no way to the stand: not again for a while, and on to the place as before
             Log(1, "%s: cannot get to the stand by %s to wait its turn (%s): waits on the way in", r.name.c_str(), to.c_str(), a.why.c_str());
             QStand& Q = qStands[r.queueFor]; Q.ok = false; Q.at = now + 120; r.queueFor = 0; r.ask = true; continue;
@@ -129,6 +130,7 @@ void Board::PumpNav() {
     std::vector<RoadIn> in;
     for (auto& r : staked) { auto p = prefs.find(r.key); in.push_back(RoadIn{r.pts, p == prefs.end() ? 0 : p->second.lanes}); }
     for (auto& r : roads) in.push_back(RoadIn{r.pts, r.oneLane || r.exact ? 1 : 2, r.exact});
+    ManualRoads(in);   // the jobs' drawn routes (manual.cpp), after the roads: net->info stays one per road, in order
     std::vector<V2> marks; for (auto& w : ways) if (w.bay) marks.push_back(w.p);
     if (!navGrid) { for (auto& r : in) if (!r.lanes) r.lanes = 1; graphDirty = false; InstallNet(BuildNet(in, nullptr, marks), nullptr); return; }
     if (netBusy) return;
@@ -271,6 +273,9 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     if (!worker) worker = std::make_unique<NavWorker>(ownThread);
     if (!navOut) navOut = std::make_shared<NavOut>();
     auto out = navOut; auto n = net; auto g = ground;
+    if (!from && !r.routeOff && j && j->route.Any() && (q.mustBack || r.strict || r.legWhy.rfind("round ", 0) == 0)) {   // stuck, or held up for long: off its job's drawn route for the rest of this leg
+        r.routeOff = true; Log(1, "%s: leaves the drawn route of %s to the planner for the rest of this leg (%s)", r.name.c_str(), j->name.c_str(), r.legWhy.rfind("round ", 0) == 0 ? "held up on it" : "stuck on its way");
+    }
     q.manual = ManualFor(r, m, q);   // what the user drew for this leg (manual.cpp): it goes that way
     worker->Post([=] { RouteAnswer a = PlanManual(q, *n, *g); std::lock_guard<std::mutex> l(out->mu); out->routes.push_back(std::move(a)); });
     if (!ownThread) { std::lock_guard<std::mutex> l(out->mu); if (!out->routes.empty()) planCpu += out->routes.back().ms; }
@@ -284,6 +289,7 @@ void Board::LookAhead(TruckRun& r, const MachineView& m) {
     r.peekAt = now + 0.5; const double L = r.path.Length(); if (L - r.s < 30) return;
     if (r.path.manualS >= 0 && r.s + 100 > r.path.manualS) return;   // nor round anything on or near a drawn way, nor past a waypoint (manual.cpp)
     for (double v : r.path.viaS) if (v > r.s - 5 && v < r.s + 100) return;
+    if (r.path.routeS1 >= 0 && r.s + 100 > r.path.routeS0 && r.s < r.path.routeS1) return;   // nor on its job's drawn route
     for (auto& sp : r.path.spans) if (sp.s1 > r.s - 15 && sp.s0 < r.s + 95) return;
     double hit = 1e9; std::string who;
     for (const Stand& st : Standing(r, true))
@@ -337,6 +343,7 @@ void Board::Splice(TruckRun& r, const RouteAnswer& a) {
     P.sOffRoad = a.path.sOffRoad >= 0 ? a.path.sOffRoad + off : -1; MakeSpans(P, *net);
     for (double v : a.path.viaS) P.viaS.push_back(v + off);
     P.viaFrom = a.path.viaFrom; P.manualS = a.path.manualS >= 0 ? a.path.manualS + off : -1;
+    if (a.path.routeS1 >= 0) { P.routeS0 = a.path.routeS0 + off; P.routeS1 = a.path.routeS1 + off; }
     r.s -= O.pts[i0].s; r.path = std::move(P);
 }
 

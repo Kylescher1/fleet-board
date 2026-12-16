@@ -129,6 +129,13 @@ struct Job {
     double activeS = 0;              // total seconds the job has been actively running (not paused)
     int site = 0;                    // an ore site the loader works through (DigSite): the board moves the dig place from point to point
     std::vector<int> viaLoad, viaDump;   // waypoints the way to the load place, and to the dump, passes through, in order (manual.cpp)
+    // a route drawn for the job's legs (manual.cpp): driven as drawn from the load place's side to the dump's (toDump) and back
+    // (toLoad; both: toDump backwards). One lane (a one-lane exact road of the job's own in the net, so its sections and turns hold)
+    // unless twoLane: each way then keeps right of the line. Empty: the planner's own way (the waypoints, when the leg has none)
+    struct Route { std::vector<V2> toDump, toLoad; bool both = false, twoLane = false;
+                   bool Any() const { return toDump.size() >= 2 || toLoad.size() >= 2; }
+                   const std::vector<V2>& Back() const { return both ? toDump : toLoad; } } route;
+    mutable int routeWarnGen = -1; mutable std::vector<std::string> routeWarn;   // (not saved) what the ground under it is like, for the card (by groundGen)
     // (not saved) ore first (board_site.cpp, OreTick): what its dig place digs, for the card; the ore's bottom there (a grade is not
     // cut below it); and when the board moved the dig place onto ore, where it was set (home) and where it was put (setTo)
     double oreLookAt = -1e9; bool oreFound = false, oreInWay = false; DigSpot oreFoundSpot;   // (OreTick: the last search)
@@ -277,6 +284,7 @@ struct Path {
     std::vector<Leg> turn;
     std::vector<double> viaS; int viaFrom = 0;   // manual.cpp: where it passes each of the leg's waypoints (numbered from viaFrom on)
     double manualS = -1;                     // and where a drawn way into the place begins (-1: none): no queueing nor going round from there on
+    double routeS0 = -1, routeS1 = -1;       // the stretch on its job's drawn route (manual.cpp; -1: none): no going round on it
     std::vector<std::pair<double, double>> ride;   // planned paths: (s, v): no faster than v from 6 m before s to 6 m past it, for the ground under the wheels (potholes, ruts, bumps)
     double Length() const { return pts.empty() ? 0 : pts.back().s; }
     V2 At(double s) const;
@@ -297,6 +305,7 @@ struct TruckRun {
     int trips = 0;                   // legs to a new place: each one's line wanders to another side (WanderOf)
     int viaDone = 0;                 // the leg's waypoints passed so far (manual.cpp): a new way on this leg starts at the next one
     int viaGoal = 0; Run viaSt = Run::Idle;   // the leg they were counted on (a spell blocked in between is the same leg)
+    bool routeOff = false;           // this leg leaves its job's drawn route to the planner (it could not keep to it: stuck, a way round)
     std::map<int, V2> exits;         // and where it comes off each: a section stays its own until all of it is off, whatever way it takes from there
     std::set<int> held;              // section locks it holds
     bool holdsGoal = false;          // it has the load/dump place's turn
@@ -440,7 +449,7 @@ struct RoadWear {
 struct LogLine { double t; int level; std::string text; std::string who; };   // level 0 info, 1 notice, 2 problem; who: the person whose command it came from
 struct Actor { std::string id, name; };   // who sent a command: the web server knows them (web.h, Team); "" = this computer's own tools
 
-struct Net; struct CostGrid; class NavWorker; struct NavOut; struct RouteAnswer; struct RouteAsk; struct ManualAsk;   // nav.h, manual.h
+struct Net; struct CostGrid; class NavWorker; struct NavOut; struct RouteAnswer; struct RouteAsk; struct ManualAsk; struct RoadIn;   // nav.h, manual.h
 struct RoadConds; struct RoadFixAsk; struct CondOut;           // roadcond.h
 class Board {
 public:
@@ -736,7 +745,9 @@ private:
     std::vector<Waypoint> ways;
     Json ManualCommand(const std::string& op, const Json& c);     // way.set, way.del, path.check
     std::string ManualPlaceRead(Place& pl, const Json& c, V2 oldP, double oldH, std::vector<std::string>& warn);   // place.set's entry, exit, entryRev, exitRev ("": fine)
-    std::string ManualJobRead(Job& j, const Json& c);             // job.set's viaLoad, viaDump
+    std::string ManualJobRead(Job& j, const Json& c);             // job.set's viaLoad, viaDump, route
+    void ManualJobState(const Job& j, Json& o) const;             // the state's extra: its drawn route's ground warnings
+    void ManualRoads(std::vector<RoadIn>& in) const;              // the jobs' drawn routes, as exact roads of the net
     void ManualPlaceJ(const Place& p, Json& o) const; void ManualPlaceState(const Place& p, Json& o) const;
     void ManualJobJ(const Job& j, Json& o) const; void ManualJobFrom(Job& j, const Json& q) const;
     void ManualToPlan(Json& plan) const; void ManualFromPlan(const Json& plan); Json WaysJ() const;

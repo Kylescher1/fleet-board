@@ -444,6 +444,7 @@ div.tipl { margin: 6px 0; padding: 6px 10px; border-radius: 8px; background: var
 .fields > label.chk { display: flex; align-items: center; gap: 8px; font-weight: 400; color: var(--ink); }
 #insp .kv { grid-template-columns: minmax(96px, auto) 1fr; }
 #insp .kv select, #insp .fx select { max-width: 100%; }
+.k-routes { background: linear-gradient(#1c7ed6, #1c7ed6) center / 100% 3px no-repeat, #1c7ed622; border-color: #1c7ed6; }
 .k-plans { background: repeating-linear-gradient(90deg, #6b4a2a 0 3px, transparent 3px 6px) center / 100% 3px no-repeat, #e8702a33; border-color: #e8702a; }
 .lkey { margin: 8px 0 4px; font-size: var(--fs-s); } .lkey summary { cursor: pointer; font-weight: 600; color: var(--ink2); padding: 3px 0; }
 .lk { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin-top: 6px; align-items: baseline; } .lk > b { font-weight: 600; color: var(--ink2); }
@@ -1112,7 +1113,7 @@ function glidePose(a, now) {
 // ======================================================================================================== the ground
 // Heights, top material and water come from the game in tiles (survey.cpp). The relief, contours, water and trees are
 // drawn by the graphics card on the canvas under the map, and only when the view or the ground changed.
-const layers = Object.assign({ relief: true, contours: true, trees: true, water: true, ore: true, built: true, sell: true, machines: true, plans: true, grid: false, slope: false }, JSON.parse(localStorage.fbLayers || "{}"));
+const layers = Object.assign({ relief: true, contours: true, trees: true, water: true, ore: true, built: true, sell: true, machines: true, plans: true, routes: true, grid: false, slope: false }, JSON.parse(localStorage.fbLayers || "{}"));
 const ORE = { rusty_ore: ["Ironstone", "#b8401c"], rusty_ore_2: ["Ironstone", "#b8401c"], blue_ore_2: ["Azurite", "#1f5fc4"], quartz: ["Quartz", "#f4eefc"], quartz_gravel: ["Quartz", "#f4eefc"] };
 const ORE_COLOR = { Ironstone: "#b8401c", Azurite: "#1f5fc4", Quartz: "#f4eefc" }, ORE_INK = { Ironstone: "#7c2206", Azurite: "#0d3b8c", Quartz: "#4b3f66" };
 const MAT_TINT = { rock: ["#9b9891", .62], gravel: ["#a9a59c", .6], asphalt: ["#5d5c5c", .92], concrete: ["#c3c1ba", .9], roadmix: ["#a08f78", .75], sand: ["#ecd9a0", .8], ice: ["#d5ecf7", .9], snow: ["#f7f9fb", .9], dirt: ["#b98d63", .42] };
@@ -1558,7 +1559,7 @@ function drawSurface() {
   }
 }
 // the layers card
-const LAYERS = [["relief", "Relief"], ["contours", "Contours"], ["slope", "Steep ground"], ["trees", "Trees"], ["water", "Water"], ["ore", "Ore on the surface"], ["built", "Roads"], ["surface", "Road surface"], ["sell", "Sell site"], ["machines", "Other machines"], ["plans", "Plans and who waits"], ["grid", "Grid"]];
+const LAYERS = [["relief", "Relief"], ["contours", "Contours"], ["slope", "Steep ground"], ["trees", "Trees"], ["water", "Water"], ["ore", "Ore on the surface"], ["built", "Roads"], ["surface", "Road surface"], ["sell", "Sell site"], ["machines", "Other machines"], ["plans", "Plans and who waits"], ["routes", "Job routes"], ["grid", "Grid"]];
 let legendHtml = "";
 // what the colours and marks mean: machines, places, the marks over a machine, and the lines between them
 function legendKey() {
@@ -2203,6 +2204,7 @@ cv.addEventListener("pointerdown", (e) => {
   if (ui.tool === "site") { sitePress(w, e, px, py); return; }
   if (ui.tool === "fill") { fillPress(w, px, py, e.detail >= 2); return; }
   if (ui.tool === "mpath") { mpPress(w, e.detail >= 2); return; }
+  if (ui.tool === "jroute") { jrPress(w, e.detail >= 2); return; }
   if (ui.tool === "way") { drag = { kind: "mp-new", w0: w, px, py, h: null }; markDirty(); return; }
   if (ui.tool !== "select") {
     if (ui.tool === "send" && !machine(ui.sendWho)) { pickSender(e.clientX, e.clientY, (m) => startSend(m.name)); return; }
@@ -2254,7 +2256,7 @@ cv.addEventListener("pointerup", async (e) => {
 });
 cv.addEventListener("pointerleave", () => { hideGroundTip(); $("coords").textContent = ""; if ($("rampAt")) $("rampAt").style.display = "none"; $("tip").style.display = "none"; if (ui.hover || ui.tool !== "select") markDirty(); ui.hover = null; mouse.over = false; });
 cv.addEventListener("wheel", (e) => { e.preventDefault(); const r = cv.getBoundingClientRect(); const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1), k = Math.exp(-Math.max(-400, Math.min(400, dy)) * (e.ctrlKey ? .01 : .0015)); hideGroundTip(); zoomAt(e.clientX - r.left, e.clientY - r.top, k, 150); }, { passive: false });
-cv.addEventListener("dblclick", (e) => { if (ui.tool === "mpath") return;   // (its second press finishes it)
+cv.addEventListener("dblclick", (e) => { if (ui.tool === "mpath" || ui.tool === "jroute") return;   // (its second press finishes it)
   if (ui.tool === "road") finishRoad(); if (ui.tool === "site") finishSite(); if (ui.tool === "fill") finishFill(); });
 let spaceDown = false, spaceUsed = false, spaceAt = 0;
 // the machines in the order the Fleet list has them, for [ and ] and the arrow keys on the map
@@ -2398,6 +2400,7 @@ function setTool(t) {
   if (t !== "site") ui.sitePts = [];
   if (t !== "fill") ui.fillPts = [];
   if (t !== "mpath") ui.mp = null;
+  if (t !== "jroute") ui.jr = null;
   ui.tool = t;
   document.querySelectorAll(".tool[data-tool]").forEach((b) => { b.classList.toggle("on", b.dataset.tool === t); b.setAttribute("aria-pressed", b.dataset.tool === t); });
   const pt = $("placeMenu").querySelector(`[data-tool="${t}"]`); $("placesBtn").classList.toggle("on", !!pt);   // a place tool: the Places button says which
@@ -2440,6 +2443,7 @@ function setHint(extra) {
   }
   else if (ui.tool === "site") s = siteHint();
   else if (ui.tool === "mpath" || ui.tool === "way") s = manualHint();
+  else if (ui.tool === "jroute") s = jrHint();
   if (extra) s = extra;
   h.innerHTML = s; placeToasts();
   h.querySelectorAll("[data-h3]").forEach((el) => (el.onclick = HINT3[el.dataset.h3]));
@@ -3638,6 +3642,7 @@ function jobsHtml() {
       }
       if (!setup) { const tk = "trk" + j.id; h += fold(tk, "Add or take off trucks", `${j.trucks.length} on it`) + (folds[tk] ? truckChips(j) : ""); }
     }
+    { const rk = "route" + j.id, rt = j.route || {}; h += fold(rk, "Route", rt.toDump || rt.toLoad ? `drawn${(j.routeWarn || []).length ? " · check it" : ""}` : "the planner's way") + (folds[rk] ? jobRouteHtml(j) : ""); }
     h += fold(key, j.active || !left ? "Setup" : "Setting it up", left ? `${steps.length - left} of ${steps.length} done` : "");
     if (setup) h += jobSetupHtml(j, loaders, missing);
     h += `</div>`;
@@ -3791,7 +3796,7 @@ function bindWorks(P) {
 }
 function bindJobCard(card, id) {
   const on = (sel, fn) => card.querySelectorAll(sel).forEach((el) => (el.onclick = () => fn(el, jobById(id) || { trucks: [] })));
-  bindManualJob(card, id);
+  bindManualJob(card, id); bindJobRoute(card, id);
   on("[data-pick]", (el) => startPick(id, el.dataset.pick));
   on("[data-pickfill]", () => { startPick(id, "dump"); setTool("fill"); ui.pick = { job: id, field: "dump" }; setHint(); renderSide(true); });
   on("[data-jcancel]", cancelPick);
@@ -4555,6 +4560,7 @@ function manualHint() {
 }
 HINT3.mpfin = () => mpFinish(); HINT3.mprev = () => { if (ui.mp) { ui.mp.rev = !ui.mp.rev; mpRecheck(); setHint(); markDirty(); } };
 function manualKey(k, e) {   // true: taken
+  if (jrKey(k, e)) return true;
   if (ui.tool === "mpath" && ui.mp) {
     if (k === "enter") { mpFinish(); return true; }
     if (k === "backspace" || k === "escape") { e.preventDefault(); return mpPop(); }
@@ -4581,6 +4587,7 @@ function mpLine(pts, col, rev, lw, bad) {
 }
 function mpDot(x, z, col, r = 4.5) { const [a, b] = toS(x, z); cx.beginPath(); cx.arc(a, b, r, 0, 7); cx.fillStyle = "#fff"; cx.fill(); cx.lineWidth = 2; cx.strokeStyle = col; cx.stroke(); }
 function manualDraw() {
+  jrDraw();
   for (const r of S.roads || []) if (r.exact && r.pts && r.pts.length > 1) {   // an exact road: a thin black line down its middle, dashed white
     cx.save(); pathLine(r.pts); cx.strokeStyle = MP.exact; cx.lineWidth = 2.5; cx.stroke(); pathLine(r.pts); cx.strokeStyle = "#fff"; cx.lineWidth = 1; cx.setLineDash([4, 4]); cx.stroke(); cx.restore();
   }
@@ -4616,6 +4623,7 @@ function manualHit(px, py) {   // a waypoint (or its heading handle), or a point
   return null;
 }
 function manualDown(px, py, w) {   // the select tool: true when it grabbed one of ours
+  const jh = iManage() && jrHit(px, py); if (jh) { const pts = jobById(jh.job).route[jh.leg].map((q) => [q[0], q[1]]); ui.jrDrag = { job: jh.job, leg: jh.leg, pts }; drag = { kind: "mp-jr", ...jh, moved: false }; return true; }
   const h = manualHit(px, py); if (!h || !iManage()) return false;
   if (h.type === "way") { const x = mpWay(h.id); drag = { kind: h.part === "turn" ? "mp-turn" : "mp-way", id: h.id, w0: w, ox: x.x, oz: x.z, moved: false }; return true; }
   drag = { kind: "mp-pt", place: h.place, which: h.which, i: h.i, moved: false }; return true;
@@ -4625,17 +4633,20 @@ function manualMove(d, e) {
   if (d.kind === "mp-way") { const x = mpWay(d.id); if (x) { d.moved = true; x.x = d.ox + mouse.w[0] - d.w0[0]; x.z = d.oz + mouse.w[1] - d.w0[1]; } }
   if (d.kind === "mp-turn") { const x = mpWay(d.id); if (x) { d.moved = true; x.h = headingFrom(mouse.w[0] - x.x, mouse.w[1] - x.z); if (e.shiftKey) x.h = Math.round(x.h / 15) * 15; } }
   if (d.kind === "mp-pt") { const p = placeById(d.place); if (p && p[d.which]) { d.moved = true; p[d.which][d.i] = [mouse.w[0], mouse.w[1]]; } }
+  if (d.kind === "mp-jr" && ui.jrDrag) { d.moved = true; const j = jobById(d.job), n = ui.jrDrag.pts.length; ui.jrDrag.pts[d.i] = j && (d.i === 0 || d.i === n - 1) ? jrSnap(mouse.w, j, d.leg, d.i === 0) : [mouse.w[0], mouse.w[1]]; }
   markDirty();
 }
 async function manualUp(d) {
   if (d.kind === "mp-new") { const r = await api("way.set", { x: d.w0[0], z: d.w0[1], ...(d.h != null ? { h: d.h } : {}) }); if (r.ok) toast("Waypoint placed: add it to a job's way in Jobs", false, { ok: true }); return; }
+  if (d.kind === "mp-jr") { const g = ui.jrDrag; if (d.moved && g) await jrSet(g.job, g.leg, g.pts); ui.jrDrag = null; markDirty(); return; }
   if (!d.moved) return;
   if (d.kind === "mp-way") { const x = mpWay(d.id); await api("way.set", { id: d.id, x: x.x, z: x.z }); return; }
   if (d.kind === "mp-turn") { const x = mpWay(d.id); await api("way.set", { id: d.id, h: x.h }); return; }
   if (d.kind === "mp-pt") { const p = placeById(d.place); const r = await api("place.set", { id: p.id, [d.which]: p[d.which] }); (r.warnings || []).forEach((t) => toast(t, true)); }
 }
 function manualMenu(x, y, w) {   // right-click on a waypoint or a path point: true when it opened a menu
-  const r = cv.getBoundingClientRect(), h = manualHit(x - r.left, y - r.top); if (!h) return false;
+  const r = cv.getBoundingClientRect(), jh = iManage() && jrHit(x - r.left, y - r.top); if (jh) { openMenu(x, y, jrMenuItems(jh)); return true; }
+  const h = manualHit(x - r.left, y - r.top); if (!h) return false;
   const items = [];
   if (h.type === "way") {
     const wp = mpWay(h.id); items.push({ head: `Waypoint ${wp.name}` });
@@ -4700,6 +4711,140 @@ function manualJobHtml(j) {   // the waypoints on its way to the load and to the
 function bindManualJob(card, id) {
   card.querySelectorAll("[data-mpvadd]").forEach((el) => (el.onchange = () => { const j = jobById(id), f = el.dataset.mpvadd; if (j && el.value) api("job.set", { id, [f]: [...(j[f] || []), +el.value] }); }));
   card.querySelectorAll("[data-mpvrm]").forEach((el) => (el.onclick = () => { const j = jobById(id), [f, i] = el.dataset.mpvrm.split(":"); if (j) api("job.set", { id, [f]: (j[f] || []).filter((_, k) => k !== +i) }); }));
+}
+
+// ======================================================================================================== a job's route, drawn whole (manual.cpp)
+// Each job may have its legs drawn from end to end: to the dump (loaded) and back to the load (empty), or one line both ways. Its
+// trucks drive the line as drawn; the planner takes them from near its ends into the places (their ways in, backing in to a tip).
+// One lane unless marked two-lane. The tool: click along the way, double-click or Enter to finish, Backspace a point back, Esc
+// cancels. Its points: drag them, right-click one to delete it. The routes show on the map in the job's colour (layer Job routes).
+const JR_HUE = ["#d9480f", "#1c7ed6", "#2b8a3e", "#ae3ec9", "#c2255c", "#0c8599", "#5f3dc4", "#e67700"];
+const jrHue = (j) => JR_HUE[((j && j.id) || 0) % JR_HUE.length];
+const jrLegName = { toDump: "to the dump", toLoad: "back to the load" };
+function jrEnds(j, leg) {   // the places a leg goes from and to
+  const load = placeById(j.load), dump = placeById(j.dump);
+  return leg === "toDump" ? { from: load, to: dump } : { from: dump, to: load };
+}
+function jrSnap(w, j, leg, first) {   // onto the end of the way out of the place it leaves, or the start of the way into the one it goes to
+  const { from, to } = jrEnds(j, leg), near = (q) => q && Math.hypot(q[0] - w[0], q[1] - w[1]) < Math.max(6, 14 / view.s);
+  const out = from && from.exit && from.exit.length > 1 ? from.exit[from.exit.length - 1] : null, inn = to && to.entry && to.entry.length > 1 ? to.entry[0] : null;
+  if (first && near(out)) return [out[0], out[1]];
+  if (!first && near(inn)) return [inn[0], inn[1]];
+  return [w[0], w[1]];
+}
+function jrStart(id, leg) {
+  const j = jobById(id); if (!j || !iManage()) return;
+  if (!placeById(j.load) || !placeById(j.dump)) { toast("Set its load spot and its dump spot first: the route runs between them", true); return; }
+  setTool("jroute"); ui.jr = { job: id, leg, pts: [], check: null }; ui.jrSel = id;
+  const { from, to } = jrEnds(j, leg); if (from && to) { const cx2 = (from.x + to.x) / 2, cz2 = (from.z + to.z) / 2; if (Math.hypot(view.cx - cx2, view.cz - cz2) * view.s > Math.min(W, H) / 2) centerOn(cx2, cz2); }
+  setHint(); markDirty();
+}
+async function jrRecheck() {
+  const jr = ui.jr; if (!jr) return; if (jr.pts.length < 2) { jr.check = null; setHint(); return; }
+  const r = await mpCheck(jr.pts, false); if (ui.jr === jr) { jr.check = r; setHint(); markDirty(); }
+}
+function jrPress(w, dbl) {
+  const jr = ui.jr, j = jr && jobById(jr.job); if (!j) return;
+  if (dbl) { jrFinish(); return; }
+  jr.pts.push(jrSnap(w, j, jr.leg, !jr.pts.length)); jrRecheck(); setHint(); markDirty();
+}
+async function jrFinish() {
+  const jr = ui.jr; if (!jr) return;
+  if (jr.pts.length < 2) { toast("Click two points or more along the way first", true); return; }
+  const r = await api("job.set", { id: jr.job, route: { [jr.leg]: jr.pts } });
+  if (!r.ok) return;   // (the reason is shown; the line stays to be put right)
+  ui.jr = null; setTool("select"); toast(`${jobById(jr.job)?.name || "The job"}: its trucks take this route ${jrLegName[jr.leg]} from their next trip`, false, { ok: true });
+}
+function jrBack() { const jr = ui.jr; if (!jr || !jr.pts.length) return false; jr.pts.pop(); jrRecheck(); setHint(); markDirty(); return true; }
+function jrHint() {
+  const jr = ui.jr, j = jr && jobById(jr.job); if (!j) return "";
+  const { from, to } = jrEnds(j, jr.leg), n = jr.pts.length, c = jr.check;
+  const say = c ? (c.good ? `<span style="color:#7fd99b">can be driven</span>` : `<span style="color:#ff9a8a">${esc(c.why || (c.warnings || [])[0] || "")}</span>`) : "";
+  return stepHint(`${esc(j.name)}: route ${jrLegName[jr.leg]}${from && to ? ` (${esc(from.name)} &rarr; ${esc(to.name)})` : ""}`, ["Click by " + esc(from ? from.name : "where it leaves"), "click along the way", "double-click or Enter at " + esc(to ? to.name : "the end")], n ? 1 : 0,
+    "The ends snap to the places' ways out and in. The trucks drive in (or back in) from its end as they always do. " + say)
+    + hintButtons([["jrfin", "Finish", "Enter", "pri", n < 2], ["jrback", "Undo point", "Backspace", "", !n], ["cancel", "Cancel", "Esc"]]);
+}
+HINT3.jrfin = () => jrFinish(); HINT3.jrback = () => jrBack();
+function jrKey(k, e) {   // true: taken
+  if (ui.tool !== "jroute" || !ui.jr) return false;
+  if (k === "enter") { jrFinish(); return true; }
+  if (k === "backspace") { e.preventDefault(); jrBack(); return true; }
+  if (k === "escape") { e.preventDefault(); setTool("select"); return true; }
+  return false;
+}
+// the job whose route is in front: the one being drawn, the selection's, or the one whose route was last looked at
+const jrFocus = () => (ui.jr && ui.jr.job) || (selJob() || {}).id || ui.jrSel || 0;
+function jrLines(j) {   // [leg, pts, both ways?]
+  const r = j.route; if (!r) return [];
+  const a = []; if (r.toDump && r.toDump.length > 1) a.push(["toDump", r.toDump, !!r.both]);
+  if (!r.both && r.toLoad && r.toLoad.length > 1) a.push(["toLoad", r.toLoad, false]);
+  return a;
+}
+function jrDraw() {
+  const focus = jrFocus();
+  for (const j of S.jobs || []) {
+    const hot = j.id === focus; if (!hot && !layers.routes) continue;
+    const col = jrHue(j);
+    for (const [leg, pts0, both] of jrLines(j)) {
+      if (ui.jr && ui.jr.job === j.id && ui.jr.leg === leg) continue;
+      const pts = (ui.jrDrag && ui.jrDrag.job === j.id && ui.jrDrag.leg === leg && ui.jrDrag.pts) || pts0;
+      cx.save(); cx.globalAlpha = hot ? 1 : 0.45; cx.lineJoin = cx.lineCap = "round";
+      pathLine(pts); cx.strokeStyle = "rgba(255,255,255,.8)"; cx.lineWidth = hot ? 7 : 5; cx.stroke();
+      pathLine(pts); cx.strokeStyle = col; cx.lineWidth = hot ? 4 : 2.5; cx.setLineDash(leg === "toLoad" ? [10, 6] : []); cx.stroke(); cx.setLineDash([]);
+      mpArrowsAlong(pts, col); if (both) mpArrowsAlong(pts.slice().reverse(), col);
+      cx.restore();
+      if (hot && iManage()) pts.forEach((q) => mpDot(q[0], q[1], col));
+    }
+  }
+  const jr = ui.jr; if (ui.tool === "jroute" && jr) {   // the line being drawn, the pointer's point on the end
+    const j = jobById(jr.job); let pts = jr.pts.slice(); if (mouse.w && mouse.over && j) pts.push(jrSnap(mouse.w, j, jr.leg, !pts.length));
+    const bad = jr.check && !jr.check.good, col = bad ? MP.bad : jrHue(j);
+    if (pts.length > 1) { cx.save(); pathLine(pts); cx.strokeStyle = "rgba(255,255,255,.85)"; cx.lineWidth = 7; cx.lineJoin = cx.lineCap = "round"; cx.stroke(); pathLine(pts); cx.strokeStyle = col; cx.lineWidth = 4; cx.stroke(); mpArrowsAlong(pts, col); cx.restore(); }
+    jr.pts.forEach((q) => mpDot(q[0], q[1], col));
+    if (j) { const { from, to } = jrEnds(j, jr.leg); for (const [p, k] of [[from, "exit"], [to, "entry"]]) { const l = p && p[k]; if (l && l.length > 1) { const q = k === "exit" ? l[l.length - 1] : l[0]; mpDot(q[0], q[1], MP[k], 7); } } }
+  }
+}
+function jrHit(px, py) {   // a point of the route in front
+  const j = jobById(jrFocus()); if (!j || ui.tool !== "select") return null;
+  for (const [leg, pts] of jrLines(j)) for (let i = 0; i < pts.length; i++) { const [a, b] = toS(pts[i][0], pts[i][1]); if (Math.hypot(px - a, py - b) < 8) return { type: "jrpt", job: j.id, leg, i }; }
+  return null;
+}
+async function jrSet(id, leg, pts) {
+  const r = await api("job.set", { id, route: { [leg]: pts && pts.length > 1 ? pts : null } }); (r.warnings || []).forEach((t) => toast(t, true)); return r;
+}
+function jrMenuItems(h) {
+  const j = jobById(h.job), pts = (j.route || {})[h.leg] || []; const items = [{ head: `${j.name}: route ${jrLegName[h.leg]}, point ${h.i + 1}` }];
+  items.push({ text: "Delete this point", fn: () => jrSet(j.id, h.leg, pts.filter((_, i) => i !== h.i)) });
+  if (h.i + 1 < pts.length) items.push({ text: "Add a point after it", fn: () => { const n = pts.slice(), a = n[h.i], b = n[h.i + 1]; n.splice(h.i + 1, 0, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]); jrSet(j.id, h.leg, n); } });
+  items.push("-", { text: "Draw it again", fn: () => jrStart(j.id, h.leg) }, { text: "Clear this route", fn: () => jrSet(j.id, h.leg, null) });
+  return items;
+}
+// ---- the job's card
+function jobRouteHtml(j) {
+  const r = j.route || {}, load = placeById(j.load), dump = placeById(j.dump), col = jrHue(j), ready = load && dump;
+  const len = (l) => (l && l.length > 1 ? Math.round(runLen(l)) : 0);
+  const row = (leg, label) => {
+    const l = r[leg], same = leg === "toLoad" && r.both;
+    return `<span>${label}</span><span class="fx">${same ? `<span class="muted">the same route, the other way</span>` : l && l.length > 1 ? `<span style="color:${col}">&#x25CF;</span> drawn, ${len(l)} m <button class="btn sm" data-jrdraw="${leg}">Redraw</button><button class="btn sm" data-jrclr="${leg}">Clear</button>` : `<span class="muted">the planner's way</span> <button class="btn sm" data-jrdraw="${leg}" ${ready ? "" : "disabled"}>Draw the route</button>`}</span>`;
+  };
+  let h = `<div class="muted small" style="margin:4px 0">Draw the whole way its trucks take, if you want it so: they drive it as drawn, and from near its end into the place as ever.${(j.viaLoad || j.viaDump) ? " A drawn route takes the place of the leg's waypoints." : ""}</div>`;
+  h += `<div class="kv">${row("toDump", "To the dump")}${row("toLoad", "Back to the load")}</div>`;
+  if (r.toDump || r.toLoad) h += `<div class="field small" style="margin-top:4px;flex-wrap:wrap;gap:10px"><label title="The trucks come back along the route to the dump"><input type="checkbox" data-jrboth="1" ${r.both ? "checked" : ""}> same way both ways</label><label title="One lane: one way at a time on it, the others wait at its ends. Two lanes: each way keeps right of the line, and they pass on it"><input type="checkbox" data-jrtwo="1" ${r.twoLane ? "checked" : ""}> two lanes (they pass on it)</label><button class="btn sm" data-jrshow="1">Show it</button></div>`;
+  for (const t of j.routeWarn || []) h += `<div class="need" style="margin-top:4px">${esc(t)}</div>`;
+  // the ends: the places' own ways in and out (E, X on a place)
+  const pb = (p, k, label) => (p && mpPlaceOk(p) ? `<button class="btn sm" data-jrpath="${p.id}:${k}" title="${p[k] ? "Draw it again" : "Draw it"} (select the place, then ${k === "entry" ? "E" : "X"})"><span style="color:${MP[k]}">&#x25CF;</span> ${label} ${esc(p.name)}${p[k] ? " &#x2713;" : ""}</button>` : "");
+  const ends = [pb(load, "exit", "Way out of"), pb(dump, "entry", "Way in at"), pb(dump, "exit", "Way out of"), pb(load, "entry", "Way in at")].filter(Boolean).join("");
+  if (ends) h += `<div class="btns" style="margin-top:6px">${ends}</div>`;
+  return h;
+}
+function bindJobRoute(card, id) {
+  const j = () => jobById(id);
+  card.querySelectorAll("[data-jrdraw]").forEach((el) => (el.onclick = () => jrStart(id, el.dataset.jrdraw)));
+  card.querySelectorAll("[data-jrclr]").forEach((el) => (el.onclick = () => jrSet(id, el.dataset.jrclr, null)));
+  card.querySelectorAll("[data-jrboth]").forEach((el) => (el.onchange = () => api("job.set", { id, route: { both: el.checked } })));
+  card.querySelectorAll("[data-jrtwo]").forEach((el) => (el.onchange = () => api("job.set", { id, route: { twoLane: el.checked } })));
+  card.querySelectorAll("[data-jrshow]").forEach((el) => (el.onclick = () => { const x = j(); ui.jrSel = id; const l = x && jrLines(x)[0]; if (l) { const p = l[1][Math.floor(l[1].length / 2)]; centerOn(p[0], p[1]); } markDirty(); }));
+  card.querySelectorAll("[data-jrpath]").forEach((el) => (el.onclick = () => { const [pid, k] = el.dataset.jrpath.split(":"), p = placeById(+pid); ui.jrSel = id; mpStart(k, p); }));
 }
 
 // ======================================================================================================== the haul line
