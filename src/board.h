@@ -283,6 +283,9 @@ struct TruckRun {
     // headway: where it was headT ago, and the last machine that held it up (blocker, blockerT): no headway behind one for long, it goes round
     int unstuck = 0; double pushT = -1, tryT = 0, tryAt = 0, headT = -1, blockerT = -1; V2 headP; std::string blocker; bool freeing = false; std::vector<V2> freeLine; double freeT = 0; bool strict = false, stuckBlocked = false; int blockedN = 0; double retryIn = 30;
     int backTries = 0;               // how often it stalled backing out and looked for another way
+    // making way (MakeWay): it waits (its turn, a one-lane road) where another, going elsewhere, has to pass. It keeps its wait clear of that
+    // one's way (clearOf, while clearUntil), and if it already stands in it, backs up its own route (wayLine, for the rear axle) to wayS
+    bool makingWay = false; std::vector<V2> wayLine; double wayS = 0, wayS0 = 0, wayT = 0, wayNext = 0, clearUntil = 0; std::string clearOf; bool waySaid = false; V2 clearAt; double clearR = 0;   // (only that one's way within clearR of clearAt: the place it leaves, or where this one stood)
     bool backing = false, backingIn = false; double backS = 0; V2 backP; double backH = 0;
     int turnGoes = 0; double turnSince = -1, turnT = 0, turnG = 0;   // a turn in several goes: how often it was planned again, since when it has been at it (-1: not turning)
     int roll = 0;                    // a roller on a roll job: its id
@@ -514,6 +517,7 @@ private:
     // claims meet at about the same time, one goes first: settled once for the pair (`firstOf`) and kept while they still meet, so the
     // two never change their minds in turn. The other stops short of where they meet, clear of the first's way, until it has gone by
     struct Claim { std::vector<V2> p, d; std::vector<float> s, tIn, tOut; std::vector<int> sec; double x0 = 1e300, z0 = 1e300, x1 = -1e300, z1 = -1e300; bool committed = false; };
+    std::map<int, Claim> exitWays;   // each place's last way out (the one leaving it: its back-out and first 100 m off the road): those who wait their turn there wait clear of it
     std::map<std::string, Claim> claims; double claimsAt = -1; std::map<std::string, std::pair<double, std::string>> holdsNow;
     struct First { std::string who, why; double seen = 0, since = 0; };
     std::map<std::pair<std::string, std::string>, First> firstOf;
@@ -552,6 +556,8 @@ private:
     double ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what);
     std::vector<BadSpot> badSpots; int nextBad = 1;
     void Unstick(TruckRun& r, const MachineView& m, Controls& c, const char* how); bool Freeing(TruckRun& r, const MachineView& m, Controls& c);
+    bool KeepClear(TruckRun& r, const MachineView& m, double L, double& sStop); void MakingWay(TruckRun& r, const MachineView& m, Controls& c);
+    double ClearOfClaim(const TruckRun& r, const Claim& B, double upTo, double down) const;
     void LearnBad(const TruckRun& r, V2 at, const char* what); void ForgetChanged(const CostGrid& was, const CostGrid& now);
     bool Predict(const std::string& name, const MachineView& o, double t, V2& p, double& h, double& g) const;   // where it will be in t s
     bool PlanFor(const std::string& loader, double& horizon) const;   // its plan is fresh (FleetBoardPutPlan)
