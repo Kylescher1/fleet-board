@@ -68,7 +68,11 @@ struct GradeStick { int group = 0; V2 p; double y = 0; };   // one grade stick: 
 struct OreGrid {
     int w = 0, h = 0; double step = 0, x0 = 0, z0 = 0;
     std::vector<uint8_t> top;        // the top layer's material: its id, an index into mats
-    std::vector<float> ore;          // m of ore from the surface down (layers of ore one under the other); 0: the top layer is not ore
+    std::vector<float> ore;          // m of ore from the surface down (layers of ore one under the other); 0: the top layer is not ore.
+                                     // From the game it is read in 5 cm up to CAP: CAP means "that much or more", not a depth
+    std::vector<uint8_t> gap, under; // in STEP m (255: that much or more): what is not ore under that ore (where the top is not ore: the
+                                     // cover over the ore), and the ore under that. Empty: not known (taken as no ore under the cover)
+    static constexpr double STEP = 0.05, CAP = 12.7;
     std::vector<float> y;            // the ground's height
     std::vector<std::string> mats;   // the site's materials by id ("dirt", "rusty_ore", ...)
 };
@@ -112,7 +116,7 @@ struct Road {
 };
 // a point a job's legs pass through (manual.cpp), facing h when hasH
 struct Waypoint { int id = 0; std::string name; V2 p; bool hasH = false; double h = 0; };
-struct OreLook { bool known = false; int n = 0; double frac = 0, thick = 0, floor = NAN, y = NAN; std::string top; };   // frac: of the samples, those with ore on top; thick: their mean ore; floor: the ore's bottom, mean; y: the ground, mean; top: the most common top (ore, when frac >= 0.2)
+struct OreLook { bool known = false; int n = 0; double frac = 0, thick = 0, floor = NAN, y = NAN; std::string top; bool deep = false; double cutVol = 0, onTop = 0; };   // deep: the ore goes deeper than is read (thick is then "or more"); cutVol > 0: frac is the ore's share BY VOLUME of what the loader cuts first there (m3 looked at), and onTop the share of the samples with ore on top   // frac: of the samples, those with ore on top; thick: their mean ore; floor: the ore's bottom, mean; y: the ground, mean; top: the most common top (ore, when frac >= 0.2)
 struct DigSpot { V2 p; double h = 0; OreLook ore; int level = 0; bool face = false, isOre = false; };   // a dig place found for a job (Board::FindDigSpot)
 struct Job {
     int id = 0; std::string name;
@@ -129,6 +133,8 @@ struct Job {
     // cut below it); and when the board moved the dig place onto ore, where it was set (home) and where it was put (setTo)
     double oreLookAt = -1e9; bool oreFound = false, oreInWay = false; DigSpot oreFoundSpot;   // (OreTick: the last search)
     std::string advNo; V2 advFrom, advAt{NAN, NAN};   // (not saved) why the board last kept the dig place where it was when the loader asked to follow the face (said once); where it began following the face, and where the last such move left it (DigAdvance)
+    // what the last bites took out of the ground at this dig place (OreBites): m3 in all and of ore, the last 15 m3 or so
+    double biteVol = 0, biteOre = 0; V2 biteAt; double biteH = 0; uint32_t biteSeq = 0; bool bitePoorSaid = false;
     std::vector<V2> digFailed; std::string digMoved; double digMovedAt = -1e9;   // (not saved) dig points the loader found nothing at; the last time the board moved the dig place for it, and why (DigFailTick)
     std::string oreNote; double oreFloor = NAN, oreFloorSeen = NAN, oreAt = -1e9, oreMovedAt = -1e9; V2 oreHome, oreSetTo, oreFloorAt; bool oreMoved = false;   // oreFloor: as told (to 10 cm); oreFloorSeen: as found at oreFloorAt
     // (not saved) the board moved the load place to level ground (board_level.cpp MoveLoadLevel): spots it found trucks could not
@@ -513,7 +519,8 @@ private:
     std::shared_ptr<const CostGrid> ground; std::shared_ptr<NavOut> navOut; std::unique_ptr<NavWorker> worker; bool ownThread = true;
     double planDelay = 0, planCpu = 0; std::vector<std::pair<double, RouteAnswer>> lateAnswers;
     // road condition: worked out on the worker's thread, at most every 2 s, when the ground, the fine ground or the roads changed
-    std::shared_ptr<const OreGrid> oreGrid;   // the ground's material (null: not known)
+    std::shared_ptr<const OreGrid> oreGrid, orePrev;   // the ground's material (null: not known), and as it was one survey before (for what was dug: OreBites)
+    uint32_t oreSeq = 0;                      // goes up with every new oreGrid
     std::shared_ptr<const FineGround> fineGround; std::shared_ptr<const RoadConds> conds; std::shared_ptr<CondOut> condOut;
     bool condDirty = false, condBusy = false; double condAt = -1e9; int condVer = 0; std::function<Json(const RoadFixAsk&)> fixHook;
     void PumpCond(); Json CondJ() const; Json RoadFix(const Json& c);
@@ -677,7 +684,9 @@ private:
     // ore first (board_site.cpp): the ground's material over a strip ahead of a dig point, facing u: along it from a0 to a1, half wide
     using OreLook = fb::OreLook; using DigSpot = fb::DigSpot;
     OreLook OreIn(V2 p, double h, double a0, double a1, double half) const;
-    OreLook DigOre(const Place& dig) const { return OreIn(dig.p, dig.h, 0, 8, 2); }   // along the dig line, as far as the loader looks for the pile
+    OreLook CutOre(V2 p, double h, bool graded, double gy, double gs) const;   // what a loader digging there cuts first (see board_site.cpp)
+    OreLook DigOre(const Place& dig) const { double gy = 0, gs = 0; bool graded = GradeOf(dig, gy, gs) && (dig.hasGrade || dig.gradeGroup >= 0); return CutOre(dig.p, dig.h, graded, gy, gs); }
+    void OreBites(Job& j, const Place* dig);                      // what came out of the ground at the dig place since the last survey: ore or not
     OreLook SiteOre(const DigSite& s, int i) const;               // over a point's cell
     int SiteNext(Job& j, DigSite& s, int from);                   // the next point to dig from `from` on (passing over those down to grade or with no ore); size(): none
     bool SiteOreKnown(DigSite& s);                                // the site has ore on top somewhere (so points without it are passed over)

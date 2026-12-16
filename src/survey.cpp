@@ -28,10 +28,11 @@ constexpr size_t TREE = 736, TREE_STATE = 0xA4, TREE_X = 192, TREE_Z = 208;
 
 constexpr int T = 64, EVERY = 2;                          // samples a tile side; one sample every 2nd cell (0.5 m)
 constexpr size_t TILE_BYTES = T * T * 4;                  // u16 height, u8 material, u8 water
-constexpr float H_OFF = -300.0f, H_STEP = 0.01f, W_STEP = 0.05f;
+constexpr float H_OFF = -300.0f, H_STEP = 0.01f, W_STEP = 0.05f, ORE_STEP = (float)OreGrid::STEP;
 
 long long NowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 template <class V> void Put(std::string& s, V v) { s.append((const char*)&v, sizeof v); }
+double FArg(const std::string& q, const char* k, double def) { size_t i = q.find(k); while (i != std::string::npos && i > 0 && q[i - 1] != '&') i = q.find(k, i + 1); return i == std::string::npos ? def : strtod(q.c_str() + i + strlen(k), nullptr); }
 uint32_t Arg(const std::string& q, const char* k) { size_t i = q.find(k); return i == std::string::npos ? 0 : (uint32_t)strtoul(q.c_str() + i + strlen(k), nullptr, 10); }
 }  // namespace
 
@@ -122,8 +123,8 @@ bool Survey::Ground(uint64_t s) {
         sw = nw; sh = nh; tw = ntw; th_ = nth; step = st; x0 = nx0; z0 = nz0; gen++;
         tiles.assign((size_t)tw * th_ * TILE_BYTES, 0); tileVer.assign((size_t)tw * th_, 0);
     }
-    if (oreT.size() != (size_t)nw * nh) { oreT.assign((size_t)nw * nh, 0); oreVer++; }
-    oreRow.resize(nw);
+    if (oreT.size() != (size_t)nw * nh * 3) { oreT.assign((size_t)nw * nh * 3, 0); oreVer++; }   // three values a sample: see survey.h
+    oreRow.resize((size_t)nw * 3);
     for (int ty = 0; ty < nth && run; ty++) {
         std::fill(bandBuf.begin(), bandBuf.end(), (uint8_t)0);
         for (int r = 0; r < T && ty * T + r < nh; r++) {
@@ -139,12 +140,19 @@ bool Survey::Ground(uint64_t s) {
                 uint8_t* o = bandBuf.data() + (size_t)(x / T) * TILE_BYTES; int k = r * T + x % T;
                 uint16_t q = (uint16_t)std::clamp((y - H_OFF) / H_STEP + 0.5f, 0.0f, 65535.0f); memcpy(o + k * 2, &q, 2);
                 o[T * T * 2 + k] = c[CELL_IDS + top] & 31;
-                float ore = 0; for (int L = top; L >= 0 && t[L] > 0 && (oreMask >> (c[CELL_IDS + L] & 31) & 1); L--) ore += t[L];   // ore layers one under the other, from the top
-                oreRow[x] = (uint8_t)(std::isfinite(ore) ? std::clamp(ore / 0.05f + 0.5f, 0.0f, 255.0f) : 0);
+                // the layers from the top down, as runs: ore on top (0: none), then what is not ore under it, then the ore under that
+                float run[3] = {0, 0, 0}; int at = 0;
+                for (int L = top; L >= 0; L--) {
+                    if (!(t[L] > 0)) continue;
+                    bool isOre = oreMask >> (c[CELL_IDS + L] & 31) & 1;
+                    if (at == 0 && !isOre) at = 1; else if (at == 1 && isOre) at = 2; else if (at == 2 && !isOre) break;
+                    run[at] += t[L];
+                }
+                for (int k = 0; k < 3; k++) oreRow[(size_t)x * 3 + k] = (uint8_t)(std::isfinite(run[k]) ? std::clamp(run[k] / ORE_STEP + 0.5f, 0.0f, 255.0f) : 0);
                 o[T * T * 3 + k] = d > 0 ? (uint8_t)std::clamp(d / W_STEP + 0.5f, 1.0f, 255.0f) : 0;
             }
-            uint8_t* to = oreT.data() + (size_t)(ty * T + r) * nw;
-            if (memcmp(to, oreRow.data(), nw)) { memcpy(to, oreRow.data(), nw); oreVer++; }
+            uint8_t* to = oreT.data() + (size_t)(ty * T + r) * nw * 3;
+            if (memcmp(to, oreRow.data(), (size_t)nw * 3)) { memcpy(to, oreRow.data(), (size_t)nw * 3); oreVer++; }
         }
         {
             std::lock_guard<std::mutex> l(mu); bool any = false;
@@ -184,7 +192,7 @@ bool Survey::Features(uint64_t s) {
             Rd(a + MAT_PRICE, price); m.Set("name", std::string(nm)); names.push_back(nm); m.Set("price", std::isfinite(price) ? (double)price : 0.0); mats.Push(m);
         }
     if (!names.empty() && names != matNames) {   // which ids are ore (Ground counts their layers)
-        matNames = names; oreMask = 0; for (size_t i = 0; i < names.size() && i < 32; i++) if (IsOre(names[i])) oreMask |= 1u << i;
+        matNames = names; { std::lock_guard<std::mutex> l(mu); layerNames = names; } oreMask = 0; for (size_t i = 0; i < names.size() && i < 32; i++) if (IsOre(names[i])) oreMask |= 1u << i;
         oreVer++;
     }
     std::vector<GameRoad> found; std::vector<GradeStick> sticks;
@@ -229,14 +237,15 @@ void Survey::MakeNav(uint32_t load) {
     else if (!now.ore || !gridUnchanged || oreVer != navOreVer) {   // the ground's material, for ore first: at the same samples as the grid
         int k = std::max(1, (int)std::lround(1.0 / step)); auto o = std::make_shared<OreGrid>();
         o->w = sw / k; o->h = sh / k; o->step = step * k; o->x0 = x0; o->z0 = z0; o->mats = matNames; size_t n = (size_t)o->w * o->h;
-        o->top.resize(n); o->ore.resize(n); o->y.resize(n);
+        o->top.resize(n); o->ore.resize(n); o->y.resize(n); o->gap.resize(n); o->under.resize(n);
         for (int z = 0; z < o->h; z++) for (int x = 0; x < o->w; x++) {
             int sx = x * k, sz = z * k; const uint8_t* t = tiles.data() + ((size_t)(sz / T) * tw + sx / T) * TILE_BYTES; int c = (sz % T) * T + sx % T; uint16_t q; memcpy(&q, t + c * 2, 2);
             size_t i = (size_t)z * o->w + x, si = (size_t)sz * sw + sx;
-            o->y[i] = H_OFF + q * H_STEP; o->top[i] = t[T * T * 2 + c]; o->ore[i] = si < oreT.size() ? oreT[si] * 0.05f : 0;
+            o->y[i] = H_OFF + q * H_STEP; o->top[i] = t[T * T * 2 + c]; bool in = si * 3 + 2 < oreT.size();
+            o->ore[i] = in ? oreT[si * 3] * ORE_STEP : 0; o->gap[i] = in ? oreT[si * 3 + 1] : 255; o->under[i] = in ? oreT[si * 3 + 2] : 0;
         }
         const OreGrid* p = now.ore.get();
-        bool same = p && p->w == o->w && p->h == o->h && p->step == o->step && p->x0 == o->x0 && p->z0 == o->z0 && p->mats == o->mats && p->top == o->top;
+        bool same = p && p->w == o->w && p->h == o->h && p->step == o->step && p->x0 == o->x0 && p->z0 == o->z0 && p->mats == o->mats && p->top == o->top && p->gap == o->gap && p->under == o->under;
         for (size_t i = 0; same && i < n; i++) same = std::fabs(p->ore[i] - o->ore[i]) < 0.04f && std::fabs(p->y[i] - o->y[i]) < 0.04f;
         navOreVer = oreVer;
         if (!same) { now.ore = o; oreChanged = true; }
@@ -288,8 +297,33 @@ bool Survey::TakeNav(uint32_t* seen, NavData* out) {
     *out = nav; *seen = navVer; return true;
 }
 
+// GET /api/layers?x=&z=&h=&n=&step=   the game's four soil layers as they are stored, at n points (40 at most) from (x, z) on along
+// heading h (degrees), `step` m apart (1): for checking what the layers are against what is dug and sold. Read only, as the survey.
+std::string Survey::Layers(const std::string& query) const {
+    Json o = Json::Obj(), pts = Json::Arr(); uint64_t s = site, g = s + (build ? build->grid : 0); uint32_t w = 0, h = 0; float cell = 0; int32_t ox = 0, oz = 0; uint64_t cells[2], surf[2];
+    if (!build || !s || !Rd(g + build->gW, w) || !Rd(g + build->gH, h) || !Rd(g + build->gCell, cell) || !Rd(g + build->gOX, ox) || !Rd(g + build->gOZ, oz) || !Rd(g + build->gCells, cells) || !Rd(g + build->gSurface, surf)
+        || w < 64 || h < 64 || w > 16384 || h > 16384 || !(cell > 0.05f && cell < 4.0f) || cells[1] - cells[0] != (uint64_t)w * h * CELL) { o.Set("ready", false); return o.Dump(); }
+    double x = FArg(query, "x=", 0), z = FArg(query, "z=", 0), hd = FArg(query, "h=", 0) * DEG, st = Cl(FArg(query, "step=", 1), 0.1, 50); int n = (int)Cl(FArg(query, "n=", 1), 1, 40);
+    std::vector<std::string> names; { std::lock_guard<std::mutex> l(const_cast<std::mutex&>(mu)); names = layerNames; }
+    for (int k = 0; k < n; k++) {
+        V2 p = V2{x, z} + Dir(hd) * (k * st); long long i = std::llround(p.x / cell - 0.5 - ox), j = std::llround(p.z / cell - 0.5 - oz);
+        Json q = Json::Obj(); q.Set("x", std::round(p.x * 100) / 100); q.Set("z", std::round(p.z * 100) / 100);
+        uint8_t c[CELL]; float y = 0;
+        if (i < 0 || j < 0 || i >= (long long)w || j >= (long long)h || !Read(cells[0] + ((uint64_t)j * w + i) * CELL, c, CELL) || !Rd(surf[0] + ((uint64_t)j * w + i) * 4, y)) { q.Set("ok", false); pts.Push(q); continue; }
+        float t[4]; memcpy(t, c + CELL_THICK, 16); Json ls = Json::Arr(); double sum = 0;
+        for (int L = 3; L >= 0; L--) {   // index 3 first: taken to be the top
+            Json e = Json::Obj(); int id = c[CELL_IDS + L] & 31; e.Set("layer", L); e.Set("id", id); e.Set("raw", (int)c[CELL_IDS + L]); e.Set("name", id < (int)names.size() ? names[id] : std::string("?"));
+            e.Set("thick", std::isfinite(t[L]) ? std::round((double)t[L] * 1000) / 1000 : -1.0); if (std::isfinite(t[L]) && t[L] > 0) sum += t[L]; ls.Push(e);
+        }
+        char hex[3 * 12 + 1] = {}; for (int b = 0; b < 12; b++) snprintf(hex + b * 3, 4, "%02x ", c[b]);
+        q.Set("surface", std::isfinite(y) ? std::round((double)y * 1000) / 1000 : 0.0); q.Set("sum", std::round(sum * 1000) / 1000); q.Set("layers", ls); q.Set("head", std::string(hex, 35)); pts.Push(q);
+    }
+    o.Set("ready", true); o.Set("cell", (double)cell); o.Set("points", pts); return o.Dump();
+}
+
 bool Survey::Handle(const std::string& path, const std::string& query, std::string* type, std::string* body, int* code) {
     bool terrain = path == "/api/terrain", tree = path == "/api/trees";
+    if (path == "/api/layers") { *code = 200; *type = "application/json; charset=utf-8"; *body = Layers(query); return true; }
     if (!terrain && !tree && path != "/api/features") return false;
     askedAt = NowMs(); *code = 200; *type = "application/octet-stream";
     std::lock_guard<std::mutex> l(mu); uint32_t since = Arg(query, "since=");

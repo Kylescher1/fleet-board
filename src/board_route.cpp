@@ -75,7 +75,7 @@ void Board::SetNav(NavData d) {
     }
     if (d.grid && d.grid != navGrid) { navGrid = d.grid; gridDirty = true; condDirty = true; }
     if (d.fine != fineGround) { fineGround = d.fine; condDirty = true; }
-    oreGrid = d.ore;
+    if (d.ore != oreGrid) { orePrev = oreGrid; oreGrid = d.ore; oreSeq++; }
 }
 void Board::RoadsChanged() {
     graphDirty = true; condDirty = true;
