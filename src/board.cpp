@@ -337,7 +337,7 @@ std::string Board::StartTest(const std::string& name, const std::string& what) {
 void Board::StopRun(TruckRun& r, const char* why) {
     ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
     if (r.controlling) r.releaseOnce = true;
-    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.yielding = false; r.waitingFor.clear(); r.resvHold = 1e18; r.resvFor.clear(); r.sPlan = -1; r.ask = r.planning = r.backing = r.backingIn = r.makingWay = false; r.clearOf.clear(); r.lastFail.clear(); r.turnSince = -1; r.upAt = -1;
+    r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.queueFor = 0; r.yielding = false; r.waitingFor.clear(); r.resvHold = 1e18; r.resvFor.clear(); r.sPlan = -1; r.ask = r.planning = r.backing = r.backingIn = r.makingWay = false; r.clearOf.clear(); r.lastFail.clear(); r.turnSince = -1; r.upAt = -1;
     r.freeing = r.strict = r.stuckBlocked = false; r.unstuck = r.blockedN = 0; r.pushT = -1; r.bring = 0;
 }
 void Board::ReleaseGoal(TruckRun& r) {
@@ -376,7 +376,7 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
     if (st != Run::ToLoad) { r.relevels = 0; r.levelTried.clear(); }   // (a new visit to the load place: re-levelling afresh)
     if (goal != r.viaGoal || st != r.viaSt) { r.viaDone = 0; r.viaGoal = goal; r.viaSt = st; }   // (waypoints: counted per leg)
     if (goal != r.goal || st != r.st) { r.trips++; r.ticket = now - (st == Run::ToDump ? 60 : 0); }   // a new trip, a new line (the same leg again keeps its line, and its place in the queue)
-    r.sPlan = -1;
+    r.sPlan = -1; r.queueFor = 0;
     if (goal != r.goal || st != r.st) r.clearOf.clear();   // (a new way to the same place keeps clear of the same one)
     r.goal = goal; Place gp; GoalOf(r, gp); r.s = 0; r.st = st; r.t0 = now; r.stuckT = 0; r.backing = r.backingIn = r.makingWay = false; r.planning = false; r.legWhy = why; r.backTries = 0; r.freeing = false; r.pushT = -1; r.tryT = 0;
     if (ground || navGrid) {   // worked out away from the game's tick; it stands braked until the answer is there
@@ -1256,7 +1256,10 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (r.leaving) { Place lpt; const Place* lp = PlaceOrSpot(r.leaving, lpt); if (!lp || (Dist(m.o.p, lp->p) > 30 && r.s > 15) || r.s > 60 || ((wasYielding || wasWaiting) && std::fabs(m.o.v) < 0.3 && Dist(m.o.p, lp->p) > GeometryOf(m.o).len + 6)) ReleaseLeaving(r); }
         // It waits for a one-lane road that one coming to the place it leaves still holds, its tail just off the road's end: that one
         // waits for the place, this one for the road. The place goes to the one that waits for it, and the road comes free once it is in
-        if (r.leaving) for (auto& kv : runs) {
+        // (not while it still stands on the place or by it: the place is no use to the other till this one is off it, and that one,
+        // given the place, drove up nose to nose with it and neither moved for 6 minutes. NE-ORE, 16 Dec, Load 1 at the pit mouth)
+        Place lpt2; const Place* lp2 = r.leaving ? PlaceOrSpot(r.leaving, lpt2) : nullptr;
+        if (r.leaving && lp2 && Dist(m.o.p, lp2->p) > GeometryOf(m.o).len + 8) for (auto& kv : runs) {
             const TruckRun& t = kv.second; if (kv.first == r.name || t.goal != r.leaving || t.holdsGoal || !t.controlling) continue;
             bool mine = false; for (auto& sp : r.path.spans) if (sp.s1 > r.s && t.held.count(sp.sec)) mine = true;
             if (mine) { Log(0, "%s: lets %s into %s, which holds the road it waits for", r.name.c_str(), kv.first.c_str(), [&] { Place pt; const Place* p = PlaceOrSpot(r.leaving, pt); return p ? p->name : std::string("the place"); }().c_str()); ReleaseLeaving(r); break; }
@@ -1272,7 +1275,8 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             }
             // the turn goes to the nearest that is on its way, not to the first that asks: one further back would be held up
             // by those in front of it. It can still change while the one that has it is a long way off
-            auto toGo = [&](const TruckRun& t) { return t.ask || t.planning || t.path.pts.empty() ? 1e9 : t.path.Length() - t.s; }; double mineLeft = L - r.s;
+            // (one going to the stand by the place: its way ends there, the place is a further step on)
+            auto toGo = [&](const TruckRun& t) { return t.ask || t.planning || t.path.pts.empty() ? 1e9 : t.path.Length() - t.s + (t.queueFor && t.queueFor == t.goal ? Dist(t.path.pts.back().p, gp->p) : 0.0); }; double mineLeft = toGo(r);
             if (!free) {
                 TruckRun& h = runs[it->second]; double his = toGo(h);
                 if (h.holdsGoal && h.goal == r.goal && h.leaving != r.goal && (h.st == Run::ToLoad || h.st == Run::ToDump) && his > set.waitDist + 20 && his > mineLeft + 12) { h.holdsGoal = false; goalLock.erase(it); free = true; }
@@ -1286,9 +1290,10 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                     if (now - r.swapT > 4) { Log(0, "%s and %s wait for each other: both give up their turn and pass", r.name.c_str(), h.name.c_str()); r.swapT = h.swapT = 0; ReleaseLeaving(h); ReleaseLeaving(r); it = goalLock.find(r.goal); free = it == goalLock.end(); }
                 } else r.swapT = 0;
             }
-            if (free) for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.goal == r.goal && t.st == r.st && t.controlling && !t.holdsGoal && toGo(t) < mineLeft - 12 && t.blockedBy != r.name) free = false; }
+            if (free) for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.goal == r.goal && t.st == r.st && t.controlling && !t.holdsGoal && toGo(t) < mineLeft - 12 && t.blockedBy != r.name && !(t.heldBy == r.name && now - t.heldAt < 2)) free = false; }   // (not one that stands behind this one, held up by it)
             std::string fillBy; if (free && FillWait(r, &fillBy)) free = false;   // a fill site: another tips too close to its spot
             if (free) { goalLock[r.goal] = r.name; r.holdsGoal = true; }
+            else if (r.queueFor == r.goal) { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + ", off the way by it" + (w == goalLock.end() ? std::string() : " (" + w->second + " is there)"); }   // on to its stand (QueueStand)
             else {
                 double hold = GoalHold(r);
                 // and behind the others that wait for it, not up alongside them: on open ground each comes its own way
@@ -1308,7 +1313,22 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 for (size_t i = r.path.spans.size(); i-- > 0;) { const Span& sp = r.path.spans[i]; if (sp.s1 > hold - 14.5 && sp.s0 < L && r.s < sp.s0) hold = std::min(hold, HoldBefore(r, i)); }   // never on a one-lane road (and clear of those who come off it); one already on it drives on
                 // and clear of the way out of the place: those leaving it back out, then most often drive off along the way the waiting
                 // ones come in by (Load 1, NE-ORE, 16 Dec: the next one waited its turn in the pit's only way out, and nothing moved)
-                if (auto ew = exitWays.find(r.goal); ew != exitWays.end() && hold > r.s) { const double h = ClearOfClaim(r, ew->second, hold, std::max(r.s, hold - 150)); hold = h >= 0 ? h : std::max(r.s, hold - 150); }
+                if (const Claim* X = ExitWay(r.goal); X && hold > r.s) { const double h = ClearOfClaim(r, *X, hold, std::max(r.s, hold - 150)); hold = h >= 0 ? h : std::max(r.s, hold - 150); }
+                else if (!X && hold > r.s && L - r.s > 100 && r.path.planned && r.path.manualS < 0) {   // (one that set off from close by, already in that way: as before)
+                    // (how they leave it not known yet, the first time, or the place has been moved: the one leaving may well drive out the
+                    // way this one comes in, so it waits clear of the last of that way off the road, as it would of a known way out. The first
+                    // truck to come waited its turn in the 7 m cut to the place, the one loaded there met it nose to nose, and neither moved)
+                    Claim E; auto add = [&](V2 p, V2 d) { E.p.push_back(p); E.d.push_back(d); E.x0 = std::min(E.x0, p.x); E.x1 = std::max(E.x1, p.x); E.z0 = std::min(E.z0, p.z); E.z1 = std::max(E.z1, p.z); };
+                    size_t k = r.path.pts.size() - 1;
+                    for (double x = L; x >= std::max(r.s, L - 100); x -= 2) { while (k > 0 && r.path.pts[k].s > x) k--; if (r.path.pts[k].road) break; bool lane = false; for (auto& sp : r.path.spans) if (x > sp.s0 - 1 && x < sp.s1 + 1) lane = true; if (lane) break; V2 a = r.path.At(x), b = r.path.At(x - 1); add(a, (b - a) * (1 / std::max(1e-6, Dist(a, b)))); }
+                    if (E.p.size() >= 2) { const double h = ClearOfClaim(r, E, hold, std::max(r.s, hold - 150)); hold = h >= 0 ? h : std::max(r.s, hold - 150); }
+                }
+                // and again never on a one-lane road it has yet to go onto: pulled back clear of the way out, the wait could come to lie
+                // on the last metres of the road, facing the one leaving
+                for (size_t i = r.path.spans.size(); i-- > 0;) { const Span& sp = r.path.spans[i]; if (sp.s1 > hold - 14.5 && sp.s0 < L && r.s < sp.s0) hold = std::min(hold, std::max(r.s, HoldBefore(r, i))); }
+                // a stand by the place past the last one-lane road, and nobody at it: on to that road, and up it when there is room
+                // (TryChain, RoomAfter); with the road its own, it goes to the stand. Waiting by the place, not at the road's far start
+                if (!r.path.spans.empty() && r.s < r.path.spans.back().s0 && hold < r.path.spans.back().s1 && QueueFree(r)) hold = r.path.spans.back().s0 + 1;
                 if (hold < sStop) { sStop = std::max(hold, r.s); { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (w == goalLock.end() ? (fillBy.empty() ? " (one nearer goes first)" : " (" + fillBy + " tips close by)") : " (" + w->second + " is there)"); } }
             }
         }
@@ -1334,7 +1354,13 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             // (near: close to it, or at the spot HoldBefore keeps it to, which can be further back than that: one that stood there
             // never came near and never asked for the road, and stood behind a truck backing in to the place it had left for ever)
             bool near = sp.s0 - r.s < set.holdDist + 30 || HoldBefore(r, i) - r.s < 3;
-            if (!near || !TryChain(r, i)) {
+            const bool got = near && TryChain(r, i);
+            // the last one-lane road to the place is its own now, and the place is taken: to the stand by it, off the way (QueueStand)
+            if (got && gp && r.st == Run::ToLoad && !r.holdsGoal && !r.queueFor && r.held.count(r.path.spans.back().sec) && QueueFree(r)) {
+                r.queueFor = r.goal; r.ask = true; r.legWhy = "up the one-lane road, to wait its turn off the way by"; c.drive = 0; c.brake = 1;
+                { V2 qp; double qh; QueueStand(r, &qp, &qh); Log(0, "%s: %s is taken: waits its turn at the stand by it, off the way (%.0f, %.0f h %.0f)", r.name.c_str(), gp->name.c_str(), qp.x, qp.z, qh / DEG); } return;
+            }
+            if (!got) {
                 double hold = std::max(r.s, HoldBefore(r, i));
                 if (hold < sStop) {
                     sStop = hold; r.yielding = near;
@@ -1481,6 +1507,11 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         // not why it drives. The page said "waiting its turn" of a truck doing 4 m/s, 670 m from the place)
         const bool shows = !r.waitingFor.empty() && (std::fabs(m.o.v) < 0.5 || r.sPlan - r.s < 40);
         r.why = shows ? r.waitingFor : (r.st == Run::ToPark ? std::string("driving to") : std::string(RunName(r.st))) + " " + gp->name;
+        if (r.queueFor && r.queueFor == r.goal && r.s >= L - 0.8 && left < 0.8 && std::fabs(m.o.v) < 0.25) {   // at the stand by the place
+            c.drive = 0; c.brake = 1;
+            if (r.holdsGoal) { Log(0, "%s: its turn at %s: from the stand", r.name.c_str(), gp->name.c_str()); r.queueFor = 0; r.ask = true; r.path = Path(); r.s = 0; r.legWhy = "its turn, from the stand to"; ReleaseLocks(r, true); }
+            return;
+        }
         bool there = r.s >= L - 0.8 && left < 0.8 && std::fabs(m.o.v) < 0.25 && (r.holdsGoal || r.st == Run::ToPark);
         if (there && !in && r.path.backIn.size()) { r.backingIn = true; r.iv = 0; r.backS = 0; r.lastMoveT = now; r.lastMoveP = m.o.p; c.drive = 0; c.brake = 1; return; }
         if (there || in) {
@@ -1713,7 +1744,7 @@ std::string Board::WaitsFor(const Job& j) const {
             return "";
         }
         const bool blocked = tr.st == Run::Blocked && tr.resume == Run::ToLoad;   // (held up on its way: its why says by what)
-        if ((tr.st == Run::ToLoad && tr.controlling) || blocked) { double left = blocked || tr.ask || tr.planning || tr.path.pts.empty() ? 1e9 : tr.path.Length() - tr.s; if (!next || left < nextLeft) { next = &tr; nextLeft = left; } }
+        if ((tr.st == Run::ToLoad && tr.controlling) || blocked) { double left = blocked || tr.ask || tr.planning || tr.path.pts.empty() ? 1e9 : tr.path.Length() - tr.s + (tr.queueFor && tr.queueFor == tr.goal ? 30.0 : 0.0); if (!next || left < nextLeft) { next = &tr; nextLeft = left; } }
     }
     if (!next) return ": none of its trucks is on its way to " + at;
     const std::string& why = next->st == Run::Blocked ? next->why : next->waitingFor;
