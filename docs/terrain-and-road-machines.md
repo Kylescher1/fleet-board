@@ -53,6 +53,22 @@ along the road, either with its own reader or with an `EVERY = 1` path. The exis
 ruts and bumps only as obstacles to route around or warn about (`src/board_route.cpp:127`; "bumps of %.1f m:
 level it first", `src/nav.cpp:822`).
 
+### Rocks (boulders): not readable yet (December 2026)
+- **They are objects, not ground.** The game's log (`dirttown.log`) says a site feature scatters them
+  (`rocks: feature:1 throws 6348 rocks over 9860 blocks`), and its diagnostic dumps list each one with an id, a centre
+  and half sizes (`needle: rock 8353 pos -76.714 3.776 -190.766 half 1.452 0.762 0.604 dynamic 0 awake 0 ...`).
+  Moved rocks are synced between players (`rocks: rock <hash> rested by player 1 ... at (x, y, z)`). A job counts them
+  (`mission: task 10, boulder, 1 rock(s) of the site's at least 2.00 m half count for it`).
+- **The "rock" material is not them.** `top rock` in the same dumps is a layer 3-5 m thick where no rock object is
+  listed: bedrock under the dirt. A blade does not push it.
+- **The heights run under them, not over them.** In the dump at (-76.6, -190.4) the cells under rocks 8353 and 8358
+  read `surface 2.433 ... ceil 2.433 ... rocks 8353|8358`: the surface is the rock's underside (8358's centre 3.054 less
+  its half 0.636 = 2.418), while its top stands at 3.69. So a boulder is not a bump in `gSurface`.
+- **Nothing reads them.** No rock list offset is in `src/builds.h`, and the loader's Luau has no rocks reader
+  (`terrain.material` gives ground layers only; `world.*` lists machines). Wanted: the site's rock list, per build (its
+  offset in the site and the record's layout: id, centre, half sizes, state), found with the loader's inspector ("view
+  the site", pointer mode) by matching a rock's logged `pos`/`half` floats; or a `world.rocks()` in the loader.
+
 ### What is NOT known about the ground
 - **Compaction / density / "firm"**: no field is known. Candidates to probe: cell bytes +0x00..+0x0B
   (`src/survey.cpp:23`), and the unread grid space between the surface vector (5c25 +0x118, 24 bytes) and the
