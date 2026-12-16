@@ -287,7 +287,7 @@ bool Board::TakePeek(TruckRun& r, RouteAnswer& a) {
     for (const Stand& st : Standing(r, true)) for (auto& t : a.path.pts) { if (t.s > 200) break; for (V2 b : st.pts) if (Dist(t.p, b) < st.hard - 0.8) return no("no room beside it"); }
     const Path& O = r.path; double left = O.Length() - r.s, now2 = r.peekS - r.s + a.path.Length();
     // (round a truck that is about to set off from where it stands: only when that is no longer; it will have gone)
-    auto st = runs.find(r.peekFor); const bool soon = st != runs.end() && st->second.controlling && (st->second.ask || st->second.planning);
+    auto st = runs.find(r.peekFor); const bool soon = st != runs.end() && st->second.controlling && (st->second.ask || st->second.planning || ((st->second.st == Run::ToLoad || st->second.st == Run::ToDump || st->second.st == Run::ToPark) && now - st->second.t0 < 10));
     if (now2 > left + (soon ? 5.0 : std::max(50.0, std::min(150.0, 0.4 * left)))) return no("the way round is too long");
     size_t i0 = 0; while (i0 + 1 < O.pts.size() && O.pts[i0 + 1].s <= r.s - 4) i0++;
     Path P; P.planned = true; P.direct = a.path.direct; P.backIn = a.path.backIn;
