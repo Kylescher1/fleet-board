@@ -6,7 +6,7 @@
 #include <memory>
 namespace fb {
 struct Json {
-    enum T { NUL, BOOL, NUM, STR, ARR, OBJ } t = NUL;
+    enum T { NUL, BOOL, NUM, STR, ARR, OBJ, RAW } t = NUL;   // RAW: s is JSON text already, written out as it is (Board::State's big unchanging parts)
     bool b = false; double n = 0; std::string s;
     std::vector<Json> a; std::vector<std::pair<std::string, Json>> o;   // object keeps its order
     Json() = default;
@@ -17,6 +17,7 @@ struct Json {
     Json(const std::string& v) : t(STR), s(v) {}
     static Json Arr() { Json j; j.t = ARR; return j; }
     static Json Obj() { Json j; j.t = OBJ; return j; }
+    static Json Raw(std::string text) { Json j; j.t = RAW; j.s = std::move(text); return j; }
     // reading (missing keys give a shared null)
     const Json& operator[](const char* k) const;
     const Json& operator[](size_t i) const;
