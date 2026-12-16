@@ -54,20 +54,138 @@ bool Board::LoadRefused(const Job& j, const TruckRun& r, double& deg, double& li
 
 // Loading, nothing in it yet: refused for its lean for 4 s (and not just after it came: the loader's word may be of where it stood
 // before), it moves on; twice at most, then it stays and says why
-bool Board::LevelStep(TruckRun& r, const MachineView& m, const Job& j) {
+bool Board::LevelStep(TruckRun& r, const MachineView& m, Job& j) {
     if (j.loader.empty()) return false;
-    const Place* lp = FindPlace(r.goal); if (!lp || lp->kind != PlaceKind::Load) return false;
-    if (r.bucketsIn > 0) { r.leanSince = -1; if (auto L = levelAt.find(lp->id); L != levelAt.end()) L->second.gaveUp = false; return false; }
+    Place* lp = FindPlace(r.goal); if (!lp || lp->kind != PlaceKind::Load) return false;
+    if (r.bucketsIn > 0) {   // loaded where it stands: that stand is good
+        r.leanSince = -1; j.loadMoves = 0;
+        if (auto L = levelAt.find(lp->id); L != levelAt.end()) { L->second.gaveUp = false; if (L->second.leanDeg > 0) { L->second.leanDeg = 0; levelVer++; } }
+        return false;
+    }
     double deg = 0, lim = 0; bool nose = false;
     if (now - r.t0 < 3 || !LoadRefused(j, r, deg, lim, nose)) { r.leanSince = -1; return false; }
     if (r.leanSince < 0) r.leanSince = now;
     if (now - r.leanSince < 4 || r.relevels > 2) return false;
+    { LevelStand& L = LevelOf(*lp); if (deg > L.leanDeg + 0.5 || nose != L.leanNose) { L.leanDeg = deg; L.leanNose = nose; levelVer++; } }   // (for the place's ground check)
     if (r.relevels < 2 && ground && Relevel(r, m, j, deg, lim, nose)) return true;
-    const char* why = !ground ? "the ground is not known to find a flatter stand" : r.relevels ? "it is no better where it moved to" : "there is no flatter stand close by that it can get to";
+    // nowhere flatter a few metres on: the load place itself moves to level ground the loader can serve (MoveLoadLevel), and the
+    // job runs on. The map is scaled by how much more the truck leans than the map says where it stands, as in Relevel
+    if (ground) {
+        const double r0 = LeanRatio(*ground, m.o.p, m.o.h), rm = std::sin(std::fabs(deg) * DEG) / (nose ? PITCH_MAX : ROLL_MAX), k = Cl(rm / std::max(r0, 0.1), 1.0, 2.5);
+        j.loadFailed.push_back(m.o.p);
+        char b[120]; snprintf(b, sizeof b, "truck leaned %.0f\xc2\xb0%s", deg, nose ? " nose up or down" : "");
+        if (MoveLoadLevel(j, *lp, k, b)) return true;
+    }
+    const char* why = !ground ? "the ground is not known to find a flatter stand" : "there is no level ground within 40 m that the loader can serve it at";
     LevelStand& L = LevelOf(*lp); L.gaveUp = true; r.relevels = 3;
     Log(2, "%s: leans %.0f deg %s at %s, more than %s loads (%.0f at most), and %s: %s stands on a slope, move the load place to flatter ground", r.name.c_str(), deg, nose ? "nose up or down" : "sideways",
         lp->name.c_str(), j.loader.c_str(), lim, why, lp->name.c_str());
     return false;
+}
+
+// how far a truck standing at p, facing h, leans as a share of what Steady Loader takes: the worse of its rear frame (what it reads)
+// and its front frame
+static double FrameLean(const CostGrid& g, V2 p, double h) { return std::max(LeanRatio(g, p, h), LeanRatio(g, p + Dir(h) * 4, h)); }
+static double SegDist(V2 p, V2 a, V2 b) { V2 d = b - a; double l2 = Dot(d, d), t = l2 > 0 ? Cl(Dot(p - a, d) / l2, 0.0, 1.0) : 0; return Dist(p, a + d * t); }
+
+// A level stand for a job's load place, within 40 m of it: the truck's whole stand (both frames, the map's lean scaled by k) under
+// half of what the loader takes (about 5 deg), the place's own ground check good (firm, dry, room to drive in and out), behind the
+// dig face and clear of the dig line, drivable from where the place was and for the loader from its dig, no further from the dig
+// than it was (and 30 m at the most), clear of the other places and of machines standing still, not where trucks could not be
+// loaded before. Closest to the dig first (the loader's cycle), then to where the place was
+bool Board::FindLevelLoad(const Job& j, const Place& lp, double k, V2& at, double& h, double& lean) const {
+    if (!ground) return false;
+    const CostGrid& g = *ground; const Place* dig = FindPlace(j.dig); if (!dig) return false;
+    const V2 u = Dir(dig->h), work = dig->p - u * 6, a = dig->p - u * 6, e = dig->p + u * 8;
+    const double maxDig = std::max(30.0, Dist(lp.p - Dir(lp.h) * 4.8, dig->p) + 5);
+    std::vector<double> hs; for (double t : {0.0, -15.0, 15.0, -30.0, 30.0}) hs.push_back(Wrap(lp.h + t * DEG));
+    for (int sd : {1, -1}) for (double t : {0.0, -15.0, 15.0}) hs.push_back(Wrap(dig->h + sd * PI / 2 + t * DEG));
+    double best = 1e18; bool any = false;
+    for (double x = -40; x <= 40 + 1e-6; x += 2) for (double z = -40; z <= 40 + 1e-6; z += 2) {
+        const V2 q = lp.p + V2{x, z}; const double dq = Dist(q, lp.p); if (dq > 40 || dq < 3 || !g.In(q, 14)) continue;
+        bool tried = false; for (V2 f : j.loadFailed) tried = tried || Dist(f, q) < 4; if (tried) continue;
+        bool nearOther = false; for (auto& o : places) if (o.id != lp.id && o.id != dig->id && Dist(o.p, q) < 12) nearOther = true; if (nearOther) continue;
+        for (double hq : hs) {
+            const V2 bed = q - Dir(hq) * 4.8, tail = q - Dir(hq) * 9;
+            if (Dot(q - dig->p, u) > -3 || Dot(tail - dig->p, u) > -3) continue;                       // behind the face, not on the bank
+            if (SegDist(q, a, e) < 6 || SegDist(bed, a, e) < 6 || SegDist(tail, a, e) < 5) continue;   // and off the loader's dig line
+            const double dd = Dist(bed, dig->p); if (dd < 8 || dd > maxDig) continue;
+            const double pred = k * FrameLean(g, q, hq); if (pred > 0.5) continue;
+            const double cost0 = 6 * pred + 0.5 * std::max(0.0, dd - 12) + 0.15 * dq + 0.01 * std::fabs(Wrap(hq - lp.h)) / DEG;
+            if (cost0 >= best) continue;
+            Spot s = CheckSpot(g, PlaceKind::Load, q, hq); if (s.level) continue;
+            const double cost = cost0 + 0.5 * s.score; if (cost >= best) continue;
+            if (!g.Line(lp.p, q, false) || !g.Line(work, bed, false)) continue;                       // the trucks and the loader get there
+            bool clear = true;
+            for (auto& kv : mach) {   // nobody standing there (its own trucks and loader come and go)
+                const MachineView& o = kv.second; if (now - o.seen > 1 || std::fabs(o.o.v) > 0.3 || kv.first == j.loader || std::find(j.trucks.begin(), j.trucks.end(), kv.first) != j.trucks.end()) continue;
+                if (Dist(o.o.p, q) < 6 || Dist(o.o.p, bed) < 6 || Dist(o.o.p, tail) < 6) clear = false;
+            }
+            if (!clear) continue;
+            best = cost; any = true; at = q; h = hq; lean = pred;
+        }
+    }
+    return any;
+}
+
+// moves job j's load place lp to the level stand FindLevelLoad finds (six times at most before a truck is loaded again, never back
+// to a spot that failed), says so, and sends its trucks that are on their way there, or stand there not yet loaded, to it
+bool Board::MoveLoadLevel(Job& j, Place& lp, double k, const std::string& why) {
+    if (!ground || lp.kind != PlaceKind::Load || j.loader.empty() || IsDigger(j.loader) || j.loadMoves >= 6) return false;
+    j.loadFailed.push_back(lp.p); { V2 sp; double sh; if (StandFor(lp, sp, sh)) j.loadFailed.push_back(sp); }
+    while (j.loadFailed.size() > 32) j.loadFailed.erase(j.loadFailed.begin());
+    V2 at; double h = lp.h, lean = 0; if (!FindLevelLoad(j, lp, k, at, h, lean)) return false;
+    const double d = Dist(at, lp.p); const V2 o = lp.p; const double oh = lp.h; lp.p = at; lp.h = h; PlacePathsMoved(lp, o, oh);
+    j.loadMoves++; j.loadMovedAt = now; levelVer++;
+    char b[240]; snprintf(b, sizeof b, "moved %.0f m to level ground (%s)", d, why.c_str()); j.loadMoved = b;
+    Log(1, "%s: moves %s %.0f m to level ground (%s)", j.name.c_str(), lp.name.c_str(), d, why.c_str());
+    for (auto& t : j.trucks) {
+        auto it = runs.find(t); if (it == runs.end()) continue; TruckRun& r = it->second; const MachineView* m = Mach(t);
+        if (r.goal != lp.id || !m || r.loaded || r.bucketsIn > 0 || (r.st != Run::ToLoad && r.st != Run::Loading)) continue;
+        r.relevels = 0; r.levelTried.clear(); r.leanSince = -1; StartLeg(r, *m, Run::ToLoad, lp.id, "the load place moved: to");
+    }
+    loaders[j.loader].orderVersion++;
+    return true;
+}
+
+// the ground under a load place's stand changes (the pit floor as the loader works beside it: ruts, spill), so that a truck would
+// now lean more than the loader takes there by the map: moved to level ground before the next truck comes, not after it is refused.
+// Only a change: a place set on a slope says so in its ground check, and the first truck there finds out (LevelStep)
+void Board::LoadLevelTick() {
+    if (!ground) return;
+    for (auto& j : jobs) {
+        if (!j.active || j.paused || j.loader.empty() || IsDigger(j.loader)) continue;
+        if (now - j.loadCheckAt < 2 && now >= j.loadCheckAt) continue;
+        j.loadCheckAt = now;
+        Place* lp = FindPlace(j.load); if (!lp || lp->kind != PlaceKind::Load) continue;
+        V2 sp = lp->p; double sh = lp->h; StandFor(*lp, sp, sh);
+        LevelStand& L = LevelOf(*lp); if (L.mapOn == ground.get()) continue;
+        const double was = L.mapRatio, ratio = FrameLean(*ground, sp, sh); L.mapOn = ground.get(); L.mapRatio = ratio;
+        if (was < 0 || was > 0.8 || ratio <= 1.0) continue;
+        bool busy = false; for (auto& t : j.trucks) if (auto it = runs.find(t); it != runs.end() && it->second.goal == lp->id && it->second.st == Run::Loading && (it->second.bucketsIn > 0 || it->second.loaded)) busy = true;
+        if (busy) { L.mapOn = nullptr; L.mapRatio = was; continue; }   // (being loaded there: looked at again once it has gone)
+        double ro, pi; StandLean(*ground, sp, sh, ro, pi);
+        char b[160]; snprintf(b, sizeof b, "the ground under the stand changed: a truck would lean %.0f\xc2\xb0 there", std::asin(std::min(1.0, std::max(std::fabs(ro), std::fabs(pi)))) / DEG);
+        if (!MoveLoadLevel(j, *lp, 1.0, b)) Log(2, "%s: the ground where the trucks stand at %s changed: a truck would lean more than %s loads there, and there is no level ground within 40 m to move it to: move the load place to flatter ground", j.name.c_str(), lp->name.c_str(), j.loader.c_str());
+    }
+}
+
+// a load place's ground check (CheckPlaces): the stand the trucks use if not its mark, the lean of each frame of a truck there, and
+// the lean a truck was refused for there
+void Board::StandNotes(const Place& p, int& level, std::vector<std::string>& notes) {
+    if (!ground || p.kind != PlaceKind::Load) return;
+    V2 sp = p.p; double sh = p.h; char b[220];
+    if (StandFor(p, sp, sh) && Dist(sp, p.p) > 1) {
+        Spot t = CheckSpot(*ground, PlaceKind::Load, sp, sh);
+        for (auto& n : t.notes) { snprintf(b, sizeof b, "where the trucks stand, %.0f m on: %s", Dist(sp, p.p), n.c_str()); notes.push_back(b); }
+        level = std::max(level, t.level);
+    }
+    const double ratio = FrameLean(*ground, sp, sh), deg = std::asin(std::min(1.0, ratio * ROLL_MAX)) / DEG;
+    if (ratio > 1 && level < 2) { snprintf(b, sizeof b, "a truck would lean about %.0f deg there: more than Steady Loader loads (9 at most)", deg); notes.push_back(b); level = 2; }
+    else if (ratio > 0.7 && level < 1) { snprintf(b, sizeof b, "a truck would lean about %.0f deg there, near the most Steady Loader loads (9)", deg); notes.push_back(b); level = 1; }
+    auto it = levelAt.find(p.id);
+    if (it != levelAt.end() && it->second.leanDeg > 0 && Dist(it->second.at, p.p) < 0.05) {
+        snprintf(b, sizeof b, "a truck stood here %.0f deg %s: Steady Loader would not load it", it->second.leanDeg, it->second.leanNose ? "nose up or down" : "leaning sideways"); notes.push_back(b); level = 2; }
 }
 
 // on to the flattest stand it can drive to in one go: ahead, up to 11 m, veering up to 2.5 m to a side and turning up to 20 deg,
