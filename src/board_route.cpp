@@ -129,7 +129,8 @@ void Board::PumpNav() {
     std::vector<RoadIn> in;
     for (auto& r : staked) { auto p = prefs.find(r.key); in.push_back(RoadIn{r.pts, p == prefs.end() ? 0 : p->second.lanes}); }
     for (auto& r : roads) in.push_back(RoadIn{r.pts, r.oneLane || r.exact ? 1 : 2, r.exact});
-    if (!navGrid) { for (auto& r : in) if (!r.lanes) r.lanes = 1; graphDirty = false; InstallNet(BuildNet(in, nullptr), nullptr); return; }
+    std::vector<V2> marks; for (auto& w : ways) if (w.bay) marks.push_back(w.p);
+    if (!navGrid) { for (auto& r : in) if (!r.lanes) r.lanes = 1; graphDirty = false; InstallNet(BuildNet(in, nullptr, marks), nullptr); return; }
     if (netBusy) return;
     if (!worker) worker = std::make_unique<NavWorker>(ownThread);
     if (!navOut) navOut = std::make_shared<NavOut>();
@@ -137,7 +138,7 @@ void Board::PumpNav() {
     graphDirty = gridDirty = false; netBusy = true;
     worker->Post([=]() mutable {
         auto t0 = std::chrono::steady_clock::now(); std::shared_ptr<const CostGrid> g = old; if (newGrid) g = MakeCostGrid(*grid);
-        std::shared_ptr<const Net> n = oldNet; if (newRoads || !n || !g || !NetStillGood(*n, *g)) n = BuildNet(in, g.get());
+        std::shared_ptr<const Net> n = oldNet; if (newRoads || !n || !g || !NetStillGood(*n, *g)) n = BuildNet(in, g.get(), marks);
         std::lock_guard<std::mutex> l(out->mu); out->fresh = true; out->grid = g; out->net = n; out->netId = id; out->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     });
     if (!ownThread) PumpNav();
@@ -150,6 +151,12 @@ void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostG
     bool changed = n != net; net = n; ground = g;
     if (changed) condDirty = true;   // (roads of "auto" lanes may have been found one or two lanes)
     if (changed) { for (auto& kv : runs) kv.second.held.clear(), kv.second.exits.clear(); locks.clear(); }   // sections have other numbers now
+    if (changed && net) for (auto& h : net->hints) {   // a long one-lane stretch with nowhere to pass: said once
+        const size_t k = (size_t)h.road; std::string name = "a road";
+        if (k < staked.size()) { auto p = prefs.find(staked[k].key); name = p != prefs.end() && !p->second.name.empty() ? p->second.name : staked[k].name; } else if (k - staked.size() < roads.size()) name = roads[k - staked.size()].name;
+        char b[300]; snprintf(b, sizeof b, "%s: %.0f m of one lane with nowhere to pass. A passing place beside %.0f, %.0f (30 m long, 4.5 m of level ground to the side) would cut it into %.0f m and %.0f m", name.c_str(), h.len, h.at.x, h.at.z, h.a, h.b);
+        if (hintSaid.insert(b).second) Log(0, "%s", b);
+    }
     if (!ground) return;
     for (auto& kv : runs) {
         TruckRun& r = kv.second; if (r.planning) { if (changed) { r.planning = false; r.ask = true; } continue; }
@@ -637,7 +644,7 @@ int Board::RoomAfter(const TruckRun& r, size_t last) const {
 double Board::HoldBefore(const TruckRun& r, size_t idx) const {
     const Span& sp = r.path.spans[idx]; const double at = sp.s0 - set.holdDist, len = GeometryOf(Kind::Hauler).len; double best = std::max(r.s, at);
     if (r.s > at) return best;
-    const double from = std::max(r.s, idx ? r.path.spans[idx - 1].s1 + len + 2 : 0.0);
+    const double from = std::max(r.s, idx ? r.path.spans[idx - 1].s1 + len + 4.5 : 0.0);   // (its tail well off the stretch it came by: that road is given up 3 m past its end, ReleaseLocks, and it stops a little short)
     std::vector<V2> theirs;   // where those who come out of it go
     Box box;   // (speed only: a point further than 4.2 m from the box round theirs is further from every one of them)
     for (auto& kv : runs) if (kv.first != r.name) for (auto& q : kv.second.path.spans) if (q.sec == sp.sec && q.entry != sp.entry && kv.second.s < q.s1 + 60) {
@@ -657,9 +664,10 @@ double Board::HoldBefore(const TruckRun& r, size_t idx) const {
 // take the section at spans[idx] and every section that follows it too closely to wait between: all or none
 bool Board::TryChain(TruckRun& r, size_t idx) {
     const auto& sp = r.path.spans;
-    // (too close: one waiting between them would not be clear of both. HoldBefore puts it 14 m further back than holdDist even
-    // when nobody comes, and RoomAfter wants its tail 3 m off the first: a shorter passing place has no room, and nobody went on)
-    size_t k = idx; const double gap = std::max(30.0, set.holdDist + 14 + GeometryOf(Kind::Hauler).len + 3);
+    // (too close: one waiting between them would not be clear of both. It stands holdDist short of the next, in its own lane, and
+    // RoomAfter wants its tail 3 m off the first: a shorter passing place has no room, and nobody went on. A lay-by of 26 m is
+    // enough: there the two lanes lie side by side from end to end, and the one waiting is clear of the one that comes out)
+    size_t k = idx; const double gap = set.holdDist + GeometryOf(Kind::Hauler).len + 3;
     while (k + 1 < sp.size() && sp[k + 1].s0 - sp[k].s1 < gap) k++;
     auto drop = [&] { for (size_t i = idx; i <= k; i++) locks[sp[i].sec].waiting.erase(r.name); };
     // one queue, in the order they stand: nobody takes the road from behind another that has yet to go in, and one that did gives it back

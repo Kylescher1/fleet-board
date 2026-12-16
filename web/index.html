@@ -3929,6 +3929,7 @@ function roadCard(r) {
   else h += `<div class="muted">${r.oneLane ? "One lane: trucks going one way take turns with those coming the other way, and wait " + (S.settings.holdDist || 12) + " m before it." : "Two lanes: trucks keep right and pass each other."}</div>`;
   h += manualRoadHtml(r);
   if (bad > 1) h += `<div class="need"><b>${bad} m of it can't be driven</b>It is too steep there, under water, or a tree or a drop is too close.</div>`;
+  if (r.bayHint) { const b = r.bayHint; h += `<div class="need"><b>${b.len} m of one lane with nowhere to pass</b>Only one truck at a time can be on it, so it sets how many loads an hour the haul can make. A passing place beside ${Math.round(b.roadX)}, ${Math.round(b.roadZ)} would cut it into ${b.a} m and ${b.b} m: 30 m of level ground 4.5 m to one side of the road (a grading job makes it). ${r.lanes !== "auto" ? "This road's lanes are set by hand, so mark the place when it is made, or now if two trucks can pass there as it is." : "The board finds it by itself once the ground is there; if two trucks can pass there as it is, mark it."}<div class="btns"><button class="btn sm" data-bayshow="1">Show</button> <button class="btn sm" data-baymark="1">Mark a passing place there</button></div></div>`; }
   h += `<div class="muted" style="margin-top:6px">${staked ? STAKED + "." : "Drag its points to reshape it. Drop a point on another road, anywhere along it, to join them."}</div>`;
   h += `<div class="btns"><button class="btn sm" data-showr3="1">Show on the map</button>${staked ? "" : `<button class="btn danger sm" data-del="1">Delete</button>`}</div>`;
   return h + roadWorkHtml(r) + `</div>`;
@@ -4097,6 +4098,9 @@ function bindIn(P) {
   P.querySelectorAll("[data-pslope]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pslope, gradeSlope: +el.value || 0 })));
   P.querySelectorAll("[data-pgrade]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pgrade, grade: el.value === "" ? null : +el.value })));
   P.querySelectorAll("[data-rname]").forEach((el) => (el.onchange = () => api("road.set", { id: +el.dataset.rname, name: el.value })));
+  { const rb = ui.sel && ui.sel.type === "road" ? allRoads().find((q) => q.id === ui.sel.id) : null, b = rb && rb.bayHint;   // a passing place proposed for this road
+    P.querySelectorAll("[data-bayshow]").forEach((el) => (el.onclick = () => b && centerOn(b.x, b.z)));
+    P.querySelectorAll("[data-baymark]").forEach((el) => (el.onclick = () => b && api("way.set", { x: b.roadX, z: b.roadZ, bay: true, name: "Passing place" }).then((q) => q.ok && toast("Passing place marked: two lanes for 36 m there", false, { ok: true })))); }
   P.querySelectorAll("[data-lanes]").forEach((el) => (el.onchange = () => api("road.set", { id: ui.sel.id, oneLane: el.dataset.lanes === "1" })));
   P.querySelectorAll("[data-del]").forEach((el) => (el.onclick = deleteSelected));
   P.querySelectorAll("[data-center]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); centerOn(p.x, p.z); }));
@@ -4581,6 +4585,7 @@ function manualMenu(x, y, w) {   // right-click on a waypoint or a path point: t
     items.push({ text: "Rename…", fn: () => { const n = prompt("Name of this waypoint", wp.name); if (n) api("way.set", { id: wp.id, name: n }); } });
     if (wp.h != null) items.push({ text: "Any way it faces there", fn: () => api("way.set", { id: wp.id, h: null }) });
     else items.push({ text: "Give it a way to face (then drag its arrow)", fn: () => api("way.set", { id: wp.id, h: 0 }) });
+    items.push({ text: wp.bay ? "No longer a passing place" : "A passing place: two lanes for 36 m of the road here", fn: () => api("way.set", { id: wp.id, bay: !wp.bay }) });
     items.push("-", { text: "Delete", fn: () => api("way.del", { id: wp.id }) });
   } else {
     const p = placeById(h.place), pts = p[h.which]; items.push({ head: `${p.name}: ${h.which} path, point ${h.i + 1}` });
@@ -4615,7 +4620,7 @@ function manualWaysHtml() {
   const ws = mpWays(); if (!ws.length) return `<div class="muted" style="padding:8px 4px 0">Waypoints (W): points a job's trucks must pass on their way, set in the job.</div>`;
   const k = "pl3ways", open = folds[k] !== false;
   let h = `<button class="fold grp3" data-fold="${k}" aria-expanded="${open}">Waypoints<span class="r">${ws.length}</span></button>`;
-  if (open) h += ws.map((w) => `<div class="row p3"><span style="color:${MP.way}">&#x25C6;</span> <input value="${esc(w.name)}" data-mpwname="${w.id}" maxlength="40" style="width:90px" aria-label="waypoint name"> <span class="muted">${w.h != null ? "faces " + Math.round(w.h) + "°" : "any way"}</span> <button class="btn sm" data-mpwshow="${w.id}">Show</button><button class="btn danger sm" data-mpwdel="${w.id}">Delete</button></div>`).join("");
+  if (open) h += ws.map((w) => `<div class="row p3"><span style="color:${MP.way}">&#x25C6;</span> <input value="${esc(w.name)}" data-mpwname="${w.id}" maxlength="40" style="width:90px" aria-label="waypoint name"> <span class="muted">${w.bay ? "passing place" : w.h != null ? "faces " + Math.round(w.h) + "°" : "any way"}</span> <button class="btn sm" data-mpwshow="${w.id}">Show</button><button class="btn danger sm" data-mpwdel="${w.id}">Delete</button></div>`).join("");
   return h;
 }
 function bindManual(P) {

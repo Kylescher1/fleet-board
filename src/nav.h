@@ -45,8 +45,15 @@ struct Net {
     std::vector<std::vector<V2>> links; std::vector<Info> info;
     std::vector<std::pair<V2, V2>> dropped;                // stretches of road nothing can drive
     std::vector<uint8_t> onRoad;                           // per CostGrid sample: 1 on a road's strip
+    // a long one-lane section with no place to pass on it, and where a lay-by would do the most for the least digging: beside
+    // `at` on the road, its middle at `p` (4.4 m off the line, 30 m long); it would cut `len` m of one lane into a and b
+    struct BayHint { int road = -1, sec = -1; V2 at, p; double len = 0, a = 0, b = 0, work = 0; };   // work: m the ground there is off the road's level, on average
+    std::vector<BayHint> hints;
 };
-std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* g);
+constexpr double BAY = 26;        // m: the shortest two-lane stretch worth having between one-lane ones: a truck (10.5 m) waits in it, its tail clear of the one end and holdDist short of the other
+constexpr double BAY_MARK = 18;   // m: a passing place marked by hand makes the road two lanes this far each way from the mark
+constexpr double BAY_ASK = 250;   // m: a one-lane section longer than this gets a hint where to make a passing place
+std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* g, const std::vector<V2>& bays = {});   // bays: passing places marked by hand
 bool NetStillGood(const Net& n, const CostGrid& g);        // new ground: every stretch is as drivable as it was
 void MakeSpans(Path& p, const Net& n);                      // the one-lane sections on a path, from its points' tags
 bool Retag(Path& p, const Net& n, double fromS);            // the same path on another net; false: it needs a new one

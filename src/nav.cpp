@@ -231,7 +231,6 @@ struct Maker {
         n.links.push_back(pts);
     }
 };
-constexpr double BAY = 40;   // m: the shortest two-lane stretch worth having between one-lane ones (a truck waits in it, clear of both ends)
 bool Wide(const CostGrid& g, V2 a, V2 b) {   // room for two trucks side by side: level and clear 4 m to both sides
     V2 d = Unit(b - a), r{-d.z, d.x}; int k = std::max(1, (int)std::ceil(Dist(a, b) / 2));
     for (int i = 0; i <= k; i++) {
@@ -301,7 +300,47 @@ void Bays(Net& n, const CostGrid& g) {
 }
 }  // namespace
 
-std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* g) {
+// Where to make a passing place on a long one-lane section that has none: near its middle, on the side where the ground beside
+// the road is nearest the road's own level over 30 m (the least to cut or fill), dry and clear of trees.
+static void Hints(Net& n, const CostGrid& g) {
+    for (int sec = 0; sec < n.nSec; sec++) {
+        const auto& ends = n.secEnds[sec]; if (ends.size() != 2) continue;
+        // the section as a chain, from one end to the other
+        std::vector<int> nodes{ends[0]}; std::vector<double> at{0}; std::map<int, int> roads; int last = -1;
+        for (;;) {
+            int nd = nodes.back(), next = -1; for (int e : n.nodes[nd].edges) if (e != last && n.edges[e].sec == sec) { next = e; break; }
+            if (next < 0 || nodes.size() > n.nodes.size()) break;
+            const Net::Edge& E = n.edges[next]; nodes.push_back(E.a == nd ? E.b : E.a); at.push_back(at.back() + E.len); roads[E.road]++; last = next;
+            if (nodes.back() == ends[1]) break;
+        }
+        const double L = at.back(); const int m = (int)nodes.size(); if (L < BAY_ASK || nodes.back() != ends[1] || m < 6) continue;
+        int road = -1, most = 0; for (auto& kv : roads) if (kv.second > most) { most = kv.second; road = kv.first; }
+        if (road < 0) continue;
+        auto P = [&](int i) { return n.nodes[nodes[i]].p; };
+        double best = DBL_MAX; Net::BayHint h;
+        for (int i = 1; i + 1 < m; i++) {
+            if (at[i] < 0.35 * L || at[i] > 0.65 * L) continue;   // (the longer part sets how many loads an hour the road carries: near the middle or not at all)
+            for (double side : {-1.0, 1.0}) {
+                double work = 0; int k = 0; bool can = true;
+                for (int j = 1; j + 1 < m && can; j++) {
+                    if (std::fabs(at[j] - at[i]) > 15) continue;
+                    V2 d = Unit(P(j + 1) - P(j - 1)), r{-d.z * side, d.x * side};
+                    for (double o : {3.0, 5.0, 7.0}) {
+                        V2 q = P(j) + r * o; if (!g.In(q, 4)) { can = false; break; }
+                        int c = g.At(q); work += std::fabs(g.y[c] - g.Y(P(j))) + (g.water[c] > 0.3 ? 3 : 0) + (g.treeD[c] < 2.5 ? 1 : 0); k++;
+                    }
+                }
+                if (!can || !k) continue;
+                work /= k; double score = (work + 0.2) * (1 + 3 * std::fabs(at[i] - L / 2) / L);   // off the middle, the longer part stays long
+                if (score < best) { V2 d = Unit(P(i + 1) - P(i - 1)); best = score; h.at = P(i); h.p = P(i) + V2{-d.z * side, d.x * side} * 4.4; h.a = at[i]; h.b = L - at[i]; h.work = work; }
+            }
+        }
+        if (best == DBL_MAX) continue;
+        h.road = road; h.sec = sec; h.len = L; n.hints.push_back(h);
+    }
+}
+
+std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* g, const std::vector<V2>& marks) {
     auto out = std::make_shared<Net>(); Net& n = *out; Maker M{n}; n.info.resize(roads.size());
     for (size_t r = 0; r < roads.size(); r++) {
         std::vector<V2> s;
@@ -388,6 +427,8 @@ std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* 
             M.Link((int)i, to, std::vector<V2>(p.begin() + 1, p.end() - 1));
         }
     }
+    // a passing place marked by hand: two lanes there, whatever the ground looks like
+    for (auto& e : n.edges) { if (e.road < 0) continue; V2 mid = (n.nodes[e.a].p + n.nodes[e.b].p) * 0.5; for (V2 q : marks) if (Dist(mid, q) < BAY_MARK) e.lanes = 2; }
     if (g) Bays(n, *g);
     // lanes: where the ground is level and wide two trucks can pass, if such a stretch is long enough to wait in
     for (auto& e : n.edges) {
@@ -428,6 +469,7 @@ std::shared_ptr<Net> BuildNet(const std::vector<RoadIn>& roads, const CostGrid* 
         }
         n.info[r].oneLane = roads[r].lanes == 0 ? (one || !any) : roads[r].lanes == 1;
     }
+    if (g) Hints(n, *g);
     if (g) {
         n.onRoad.assign(g->y.size(), 0); int R = (int)std::ceil(2.5 / g->step);
         for (auto& e : n.edges) {

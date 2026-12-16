@@ -325,7 +325,7 @@ std::string Board::ManualJobRead(Job& j, const Json& c) {
 }
 Json Board::WaysJ() const {
     Json a = Json::Arr();
-    for (auto& w : ways) { Json x = Json::Obj(); x.Set("id", w.id); x.Set("name", w.name); x.Set("x", w.p.x); x.Set("z", w.p.z); x.Set("h", w.hasH ? Json(Wrap(w.h) / DEG) : Json()); a.Push(x); }
+    for (auto& w : ways) { Json x = Json::Obj(); x.Set("id", w.id); x.Set("name", w.name); x.Set("x", w.p.x); x.Set("z", w.p.z); x.Set("h", w.hasH ? Json(Wrap(w.h) / DEG) : Json()); if (w.bay) x.Set("bay", true); a.Push(x); }
     return a;
 }
 void Board::ManualToPlan(Json& plan) const { if (!ways.empty()) plan.Set("waypoints", WaysJ()); }
@@ -334,7 +334,7 @@ void Board::ManualFromPlan(const Json& plan) {
     for (size_t i = 0; i < plan["waypoints"].Size(); i++) {
         const Json& q = plan["waypoints"][i]; Waypoint w; w.id = (int)q["id"].Num(); w.p = {q["x"].Num(), q["z"].Num()};
         if (w.id <= 0 || !std::isfinite(w.p.x) || !std::isfinite(w.p.z)) continue;
-        w.name = q["name"].Str("W").substr(0, 40); w.hasH = q["h"].t == Json::NUM && std::isfinite(q["h"].Num()); w.h = w.hasH ? Wrap(q["h"].Num() * DEG) : 0;
+        w.name = q["name"].Str("W").substr(0, 40); w.hasH = q["h"].t == Json::NUM && std::isfinite(q["h"].Num()); w.h = w.hasH ? Wrap(q["h"].Num() * DEG) : 0; w.bay = q["bay"].Bool();
         ways.push_back(w); nextId = std::max(nextId, w.id + 1);
     }
     for (auto& j : jobs) for (auto* v : {&j.viaLoad, &j.viaDump}) v->erase(std::remove_if(v->begin(), v->end(), [&](int id) { for (auto& w : ways) if (w.id == id) return false; return true; }), v->end());
@@ -351,13 +351,14 @@ Json Board::ManualCommand(const std::string& op, const Json& c) {
             Waypoint n; n.id = nextId++; n.p = p;
             for (int k = 1;; k++) { std::string s = "W" + std::to_string(k); bool used = false; for (auto& x : ways) if (x.name == s) used = true; if (!used) { n.name = s; break; } }
             ways.push_back(n); w = &ways.back();
-        } else if (c.Has("x") && c.Has("z")) { V2 p{c["x"].Num(), c["z"].Num()}; if (std::isfinite(p.x) && std::isfinite(p.z)) w->p = p; }
+        } else if (c.Has("x") && c.Has("z")) { V2 p{c["x"].Num(), c["z"].Num()}; if (std::isfinite(p.x) && std::isfinite(p.z)) { if (w->bay && Dist(p, w->p) > 0.1) RoadsChanged(); w->p = p; } }
+        if (c.Has("bay") && c["bay"].Bool() != w->bay) { w->bay = c["bay"].Bool(); RoadsChanged(); if (w->bay) Log(0, "%s: a passing place, the road by it is two lanes for %.0f m", w->name.c_str(), 2 * BAY_MARK); }
         if (c.Has("h")) { w->hasH = c["h"].t == Json::NUM && std::isfinite(c["h"].Num()); w->h = w->hasH ? Wrap(c["h"].Num() * DEG) : 0; }
         if (c.Has("name") && !c["name"].Str().empty()) w->name = c["name"].Str().substr(0, 40);
         Json o = MOk(); o.Set("id", w->id); return o;
     }
     if (op == "way.del") {
-        int id = (int)c["id"].Num(); size_t n = ways.size();
+        int id = (int)c["id"].Num(); size_t n = ways.size(); for (auto& w : ways) if (w.id == id && w.bay) RoadsChanged();   // (a passing place: the road is as its ground has it again)
         ways.erase(std::remove_if(ways.begin(), ways.end(), [&](const Waypoint& w) { return w.id == id; }), ways.end());
         if (n == ways.size()) return MErr("no such waypoint");
         for (auto& j : jobs) for (auto* v : {&j.viaLoad, &j.viaDump}) v->erase(std::remove(v->begin(), v->end(), id), v->end());

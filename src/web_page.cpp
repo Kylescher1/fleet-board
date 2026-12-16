@@ -3961,6 +3961,7 @@ function roadCard(r) {
   else h += `<div class="muted">${r.oneLane ? "One lane: trucks going one way take turns with those coming the other way, and wait " + (S.settings.holdDist || 12) + " m before it." : "Two lanes: trucks keep right and pass each other."}</div>`;
   h += manualRoadHtml(r);
   if (bad > 1) h += `<div class="need"><b>${bad} m of it can't be driven</b>It is too steep there, under water, or a tree or a drop is too close.</div>`;
+  if (r.bayHint) { const b = r.bayHint; h += `<div class="need"><b>${b.len} m of one lane with nowhere to pass</b>Only one truck at a time can be on it, so it sets how many loads an hour the haul can make. A passing place beside ${Math.round(b.roadX)}, ${Math.round(b.roadZ)} would cut it into ${b.a} m and ${b.b} m: 30 m of level ground 4.5 m to one side of the road (a grading job makes it). ${r.lanes !== "auto" ? "This road's lanes are set by hand, so mark the place when it is made, or now if two trucks can pass there as it is." : "The board finds it by itself once the ground is there; if two trucks can pass there as it is, mark it."}<div class="btns"><button class="btn sm" data-bayshow="1">Show</button> <button class="btn sm" data-baymark="1">Mark a passing place there</button></div></div>`; }
   h += `<div class="muted" style="margin-top:6px">${staked ? STAKED + "." : "Drag its points to reshape it. Drop a point on another road, anywhere along it, to join them."}</div>`;
   h += `<div class="btns"><button class="btn sm" data-showr3="1">Show on the map</button>${staked ? "" : `<button class="btn danger sm" data-del="1">Delete</button>`}</div>`;
   return h + roadWorkHtml(r) + `</div>`;
@@ -3985,13 +3986,13 @@ const SETTING_GROUPS = [
     ["gradeSpeed", "Grading speed", "km/h", 0.5, 1, 12, 5, "A dozer's speed with its blade on the ground, grading or regrading."],
     ["bladeWidth", "Blade width", "m", 0.1, 1.5, 8, 3.6, "How wide one pass is. A wider road takes more passes, each overlapping the last a little."],
     ["bladeSeconds", "Blade up or down in", "s", 0.5, 0.5, 10, 2.5, "How long the blade input is held to lift it fully. Lowering takes a little longer, so that it reaches the ground."],
-    ["gradeEveryTrips", "Worn out after", "trips", 5, 5, 500, 40, "Haul trips over a road's whole length before it counts as worn out. Upkeep jobs come back before that."],
+    ["gradeEveryTrips", "Worn out after", "trips", 5, )FBPAGE",
+    R"FBPAGE(5, 500, 40, "Haul trips over a road's whole length before it counts as worn out. Upkeep jobs come back before that."],
     ["feedBelow", "Feed the face below", "m", 0.1, 0.3, 8, 1.5, "A dozer feeding a dig face waits while the pile there already stands this high over the loader's ground."],
     ["bladeRate", "Blade speed", "m/s", 0.05, 0.05, 2, 0.3, "How fast a dozer's blade goes up and down at full input. Used only where the game does not show where the blade is."]]],
   ["Rollers", [
     ["rollYield", "Stand aside at most", "s", 5, 10, 600, 60, "A roller pulls aside between passes for trucks that wait. After this long it takes its stretch back as soon as no truck is on it; trucks then wait one pass."],
-    ["vibValue", "Vibration input on", "", 0.1, -1, 1, 1, "What the vibration input below is )FBPAGE",
-    R"FBPAGE(set to during a pass (0 between passes). Not checked in the game yet."]]],
+    ["vibValue", "Vibration input on", "", 0.1, -1, 1, 1, "What the vibration input below is set to during a pass (0 between passes). Not checked in the game yet."]]],
 ];
 const SETTING_LIST = SETTING_GROUPS.flatMap((g) => g[1]), SETTING_SEAT = false, SETTING_ORE = true;   // driveWhileSeated, oreFirst, normally
 const settingOff = (k, def) => { const v = (S.settings || {})[k]; return v != null && (typeof def === "number" ? Math.abs(v - def) > 1e-6 : v !== def); };
@@ -4097,14 +4098,14 @@ function bindIn(P) {
   P.querySelectorAll("[data-p]").forEach((el) => (el.onclick = () => { const p = placeById(+el.dataset.p); select({ type: "place", id: p.id }); centerOn(p.x, p.z); }));
   P.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => { const r = roadById(+el.dataset.r); select({ type: "road", id: r.id }); showRoad(r); }));
   P.querySelectorAll("[data-act]").forEach((el) => (el.onclick = () => { const m = machine(ui.sel.id), a = m && machineActions(m).find((q) => q.id === el.dataset.act), r = el.getBoundingClientRect(); menuAt = [r.left, r.bottom + 4]; if (a) a.fn(); }));
-  P.querySelectorAll("[data-stop]").forEach((el) => (el.onclick = () => api("machine.stop", { name: ui.sel.id }).then((r) => r.ok && toast("Stopped"))));
+  P.querySelectorAll("[data-stop]").)FBPAGE",
+    R"FBPAGE(forEach((el) => (el.onclick = () => api("machine.stop", { name: ui.sel.id }).then((r) => r.ok && toast("Stopped"))));
   P.querySelectorAll("[data-lab]").forEach((el) => (el.onclick = () => { ui.lab = ui.lab === ui.sel.id ? null : ui.sel.id; api("lab.watch", { name: ui.lab || "" }); renderSide(true); }));
   P.querySelectorAll("[data-test]").forEach((el) => (el.onclick = () => api("machine.test", { name: ui.sel.id, what: el.dataset.test }).then((r) => r.ok && toast("Testing… watch the log"))));
 
   P.querySelectorAll("[data-digsetup]").forEach((el) => (el.onclick = () => api("digger.setup", { name: ui.sel.id })));
   P.querySelectorAll("[data-digforget]").forEach((el) => (el.onclick = () => api("digger.forget", { name: ui.sel.id })));
-  P.querySelectorAll("[data-bladeok]").forEach((el) => (el.oncl)FBPAGE",
-    R"FBPAGE(ick = () => api("lab.bladeok", { name: ui.sel.id, ok: el.dataset.bladeok === "1" })));
+  P.querySelectorAll("[data-bladeok]").forEach((el) => (el.onclick = () => api("lab.bladeok", { name: ui.sel.id, ok: el.dataset.bladeok === "1" })));
   P.querySelectorAll("[data-rgroad]").forEach((el) => (el.onclick = () => { const r = roadById(+el.dataset.rgroad); if (!r) return; const g = (S.regrades || []).filter((x) => x.machine === ui.sel.id && x.road === r.id).pop() || {};
     Object.assign(rwOf(r), { mode: "regrade", who: ui.sel.id }, g.id ? { s0: g.s0 || 0, s1: g.s1 > 0 ? g.s1 : "", group: g.gradeGroup ?? -1, depth: g.depth || 0, crown: !!g.crown, tol: Math.round((g.tol || 0.08) * 100), rounds: g.maxRounds || 5 } : {}); select({ type: "road", id: r.id }); }));
   P.querySelectorAll("[data-rgstop]").forEach((el) => (el.onclick = () => api("regrade.stop", { id: +el.dataset.rgstop })));
@@ -4131,6 +4132,9 @@ function bindIn(P) {
   P.querySelectorAll("[data-pslope]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pslope, gradeSlope: +el.value || 0 })));
   P.querySelectorAll("[data-pgrade]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pgrade, grade: el.value === "" ? null : +el.value })));
   P.querySelectorAll("[data-rname]").forEach((el) => (el.onchange = () => api("road.set", { id: +el.dataset.rname, name: el.value })));
+  { const rb = ui.sel && ui.sel.type === "road" ? allRoads().find((q) => q.id === ui.sel.id) : null, b = rb && rb.bayHint;   // a passing place proposed for this road
+    P.querySelectorAll("[data-bayshow]").forEach((el) => (el.onclick = () => b && centerOn(b.x, b.z)));
+    P.querySelectorAll("[data-baymark]").forEach((el) => (el.onclick = () => b && api("way.set", { x: b.roadX, z: b.roadZ, bay: true, name: "Passing place" }).then((q) => q.ok && toast("Passing place marked: two lanes for 36 m there", false, { ok: true })))); }
   P.querySelectorAll("[data-lanes]").forEach((el) => (el.onchange = () => api("road.set", { id: ui.sel.id, oneLane: el.dataset.lanes === "1" })));
   P.querySelectorAll("[data-del]").forEach((el) => (el.onclick = deleteSelected));
   P.querySelectorAll("[data-center]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); centerOn(p.x, p.z); }));
@@ -4205,14 +4209,14 @@ const HELP = [
     <li>In <b>Jobs</b>, add trucks and press <b>Start</b>.</li></ol>
     <h4>A whole area: an ore site</h4><p><b>Ore site</b> ${KEY("A")}: press and drag a rectangle over the ore, or click round it and double-click. The loader digs it out point by point, the row nearest it first, and the load spot follows. A point is done when the ground there has come down (1.5 m, or to the height you set), or after 8 truckloads where the ground can't be read. Its card in <b>Places</b> shows how far it has got.</p>
     <h4>An excavator loads the trucks</h4><p>A mod excavator (such as the DRM EX-55 or the Long Reach Excavator) can be a job's loader: right-click it and press <b>Load trucks with it</b>, or choose it in a job's <b>Setup</b> like a wheel loader. It digs in front of where it stands and swings to a truck at the load spot beside it. The first time a job with it starts, the board sets it up (about a minute): it must stand on flat ground with nobody in it, and everybody 15 m away while it moves each control a little. The job card shows how far it has got, and starts the job when it is done. The setup is kept for that excavator. The game's own excavator can't be used: the pickers say why.</p>
-    <h4>Who loads the trucks</h4><p><b>Steady Loader</b>, a separate mod, drives the loader. Without it, load each hauler yourself when it stands at the load spot, and press <b>Loaded, go tip</b> on it.</p>
+    <h4>Who loads the trucks</h4><p><b>Steady Loader</b>, a separate mod, drives the loader. Without it, load each hauler yourself when it stands at the load s)FBPAGE",
+    R"FBPAGE(pot, and press <b>Loaded, go tip</b> on it.</p>
     <h4>Change it later</h4><p>Drag a place on the map to move it, drag its round handle to turn it. <b>Setup</b> has the job's loader, its places and the number of buckets per truck. <b>Pause</b> holds the trucks where they are.</p>`],
   ["roads", "Roads", () => `<p>Trucks find their own way along every road on the map, whether you staked it in the game with grade sticks or drew it here ${KEY("R")}, and across gaps between roads.</p>
     <p>To draw one, click along it and double-click to finish. Start or end on any other road, anywhere along it, to join them. To close a gap your own way, draw a road over it.</p>
     <p>You can also record one: right-click a machine, pick <b>Record a road as it drives</b>, and drive it.</p>
     <p>Mark narrow roads <b>one lane</b> ${KEY("O")} and trucks take turns on them. On two lanes they keep right and pass each other.</p>
-    <h4>Your own way</h4><p>Select a load, dump or park place and press ${KEY("E")} to draw its <b>way in</b>: click where trucks start on it and along it; it ends on the mark. ${KEY("X")} draws its <b>way out</b>, from the mark. ${KEY("B")} switches between driving it forwards and <b>backing</b> along it (the line is then the one the back of the truck takes, as into a feeder). Trucks find their own way to its start)FBPAGE",
-    R"FBPAGE(, then drive it as drawn. A bend too tight for a hauler is refused, saying why.</p>
+    <h4>Your own way</h4><p>Select a load, dump or park place and press ${KEY("E")} to draw its <b>way in</b>: click where trucks start on it and along it; it ends on the mark. ${KEY("X")} draws its <b>way out</b>, from the mark. ${KEY("B")} switches between driving it forwards and <b>backing</b> along it (the line is then the one the back of the truck takes, as into a feeder). Trucks find their own way to its start, then drive it as drawn. A bend too tight for a hauler is refused, saying why.</p>
     <p><b>Waypoints</b> ${KEY("W")}: points a job's trucks pass, in order, on the way to the load or the dump (set them in the job). Drag one to move it, drag its arrow to set the way trucks face there.</p>
     <p>A road marked <b>exact line</b> (its card, or right-click it) is driven exactly as drawn: no keeping right, no wandering. It is one lane.</p>`],
   ["safe", "Staying safe", () => `<p>Machines on jobs stop for people and for anything in their way.</p>
@@ -4329,7 +4333,8 @@ function renderGuide() {
   guideDrawn = h; guideEl.innerHTML = h; guideEl.classList.toggle("show", show); guideEl.scrollTop = top;
   if (f) { const b = guideEl.querySelector(`[data-g="${f}"]`); if (b) b.focus({ preventScroll: true }); }
 }
-function guideOpen() { guide.hidden = guide.shut = false; guideSave(); renderGuide(); }
+function guideOpen() { guide.hidde)FBPAGE",
+    R"FBPAGE(n = guide.shut = false; guideSave(); renderGuide(); }
 function guideShow() { guideOpen(); if (!connected || !S.host) toast("The list shows once this game drives the site"); }
 function guideDig() {
   const b = toolRect("dig"), ls = S.machines.filter((m) => canLoad(m));
@@ -4342,8 +4347,7 @@ guideEl.onclick = (e) => {
   else if (a === "hide") { guide.hidden = true; toast("Put away. It is in Settings and in the help (?)"); }
   else if (a === "help") openHelp("start"); else if (a === "send") startSend(); else if (a === "dig") guideDig(); else if (a === "load") setTool("load"); else if (a === "jobs") setTab("jobs");
   else if (a === "newjob") api("job.set", {}).then((r) => r.ok && setTab("jobs"));
-  else if (j && a === "dump") { ui.pick = { job: j.id, field: "dump" }; setTool("dump"); setHint(`Press where the truck's front should stop to tip, drag the way it drives in. It go)FBPAGE",
-    R"FBPAGE(es into <b>${esc(j.name)}</b> · Esc to cancel`); }
+  else if (j && a === "dump") { ui.pick = { job: j.id, field: "dump" }; setTool("dump"); setHint(`Press where the truck's front should stop to tip, drag the way it drives in. It goes into <b>${esc(j.name)}</b> · Esc to cancel`); }
   else if (j && a === "add") { const m = guideTruck(j); if (m) api("job.set", { id: j.id, addTruck: m.name }).then((r) => { if (r.ok) { toast(`${nice(m.name)} is on ${j.name}`); setTab("jobs"); } }); }
   else if (j && a === "pick") { setTab("jobs"); startPick(j.id, "truck"); }
   else if (j && a === "start") api("job.start", { id: j.id }).then((r) => { if (r.ok) { toast(`${j.name} is running`); setTab("jobs"); } });
@@ -4465,7 +4469,8 @@ function bindSites(P) {
   }));
   P.querySelectorAll("[data-sshow]").forEach((el) => (el.onclick = () => { const s = siteById(sid()); if (s) showSite(s); }));
   P.querySelectorAll("[data-sskip]").forEach((el) => (el.onclick = () => api("site.skip", { id: sid() })));
-  P.querySelectorAll("[data-sreset]").forEach((el) => (el.onclick = () => { const s = siteById(sid()); if (s && confirm(`Dig all of ${s.name} again, from the first point?`)) api("site.reset", { id: s.id }); }));
+  P.querySelectorAll("[data-sreset]").forEach((el) => (el.onclic)FBPAGE",
+    R"FBPAGE(k = () => { const s = siteById(sid()); if (s && confirm(`Dig all of ${s.name} again, from the first point?`)) api("site.reset", { id: s.id }); }));
 }
 async function deleteSite(id) {
   const s = siteById(id); if (!s) return;
@@ -4480,8 +4485,7 @@ async function deleteSite(id) {
 // manualDraw, manualHit/Down/Move/Up, manualKey, manualMenu, manualHint and the …Html/bind… functions below.
 //   E: draw the selected place's entry path (from where it starts, towards the place; it ends on the mark by itself)
 //   X: draw its exit path (from the mark on). B while drawing: forwards / backing. Enter or double-click: done. Esc: a point back.
-//   W: put a waypoint)FBPAGE",
-    R"FBPAGE( (drag to set the way it faces). Drag waypoints and path points to move them; right-click them for more.
+//   W: put a waypoint (drag to set the way it faces). Drag waypoints and path points to move them; right-click them for more.
 const MP = { entry: "#0b8a74", exit: "#8a4fd0", way: "#c2306f", exact: "#1d1a16", bad: "#d33" };
 const mpWays = () => S.waypoints || [];
 const mpWay = (id) => mpWays().find((w) => w.id === id);
@@ -4618,6 +4622,7 @@ function manualMenu(x, y, w) {   // right-click on a waypoint or a path point: t
     items.push({ text: "Rename…", fn: () => { const n = prompt("Name of this waypoint", wp.name); if (n) api("way.set", { id: wp.id, name: n }); } });
     if (wp.h != null) items.push({ text: "Any way it faces there", fn: () => api("way.set", { id: wp.id, h: null }) });
     else items.push({ text: "Give it a way to face (then drag its arrow)", fn: () => api("way.set", { id: wp.id, h: 0 }) });
+    items.push({ text: wp.bay ? "No longer a passing place" : "A passing place: two lanes for 36 m of the road here", fn: () => api("way.set", { id: wp.id, bay: !wp.bay }) });
     items.push("-", { text: "Delete", fn: () => api("way.del", { id: wp.id }) });
   } else {
     const p = placeById(h.place), pts = p[h.which]; items.push({ head: `${p.name}: ${h.which} path, point ${h.i + 1}` });
@@ -4638,7 +4643,8 @@ function manualRoadItem(r) { return { text: r.exact ? "Let trucks keep right on 
 // ---- the side panel
 function manualPlaceHtml(p) {
   if (!mpPlaceOk(p)) return "";
-  const line = (k, label, key) => { const pts = p[k]; const len = pts ? Math.round(runLen(pts)) : 0;
+  const line = (k, label, key) => { const pts = p[k]; const len = pts)FBPAGE",
+    R"FBPAGE( ? Math.round(runLen(pts)) : 0;
     return `<span>${label}</span><span class="fx">${pts ? `<span style="color:${MP[k]}">&#x25CF;</span> ${len} m, ${p[k + "Rev"] ? "backing" : "forwards"} <button class="btn sm" data-mpre="${k}">Redraw</button><button class="btn sm" data-mprev="${k}" title="Forwards, or backing along it (the line is then the one the back of the truck goes along)">${p[k + "Rev"] ? "Forwards" : "Backing"}</button><button class="btn sm" data-mpclr="${k}">Remove</button>` : `<span class="muted">its own way</span> <button class="btn sm" data-mpre="${k}">Draw <kbd>${key}</kbd></button>`}</span>`; };
   let h = `<div class="kv" style="margin-top:6px">${line("entry", "Way in", "E")}${line("exit", "Way out", "X")}</div>`;
   for (const t of p.pathWarn || []) h += `<div class="need" style="margin-top:4px">${esc(t)}</div>`;
@@ -4651,9 +4657,8 @@ function manualRoadHtml(r) {
 function manualWaysHtml() {
   const ws = mpWays(); if (!ws.length) return `<div class="muted" style="padding:8px 4px 0">Waypoints (W): points a job's trucks must pass on their way, set in the job.</div>`;
   const k = "pl3ways", open = folds[k] !== false;
-  let h = `<button class="fold grp3" data-fold)FBPAGE",
-    R"FBPAGE(="${k}" aria-expanded="${open}">Waypoints<span class="r">${ws.length}</span></button>`;
-  if (open) h += ws.map((w) => `<div class="row p3"><span style="color:${MP.way}">&#x25C6;</span> <input value="${esc(w.name)}" data-mpwname="${w.id}" maxlength="40" style="width:90px" aria-label="waypoint name"> <span class="muted">${w.h != null ? "faces " + Math.round(w.h) + "°" : "any way"}</span> <button class="btn sm" data-mpwshow="${w.id}">Show</button><button class="btn danger sm" data-mpwdel="${w.id}">Delete</button></div>`).join("");
+  let h = `<button class="fold grp3" data-fold="${k}" aria-expanded="${open}">Waypoints<span class="r">${ws.length}</span></button>`;
+  if (open) h += ws.map((w) => `<div class="row p3"><span style="color:${MP.way}">&#x25C6;</span> <input value="${esc(w.name)}" data-mpwname="${w.id}" maxlength="40" style="width:90px" aria-label="waypoint name"> <span class="muted">${w.bay ? "passing place" : w.h != null ? "faces " + Math.round(w.h) + "°" : "any way"}</span> <button class="btn sm" data-mpwshow="${w.id}">Show</button><button class="btn danger sm" data-mpwdel="${w.id}">Delete</button></div>`).join("");
   return h;
 }
 function bindManual(P) {
