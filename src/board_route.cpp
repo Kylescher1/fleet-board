@@ -12,6 +12,8 @@
 #include <cfloat>
 #include <chrono>
 #include <queue>
+#include <cstddef>
+#include <cstring>
 
 namespace fb {
 
@@ -84,7 +86,11 @@ void Board::PumpNav() {
     std::vector<RouteAnswer> got; std::shared_ptr<const Net> n; std::shared_ptr<const CostGrid> g; bool fresh = false;
     if (navOut) {
         std::lock_guard<std::mutex> l(navOut->mu); got.swap(navOut->routes);
-        if (navOut->fresh) { fresh = true; navOut->fresh = false; n = navOut->net; g = navOut->grid; if (navOut->netId == netId) netBusy = false; navMs = navOut->ms; }
+        if (planDelay > 0) {   // (tests: as late as the game's thread would be)
+            for (auto& a : got) lateAnswers.push_back({now + planDelay, std::move(a)});
+            got.clear(); for (auto it = lateAnswers.begin(); it != lateAnswers.end();) if (it->first <= now) { got.push_back(std::move(it->second)); it = lateAnswers.erase(it); } else ++it;
+        }
+        if (navOut->fresh) { fresh = true; navOut->fresh = false; n = navOut->net; g = navOut->grid; if (navOut->netId == netId) netBusy = false; navMs = navOut->ms; if (!ownThread) planCpu += navMs; }
     }
     if (fresh) InstallNet(n, g);
     for (RouteAnswer& a : got) {
@@ -96,6 +102,12 @@ void Board::PumpNav() {
             if (IsSpot(r.goal)) SpotFailed(r.goal);   // a fill spot it cannot get to: after twice, another
             if (a.why != r.lastFail) Log(2, "%s: cannot get to %s: %s", r.name.c_str(), to.c_str(), a.why.c_str());
             r.lastFail = a.why; r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "cannot get to " + to + ": " + a.why; continue;
+        }
+        // a way round something that holds it up is not taken when it is far longer than the way it has, nor than twice the straight
+        // way there: it waits instead, and looks again later (a jam once sent a truck 372 m round to a place 43 m off)
+        if (r.legWhy.rfind("round ", 0) == 0 && r.path.pts.size() >= 2 && !a.path.pts.empty()) {
+            const double left = r.path.Length() - r.s, straight = Dist(a.path.pts.front().p, a.path.pts.back().p), len = a.path.Length();
+            if (len > std::max(60.0, std::min(left + 80, 2 * straight + 40))) { Log(1, "%s: keeps to its way and waits: the way %s is %.0f m, too long", r.name.c_str(), r.legWhy.substr(0, r.legWhy.size() - 4).c_str(), len); r.dodgeAt = now + 30; r.legWhy = "again to"; continue; }
         }
         for (auto& sp : a.path.spans) if ((sp.s0 < 3 || (sp.s0 < 40 && [&] { double side = 99, at = a.path.Project(a.path.pts.front().p, sp.s0, sp.s1, &side); return at > sp.s0 + 1 && std::fabs(side) < 5; }())) && !r.held.count(sp.sec)) { SecLock& k = locks[sp.sec]; if (k.users.empty()) k.entry = sp.entry; k.users.insert(r.name); r.held.insert(sp.sec); r.exits[sp.sec] = EndOf(a.path, sp); }   // it stands in this one
         r.lastFail.clear(); r.path = std::move(a.path); r.s = 0; r.lastMoveT = now; r.iv = 0; r.backing = r.path.back > 0; r.backingIn = false; r.backS = 0; if (r.path.turn.empty()) r.turnSince = -1;
@@ -183,7 +195,12 @@ std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
     std::vector<Stand> out; const MachineView* m0 = Mach(r.name); const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
     for (auto& kv : mach) {
         const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1) continue;
-        auto it = runs.find(kv.first); if (it != runs.end() && it->second.controlling && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first
+        // (but one that stays where it is a while: it loads or tips at another place, or stands at its own stop with no plan on from
+        // there (Coordinate's claims) waiting for something else than this truck's own place. Routes through those met them nose to nose)
+        auto it = runs.find(kv.first);
+        const bool dwells = it != runs.end() && it->second.controlling && it->second.goal != r.goal && (it->second.st == Run::Loading || it->second.st == Run::Tipping || it->second.st == Run::Lowering
+            || ((it->second.st == Run::ToLoad || it->second.st == Run::ToDump || it->second.st == Run::ToPark) && std::fabs(o.o.v) < 0.3 && o.stillSince >= 0 && now - o.stillSince >= 3 && !claims.count(kv.first)));   // (looking ahead, not one that has just been given a new leg: it sets off)
+        if (it != runs.end() && it->second.controlling && !dwells && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first
             && !(!ahead && IsSpot(r.goal) && SiteOf(it->second.goal) == SiteOf(r.goal) && (it->second.st == Run::Tipping || it->second.st == Run::Lowering))) continue;   // it moves off by itself (not one that tips at the same fill site: round it)
         // one at the place this one goes to, or held up on its way into it: its turn comes first, and this one's only when it has gone
         if (!ahead && it != runs.end() && it->second.controlling && it->second.goal == r.goal && r.goal > 0 && it->second.st != Run::Parked && r.blockedBy != kv.first)
@@ -233,6 +250,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     if (!navOut) navOut = std::make_shared<NavOut>();
     auto out = navOut; auto n = net; auto g = ground;
     worker->Post([=] { RouteAnswer a = PlanRoute(q, *n, *g); std::lock_guard<std::mutex> l(out->mu); out->routes.push_back(std::move(a)); });
+    if (!ownThread) { std::lock_guard<std::mutex> l(out->mu); if (!out->routes.empty()) planCpu += out->routes.back().ms; }
 }
 
 // Looking ahead along the route, twice a second: something that has stood a while within its way (closer than the route should keep
@@ -269,7 +287,9 @@ bool Board::TakePeek(TruckRun& r, RouteAnswer& a) {
     if (!a.ok || a.path.back > 0 || !a.path.backOut.empty()) return no(a.ok ? "only by backing" : a.why.c_str());
     for (const Stand& st : Standing(r, true)) for (auto& t : a.path.pts) { if (t.s > 200) break; for (V2 b : st.pts) if (Dist(t.p, b) < st.hard - 0.8) return no("no room beside it"); }
     const Path& O = r.path; double left = O.Length() - r.s, now2 = r.peekS - r.s + a.path.Length();
-    if (now2 > left + std::max(50.0, std::min(150.0, 0.4 * left))) return no("the way round is too long");
+    // (round a truck that is about to set off from where it stands: only when that is no longer; it will have gone)
+    auto st = runs.find(r.peekFor); const bool soon = st != runs.end() && st->second.controlling && (st->second.ask || st->second.planning || ((st->second.st == Run::ToLoad || st->second.st == Run::ToDump || st->second.st == Run::ToPark) && now - st->second.t0 < 10));
+    if (now2 > left + (soon ? 5.0 : std::max(50.0, std::min(150.0, 0.4 * left)))) return no("the way round is too long");
     size_t i0 = 0; while (i0 + 1 < O.pts.size() && O.pts[i0 + 1].s <= r.s - 4) i0++;
     Path P; P.planned = true; P.direct = a.path.direct; P.backIn = a.path.backIn;
     auto add = [&](PathPt t) { double s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, t.p); if (!P.pts.empty() && s - P.pts.back().s < 0.3) return; t.s = s; P.pts.push_back(t); };
@@ -618,6 +638,221 @@ void Board::ReleaseLocks(TruckRun& r, bool all) {
         it = r.held.erase(it);
     }
     if (all) for (auto& kv : locks) kv.second.waiting.erase(r.name);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Coordination: the trucks see each other's plans, not only where each one is.
+// A truck's claim is the ground it will sweep from now on, in the order it drives it: the rest of a turn in several goes, backing
+// out, its route up to where it means to stop (sPlan: a turn it waits for at a place, a one-lane road, a queue), and backing in when
+// it goes all the way. Each point has the time its nose gets there and the time its tail has gone, from the speeds it drives.
+// A truck that stands at its own stop has no claim: it is in the way, not on its way (what stands is ObstacleLimit's and the
+// planner's). Two claims meet where their points come within a body's width of each other at overlapping times, going across
+// each other or head on (one behind the other the same way is following, which ObstacleLimit keeps apart; and on a one-lane
+// road its lock decides). Then one goes first, settled once for the two and kept while they meet:
+//   1. one that cannot stop short (it is turning or backing, or too close at its speed) goes first;
+//   2. one on a one-lane road it holds goes first, to get off it;
+//   3. one that gets there clearly sooner (2.5 s) goes first;
+//   4. else the one whose leg began first (a loaded one counts as a minute older): the queue is first come, first served, and
+//      a truck that has waited does not wait for every newcomer.
+// The other stops where its body is clear of the first's way, before where they meet, and goes once that has gone by. One that
+// is already in the other's way when they first meet, and cannot stop clear, goes first instead. Each truck's stop is worked
+// out against the others' plans before they give way to anyone, so waits can form a ring (A for B, B for C, C for A): then the
+// oldest in the ring goes first.
+static V2 UnitOf(V2 d) { double l = Len(d); return l > 1e-9 ? d * (1 / l) : V2{0, 1}; }
+bool Board::ClaimOf(const TruckRun& r, const MachineView& m, Claim& c) const {
+    c = Claim();
+    if (!r.controlling || !(r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark) || r.ask || r.planning || r.freeing) return false;
+    const Path& P = r.path; if (P.pts.size() < 2 && P.turn.empty()) return false;
+    const Geometry G = GeometryOf(m.o); const double tail = G.len + 2, L = P.Length(), v0 = std::fabs(m.o.v);
+    const bool moves = !P.turn.empty() || r.backing || r.backingIn;
+    const double sEnd = std::min({L, r.sPlan >= 0 ? r.sPlan : L, (moves ? 0 : r.s) + 160});
+    if (!moves && v0 < 0.3 && sEnd - r.s < 1.5) return false;   // it stands at its own stop
+    c.committed = moves;
+    double t = 0; V2 last = m.o.p; bool first = true;
+    auto add = [&](V2 p, V2 d, double s, double v, int sec) {
+        double l = Dist(p, last); if (!first && l < 1.0) return;
+        t += first ? 0 : l / std::max(0.8, v); first = false; last = p;
+        c.p.push_back(p); c.d.push_back(d); c.s.push_back((float)s); c.tIn.push_back((float)t); c.tOut.push_back((float)(t + tail / std::max(0.8, v) + 0.5)); c.sec.push_back(sec);
+        c.x0 = std::min(c.x0, p.x); c.x1 = std::max(c.x1, p.x); c.z0 = std::min(c.z0, p.z); c.z1 = std::max(c.z1, p.z);
+    };
+    auto line = [&](const std::vector<V2>& q, double v, double ext) {   // a line driven slowly (forwards or back), and `ext` m on past its end
+        for (size_t i = 0; i < q.size(); i++) { V2 d = i + 1 < q.size() ? UnitOf(q[i + 1] - q[i]) : i ? UnitOf(q[i] - q[i - 1]) : V2{0, 1}; add(q[i], d, -1, v, -1); }
+        if (q.size() >= 2 && ext > 0) { V2 d = UnitOf(q.back() - q[q.size() - 2]); for (double e = 2; e <= ext; e += 2) add(q.back() + d * e, d, -1, v, -1); }
+    };
+    for (auto& leg : P.turn) line(leg.p, 0.8, leg.rev ? G.len - 2 : 0);   // (backwards the tail goes first: a body's length further)
+    if (r.backing) {
+        if (!P.backOut.empty()) line(P.backOut, 1.0, 3);
+        else { double gone = r.s > 0 ? -Dot(m.o.p - r.backP, Dir(r.backH)) : 0, left = std::max(0.0, P.back - gone); std::vector<V2> q; V2 b = Dir(r.backH == 0 && r.s == 0 ? m.o.h : r.backH) * -1; for (double e = 0; e <= left + G.len; e += 2) q.push_back(m.o.p + b * e); line(q, 1.0, 0); }
+    }
+    if (!r.backingIn) {
+        const double vRoad = set.maxSpeed / 3.6, vLane = set.laneSpeed / 3.6, s0 = moves ? 0 : r.s;
+        size_t k = 0, sp = 0;
+        for (double s = s0; s <= sEnd + 1e-6; s += 2) {
+            while (k + 1 < P.pts.size() && P.pts[k + 1].s <= s) k++;
+            while (sp < P.spans.size() && P.spans[sp].s1 < s) sp++;
+            const bool lane = sp < P.spans.size() && P.spans[sp].s0 <= s + 5; int sec = sp < P.spans.size() && P.spans[sp].s0 <= s ? P.spans[sp].sec : -1;
+            double v = std::min(lane ? vLane : vRoad, P.planned ? std::max(1.0, P.pts[k].v) : 99.0); if (r.vCap > 0) v = std::min(v, r.vCap);
+            if (s - s0 < 12) v = std::max(0.8, std::min(v, v0 + 0.6 * (s - s0)));   // getting going
+            V2 p = P.At(s); add(p, UnitOf(P.At(s + 1) - P.At(s - 1)), s, v, sec);
+        }
+    }
+    if ((r.backingIn || sEnd >= L - 1) && !P.backIn.empty()) line(P.backIn, 0.8, G.len - 2);
+    return c.p.size() >= 2;
+}
+
+bool Board::GoesFirst(const std::string& a, const std::string& b) const {
+    auto it = firstOf.find(a < b ? std::make_pair(a, b) : std::make_pair(b, a));
+    return it != firstOf.end() && now - it->second.seen < 3 && it->second.who == a;
+}
+
+void Board::Coordinate() {
+    for (auto& kv : runs) { kv.second.resvHold = 1e18; }
+    if (now - claimsAt < 0.1 && claimsAt <= now) {   // (ten times a second: the holds found then stand till the next time)
+        for (auto& kv : runs) if (auto it = holdsNow.find(kv.first); it != holdsNow.end()) { kv.second.resvHold = it->second.first; kv.second.resvFor = it->second.second; }
+        return;
+    }
+    claimsAt = now; holdsNow.clear(); claims.clear();
+    std::vector<std::string> who;
+    for (auto& kv : runs) { const MachineView* m = Mach(kv.first); Claim c; if (m && now - m->seen <= 1 && ClaimOf(kv.second, *m, c)) { claims[kv.first] = std::move(c); who.push_back(kv.first); } }
+    // (a pair's word is kept while they still meet; and while one of the two looks for a new way close to the other, so that it is
+    // not settled afresh, and otherwise, the moment it has one)
+    for (auto it = firstOf.begin(); it != firstOf.end();) {
+        auto a = runs.find(it->first.first), b = runs.find(it->first.second); const MachineView *ma = Mach(it->first.first), *mb = Mach(it->first.second);
+        const bool replans = a != runs.end() && b != runs.end() && ma && mb && (a->second.ask || a->second.planning || b->second.ask || b->second.planning) && Dist(ma->o.p, mb->o.p) < 40 && now - it->second.seen < 20;
+        if (replans) it->second.seen = std::max(it->second.seen, now - 2.5);
+        if (now - it->second.seen > 3 || it->second.seen > now + 1) it = firstOf.erase(it); else ++it;
+    }
+    struct Meet { size_t i0 = SIZE_MAX, j0 = SIZE_MAX, j1 = 0; };
+    // where A's claim first meets B's, and the stretch of B's that it meets
+    auto meet = [&](const Claim& A, const Claim& B) {
+        Meet M; const double pad = 2.0;
+        if (A.x0 > B.x1 + 4.5 || B.x0 > A.x1 + 4.5 || A.z0 > B.z1 + 4.5 || B.z0 > A.z1 + 4.5) return M;
+        for (size_t i = 0; i < A.p.size(); i++) for (size_t j = 0; j < B.p.size(); j++) {
+            if (std::fabs(A.p[i].x - B.p[j].x) > 4.5 || std::fabs(A.p[i].z - B.p[j].z) > 4.5) continue;
+            const double cs = Dot(A.d[i], B.d[j]); if (cs > 0.85) continue;                    // the same way: following
+            if (A.sec[i] >= 0 && A.sec[i] == B.sec[j]) continue;                                 // the one-lane road's lock decides
+            if (Dist(A.p[i], B.p[j]) > (cs < -0.85 ? 3.4 : 4.2)) continue;
+            if (A.tIn[i] - pad > B.tOut[j] + pad || B.tIn[j] - pad > A.tOut[i] + pad) continue;  // not there at the same time
+            if (M.i0 == SIZE_MAX) M.i0 = i; M.j0 = std::min(M.j0, j); M.j1 = std::max(M.j1, j);
+        }
+        return M;
+    };
+    // where `r` can stand, before index i0 of its claim, with its body clear of B's points j0..j1 (and a little either side)
+    auto holdAt = [&](const TruckRun& r, const Claim& A, size_t i0, const Claim& B, const Meet& M) {
+        if (A.s[i0] < 0) return -1.0;   // it meets them turning or backing: it cannot stop for them there
+        // (clear of all of the first's way, not only where they meet: it must not stand in it anywhere)
+        // (one that passes it the other way in its own lane, 4 m off or more, is no matter)
+        (void)M; auto clear = [&](V2 p, V2 d) {
+            if (p.x < B.x0 - 5 || p.x > B.x1 + 5 || p.z < B.z0 - 5 || p.z > B.z1 + 5) return true;
+            for (size_t j = 0; j < B.p.size(); j++) { double e = Dist(p, B.p[j]); if (e < 4.6 && !(e > 4.0 && Dot(d, B.d[j]) < -0.85)) return false; }
+            return true; };
+        for (double s = A.s[i0] - 1; s >= r.s - 0.01; s -= 1) {
+            V2 a = r.path.At(s), b = r.path.At(s - 4), c = r.path.At(s - 8), d = UnitOf(r.path.At(s + 1) - r.path.At(s - 1)), e = UnitOf(b - c);
+            if (clear(a, d) && clear(b, e) && clear(c, e)) return s;
+        }
+        return -1.0;
+    };
+    std::map<std::string, std::string> edge;   // who waits for whom (the one it stops first for)
+    for (size_t x = 0; x < who.size(); x++) for (size_t y = x + 1; y < who.size(); y++) {
+        const std::string &a = who[x], &b = who[y]; Claim &A = claims[a], &B = claims[b];
+        Meet ab = meet(A, B); if (ab.i0 == SIZE_MAX) continue;
+        Meet ba = meet(B, A); if (ba.i0 == SIZE_MAX) continue;
+        TruckRun &ra = runs[a], &rb = runs[b]; const MachineView *ma = Mach(a), *mb = Mach(b);
+        auto key = std::make_pair(a, b); First& f = firstOf[key]; const bool fresh = f.who.empty();
+        auto cannotStop = [&](const TruckRun& r, const MachineView* m, const Claim& C, size_t i0) { if (C.committed || C.s[i0] < 0) return true; double v = m ? std::fabs(m->o.v) : 0; return C.s[i0] - r.s < v * v / 1.8 + 3; };
+        if (fresh) {
+            const bool ca = cannotStop(ra, ma, A, ab.i0), cb = cannotStop(rb, mb, B, ba.i0);
+            const bool la = !ra.held.empty(), lb = !rb.held.empty();
+            const double ta = A.tIn[ab.i0], tb = B.tIn[ba.i0];
+            if (ca != cb) { f.who = ca ? a : b; f.why = "it cannot stop short"; }
+            else if (la != lb) { f.who = la ? a : b; f.why = "it is on a one-lane road"; }
+            else if (std::fabs(ta - tb) > 2.5) { f.who = ta < tb ? a : b; f.why = "it gets there first"; }
+            else if (std::fabs(ra.ticket - rb.ticket) > 0.01) { f.who = ra.ticket < rb.ticket ? a : b; f.why = "it set off first"; }
+            else { f.who = a < b ? a : b; f.why = "by name"; }
+            auto& last = lastFirst[key]; if (!last.first.empty() && last.first != f.who && now - last.second < 60) flips++;
+        }
+        f.seen = now;
+        // the first is held up by the other's body all the same (its nose right at it, say): then the other goes first, once; and if
+        // the first cannot then stand clear either, neither gives way to the other's plan while they meet (who = "-": the rules for
+        // two nose to nose settle it, StepTruck's). Kept, so that it is not settled the same way again in a moment
+        if (f.who == "-") continue;
+        bool heldUp = false;
+        if (!fresh && f.why.rfind("held up", 0) != 0) {
+            const std::string lo = f.who == a ? b : a; const TruckRun& W = f.who == a ? ra : rb;
+            if (W.blockedBy == lo && now - W.blockedSince > 4) { Log(0, "%s goes first after all: %s is held up by it", lo.c_str(), f.who.c_str()); f.who = lo; f.why = "held up by the other"; heldUp = true; flips++; }
+        }
+        // the other stops clear of the first's way; if it cannot (it is in its way already), it goes first instead
+        bool held = false;
+        for (int pass = 0; pass < 2; pass++) {
+            const bool aFirst = f.who == a; TruckRun& lo = aFirst ? rb : ra; const Claim& LC = aFirst ? B : A; const Claim& HC = aFirst ? A : B; const Meet& LM = aFirst ? ba : ab;
+            const double h = holdAt(lo, LC, LM.i0, HC, LM);
+            if (h >= 0) {
+                if (fresh) Log(0, "%s lets %s go first where their ways cross (%s)", lo.name.c_str(), f.who.c_str(), f.why.c_str());
+                auto& H = holdsNow[lo.name]; if (H.second.empty() || h < H.first) { H = {h, f.who}; edge[lo.name] = f.who; }
+                held = true; break;
+            }
+            if (pass == 0 && (heldUp || f.why.rfind("held up", 0) == 0)) { f.who = "-"; f.why = "neither can stand clear"; held = true; break; }
+            if (pass == 0) { f.who = aFirst ? b : a; f.why = "the other is in its way already"; if (!fresh) flips++; }
+        }
+        if (!held) firstOf.erase(key); else if (f.who != "-") lastFirst[key] = {f.who, now};   // neither can stand clear of the other's way: no say here (they are nose to nose: StepTruck's rules)
+    }
+    // the loaders' plans (Steady Loader, FleetBoardPutPlan): a truck whose way meets one at about the same time gives way to it, always
+    // (the loader reads the trucks' plans as they stand after that, and keeps out of their way where it can)
+    for (auto& lk : loaders) {
+        const LoaderRun& lr = lk.second; if (lr.planAt < 0 || now - lr.planAt > 1.0 || lr.planP.size() < 2) continue;
+        Claim C; const double age = now - lr.planAt;
+        for (size_t i = 0; i < lr.planP.size(); i++) {
+            V2 d = UnitOf(i + 1 < lr.planP.size() ? lr.planP[i + 1] - lr.planP[i] : lr.planP[i] - lr.planP[i - 1]); double t = std::max(0.0, lr.planT[i] - age);
+            C.p.push_back(lr.planP[i]); C.d.push_back(d); C.s.push_back(-1); C.tIn.push_back((float)t); C.tOut.push_back((float)(t + 5)); C.sec.push_back(-1);
+            C.x0 = std::min(C.x0, lr.planP[i].x); C.x1 = std::max(C.x1, lr.planP[i].x); C.z0 = std::min(C.z0, lr.planP[i].z); C.z1 = std::max(C.z1, lr.planP[i].z);
+        }
+        for (auto& n : who) {
+            Claim& A = claims[n]; Meet M = meet(A, C); if (M.i0 == SIZE_MAX) continue;
+            TruckRun& r = runs[n]; const double h = holdAt(r, A, M.i0, C, M); if (h < 0) continue;
+            auto& H = holdsNow[n]; if (H.second.empty() || h < H.first) H = {h, lk.first};
+        }
+    }
+    // a ring of waits: the oldest leg in it goes first
+    for (auto& kv : edge) {
+        std::vector<std::string> path{kv.first}; std::string at = kv.second;
+        while (edge.count(at) && std::find(path.begin(), path.end(), at) == path.end() && path.size() < 20) { path.push_back(at); at = edge[at]; }
+        auto loop = std::find(path.begin(), path.end(), at); if (loop == path.end()) continue;
+        std::string best = *loop; for (auto it = loop; it != path.end(); ++it) if (runs[*it].ticket < runs[best].ticket) best = *it;
+        const std::string& over = edge[best]; First& f = firstOf[best < over ? std::make_pair(best, over) : std::make_pair(over, best)];
+        Log(1, "%s and %s wait for each other in a ring: %s goes first", best.c_str(), over.c_str(), best.c_str());
+        f.who = best; f.why = "a ring of waits"; f.seen = now; holdsNow.erase(best); edge.erase(best); break;
+    }
+    for (auto& kv : runs) if (auto it = holdsNow.find(kv.first); it != holdsNow.end()) { kv.second.resvHold = it->second.first; kv.second.resvFor = it->second.second; } else kv.second.resvFor.clear();
+}
+
+// ---- the link with Steady Loader (fleet_link.h): plans both ways
+void Board::LoaderPlan(const char* loader, const FleetPlan* plan) {
+    if (!loader || !plan || plan->size < (int)offsetof(FleetPlan, pts)) return;
+    FleetPlan p; std::memset(&p, 0, sizeof p); std::memcpy(&p, plan, std::min<size_t>(sizeof p, (size_t)plan->size));
+    std::lock_guard<std::mutex> l(mu);
+    LoaderRun& lr = loaders[loader]; lr.name = loader; lr.planP.clear(); lr.planT.clear();
+    const int n = std::max(0, std::min(p.count, FLEET_PLAN_PTS));
+    for (int i = 0; i < n; i++) if (std::isfinite(p.pts[i].x) && std::isfinite(p.pts[i].z) && std::isfinite(p.pts[i].t)) { lr.planP.push_back({p.pts[i].x, p.pts[i].z}); lr.planT.push_back(p.pts[i].t); }
+    lr.zoneP = {p.zone_x, p.zone_z}; lr.zoneR = std::isfinite(p.zone_r) ? Cl(p.zone_r, 0, 40) : 0; lr.planAt = now;
+}
+// the i-th truck near the loader that has a plan: its claim up to where it next stops (giving way included)
+int Board::TruckPlan(const char* loader, int i, FleetPlan* out) {
+    if (!loader || !out || i < 0) return 0;
+    std::lock_guard<std::mutex> l(mu);
+    const MachineView* lm = Mach(loader); if (!lm) return 0;
+    int k = 0;
+    for (auto& kv : claims) {
+        const Claim& c = kv.second; auto r = runs.find(kv.first); if (r == runs.end() || c.p.empty() || r->second.blockedBy == loader) continue;   // (not one that waits for the loader itself)
+        bool near = false; for (V2 q : c.p) if (Dist(q, lm->o.p) < 60) { near = true; break; } if (!near) continue;
+        if (k++ != i) continue;
+        // (the caller says how big its FleetPlan is in out->size: no more than that is written)
+        const size_t cap = out->size > 0 ? std::min(sizeof(FleetPlan), (size_t)out->size) : offsetof(FleetPlan, pts);
+        FleetPlan pl; std::memset(&pl, 0, sizeof pl); pl.size = sizeof pl; snprintf(pl.name, sizeof pl.name, "%s", kv.first.c_str()); pl.half_width = 1.5f;
+        const double hold = r->second.resvHold; int n = 0; const int most = (int)std::min<size_t>(FLEET_PLAN_PTS, cap > offsetof(FleetPlan, pts) ? (cap - offsetof(FleetPlan, pts)) / sizeof(FleetPlanPt) : 0);
+        for (size_t j = 0; j < c.p.size() && n < most; j++) { if (c.s[j] >= 0 && c.s[j] > hold + 0.5) break; pl.pts[n++] = {(float)c.p[j].x, (float)c.p[j].z, c.tIn[j]}; }
+        pl.count = n; std::memcpy(out, &pl, cap); return 1;
+    }
+    return 0;
 }
 
 }  // namespace fb

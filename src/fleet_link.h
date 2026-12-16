@@ -88,6 +88,29 @@ typedef struct FleetDiggerSetup {
 typedef int (*FleetBoardDiggerGetFn)(const char* machine, FleetDiggerSetup* out);
 typedef void (*FleetBoardDiggerPutFn)(const char* machine, const FleetDiggerSetup* in);
 
+/* Plans: where a machine means to go in the next seconds, so that each keeps out of the other's way. Newer builds only: each
+ * side looks these up on its own (like FleetBoardDigGrade) and does without them when they are not there. FLEET_LINK_VERSION
+ * and the structs above are not changed by them.
+ *   FleetBoardPutPlan(loader, &plan)     the loader's plan: the line its front will drive, `t` the seconds from now it gets to
+ *                                        each point, and the ground it works on (a circle). Every few ticks; count 0: it stands.
+ *                                        The board's trucks give way to it.
+ *   FleetBoardGetPlan(loader, i, &plan)  the i-th (0, 1...) truck plan near that loader: the line its front will drive before it
+ *                                        next stops (where it gives way to the loader, say), with times. 0: there is no i-th.
+ * A reader reads only min(plan.size, its own sizeof(FleetPlan)) bytes and takes count no larger than its own FLEET_PLAN_PTS;
+ * the loader sets out->size to its own sizeof(FleetPlan) before FleetBoardGetPlan, and the board writes no more than that. So
+ * either side may grow FleetPlan later. */
+#define FLEET_PLAN_PTS 48
+typedef struct FleetPlanPt { float x, z, t; } FleetPlanPt;
+typedef struct FleetPlan {
+    int size;                /* sizeof(FleetPlan) as the writer built it */
+    char name[48];           /* the machine */
+    float zone_x, zone_z, zone_r;   /* the ground it works on; zone_r 0: none */
+    float half_width;        /* half its body's width, m */
+    int count; FleetPlanPt pts[FLEET_PLAN_PTS];
+} FleetPlan;
+typedef void (*FleetBoardPutPlanFn)(const char* loader, const FleetPlan* plan);
+typedef int (*FleetBoardGetPlanFn)(const char* loader, int i, FleetPlan* out);
+
 #ifdef __cplusplus
 }
 #endif

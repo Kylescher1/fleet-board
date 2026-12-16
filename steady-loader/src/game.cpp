@@ -145,7 +145,7 @@ bool FindFoot(const Grid& g, V2 p, double h, Site& s) { return sl::FindDig([&](V
 // ---- one loader
 struct Unit {
     std::string name; uintptr_t m = 0; int idx = -1;
-    Core core; BoardLink link;
+    Core core; BoardLink link; unsigned planTick = 0;
     bool own = false, waitOut = false;             // started with this mod's key; it waits until the player has got out
     bool stopped = false, failed = false;          // the player said stop; it gave up. Either lasts until it is started anew
     bool ordered = false, go = false; int offT = 0;                      // the board has a job for it; it is at work
@@ -376,7 +376,12 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         if (r < 0) { u.failed = true; u.own = false; u.step = u.stepT = u.way = 0; ml->Log(MOD, "%s: controls check failed: %s. It does not work here", u.name.c_str(), u.problem.c_str()); ml->Toast(("Steady Loader stopped: " + u.problem).c_str()); }
     } else if (want) {
         u.parked = false; u.holdRoll = true; u.still = 0; u.leftAt = in.org; u.leftH = in.h;
+        if (u.ordered) u.link.TruckPlans(u.name.c_str(), [&](const FleetPlanPt* q, int n) { std::vector<V2> w; for (int i = 0; i < n; i++) if (q[i].t < 12) w.push_back(V2{q[i].x, q[i].z}); if (!w.empty()) in.passing.push_back(w); });
         Out out = u.core.Tick(in); Write(u, row, out); wrote = engine = true;
+        if (u.ordered && ++u.planTick % 10 == 0) {   // its way, for the board's trucks to keep out of (six times a second)
+            std::vector<V2> way; u.core.Planned(way); std::vector<double> xz; for (V2 q : way) { xz.push_back(q.x); xz.push_back(q.z); }
+            u.link.PutPlan(u.name.c_str(), xz.data(), (int)way.size(), 2.0, u.ox, u.oz, 9);
+        }
         if (out.honk) {                                           // loaded, and the bucket is clear of it
             std::string t = u.NameOfTruck(u.core.doneTruck); ml->Log(MOD, "%s: %s is full", u.name.c_str(), t.c_str());
             if (u.ordered) u.link.Done(t.c_str()); else ml->Toast(("Steady Loader: " + t + " is full").c_str());
