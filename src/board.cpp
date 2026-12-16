@@ -1862,7 +1862,12 @@ std::string Board::State(bool full) {
                 std::vector<V2> pp; double last = -1e9;
                 for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; pp.push_back(p.p); }
                 rr.Set("path", Json()); paths.emplace_back(ms.Size(), std::move(pp));   // (filled in below)
+                // how far along this route it is (m) and how long the route is: the haul line on the page puts it there; one-lane stretches as [s0, s1]
+                rr.Set("s", std::round(std::max(0.0, r.s))); rr.Set("len", std::round(r.path.Length()));
+                if (!r.path.spans.empty()) { Json q = Json::Arr(); for (auto& sp : r.path.spans) if (q.Size() < 8) { Json a = Json::Arr(); a.Push(std::round(sp.s0)); a.Push(std::round(sp.s1)); q.Push(std::move(a)); } rr.Set("lanes", std::move(q)); }
             }
+            if (r.st == Run::Blocked) rr.Set("resume", RunName(r.resume));   // stopped: what it was doing (which way it was going)
+            if (r.loaded) rr.Set("loaded", true);
             if (r.unstuck > 0 || r.stuckBlocked) { Json q = Json::Arr(); q.Push(r.stuckAt.x); q.Push(r.stuckAt.z); rr.Set("stuckAt", q); }   // where it got stuck
             if (r.st != Run::Idle && r.goal) { rr.Set("dest", DestJ(r)); rr.Set("goto", r.st == Run::ToPark || r.st == Run::Parked || (r.st == Run::Blocked && r.resume == Run::ToPark)); rr.Set("planning", r.ask || r.planning); }
             x.Set("run", std::move(rr));
