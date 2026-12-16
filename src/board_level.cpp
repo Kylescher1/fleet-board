@@ -95,6 +95,7 @@ static double SegDist(V2 p, V2 a, V2 b) { V2 d = b - a; double l2 = Dot(d, d), t
 // loaded before. Closest to the dig first (the loader's cycle), then to where the place was
 bool Board::FindLevelLoad(const Job& j, const Place& lp, double k, V2& at, double& h, double& lean) const {
     if (!ground) return false;
+    const double avoid = k >= 2.4 ? 10 : 4;   // the map does not show what the truck leaned (ruts, spill): well away from where that was, not a step on
     const CostGrid& g = *ground; const Place* dig = FindPlace(j.dig); if (!dig) return false;
     const V2 u = Dir(dig->h), work = dig->p - u * 6, a = dig->p - u * 6, e = dig->p + u * 8;
     const double maxDig = std::max(30.0, Dist(lp.p - Dir(lp.h) * 4.8, dig->p) + 5);
@@ -103,7 +104,7 @@ bool Board::FindLevelLoad(const Job& j, const Place& lp, double k, V2& at, doubl
     double best = 1e18; bool any = false;
     for (double x = -40; x <= 40 + 1e-6; x += 2) for (double z = -40; z <= 40 + 1e-6; z += 2) {
         const V2 q = lp.p + V2{x, z}; const double dq = Dist(q, lp.p); if (dq > 40 || dq < 3 || !g.In(q, 14)) continue;
-        bool tried = false; for (V2 f : j.loadFailed) tried = tried || Dist(f, q) < 4; if (tried) continue;
+        bool tried = false; for (V2 f : j.loadFailed) tried = tried || Dist(f, q) < avoid; if (tried) continue;
         bool nearOther = false; for (auto& o : places) if (o.id != lp.id && o.id != dig->id && Dist(o.p, q) < 12) nearOther = true; if (nearOther) continue;
         for (double hq : hs) {
             const V2 bed = q - Dir(hq) * 4.8, tail = q - Dir(hq) * 9;
@@ -136,7 +137,7 @@ bool Board::MoveLoadLevel(Job& j, Place& lp, double k, const std::string& why) {
     while (j.loadFailed.size() > 32) j.loadFailed.erase(j.loadFailed.begin());
     V2 at; double h = lp.h, lean = 0; if (!FindLevelLoad(j, lp, k, at, h, lean)) return false;
     const double d = Dist(at, lp.p); const V2 o = lp.p; const double oh = lp.h; lp.p = at; lp.h = h; PlacePathsMoved(lp, o, oh);
-    j.loadMoves++; j.loadMovedAt = now; levelVer++;
+    j.loadMoves++; j.loadMovedAt = now; levelVer++; dirty = true;
     char b[240]; snprintf(b, sizeof b, "moved %.0f m to level ground (%s)", d, why.c_str()); j.loadMoved = b;
     Log(1, "%s: moves %s %.0f m to level ground (%s)", j.name.c_str(), lp.name.c_str(), d, why.c_str());
     for (auto& t : j.trucks) {
@@ -180,9 +181,14 @@ void Board::StandNotes(const Place& p, int& level, std::vector<std::string>& not
         for (auto& n : t.notes) { snprintf(b, sizeof b, "where the trucks stand, %.0f m on: %s", Dist(sp, p.p), n.c_str()); notes.push_back(b); }
         level = std::max(level, t.level);
     }
-    const double ratio = FrameLean(*ground, sp, sh), deg = std::asin(std::min(1.0, ratio * ROLL_MAX)) / DEG;
-    if (ratio > 1 && level < 2) { snprintf(b, sizeof b, "a truck would lean about %.0f deg there: more than Steady Loader loads (9 at most)", deg); notes.push_back(b); level = 2; }
-    else if (ratio > 0.7 && level < 1) { snprintf(b, sizeof b, "a truck would lean about %.0f deg there, near the most Steady Loader loads (9)", deg); notes.push_back(b); level = 1; }
+    // the rear frame is what Steady Loader reads (and refuses a truck for); the front frame, over a bank say, is only noted
+    double ro, pi, fr, fp; StandLean(*ground, sp, sh, ro, pi); StandLean(*ground, sp + Dir(sh) * 2.5, sh, fr, fp);
+    const bool side = std::fabs(ro) / ROLL_MAX >= std::fabs(pi) / PITCH_MAX; const double ratio = LeanRatio(*ground, sp, sh), front = LeanRatio(*ground, sp + Dir(sh) * 2.5, sh);
+    const double deg = std::asin(std::min(1.0, std::fabs(side ? ro : pi))) / DEG, fdeg = std::asin(std::min(1.0, std::max(std::fabs(fr), std::fabs(fp)))) / DEG;
+    const char* how = side ? "sideways" : "nose up or down";
+    if (ratio > 1 && level < 2) { snprintf(b, sizeof b, "a truck would lean about %.0f deg %s there: more than Steady Loader loads (%.0f at most)", deg, how, std::floor(std::asin(side ? ROLL_MAX : PITCH_MAX) / DEG)); notes.push_back(b); level = 2; }
+    else if (ratio > 0.7 && level < 1) { snprintf(b, sizeof b, "a truck would lean about %.0f deg %s there, near the most Steady Loader loads", deg, how); notes.push_back(b); level = 1; }
+    else if (front > 1 && level < 1) { snprintf(b, sizeof b, "a truck's front would stand %.0f deg off level there", fdeg); notes.push_back(b); level = 1; }
     auto it = levelAt.find(p.id);
     if (it != levelAt.end() && it->second.leanDeg > 0 && Dist(it->second.at, p.p) < 0.05) {
         snprintf(b, sizeof b, "a truck stood here %.0f deg %s: Steady Loader would not load it", it->second.leanDeg, it->second.leanNose ? "nose up or down" : "leaning sideways"); notes.push_back(b); level = 2; }

@@ -118,6 +118,9 @@ void Board::SiteGo(Job& j, DigSite& s, const char* why) {
             V2 o = lp->p; double oh = lp->h; lp->p = p + Dir(h) * along + Left(h) * side; lp->h = Wrap(lp->h + h - s.loadForH); PlacePathsMoved(*lp, o, oh);
             if (ground && CheckSpot(*ground, PlaceKind::Load, lp->p, lp->h).level >= 2) fresh(*lp);   // it would stand on bad ground there
         }
+        // not back onto a spot where trucks could not be loaded for their lean (board_level.cpp), nor one a truck would lean too far at
+        bool failed = false; for (V2 f : j.loadFailed) failed = failed || Dist(f, lp->p) < 4;
+        if (ground && (failed || LeanRatio(*ground, lp->p, lp->h) > 1)) { V2 at; double lh, ln; if (FindLevelLoad(j, *lp, 1.0, at, lh, ln)) { V2 o = lp->p; double oh = lp->h; lp->p = at; lp->h = lh; PlacePathsMoved(*lp, o, oh); } }
         s.loadFor = p; s.loadForH = h; s.loadForSet = true;
         if (Dist(was, lp->p) > 0.5) Log(0, "%s: %s moved %.0f m along with the digging", j.name.c_str(), lp->name.c_str(), Dist(was, lp->p));
     }

@@ -102,6 +102,8 @@ void Board::PumpNav() {
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
         if (!a.ok) {
             if (IsSpot(r.goal)) SpotFailed(r.goal);   // a fill spot it cannot get to: after twice, another
+            if (r.st == Run::ToLoad) if (Job* j = FindJob(r.job); j && j->load == r.goal && now - j->loadMovedAt < 60 && now >= j->loadMovedAt)   // the board just moved the load place there (board_level.cpp): somewhere else
+                if (Place* lp = FindPlace(r.goal); lp && MoveLoadLevel(*j, *lp, 1.0, std::string("the trucks could not get to where it was: ") + a.why)) continue;
             if (a.why != r.lastFail) Log(2, "%s: cannot get to %s: %s", r.name.c_str(), to.c_str(), a.why.c_str());
             r.lastFail = a.why; r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "cannot get to " + to + ": " + a.why; continue;
         }

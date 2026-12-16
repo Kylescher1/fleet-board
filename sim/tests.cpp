@@ -355,15 +355,16 @@ static int relevelMoves = 0, relevelGaveUp = 0, loadMovedN = 0;
 // refused there
 static void TestRelevel() {
     printf("a load place on a sideways slope: the truck moves on to flatter ground to be loaded, or the load place moves to level ground\n");
-    enum Kind { Narrow, Wide, Broad, Changes };
+    enum Kind { Narrow, Wide, Broad, Changes, Blind };
     struct Case { const char* what; double truth, map; Kind kind; } cs[] = {{"flat ground", 0, 0, Narrow}, {"tilted 12 deg", 0.2126, 0.2126, Narrow},
                                                                               {"tilted 12 deg, the map reads 8", 0.2126, 0.14, Narrow}, {"tilted 12 deg all round", 0.2126, 0.2126, Wide},
-                                                                              {"tilted 12 deg, a slope 20 m wide", 0.2126, 0.2126, Broad}, {"level, then the ground under it changes", 0.2126, 0.2126, Changes}};
+                                                                              {"tilted 12 deg, a slope 20 m wide", 0.2126, 0.2126, Broad}, {"level, then the ground under it changes", 0.2126, 0.2126, Changes},
+                                                                              {"a slope 20 m wide that the map does not show (as live: the map said level)", 0.2126, 0, Blind}};
     int flatLoads = 0;
     for (const Case& c : cs) {
         auto pad = [c](double k) { return [c, k](double x, double z) {
             auto ramp = [](double v, double a, double b) { return Cl((v - a) / (b - a), 0.0, 1.0); };
-            const bool wide = c.kind == Wide, broad = c.kind == Broad || c.kind == Changes;
+            const bool wide = c.kind == Wide, broad = c.kind == Broad || c.kind == Changes || c.kind == Blind;
             double band = wide ? ramp(x, -70, -60) * (1 - ramp(x, 30, 40)) : broad ? ramp(x, -45, -41) * (1 - ramp(x, 16, 20)) : ramp(x, -20, -16) * (1 - ramp(x, -7, -3));
             const double half = wide ? 25 : broad ? 10 : 6;
             return k * Cl(z + 17, -half, half) * band; }; };
@@ -409,6 +410,9 @@ static void TestRelevel() {
             CHECK(g0["level"].Num() == 2, "the place's ground check warns before a truck comes (level %d)", (int)g0["level"].Num());
             CHECK(loadMovedN >= 1 && loadMovedN <= 2 && movedBy > 8 && movedBy <= 40 && relevelGaveUp == 0 && Logged(w.board, "moves Load 1"), "nothing flatter a few metres on: the load place moves to level ground (%d time(s), %.0f m), not stopping for the user", loadMovedN, movedBy);
             CHECK(r.loads >= flatLoads - 2, "and loading goes on from there: %d loads against %d on flat ground", r.loads, flatLoads);
+        } else if (c.kind == Blind) {
+            CHECK(loadMovedN >= 1 && loadMovedN <= 4 && relevelGaveUp == 0 && movedBy > 8, "the map shows nothing, the truck leans: the load place moves well away from where it leaned (%d time(s), %.0f m), not stopping for the user", loadMovedN, movedBy);
+            CHECK(r.loads >= flatLoads - 3, "and loading goes on: %d loads against %d on flat ground", r.loads, flatLoads);
         } else if (c.kind == Changes) {
             CHECK(changedAt > 0 && loadMovedN == 1 && relevelGaveUp == 0, "the ground under the stand changed: the load place moved once (%d) at %.0f s", loadMovedN, changedAt);
             CHECK(r.loads >= loadsAtChange + 2 && F.refusedLean == 0, "before a truck was refused there, and loading goes on (%d loads, %d after; refused %d)", r.loads, r.loads - loadsAtChange, F.refusedLean);
