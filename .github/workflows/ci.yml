@@ -47,6 +47,8 @@ jobs:
           for seed in 5 137 150; do
             SETTLE=0.17 SIMFROM=$seed ./build/loader-sim 1
           done
+          # full and waiting where the trucks come in (or a truck waits for it): it makes way, and still loads the truck
+          MAKEWAY=1 ./build/loader-sim
           g++ -std=c++17 -O2 -Wall -Wextra -Isteady-loader/src steady-loader/test/ready.cpp -o build/loader-ready
           ./build/loader-ready
 

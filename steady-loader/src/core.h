@@ -264,13 +264,74 @@ struct In {
     double rearY = 0; V2 rearP;                       // the rear frame's origin
     std::vector<Truck> trucks; std::vector<V2> people; std::vector<Box> others;
     std::vector<std::vector<V2>> passing;             // the board's trucks: the lines they will drive in the next seconds (FleetBoardGetPlan)
+    // the way the trucks drive in to the load place, their body on it included (FleetBoardLoadWay; without it, from the order's
+    // load place): it does not stand on that while it waits. And a truck that stands still because the loader is in its way: how
+    // long it has, and where it is to go from there. All empty: it waits where it backed out to, as it always did
+    std::vector<V2> way; double wayHalf = 1.5; std::string waiter; double waited = 0; std::vector<V2> waiterWay;
 };
 struct Out { double drive = 0, steer = 0, lift = 0, tilt = 0, brake = 0; bool honk = false; };
 struct Site { bool set = false; V2 p; double h = 0, y = 0, slope = 0; double slopeA() const { return atan(slope); } };
 struct Cfg { double bucketKg = 5200, truckKg = 0, backOut = 5.5, speed = 2.2, clearance = 0.4, side = 0.9, room = 14, truckRange = 45; int buckets = 2; };
-enum St { OFF, TO_DIG, LOWER, PUSH, FILL, CURL, BACK, WAIT, TO_TRUCK, DUMP, LEAVE };
-inline const char* Name(St s) { static const char* n[] = {"off", "going to the pile", "lowering the bucket", "pushing in", "filling", "curling", "backing out", "full, waiting for a truck", "going to the truck", "dumping", "leaving the truck"}; return n[s]; }
-struct Stats { int digs = 0, dumps = 0, replans = 0, gateBack = 0, noseUp = 0; double kgMin = 1e9, kgMax = 0, kgSum = 0, sideMax = 0, headMax = 0, spill = 0; };
+enum St { OFF, TO_DIG, LOWER, PUSH, FILL, CURL, BACK, WAIT, TO_TRUCK, DUMP, LEAVE, CLEAR };
+inline const char* Name(St s) { static const char* n[] = {"off", "going to the pile", "lowering the bucket", "pushing in", "filling", "curling", "backing out", "full, waiting for a truck", "going to the truck", "dumping", "leaving the truck", "making way for a truck"}; return n[s]; }
+struct Stats { int digs = 0, dumps = 0, replans = 0, gateBack = 0, noseUp = 0, cleared = 0; double kgMin = 1e9, kgMax = 0, kgSum = 0, sideMax = 0, headMax = 0, spill = 0; };
+
+// ---- the trucks' ways (In::way, waiterWay, passing): where the loader must not wait. Free, so the board's simulator can use them too
+inline double SegDist(V2 p, V2 a, V2 b) { V2 d = b - a; double l = Dot(d, d), u = l > 1e-9 ? Cl(Dot(p - a, d) / l, 0, 1) : 0; return Dist(p, a + d * u); }
+// how far its body (bucket carried) stands from the trucks' ways, their half width taken off: < 0 it stands on one
+inline double WayGap(const Pose& s, const In& in) {
+    Footprint fp = Footprint::From(s, false); double g = 1e9;
+    auto line = [&](const std::vector<V2>& w, double half) {
+        for (size_t i = 0; i < w.size(); i++) { if (i + 1 == w.size() && w.size() > 1) break; V2 a = w[i], b = i + 1 < w.size() ? w[i + 1] : w[i];
+            if (SegDist(s.p, a, b) > 14) continue; for (int k = 0; k < fp.n; k++) g = std::min(g, SegDist(fp.pts[k], a, b) - half); } };
+    line(in.way, in.wayHalf); line(in.waiterWay, in.wayHalf); for (auto& w : in.passing) line(w, 1.5);
+    return g;
+}
+// places beside the pile to wait at, facing it, well clear of every way (2.5 m: it is off them by 1 m before it moves, so it does
+// not go to and fro), clear of what stands about, not steep; the nearest first. far: at least 5 m from where it stands and from
+// each place in `left` (where it stood when a truck still waited for it)
+inline std::vector<Line> ClearSpots(const Site& dig, const Pose& s, const In& in, const std::vector<Box>& obs, const Ground& ground, bool far, const std::vector<V2>& left = {}) {
+    std::vector<std::pair<double, Line>> c;
+    for (double back : {-5.0, -8.0, -11.0}) for (double off : {0.0, 5.0, -5.0, 8.0, -8.0, 11.0, -11.0, 14.0, -14.0}) {
+        Line l{dig.p + Left(dig.h) * off + Dir(dig.h) * back, dig.h}; Pose q{l.p, l.h, 0};
+        if (WayGap(q, in) < 2.5 || !Clear(q, obs, false, 0.6) || Steep(ground, q) > 14 * DEG) continue;
+        const double d = Dist(q.p, s.p); if (d < 2.0 || (far && d < 5.0)) continue;
+        bool again = false; for (V2 p : left) if (far && Dist(q.p, p) < 5.0) again = true; if (again) continue;
+        // (moving for a truck that waits: away from it too, it comes from there)
+        c.push_back({d + 0.3 * fabs(off) - 0.2 * back - (far && !in.waiterWay.empty() ? Dist(q.p, in.waiterWay[0]) : 0), l});
+    }
+    std::sort(c.begin(), c.end(), [](const std::pair<double, Line>& a, const std::pair<double, Line>& b) { return a.first < b.first; });
+    std::vector<Line> out; for (size_t i = 0; i < c.size() && i < 3; i++) out.push_back(c[i].second); return out;
+}
+
+// whether to move off the trucks' way now, and where to (MakeWay in Core; the board's simulator's stand-in loader too)
+struct WayKeeper {
+    double cool = 0, look = 0, yieldAt = 0; std::string yieldSaid; std::vector<V2> left;   // cool: not again before then
+    // full, no truck to load: it stands on a truck's way (the way in to the load place, a truck's plan through here), or a truck has
+    // stood waiting for it for 10 s: off to a place beside the pile clear of all of them (up to three to choose from; none: it stays).
+    // say: a line for the log, or ""
+    template <class ObsFn> std::vector<Line> Decide(double t, const In& in, const Pose& s, const Site& dig, ObsFn obs, const Ground& ground, std::string& say, bool& asked) {
+        say.clear(); asked = false;
+        if (t < cool || t < look || (in.way.empty() && in.waiterWay.empty() && in.passing.empty() && in.waited <= 0)) return {};
+        look = t + 0.5;
+        // a truck has stood 10 s for it: it moves, and once more each time that truck still waits 10 s after it moved (somewhere else
+        // again: off what it knows of the truck's way, and away from where it stood before); said once
+        const bool fresh = in.waiter != yieldSaid || fabs(t - in.waited - yieldAt) > 3;   // (a new wait, not the one it moved for)
+        if (fresh && in.waited > 0) left.clear();
+        asked = in.waited > 10 && !in.waiter.empty() && (fresh || t > cool + 10);
+        const double gap = WayGap(s, in);
+        if (gap >= 1.0 && !asked) return {};
+        if (asked) left.push_back(s.p);
+        std::vector<Line> to = ClearSpots(dig, s, in, obs(), ground, asked, left);   // (asked: it moves for sure, even where it thinks it is clear)
+        char b[200];
+        if (asked) { yieldSaid = in.waiter; yieldAt = t - in.waited; }
+        if (to.empty()) { cool = t + 20; if (gap < 1.0) snprintf(b, sizeof b, "stands on the trucks' way (%.1f m), but finds no place beside the pile clear of it", -gap); else snprintf(b, sizeof b, "%s waits for it, but it finds no other place beside the pile to wait at", in.waiter.c_str()); say = b; return to; }
+        if (asked && fresh) snprintf(b, sizeof b, "%s has stood %.0f s waiting for it, and it waits for a truck: it moves clear", in.waiter.c_str(), in.waited);
+        else if (asked) snprintf(b, sizeof b, "%s still waits for it: it moves clear again", in.waiter.c_str());
+        else snprintf(b, sizeof b, "stands %s the trucks' way in: moves %.0f m clear of it", gap < 0 ? "on" : "close to", Dist(to[0].p, s.p));
+        say = b; return to;
+    }
+};
 
 class Core {
 public:
@@ -279,6 +340,7 @@ public:
     Cfg cfg; Site dig; Slip slip; Stats st; void (*log)(const char*) = nullptr; void (*toast)(const char*) = nullptr;
     St state = OFF; std::string why; bool held = false; Ground ground;   // ground: the surface as it is now; without it the dig place's plane has to do
     double curlFrac = 0.55;
+    double planMs = 1.5;   // wall-clock cap on the way search per tick (the game's frame); 0: none, by places looked at only (tests)
     int lane = 0, doneTruck = -1, loadTruck = -1, bucketsIn = 0;
 
     // the bucket is over a truck (or close to it): it may not come down here
@@ -293,7 +355,7 @@ public:
     bool Start(const In& in) {
         if (!dig.set) { Say("Set the dig place first"); return false; }
         st = Stats(); why.clear(); contactKnown = false; for (auto& l : lanes) l = Lane(); doneTruck = loadTruck = -1; bucketsIn = 0; tryN = 0; held = false; holdT = 0; stuck = 0; iv = 0; honkT = 0; more = 0; noWay = 0;
-        leg = THINK; thinking = false; boxed = 0; rest0 = 0; freed = 0; tried.clear();
+        leg = THINK; thinking = false; boxed = 0; rest0 = 0; freed = 0; tried.clear(); keeper = WayKeeper();
         if (OverTruck(in)) { Pose s{in.org + Dir(in.h) * AXLE_Z, in.h, in.g}; line = {s.p, in.h}; dumpLift = in.lift; Go(LEAVE, "starting with the bucket over a truck"); } else
         if (in.kg > 0.5 * cfg.bucketKg) Go(BACKED(in) ? WAIT : BACK, "starting with a full bucket"); else { PickLane(); Go(TO_DIG, "start"); NewDrive(); }
         return true;
@@ -314,7 +376,8 @@ public:
         if (fabs(in.roll) > 30 * DEG || fabs(in.pitch) > 38 * DEG || steepT > (leg == ESC && (state == TO_DIG || state == TO_TRUCK) ? 4.0 : 0.6)) {
             steepT = 0; bool far = fabs(in.roll) > 30 * DEG || fabs(in.pitch) > 38 * DEG;
             bool atPile = state == LOWER || state == PUSH || state == FILL, rolls = state == TO_DIG || state == TO_TRUCK;
-            if (!far && !atPile && !rolls) {}             // backing out, or standing: that is the way off it
+            if (!far && state == CLEAR) { Log("leans %.0f deg forward, %.0f sideways making way: waits here", in.pitch / DEG, in.roll / DEG); keeper.cool = t + 30; Go(WAIT, "too steep there"); }
+            else if (!far && !atPile && !rolls) {}             // backing out, or standing: that is the way off it
             else if (!far && atPile && ++steepN <= 6) {
                 Log("leans %.0f deg forward, %.0f sideways at the pile: out again, and beside there", in.pitch / DEG, in.roll / DEG); lanes[lane].lean = true;
                 if (in.kg > 0.5 * cfg.bucketKg) { Go(CURL, "takes what it has"); bite = 3; } else { PickLane(); bite = 2; more = 1; Go(BACK, "tries it beside there"); }
@@ -387,7 +450,16 @@ public:
             if (a < stop || T() > 25 || (blocked && fabs(in.v) < 0.05 && T() > 2 && (a < -2 || T() > 12))) { if (bite == 1) { Go(LOWER, "second bite"); } else if (bite == 2) { bite = 0; Go(TO_DIG, "lines up again"); NewDrive(); } else Go(WAIT, "clear of the pile"); more = 0; } break; }
         case WAIT: {
             Carry(in, o); Brake(in, o); const Truck* k = Pick(in, s);
-            if (k && T() > 0.3) { if (k->id != loadTruck) { loadTruck = k->id; bucketsIn = 0; } if (k->had >= 0) bucketsIn = k->had; if (Aim(*k, s, in)) { Go(TO_TRUCK, "a truck is ready"); NewDrive(); } } break; }
+            if (k && T() > 0.3) { if (k->id != loadTruck) { loadTruck = k->id; bucketsIn = 0; } if (k->had >= 0) bucketsIn = k->had; if (Aim(*k, s, in)) { Go(TO_TRUCK, "a truck is ready"); NewDrive(); } }
+            else if (!k && T() > 0.5 && fabs(in.v) < 0.1) MakeWay(in, s);   // no truck to load: is it standing where one has to come?
+            break; }
+        case CLEAR: {                                     // out of the trucks' way, to a place beside the pile that none of them needs
+            Carry(in, o); const Truck* k = Pick(in, s);
+            if (k) { Brake(in, o); if (fabs(in.v) < 0.1) Go(WAIT, "a truck is ready"); break; }
+            int r = T() > 60 ? -1 : Drive(in, s, clears, Obstacles(in, s), 1.0, o, false);
+            if (r == 1) { st.cleared++; keeper.cool = t + 15; Go(WAIT, "out of the trucks' way"); }
+            else if (r < 0) { Log("finds no way to a place clear of the trucks: waits where it is"); Brake(in, o); keeper.cool = t + 30; Go(WAIT, "no way clear"); }
+            break; }
         case TO_TRUCK: {
             const Truck* k = Find(in, loadTruck); if (!k || !k->ready) { if (++gone > 60) { gone = 0; Go(Along(line, s.p) > -3.5 ? LEAVE : WAIT, "the truck moved"); } Brake(in, o); break; } gone = 0;
             double a = Along(line, s.p); std::vector<Box> obs = Obstacles(in, s);
@@ -617,7 +689,9 @@ private:
                 Room rm{dig.p - Dir(dig.h) * 3, ls[0].p, cfg.room}; V2 d = s.p; if (!rm.In(d)) rm.r = 1e9; pl.Start(s, ls, slip, obs, rm, need, strict ? RUNIN : 0); way = rm; }
             // as much of the search as fits in a millisecond and a half of the game's frame (it used to be 30 places a tick: a search
             // that came to nothing stood the loader still for 9 s, with a full bucket and the truck waiting)
-            { using C = std::chrono::steady_clock; auto t0 = C::now(); int done = 0; do { pl.Work(40); done += 40; } while (pl.Busy() && done < 2400 && C::now() - t0 < std::chrono::microseconds(1500)); }
+            // (2400 places a tick at most; in the game also no more than planMs of the frame, a cap for a slow PC. The tests set planMs 0:
+            // the search then goes by places alone and comes out the same on any CPU, where a slow one used to find no way in time)
+            { using C = std::chrono::steady_clock; auto t0 = C::now(); const auto cap = std::chrono::microseconds((long long)(planMs * 1000)); int done = 0; do { pl.Work(40); done += 40; } while (pl.Busy() && done < 2400 && (planMs <= 0 || C::now() - t0 < cap)); }
             if (pl.Busy()) return 0;
             if (!pl.found) Log("no way found%s: %d places looked at, %s, %.1f m from the line's end", relaxed ? " (looser too)" : "", pl.looked, pl.Left() > 0 ? "nowhere left to go" : "gave up looking", std::hypot(s.p.x - ls[0].p.x, s.p.z - ls[0].p.z));
             if (!pl.found && !relaxed) { relaxed = true; way.r += 10; pl.steepLim = 24 * DEG; pl.anyLine = true; pl.Start(s, ls, slip, obs, way, std::max(0.8, need - 1), strict ? RUNIN : 0); return 0; }
@@ -680,6 +754,16 @@ private:
         double curveV = fabs(g) > 15 * DEG ? 1.5 : cfg.speed; Speed(in, std::min(curveV, Cl(sqrt(2 * 0.45 * rest), 0.18, cfg.speed)), o); return 0;
     }
     bool thinking = false, relaxed = false; Room way; double wayHit = -1;
+    // ---- making way for the trucks (a truck that stood waiting to back in past the loader, the loader full and waiting for it)
+    std::vector<Line> clears; WayKeeper keeper;
+    // full, no truck to load: it stands on a truck's way (the way in to the load place, a truck's plan through here), or a truck has
+    // stood waiting for it for 10 s: off to a place beside the pile clear of all of them, from where it goes to the truck as ever
+    void MakeWay(const In& in, const Pose& s) {
+        std::string say; bool asked = false;
+        clears = keeper.Decide(t, in, s, dig, [&] { return Obstacles(in, s); }, ground, say, asked);
+        if (!say.empty()) Log("%s", say.c_str());
+        if (!clears.empty()) { Go(CLEAR, asked ? "a truck waits for it" : "on the trucks' way"); NewDrive(); }
+    }
     void Safety(const In& in, const Pose& s, Out& o) {
         if (hinge && !held) { hingeT += DT; hingeLo = std::min(hingeLo, in.g); hingeHi = std::max(hingeHi, in.g); if (hingeT > 6) { hingeT = 0; if (hingeHi - hingeLo > 3 * DEG) { Log("cannot settle the hinge here: plans again"); leg = THINK; } else Fail("it does not answer: is its engine running?"); o.drive = 0; o.brake = 1; } } else if (!hinge) hingeT = 0; if (hingeT == 0) hingeLo = hingeHi = in.g; hinge = false;
         bool close = false; { V2 f = Dir(s.h), r = Dir(s.h - s.g); Box a{in.org + f * 1.3, s.h, 1.6, 2.8}, b{in.rearP - r * 0.9, s.h - s.g, 1.5, 2.2}; for (auto& p : in.people) if (Inside(a, p, 1.2) || Inside(b, p, 1.2)) close = true; }
@@ -700,7 +784,7 @@ private:
         if (in_way) { if (!held) { held = true; Log("waits: somebody or something is in the way"); } heldDir = dir; holdT = 1.0; }
         else if (held && (holdT -= DT) <= 0) { held = false; Log("the way is clear again"); }
         if (held) { o.drive = 0; o.brake = 1; iv = 0; o.lift = 0; o.tilt = 0; o.steer = Steer(in.g); t0 += DT; grow += DT; stuck = 0; return; }
-        if (state != PUSH && state != FILL && fabs(o.drive) > 0.3 && fabs(in.v) < 0.08) { stuck += DT; if (stuck > 5) { std::vector<Box> obs = Obstacles(in, s); stuck = 0; if ((state == TO_DIG || state == TO_TRUCK) && leg != THINK && freed < 4) { freed++; escDir = dir; Log("it does not move"); tried.clear(); if (leg == ESC) tried.push_back(escId); if (!Escape(s, obs)) Fail("stuck, it does not move"); } else Fail("stuck, it does not move"); } } else stuck = 0;
+        if (state != PUSH && state != FILL && fabs(o.drive) > 0.3 && fabs(in.v) < 0.08) { stuck += DT; if (stuck > 5 && state == CLEAR) { stuck = 0; Log("it does not move making way: waits where it is"); keeper.cool = t + 30; Go(WAIT, "stuck making way"); o.drive = 0; o.brake = 1; } else if (stuck > 5) { std::vector<Box> obs = Obstacles(in, s); stuck = 0; if ((state == TO_DIG || state == TO_TRUCK) && leg != THINK && freed < 4) { freed++; escDir = dir; Log("it does not move"); tried.clear(); if (leg == ESC) tried.push_back(escId); if (!Escape(s, obs)) Fail("stuck, it does not move"); } else Fail("stuck, it does not move"); } } else stuck = 0;
     }
     int heldDir = 1; bool hinge = false; double hingeT = 0, hingeLo = 0, hingeHi = 0;   // it waits for the hinge to turn
 };

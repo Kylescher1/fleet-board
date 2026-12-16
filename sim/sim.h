@@ -5,6 +5,7 @@
 #pragma once
 #include "../src/board.h"
 #include "../src/nav.h"
+#include "../steady-loader/src/core.h"   // Steady Loader's rule for where it waits (sl::WayKeeper): the stand-in loader uses it too
 #include <functional>
 #include <random>
 
@@ -45,6 +46,10 @@ struct FakeLoader {
     bool pours = false, pouring = false; int dropped = 0;
     // refuses: it does not take a truck the board calls ready, and says why in its report's problem ("" as an older Steady Loader)
     bool refuses = false; std::string problem;
+    // waits: as Steady Loader does, full it backs out 7 m from the pile and waits there for a truck (not to and fro as above).
+    // clears: and, as Steady Loader does now (core.h MakeWay, from the board's FleetBoardLoadWay), it does not wait on the trucks'
+    // way in, and moves clear for a truck that has stood waiting for it for 10 s. madeWay: how often it did (2: only that, as if neither the way in nor the truck's way were known)
+    bool waits = false; int clears = 0; int madeWay = 0; V2 waitAt; bool full = false; double digT = -1; sl::WayKeeper keeper;
 };
 
 class World {

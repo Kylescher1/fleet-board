@@ -176,7 +176,28 @@ void World::Step(double dt) {
             const FleetLoaderTruck* ready = nullptr;
             for (int i = 0; i < o.truck_count; i++) if (o.trucks[i].ready && !L.refuses && (L.loading.empty() || L.loading == o.trucks[i].name)) ready = &o.trucks[i];
             if (!ready && !L.loading.empty()) { if (L.pouring) L.dropped++; L.pouring = false; L.loading.clear(); L.bucketsIn = 0; }   // the truck went
-            if (!ready) {
+            if (!ready && L.waits) {
+                // as Steady Loader: to the pile, 5 s there, and full back out 7 m to wait for a truck
+                V2 target = dig;
+                if (!L.full) { if (Dist(lm->p, dig) < 0.3) { if (L.digT < 0) L.digT = t; if (t - L.digT > 5) { L.full = true; lm->kg = 5200; L.digT = -1; L.waitAt = dig - Dir(o.dig_heading) * 7; } } }
+                if (L.full) target = L.waitAt;
+                const bool there = Dist(lm->p, target) < 0.05;
+                if (L.full && there && L.clears) {   // Steady Loader's MakeWay (core.h), on what the board publishes
+                    FleetLoadWay lw; memset(&lw, 0, sizeof lw); lw.size = sizeof lw;
+                    if (board.LoadWay(L.name.c_str(), &lw)) {
+                        sl::In in; for (int i = 0; i < lw.count; i++) in.way.push_back({lw.pts[i].x, lw.pts[i].z}); in.wayHalf = lw.half_width;
+                        if (lw.waiter[0]) { in.waiter = lw.waiter; in.waited = lw.waited; for (int i = 0; i < lw.waiter_count; i++) in.waiterWay.push_back({lw.waiter_pts[i].x, lw.waiter_pts[i].z}); }
+                        if (L.clears == 2) { in.way.clear(); in.waiterWay.clear(); }
+                        const sl::Pose me{{lm->p.x, lm->p.z}, o.dig_heading, 0}; sl::Site st; st.set = true; st.p = {dig.x, dig.z}; st.h = o.dig_heading;
+                        std::string say; bool asked = false;
+                        auto spots = L.keeper.Decide(t, in, me, st, [&] { return std::vector<sl::Box>{sl::Box{st.p + sl::Dir(st.h) * 5.5, st.h, 14, 5}}; }, nullptr, say, asked);
+                        if (!say.empty() && getenv("CLEARDBG")) printf("      [%.0f] %s: %s\n", t, L.name.c_str(), say.c_str());
+                        if (!spots.empty()) { L.waitAt = {spots[0].p.x, spots[0].p.z}; L.madeWay++; L.keeper.cool = t + 15 + Dist(lm->p, L.waitAt) / 2.0; }   // (as Steady Loader: not again for 15 s once there)
+                    }
+                }
+                V2 d = target - lm->p; double l = Len(d); L.goingTo = L.still ? lm->p : target; if (l > 0.05 && !L.still) lm->p = lm->p + d * (std::min(l, 2.0 * dt) / l);
+                lm->hf = o.dig_heading; L.state = !L.full ? "digging" : there ? "full, waiting for a truck" : "making way for a truck";
+            } else if (!ready) {
                 // dig: in and out at the pile, the bucket fills
                 double ph = std::fmod(t, 14.0); V2 target = ph < 7 ? dig : dig - Dir(o.dig_heading) * 7;
                 V2 d = target - lm->p; double l = Len(d); L.goingTo = L.still ? lm->p : target; if (l > 0.05 && !L.still) lm->p = lm->p + d * (std::min(l, 2.0 * dt) / l);
@@ -192,7 +213,7 @@ void World::Step(double dt) {
                 if (tr) lm->hf = HeadingOf(bed - lm->p);
                 if (L.pours && !L.pouring && t - L.t0 > bucketSeconds - 1.5) { L.pouring = true; if (tr) tr->kg += 5200; }
                 if (t - L.t0 > bucketSeconds) {
-                    L.t0 = t; L.bucketsIn++; if (tr && !L.pours) tr->kg += 5200; lm->kg = 0; L.pouring = false;
+                    L.t0 = t; L.bucketsIn++; if (tr && !L.pours) tr->kg += 5200; lm->kg = 0; L.pouring = false; L.full = false;
                     if (L.bucketsIn >= o.buckets_per_truck) { snprintf(r.done_truck, sizeof r.done_truck, "%s", L.loading.c_str()); L.loading.clear(); L.bucketsIn = 0; }
                 }
                 L.state = L.pouring ? "dumping" : "loading";

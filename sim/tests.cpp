@@ -340,6 +340,44 @@ static void TestLoaderWaits() {
     s = StateOf(v.board)["jobs"][(size_t)0]["loaderStatus"].Str(); printf("    loader gone: %s\n", s.c_str());
     CHECK(s == "large_loader_2 is not on this site", "%s", s.c_str());
 }
+// The loader, full, waits where the trucks come in to the load place (live, 15 Dec: the truck stood waiting for the loader, the
+// loader "full, waiting for a truck" for it, until the host moved the dig place). The stand-in loader waits as Steady Loader does,
+// 7 m back from the pile, right on the drawn way in. Before (it does not make way): the truck stands there for good. After (it
+// keeps off the way in the board publishes, FleetBoardLoadWay, with Steady Loader's own rule, core.h): the truck gets in and is loaded
+static void TestLoaderClearsWay() {
+    printf("the loader waits on the trucks' way in to the load place, or behind a truck that has to back out: it makes way\n");
+    // layout 0: the drawn way in to Load 1 runs right through where it waits. Layout 1 (no drawn way: the board's own planning, and
+    // the per-place way it keeps): a truck nose to a bank has to back out first, straight, and the loader waits right behind it
+    for (int lay = 0; lay < 2; lay++) for (int clears = 0; clears < 3; clears++) {   // (2: it does not know the way in, only that the truck waits for it)
+        sim::World w; w.board.PlanOnOwnThread(false); NavData d; w.bucketSeconds = 3;
+        if (lay == 0) d.grid = Land(400, Flat); else d.grid = Land(200, [](double x, double z) { double o = std::max({-60 - x, x - 60, -60 - z, z - 22}); return Cl(o * 2, 0.0, 12.0); });
+        w.board.SetNav(d);
+        static sim::World* lw; lw = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* l) { printf("      [%.0f] %s\n", lw->t, l); });
+        if (lay == 0) { w.Add("hauler_2", {-70, -30}, 90); w.Add("large_loader_2", {0, -7}, 0); }
+        else { w.Add("hauler_2", {12, 19}, 0); w.Add("large_loader_2", {12, -2}, 180); }   // (its nose a metre from the bank; the loader at the pile, waits 7 m back: right behind the truck)
+        sim::FakeLoader L{"large_loader_2"}; L.waits = true; L.clears = clears; w.loaders.push_back(L); w.Step(1.0 / 60);
+        int job = (int)Cmd(w.board, R"({"op":"job.set","loader":"large_loader_2"})")["id"].Num();
+        int dg = (int)Cmd(w.board, lay == 0 ? R"({"op":"place.set","kind":"dig","x":0,"z":0,"h":0})" : R"({"op":"place.set","kind":"dig","x":12,"z":-2,"h":180})")["id"].Num();
+        int lp = (int)Cmd(w.board, lay == 0 ? R"({"op":"place.set","kind":"load","x":8,"z":-9,"h":90,"entry":[[-40,-9],[8,-9]]})" : R"({"op":"place.set","kind":"load","x":-25,"z":-30,"h":0})")["id"].Num();
+        int dump = (int)Cmd(w.board, lay == 0 ? R"({"op":"place.set","kind":"dump","x":-80,"z":60,"h":0})" : R"({"op":"place.set","kind":"dump","x":-40,"z":10,"h":0})")["id"].Num();
+        char c[240]; snprintf(c, sizeof c, R"({"op":"job.set","id":%d,"dig":%d,"load":%d,"dump":%d,"buckets":2,"trucks":["hauler_2"]})", job, dg, lp, dump); Cmd(w.board, c);
+        snprintf(c, sizeof c, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(w.board, c)["ok"].Bool(), "start");
+        double held = 0, mostHeld = 0;
+        for (int i = 0; i < 60 * 300; i++) {
+            w.Step(1.0 / 60); const TruckRun& r = w.board.Runs().at("hauler_2");
+            held = r.heldBy == "large_loader_2" && w.t - r.heldAt < 0.5 ? w.t - r.heldSince : 0; mostHeld = std::max(mostHeld, held);
+        }
+        const TruckRun& r = w.board.Runs().at("hauler_2");
+        printf("    %s, %s: %d loads in 5 min, the truck stood for the loader %.0f s at most, the loader made way %d time(s); truck: %s\n", lay ? "behind a truck backing out" : "on the drawn way in",
+               clears == 2 ? "makes way for the truck that waits" : clears ? "makes way" : "as before", r.loads, mostHeld, w.loaders[0].madeWay, r.why.c_str());
+        // (before, B: since #39 the truck gives up backing after 8 s and asks for a way forwards, which there is not: it says so and
+        // stands, Blocked. No loads all the same)
+        if (!clears) CHECK(r.loads == 0 && (lay == 1 || mostHeld > 60), "before: the stand-off this is about (%d loads, held %.0f s)", r.loads, mostHeld);
+        // (knowing nothing of where the truck goes, it tries a place 5 m off, away from the truck, every 25 s or so until it is clear)
+        else if (clears == 2) CHECK(r.loads >= 1 && w.loaders[0].madeWay >= 1 && mostHeld < 120, "the truck says it waits, the loader moves clear for it and it is loaded (%d loads, held %.0f s at most)", r.loads, mostHeld);
+        else CHECK(r.loads >= 1 && w.loaders[0].madeWay >= 1 && mostHeld < 30, "the loader makes way and the truck is loaded (%d loads, held %.0f s at most)", r.loads, mostHeld);
+    }
+}
 static void TestGoto() {
     printf("sent to a point: hinge, front wheels, tracks; round a lake and a cliff\n");
     auto water = [](double x, double z) { return std::hypot(x, z) < 30 ? 3.0 : 0.0; };
@@ -3161,6 +3199,7 @@ static void TestManualPaths() {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    if (const char* o = getenv("FLEET_ONLY"); o && !strcmp(o, "clearsway")) { TestLoaderClearsWay(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
     if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") TestExcavatorJob(); if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
@@ -3168,6 +3207,7 @@ int main(int argc, char** argv) {
     TestStakedRoads(); TestGoto(); TestLoaderFar(); TestExcavatorJob(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestLoaderWaits(); TestManualPaths(); TestHeldBehind();
     if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
     if (!quick && !smoke) TestLongLane();
+    TestLoaderClearsWay();
     if (!quick && !smoke) TestHaul();
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

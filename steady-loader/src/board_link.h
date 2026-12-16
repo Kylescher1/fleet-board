@@ -54,6 +54,13 @@ public:
             const int n = p.count < 0 ? 0 : p.count > FLEET_PLAN_PTS ? FLEET_PLAN_PTS : p.count; each(p.pts, n);
         }
     }
+    // the way trucks drive in to its load place, and a truck that stands waiting for this loader (fleet_link.h FleetLoadWay); false
+    // with a board too old to say
+    bool LoadWay(const char* loader, FleetLoadWay* out) {
+        if (!way_ || !loader || !out) return false; std::memset(out, 0, sizeof *out); out->size = sizeof *out;
+        if (way_(loader, out) != 1 || out->version < 1) return false;
+        out->count = std::max(0, std::min(out->count, FLEET_WAY_PTS)); out->waiter_count = std::max(0, std::min(out->waiter_count, FLEET_WAY_PTS)); out->waiter[sizeof out->waiter - 1] = 0; return true;
+    }
     // true once each time the job changed (a new dig place, other trucks...): re-read the order then
     bool Changed(const FleetLoaderOrder& o) {
         Slot* s = SlotFor(name_);
@@ -103,6 +110,7 @@ private:
         dput_ = (FleetBoardDiggerPutFn)(void*)GetProcAddress(h, "FleetBoardDiggerPut");
         put_ = (FleetBoardPutPlanFn)(void*)GetProcAddress(h, "FleetBoardPutPlan");        // newer still: plans both ways
         get_ = (FleetBoardGetPlanFn)(void*)GetProcAddress(h, "FleetBoardGetPlan");
+        way_ = (FleetBoardLoadWayFn)(void*)GetProcAddress(h, "FleetBoardLoadWay");       // newer still: the way in, and who waits
         return order_ && report_;
     }
     struct Slot { char name[48] = {}; unsigned lastVersion = 0; bool seen = false; };
@@ -112,6 +120,6 @@ private:
         std::snprintf(slots_[0].name, sizeof slots_[0].name, "%s", loader); slots_[0].seen = false; return &slots_[0];
     }
     FleetBoardLoaderOrderFn order_ = nullptr; FleetBoardLoaderReportFn report_ = nullptr; FleetBoardDigGradeFn grade_ = nullptr; FleetBoardDiggerGetFn dget_ = nullptr; FleetBoardDiggerPutFn dput_ = nullptr;
-    FleetBoardPutPlanFn put_ = nullptr; FleetBoardGetPlanFn get_ = nullptr;
+    FleetBoardPutPlanFn put_ = nullptr; FleetBoardGetPlanFn get_ = nullptr; FleetBoardLoadWayFn way_ = nullptr;
     char name_[48] = {}; unsigned tries_ = 0; Slot slots_[4];
 };

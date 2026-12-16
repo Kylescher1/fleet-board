@@ -900,4 +900,50 @@ int Board::TruckPlan(const char* loader, int i, FleetPlan* out) {
     return 0;
 }
 
+// the way into the loader's load place, and the truck, if any, that stands still because the loader is in its way (Steady Loader
+// keeps off the one while it waits, and moves clear for the other: a truck waiting to back in past a loader that waits for it,
+// full, was a stand-off nothing ended)
+int Board::LoadWay(const char* loader, FleetLoadWay* out) {
+    if (!loader || !out) return 0;
+    const size_t cap = out->size > 0 ? std::min(sizeof(FleetLoadWay), (size_t)out->size) : 0; if (cap < offsetof(FleetLoadWay, pts)) return 0;
+    std::lock_guard<std::mutex> l(mu);
+    Job* j = JobOfLoader(loader); const Place* lp = j ? FindPlace(j->load) : nullptr; if (!lp) return 0;
+    // every 1.5 m or more; `n` at most (the first n, or the last n: the end of a way in counts most, the start of a truck's next move)
+    auto thin = [](const std::vector<V2>& q, size_t n, bool last) { std::vector<V2> o; for (V2 p : q) if (std::isfinite(p.x) && std::isfinite(p.z) && (o.empty() || Dist(o.back(), p) >= 1.5)) o.push_back(p);
+        if (o.size() > n) { if (last) o.erase(o.begin(), o.end() - n); else o.resize(n); } return o; };
+    std::vector<V2> way; const V2 d = Dir(lp->h);
+    if (lp->entry.size() >= 2) way = lp->entry;   // drawn by hand
+    else {
+        for (auto& kv : runs) {                   // a truck on its way there now: the last 30 m of its way, and its back-in
+            const TruckRun& r = kv.second; if (r.st != Run::ToLoad || r.goal != lp->id || r.path.pts.size() < 2) continue;
+            const Path& P = r.path; const double L = P.Length(); std::vector<V2> q;
+            for (double s = std::max(0.0, L - 30); s < L; s += 1.5) q.push_back(P.At(s)); q.push_back(P.pts.back().p);
+            q.insert(q.end(), P.backIn.begin(), P.backIn.end());
+            bool near = false; for (V2 p : q) if (Dist(p, lp->p) < 12) near = true;
+            if (near) { loadWays[lp->id] = q; break; }
+        }
+        auto it = loadWays.find(lp->id);   // (the last one planned, while it still ends at the place)
+        if (it != loadWays.end()) { bool near = false; for (V2 p : it->second) if (Dist(p, lp->p) < 12) near = true; if (near) way = it->second; else loadWays.erase(it); }
+    }
+    std::vector<V2> body; for (double k = 0; k <= 9.01; k += 1.5) body.push_back(lp->p - d * k);   // the truck on the mark, nose to tail
+    if (way.empty()) for (double k = 8; k >= -18; k -= 2) way.push_back(lp->p + d * k);   // nothing known: a little before and behind it
+    way = thin(way, FLEET_WAY_PTS - body.size(), true); way.insert(way.end(), body.begin(), body.end());
+    FleetLoadWay w; std::memset(&w, 0, sizeof w); w.size = sizeof w; w.version = FLEET_WAY_VERSION; w.half_width = 1.5f;
+    for (V2 p : way) if (w.count < FLEET_WAY_PTS) w.pts[w.count++] = {(float)p.x, (float)p.z, 0.f};
+    double most = 0;
+    for (auto& kv : runs) {
+        // (one that gave up for it, Blocked, waits for it all the same: it tries again only once the loader has moved)
+        const TruckRun& r = kv.second; if (r.heldBy != loader || !r.controlling || (now - r.heldAt > 0.5 && !(r.st == Run::Blocked && now - r.heldAt < 120))) continue;
+        const double waited = now - r.heldSince; if (waited <= most) continue; most = waited;
+        const MachineView* tm = Mach(kv.first); std::vector<V2> q; if (tm) q.push_back(tm->o.p);
+        if (r.backingIn) q.insert(q.end(), r.path.backIn.begin(), r.path.backIn.end());
+        else if (auto c = claims.find(kv.first); c != claims.end() && c->second.p.size() >= 2) q.insert(q.end(), c->second.p.begin(), c->second.p.end());
+        else { for (double s = r.s; s < r.path.Length(); s += 1.5) q.push_back(r.path.At(s)); q.insert(q.end(), r.path.backIn.begin(), r.path.backIn.end()); }
+        q = thin(q, FLEET_WAY_PTS, false);
+        snprintf(w.waiter, sizeof w.waiter, "%s", kv.first.c_str()); w.waited = (float)waited; w.waiter_count = 0;
+        for (V2 p : q) w.waiter_pts[w.waiter_count++] = {(float)p.x, (float)p.z, 0.f};
+    }
+    std::memcpy(out, &w, cap); return 1;
+}
+
 }  // namespace fb

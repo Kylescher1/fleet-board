@@ -653,6 +653,11 @@ double Board::BehindLimit(const MachineView& m, std::string& what) const {
     return lim;
 }
 
+void Board::Held(TruckRun& r, const std::string& by) {
+    if (by != r.heldBy || now - r.heldAt > 1.0) { r.heldBy = by; r.heldSince = now; }
+    r.heldAt = now;
+}
+
 // without the ground (no planner): back a little, then past the machine on the side that has less of it, and on along the old route
 bool Board::SideStep(TruckRun& r, const MachineView& m, const MachineView& b) {
     Geometry bg = GeometryOf(b.o); V2 to = r.path.At(r.s + 20) - m.o.p; if (Len(to) < 5) return false;
@@ -708,7 +713,7 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
     r.why = want < 0.3 && !what.empty() ? "waiting: " + what + " behind it" : "backing in to " + to;
     if (Dist(m.o.p, r.lastMoveP) > 1.0) { r.lastMoveP = m.o.p; r.lastMoveT = now; }
     if (want < 0.15) {
-        c.brake = 1; r.lastMoveT = now; r.inPushT = -1;
+        c.brake = 1; r.lastMoveT = now; r.inPushT = -1; if (!what.empty()) Held(r, what);
         if (!what.empty()) { if (r.behindT == 0) r.behindT = now; else if (r.behindT > 0 && now - r.behindT > 15) { Log(1, "%s: waits to back in to %s: %s is behind it", r.name.c_str(), to.c_str(), what.c_str()); r.behindT = -1; } }   // (said once)
         return false; }
     if (r.behindT != 0) r.behindT = 0;
@@ -1026,7 +1031,7 @@ bool Board::Manoeuvre(TruckRun& r, const MachineView& m, const std::string& to, 
             double k = L.k[j] - 0.5 * eh + 0.25 * lat, g = hinge ? GammaFor(k, G) : Cl(std::asin(Cl(G.lf * k, -0.95, 0.95)), -G.gmax, G.gmax); c.steer = Cl(-g / G.gmax, -1, 1);
             double lim = BehindLimit(m, what); want = std::min({1.0, std::sqrt(2 * 0.4 * std::max(0.0, left - 0.2)), lim});
             if (std::fabs(m.o.g - g) > 15 * DEG && hinge) want = std::min(want, 0.4);
-            r.why = lim < 0.3 && !what.empty() ? "waiting: " + what + " behind it" : "turning round, to " + to; if (want < 0.15) { c.drive = 0; c.brake = 1; r.lastMoveT = now; } else BackTo(r, v, want, 0.8, c);
+            r.why = lim < 0.3 && !what.empty() ? "waiting: " + what + " behind it" : "turning round, to " + to; if (want < 0.15) { c.drive = 0; c.brake = 1; r.lastMoveT = now; if (lim < 0.3) Held(r, what); } else BackTo(r, v, want, 0.8, c);
             // held by something behind it (a loader full and waiting for it, say): it did not give up, and nobody heard of it. Now a
             // way from where it stands, forwards
             if (lim < 0.3 && !what.empty()) { if (r.behindT <= 0) r.behindT = now; if (now - r.behindT > 8) { r.behindT = 0; r.noBackUntil = now + 60; Log(1, "%s: cannot back round, %s is behind it: a way on from where it stands", r.name.c_str(), what.c_str()); return again(("cannot back round, " + what + " is there, so from here to").c_str()); } }
@@ -1202,7 +1207,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             if (left < 0.3) { c.brake = 1; if (std::fabs(v) < 0.1) { r.backing = false; r.iv = 0; r.s = 0; r.lastMoveT = now; r.lastMoveP = m.o.p; } return; }
             double want = std::min({r.path.backOut.empty() ? 1.2 : along, std::sqrt(2 * 0.4 * left), lim}); r.why = lim < 0.3 ? "waiting: " + what + " behind it" : "backing out, to " + gp->name;
             if (want < 0.15) {
-                c.brake = 1; r.lastMoveT = now; if (r.behindT <= 0) r.behindT = now;
+                c.brake = 1; r.lastMoveT = now; if (r.behindT <= 0) r.behindT = now; if (lim < 0.3) Held(r, what);
                 // (straight back as well, not only a planned back-out: one stood behind a parked truck, or a loader full and waiting
                 // for it, for ever and said nothing)
                 if (now - r.behindT > 8) { r.behindT = 0; r.noBackUntil = now + 60; r.ask = true; r.path = Path(); r.s = 0; r.backing = false; r.iv = 0; r.legWhy = "cannot back out, " + what + " is there, so from here to"; ReleaseLocks(r, true); }
@@ -1394,6 +1399,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             bool person = what.rfind("a person", 0) == 0, noRoom = what == r.noRound || (person && r.noRound == "a person");
             vmax = vObs; if (vObs < 0.5 && r.waitingFor.empty()) r.waitingFor = "waiting: " + what + (person ? "" : " in the way") + (person ? std::string() : RemoteNote(r)) + (noRoom ? " (no room to go round it)" : "");
         }
+        if (vObs < 0.5 && !what.empty() && std::fabs(m.o.v) < 0.3) Held(r, what);   // (the loader it stands for learns it: LoadWay)
         // held up by its own job's loader: the loader may be waiting for this very truck, so say so plainly
         {
             Job* oj = FindJob(r.job);
