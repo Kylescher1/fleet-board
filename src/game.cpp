@@ -260,7 +260,7 @@ void AfterReset(uintptr_t site) {
     run.clear();
 }
 // what is kept about each machine the board drives: when it was last asked to do something, and whether it answered
-struct Drive { double lastWork = -1e9, askT = -1, x = 0, z = 0; bool said = false, ok = false; V2 last; double lastT = -1, turnT = -1, turnAt = 0, turnAsk = 0; bool turnOk = false; };
+struct Drive { double lastWork = -1e9, askT = -1, x = 0, z = 0; bool said = false, ok = false; V2 last; double lastT = -1, turnT = -1, turnAt = 0, turnAsk = 0; bool turnOk = false; bool parkBrake = false; };
 std::map<std::string, Drive> drives;
 constexpr double IDLE_OFF = 30;   // s: an engine is kept running this long after the last thing it was asked
 uint8_t FlagAt(uintptr_t vec, int i) { uintptr_t b = 0, e = 0; return Rd(vec, b) && Rd(vec + 8, e) && e > b && (uintptr_t)i < e - b ? RdOr<uint8_t>(b + i, 0xFF) : 0xFF; }
@@ -472,7 +472,11 @@ void OnTick(uintptr_t site) {
         if (sn.mod) {   // a mod's truck: its own list of controls. Its steering counts to the left, the game's own machines' to the right
             ModTruck& t = *sn.mod; auto in = [&](int k, double v) { if (k >= 0 && k < 32) put(MOD_INPUTS + 4 * k, v); }; tip = Cl(c.tip, -1, 1);
             in(t.cDrive, drive); in(t.cSteer, -steer * t.sign); in(t.cTip, tip); double br = Cl(c.brake, 0, 1), pk = Cl(c.park, 0, 1);
-            if (t.cBrake >= 0) in(t.cBrake, br); else pk = std::max(pk, br);
+            // (no service brake: the parking brake is its brake. Not at every touch of the brake the speed control gives as it creeps up a
+            // queue (16 a minute in the game): held on from a firm brake at a crawl until it lets go of the brake or is asked to drive; any
+            // other braking passes as it is)
+            if (t.cBrake >= 0) in(t.cBrake, br);
+            else { Drive& pb = drives[c.name]; if (br >= 0.6 && std::fabs(sn.v) < 0.5) pb.parkBrake = true; else if (br < 0.15 || std::fabs(drive) > 0.02) pb.parkBrake = false; pk = std::max(pk, pb.parkBrake ? 1.0 : br); }
             in(t.cPark, pk);
             // does it turn the way it was asked to? If it plainly goes the other way, its controls are the other way round
             Drive& d = drives[c.name]; double now = t.steer == MT_HINGE ? sn.g : sn.h, ask = t.steer == MT_WHEELS ? steer * (sn.v > 0 ? 1 : -1) : steer;

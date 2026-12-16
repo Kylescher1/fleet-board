@@ -239,7 +239,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     // in front of the bucket, and loader and truck planned round each other until both stood)
     for (auto& x : jobs) if (const Place* dig = &x == j || (x.active && !x.loader.empty()) ? FindPlace(x.dig) : nullptr) { V2 c = dig->p - Dir(dig->h) * 5; double d = std::min(Dist(c, q.from), Dist(c, q.to)); q.avoid.push_back({c, 11, x.loader.empty() ? -1 : Cl(d - 4, 0, 8)}); }
     if (from) q.noBackOut = true;   // (on its way: from a point ahead of it, forwards)
-    else { std::string what; const bool behind = BehindLimit(m, what) < 1.0; q.noBackOut = now < r.noBackUntil || behind; if (behind && now < r.noBackUntil) q.canBack = false; }   // (something right behind it that held it before: no backing at all, not even straight)
+    else { std::string what; const bool behind = BehindLimit(m, what) < 1.0; q.noBackOut = now < r.noBackUntil || behind; if (behind && now < r.noBackUntil) q.noBackStraight = true; }   // (something right behind it that held it before: not even straight back)
     if (r.mustBack && !from) { q.mustBack = q.canBack; r.mustBack = false; }
     for (auto& b : badSpots) q.avoid.push_back({b.p, r.strict ? 7.5 : b.r});   // ground trucks got stuck on, that the map does not show (the careful way: a wider berth)
     if (r.strict) q.loaded = true;                              // stuck more than once on this leg: the careful way, as if loaded
@@ -800,18 +800,19 @@ void Board::Coordinate() {
             else if (std::fabs(ta - tb) > 2.5) { f.who = ta < tb ? a : b; f.why = "it gets there first"; }
             else if (std::fabs(ra.ticket - rb.ticket) > 0.01) { f.who = ra.ticket < rb.ticket ? a : b; f.why = "it set off first"; }
             else { f.who = a < b ? a : b; f.why = "by name"; }
-            auto& last = lastFirst[key]; if (!last.first.empty() && last.first != f.who && now - last.second < 10) { flips++; Log(0, "flip: %s now goes before %s (%s), %.0f s after the other way", f.who.c_str(), (f.who == a ? b : a).c_str(), f.why.c_str(), now - last.second); }
+            auto& last = lastFirst[key]; const bool was = !last.first.empty() && last.first != "-" && last.first != f.who;
+            if (was && now - last.second < 60) flips++;
+            if (was && now - last.second < 10) { meetFlips++; Log(0, "flip: %s now goes before %s (%s), %.0f s after the other way", f.who.c_str(), (f.who == a ? b : a).c_str(), f.why.c_str(), now - last.second); }
         }
         f.seen = now;
         // the first is held up by the other's body all the same (its nose right at it, say): then the other goes first, once; and if
         // the first cannot then stand clear either, neither gives way to the other's plan while they meet (who = "-": the rules for
         // two nose to nose settle it, StepTruck's). Kept, so that it is not settled the same way again in a moment
-        if (f.who == "-" && (f.since < 0 || now - f.since < 5)) continue;
-        if (f.who == "-") { firstOf.erase(key); continue; }   // (decided afresh at the next look)
+        if (f.who == "-") continue;
         bool heldUp = false;
         if (!fresh && f.why.rfind("held up", 0) != 0) {
             const std::string lo = f.who == a ? b : a; const TruckRun& W = f.who == a ? ra : rb;
-            if (W.blockedBy == lo && now - W.blockedSince > 4) { Log(0, "%s goes first after all: %s is held up by it", lo.c_str(), f.who.c_str()); f.who = lo; f.why = "held up by the other"; heldUp = true; flips++; }
+            if (W.blockedBy == lo && now - W.blockedSince > 4) { Log(0, "%s goes first after all: %s is held up by it", lo.c_str(), f.who.c_str()); f.who = lo; f.why = "held up by the other"; heldUp = true; flips++; meetFlips++; }
         }
         // the other stops clear of the first's way; if it cannot (it is in its way already), it goes first instead
         bool held = false;
@@ -823,13 +824,13 @@ void Board::Coordinate() {
                 auto& H = holdsNow[lo.name]; if (H.second.empty() || h < H.first) { H = {h, f.who}; edge[lo.name] = f.who; }
                 held = true; break;
             }
-            if (pass == 0 && (heldUp || f.why.rfind("held up", 0) == 0)) { f.who = "-"; f.why = "neither can stand clear"; f.since = -1; held = true; break; }   // (kept while they meet)
-            if (pass == 0) { f.who = aFirst ? b : a; f.why = "the other is in its way already"; if (!fresh) { flips++; Log(0, "flip: %s now goes first, before %s: it cannot stand clear of %s's way", lo.name.c_str(), (lo.name == a ? b : a).c_str(), (lo.name == a ? b : a).c_str()); } }
+            if (pass == 0 && (heldUp || f.why.rfind("held up", 0) == 0)) { f.who = "-"; f.why = "neither can stand clear"; held = true; break; }   // (kept while they meet)
+            if (pass == 0) { f.who = aFirst ? b : a; f.why = "the other is in its way already"; if (!fresh) { flips++; meetFlips++; Log(0, "flip: %s now goes first, before %s: it cannot stand clear of %s's way", lo.name.c_str(), (lo.name == a ? b : a).c_str(), (lo.name == a ? b : a).c_str()); } }
         }
-        // Neither can stand clear of the other's way (head on in a cutting, say): that is kept, not settled afresh at the next look and
-        // the one after (two trucks in an 8 m corridor turned the word over ten times a second). The rules for two nose to nose
-        // (StepTruck's) settle it; looked at again after 5 s
-        if (!held) { f.who = "-"; f.why = "neither can stand clear"; f.since = now; Log(0, "%s and %s meet where neither can stand clear of the other's way", a.c_str(), b.c_str()); }
+        // Neither can stand clear of the other's way (head on in a cutting, say): no say here, the rules for two nose to nose settle it
+        // (StepTruck's), and it is looked at afresh at the next look. Not counted as the word changing (two trucks in an 8 m corridor
+        // turned it over ten times a second), and said once a minute
+        if (!held) { firstOf.erase(key); lastFirst[key] = {"-", now}; if (double& said = saidNeither[key]; said <= 0 || now - said > 60) { said = now; Log(0, "%s and %s meet where neither can stand clear of the other's way", a.c_str(), b.c_str()); } }
         else if (f.who != "-") lastFirst[key] = {f.who, now};   // neither can stand clear of the other's way: no say here (they are nose to nose: StepTruck's rules)
     }
     // the loaders' plans (Steady Loader, FleetBoardPutPlan): a truck whose way meets one at about the same time gives way to it, always
@@ -845,12 +846,6 @@ void Board::Coordinate() {
         for (auto& n : who) {
             Claim& A = claims[n]; Meet M = meet(A, C); if (M.i0 == SIZE_MAX) continue;
             TruckRun& r = runs[n]; const double h = holdAt(r, A, M.i0, C, M); if (h < 0) continue;
-            // (not for ever: a loader that digs to and fro across its way, or one that waits for the truck that waits for it, held a
-            // truck in a bay for minutes. After 20 s of it the truck goes on for 15 s; where the loader will be (Predict, from the
-            // same plan) still keeps the two apart)
-            auto& Y = loaderYield[n]; if (now < Y.until) continue;
-            if (Y.since < 0 || now - Y.seen > 1) Y.since = now; Y.seen = now;
-            if (now - Y.since > 20) { Y.until = now + 15; Y.since = -1; Log(0, "%s has given way to %s's plan for 20 s: goes on, minding where it will be", n.c_str(), lk.first.c_str()); continue; }
             auto& H = holdsNow[n]; if (H.second.empty() || h < H.first) H = {h, lk.first};
         }
     }

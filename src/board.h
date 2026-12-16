@@ -379,7 +379,8 @@ public:
     // (tests) routes worked out inside Tick reach the truck this many seconds later, as from the game's thread; and the time spent planning in Tick
     void PlanDelay(double s) { std::lock_guard<std::mutex> l(mu); planDelay = s; }
     double PlanCpuMs() const { return planCpu; }
-    int Flips() const { return flips; }   // (tests) how often two trucks' word on who goes first changed
+    int Flips() const { return flips; }   // (tests) how often two trucks' word on who goes first changed (a pair settled afresh the other way counts within 60 s, as in #33)
+    int MeetFlips() const { return meetFlips; }   // (tests) the same, a pair settled afresh counted only within 10 s: in one meeting, not the next time round
     // ---- the game side (main thread)
     std::vector<Controls> Tick(const Snapshot& snap);
     void SetNav(NavData d);          // new ground or new grade-stick roads (any thread)
@@ -483,9 +484,8 @@ private:
     struct Claim { std::vector<V2> p, d; std::vector<float> s, tIn, tOut; std::vector<int> sec; double x0 = 1e300, z0 = 1e300, x1 = -1e300, z1 = -1e300; bool committed = false; };
     std::map<std::string, Claim> claims; double claimsAt = -1; std::map<std::string, std::pair<double, std::string>> holdsNow;
     struct First { std::string who, why; double seen = 0, since = 0; };
-    struct LoaderYield { double since = -1, seen = -1, until = -1; }; std::map<std::string, LoaderYield> loaderYield;   // a truck held by a loader's plan, since when   // since: when "-" (neither) was settled
     std::map<std::pair<std::string, std::string>, First> firstOf;
-    std::map<std::pair<std::string, std::string>, std::pair<std::string, double>> lastFirst; int flips = 0;   // the last word for each pair, and how often a pair's word changed (the benchmark)
+    std::map<std::pair<std::string, std::string>, std::pair<std::string, double>> lastFirst; int flips = 0, meetFlips = 0; std::map<std::pair<std::string, std::string>, double> saidNeither;   // the last word for each pair, and how often a pair's word changed (the benchmark)
     void Coordinate();
     bool ClaimOf(const TruckRun& r, const MachineView& m, Claim& c) const;
     bool GoesFirst(const std::string& a, const std::string& b) const;   // a and b meet, and a goes first

@@ -710,6 +710,16 @@ static void TestLaneLayouts() {
         RunScene(S);
     }
     // 4. the one-lane road ends right at the load place: a small pit, the truck at the load place stands where the road comes in
+    // 4b. the same, the loader standing still beside the load place the whole time (Steady Loader full and waiting for a truck, as in
+    // the game on 15 Dec when Load 1 was handed on to a truck at the road's end that never got there): each truck is handed the
+    // place by the one leaving it and gets there
+    if (want("loadendstill")) {
+        const double X0 = -420; Scene S; S.name = "loadendstill: a one-lane road that ends at the load place, the loader standing beside it"; S.minutes = 30;
+        S.open = {Strip({{5, -13}}, 21), lay::Box({X0 - 100, -70}, {X0, 50}), Strip({{-10, -17}, {X0 - 5, -17}}, 4.2)};
+        S.roads = {{Line({-12, -17}, {X0, -17})}}; S.lanes = {Line({-18, -17}, {X0 + 15, -17})}; S.trucks = names(2, 3);
+        S.setup = [=](sim::World& w) { trucksIn(w, 2, 3, {X0 - 20, -45}, 90, {-16, 0}); w.Step(1.0 / 60); StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 50, 25}, 0, names(2, 3)); w.loaders.back().still = true; w.bucketSeconds = 2; w.Find("large_loader_2")->p = {-2, 1}; };   // (at the pile, clear of the place: right on it, the truck waits and says so)
+        RunScene(S);
+    }
     if (want("loadend")) {
         const double X0 = -420; Scene S; S.name = "loadend: a 400 m one-lane road that ends right at the load place"; S.minutes = 30;
         S.open = {Strip({{5, -13}}, 21), lay::Box({X0 - 100, -70}, {X0, 50}), Strip({{-10, -17}, {X0 - 5, -17}}, 4.2)};

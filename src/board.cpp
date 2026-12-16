@@ -443,14 +443,15 @@ void Board::ParkHold(Controls& c) {
     const MachineView* m = Mach(c.name); ParkState& P = parkHold[c.name];
     // (a step's ask is taken where the machine stays put a while: loading, tipping, parked, stopped. On its way (finding the way
     // for a second, waiting its turn) only the time it has stood counts)
-    auto rn = runs.find(c.name); const bool onWay = rn != runs.end() && (rn->second.st == Run::ToLoad || rn->second.st == Run::ToDump || rn->second.st == Run::ToPark || rn->second.st == Run::Rolling);
-    if (onWay && c.park >= 0.5 && c.park < 1.5) c.park = 0;
+    auto rn = runs.find(c.name); const bool onWay = rn != runs.end() && rn->second.controlling && (rn->second.st == Run::ToLoad || rn->second.st == Run::ToDump || rn->second.st == Run::ToPark || rn->second.st == Run::Rolling);
+    if (onWay && c.park >= 0.5) c.park = 0;
     if (P.seen >= 0 && now - P.seen > 1) P = ParkState();   // (not driven a while: afresh)
     P.seen = now;
     const bool go = std::fabs(c.drive) > 0.02, stands = m && std::fabs(m->o.v) < 0.15;
     if (go) { if (P.on) P.offs++; P.on = false; P.stillSince = -1; c.park = 0; return; }
     if (stands && c.brake >= 0.5) { if (P.stillSince < 0) P.stillSince = now; } else P.stillSince = -1;
-    if (!P.on && ((c.park >= 0.5 && (stands || !m)) || (P.stillSince >= 0 && now - P.stillSince >= PARK_AFTER))) { P.on = true; P.ons++; }
+    // (off its way a step's ask is taken whatever the speed: STOP ALL, or the one write that lets a machine go, may come while it rolls)
+    if (!P.on && (c.park >= 0.5 || (P.stillSince >= 0 && now - P.stillSince >= PARK_AFTER))) { P.on = true; P.ons++; }
     if (P.on) { c.park = 1; c.brake = std::max(c.brake, 0.5); } else c.park = 0;
 }
 // a loader's plan, when it is fresh (published within the last second: Steady Loader sends one six times a second) and still
@@ -1790,6 +1791,12 @@ std::string Board::State(bool full) {
             if (!r.tipFlag.empty()) rr.Set("tipFlag", r.tipFlag);
             if (!r.blockedBy.empty()) { rr.Set("waitFor", r.blockedBy); rr.Set("waitSince", r.blockedSince); }
             if (!r.resvFor.empty() && r.resvHold < 1e17) { V2 h = r.path.At(r.resvHold); Json q = Json::Arr(); q.Push(h.x); q.Push(h.z); rr.Set("givesWay", r.resvFor); rr.Set("holdAt", q); }   // where it stops to let that one by (Coordinate)
+            if (!r.resvFor.empty() && r.resvHold < 1e17) if (auto f = firstOf.find(r.name < r.resvFor ? std::make_pair(r.name, r.resvFor) : std::make_pair(r.resvFor, r.name)); f != firstOf.end()) rr.Set("givesWhy", f->second.why);   // (a loader's plan: none)
+            if (auto c = claims.find(r.name); c != claims.end() && !c->second.p.empty()) {   // the ground it claims (Coordinate): [x, z, s from now it gets there], every 4 m or so
+                Json q = Json::Arr(); V2 last{1e18, 1e18}; const Claim& C = c->second;
+                for (size_t i = 0; i < C.p.size() && q.Size() < 60; i++) if (Dist(C.p[i], last) >= 3.9 || i + 1 == C.p.size()) { last = C.p[i]; Json pt = Json::Arr(); pt.Push(std::round(C.p[i].x * 10) / 10); pt.Push(std::round(C.p[i].z * 10) / 10); pt.Push(std::round(C.tIn[i] * 10) / 10); q.Push(std::move(pt)); }
+                rr.Set("claim", std::move(q)); if (C.committed) rr.Set("claimCommitted", true);
+            }
             if (!r.path.pts.empty() && r.st != Run::Loading && r.st != Run::Tipping && r.st != Run::Lowering && r.st != Run::Parked) {
                 std::vector<V2> pp; double last = -1e9;
                 for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; pp.push_back(p.p); }
