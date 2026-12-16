@@ -1,7 +1,7 @@
 # Linux: the simulator, its web server and the tests. Windows: build.bat (MSVC), or `make dll` (MinGW) to check it builds.
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter
-CORE = src/board.cpp src/board_route.cpp src/board_works.cpp src/board_spotter.cpp src/nav.cpp src/regrade.cpp src/board_roll.cpp src/roadcond.cpp src/board_fill.cpp src/board_site.cpp src/team.cpp src/json.cpp
+CORE = src/board.cpp src/board_route.cpp src/board_works.cpp src/nav.cpp src/regrade.cpp src/board_roll.cpp src/roadcond.cpp src/board_fill.cpp src/board_site.cpp src/team.cpp src/json.cpp
 all: build/tests build/fleet_sim
 src/web_page.cpp: web/index.html tools/embed.py
 	python3 tools/embed.py web/index.html $@
