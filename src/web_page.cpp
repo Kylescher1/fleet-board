@@ -4114,14 +4114,14 @@ function renderGuide() {
     if (S.jobs.some((j) => j.trucks.length && (j.active || j.loads > 0))) guide.started = true;
     // it steps back by itself: folded once there is a job, put away once one has started (Settings brings it back)
     if (S.jobs.length && !guide.autoShut) { guide.autoShut = true; if (!guide.hidden) guide.shut = true; }
-    if (guide.started && !guide.autoHid) { guide.autoHid = true; if (!guide.hidden) { guide.hidden = true; toast("Getting started is put away: Settings brings it back"); } }
+    if (guide.started && !guide.autoHid) { guide.autoHid = true; if (!guide.hidden) { guide.hidden = true; if (performance.now() > 8000) toast("Getting started is put away: Settings brings it back"); } }
     if (was !== guide.sent + "" + guide.started) guideSave();
   }
   const show = connected && S.host && !guide.hidden; let h = "";
   if (show) {
     const st = guideSteps(), n = st.filter((s) => s.ok).length, now = st.findIndex((s) => !s.ok), open = !guide.shut;
-    h = `<div class="gh"><button class="gt" data-g="fold" aria-expanded="${open}">Getting started<span class="gn">${now < 0 ? "all done" : open ? `${n} of ${st.length}` : "next: " + st[now].t}</span></bu)FBPAGE",
-    R"FBPAGE(tton><button class="gx" data-g="hide" title="Put the list away. You find it again in Settings and in the help (?)" aria-label="Put the list away">&times;</button></div><div class="gb"><i style="width:${(n / st.length) * 100}%"></i></div>`;
+    h = `<div class="gh"><button class="gt" data-g="fold" aria-expanded="${open}">Getting started<span class="gn">${now < 0 ? "all done" : open ? `${n} of ${st.length}` : "n)FBPAGE",
+    R"FBPAGE(ext: " + st[now].t}</span></button><button class="gx" data-g="hide" title="Put the list away. You find it again in Settings and in the help (?)" aria-label="Put the list away">&times;</button></div><div class="gb"><i style="width:${(n / st.length) * 100}%"></i></div>`;
     if (open) h += `<ol>${st.map((s, i) => `<li class="${s.ok ? "ok" : i === now ? "now" : ""}"><i>${s.ok ? "&#x2713;" : i + 1}</i><div>${i === now ? `<b>${s.t}</b>${s.d}${s.b ? `<div class="btns">${s.b}</div>` : ""}` : s.t}</div></li>`).join("")}</ol>`;
     const j = guideJob(), held = open && now < 0 && j && j.active && j.trucks.map(machine).filter(Boolean).map((m) => stateOf(m).need).find((q) => q && q.bad);
     if (held) h += `<div class="note" style="margin:-4px 14px 14px"><b>${esc(held.title)}:</b> ${esc(held.why)}</div>`;
@@ -4254,9 +4254,9 @@ function siteCard(s) {
 function showSite(s) { const xs = s.pts.map((q) => q[0]), zs = s.pts.map((q) => q[1]); showRoad({ pts: [[Math.min(...xs), Math.min(...zs)], [Math.max(...xs), Math.max(...zs)]] }); }
 function bindSites(P) {
   const sid = () => ui.sel && ui.sel.type === "site" ? ui.sel.id : 0;
-  P.querySelectorAll("[data-s]").forEach((el) => (el.onclick = () => { const s = siteById(+el.dataset.s); if (s) { select({ type: "site", id: s.id }); showSite(s); } }));
-  P.querySele)FBPAGE",
-    R"FBPAGE(ctorAll("[data-sname]").forEach((el) => (el.onchange = () => api("site.set", { id: +el.dataset.sname, name: el.value })));
+  P.querySelectorAll("[data-s]").forEach((el) => (el.onclick = () => { const s = siteById(+el.dataset.s); if (s) { select({ type: "site", id: s.id }); sho)FBPAGE",
+    R"FBPAGE(wSite(s); } }));
+  P.querySelectorAll("[data-sname]").forEach((el) => (el.onchange = () => api("site.set", { id: +el.dataset.sname, name: el.value })));
   P.querySelectorAll("[data-sh]").forEach((el) => (el.onchange = () => api("site.set", { id: +el.dataset.sh, h: +el.value })));
   P.querySelectorAll("[data-sturn]").forEach((el) => (el.onclick = () => { const s = siteById(sid()); if (s) api("site.set", { id: s.id, h: s.h + 90 }); }));
   P.querySelectorAll("[data-sf]").forEach((el) => (el.onchange = () => { if (el.value !== "" && +el.value > 0) api("site.set", { id: sid(), [el.dataset.sf]: +el.value }); }));
@@ -4428,8 +4428,8 @@ function manualMenu(x, y, w) {   // right-click on a waypoint or a path point: t
   }
   openMenu(x, y, items); return true;
 }
-function manualPlaceItems(p) {)FBPAGE",
-    R"FBPAGE(   // more lines for a place's right-click menu
+)FBPAGE",
+    R"FBPAGE(function manualPlaceItems(p) {   // more lines for a place's right-click menu
   if (!mpPlaceOk(p) || !iManage()) return [];
   const a = [{ html: `<span class="dot" style="background:${MP.entry}"></span>${p.entry ? "Draw its way in again" : "Draw its way in…"}<span class="r">E</span>`, fn: () => mpStart("entry", p) },
     { html: `<span class="dot" style="background:${MP.exit}"></span>${p.exit ? "Draw its way out again" : "Draw its way out…"}<span class="r">X</span>`, fn: () => mpStart("exit", p) }];

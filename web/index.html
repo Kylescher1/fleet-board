@@ -4081,7 +4081,7 @@ function renderGuide() {
     if (S.jobs.some((j) => j.trucks.length && (j.active || j.loads > 0))) guide.started = true;
     // it steps back by itself: folded once there is a job, put away once one has started (Settings brings it back)
     if (S.jobs.length && !guide.autoShut) { guide.autoShut = true; if (!guide.hidden) guide.shut = true; }
-    if (guide.started && !guide.autoHid) { guide.autoHid = true; if (!guide.hidden) { guide.hidden = true; toast("Getting started is put away: Settings brings it back"); } }
+    if (guide.started && !guide.autoHid) { guide.autoHid = true; if (!guide.hidden) { guide.hidden = true; if (performance.now() > 8000) toast("Getting started is put away: Settings brings it back"); } }
     if (was !== guide.sent + "" + guide.started) guideSave();
   }
   const show = connected && S.host && !guide.hidden; let h = "";
