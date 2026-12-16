@@ -17,6 +17,10 @@ struct Build {
     uint32_t loaderKg, haulerBody, figurePos;
     uint32_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : 0; }   // the class of machines that mods bring (0: not known in that build)
     uint32_t haulerKg() const { return tick == 0x16D44 ? 0x13AC : 0; }   // a hauler's load, kg (0: not known in that build)
+    // a mod's truck (mod_load.h): in the machine its container's number (an int, -1: none); in its record whether its file has a
+    // [[container]] (a byte); in the site the list of every container's load, kg, a float each. loads 0: not known in that build
+    struct ModLoad { uint32_t number, has, loads; };
+    ModLoad modLoad() const { return !strcmp(id, "25c710534b58") ? ModLoad{0x1458, 0x6F0, 0x16090} : ModLoad{0, 0, 0}; }
     Frames largeLoader, hauler, compactor, truck, hooklift, dozer;
     // in the game's code: the step's one call of the function that resets `run`, and that function
     uint32_t resetCall, resetFn;

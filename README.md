@@ -277,6 +277,7 @@ Dozers: select one, open **Controls lab**, and press **Blade down**. The blade s
 | dozer blade input | +08 | the control input that moves a dozer's blade (not checked in the game yet: see above) |
 | dozer blade reversed | false | |
 | hauler load | none | offset of a hauler's load in kg, if you find it; until then the board counts buckets |
+| mod truck load | true | weigh a mod's dump truck by the game's own figure for its body (believed once it has been seen to change); false: tipped by time and loaded by the bucket |
 
 The page's own settings (speeds, gaps, tipping, keep-right) are in its **Settings** tab. Places, roads, jobs and those settings are saved in `mods\fleet_board\plan.json`. Use **Save a copy** / **Load a plan** there to keep one plan per site.
 
