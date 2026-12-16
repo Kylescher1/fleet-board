@@ -1270,6 +1270,11 @@ Spot PlanLoad(const CostGrid& g, const Net* n, V2 dig, double h) {
         V2 p = at(back, side); double ph = Wrap(h + side * PI / 2 + turn * DEG); Spot c = CheckSpot(g, PlaceKind::Load, p, ph);
         double v = c.score + 0.25 * std::fabs(back - 17) + 0.04 * std::fabs(turn) + (side > 0 ? 0 : 0.4);
         for (double s = 2; s < back - 3; s += 2) for (double w : {-3.0, 0.0, 3.0}) { V2 q = dig - Dir(h) * s + Left(h) * w; if (!g.In(q, 2)) { v += 10; continue; } int i = g.At(q); v += 0.15 * g.bog[i] + (g.water[i] > 0.5 ? 1 : 0) + (g.treeD[i] < 1.5 ? 1 : 0); }
+        {   // a loaded truck drives out forwards: the side whose nose points at open ground (a pit's way out, not its wall) is
+            // left at once, without backing out or a turn in several goes (as Load 1 on NE-ORE, 16 Dec: a minute and more a load)
+            double run = 0; for (double s = 1; s <= 30 && g.In(p + Dir(ph) * s, 2) && g.Mul(p + Dir(ph) * s, Dir(ph), true) >= 0; s += 1) run = s;
+            v += 0.12 * (30 - run);
+        }
         if (n && !n->onRoad.empty()) {   // on from there towards a road, rather than turning round on the spot
             double d0 = 60; for (auto& nd : n->nodes) if (!nd.edges.empty()) { V2 u = nd.p - p; double d = Len(u); if (d > 5 && d < d0) d0 = d + (Dot(u, Dir(ph)) < 0 ? 12 : 0); }
             v += 0.04 * std::min(d0, 60.0);

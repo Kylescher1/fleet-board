@@ -336,6 +336,7 @@ void World::Step(double dt) {
     for (auto& x : m) if (x.kind != Kind::Loader || loaders.empty() || boards(x)) { Physics(x, dt, slip, hills.get(), *this); if (jolts && hills) Jolts(x, t, *hills); }
     for (auto& x : m) if (x.kind == Kind::Dozer) Blade(*this, x, dt);
     if (!ruts.d.empty()) for (auto& x : m) if ((x.kind == Kind::Hauler || x.kind == Kind::Truck) && std::fabs(x.v) > 0.05) Wear(x, dt);
+    if (onStep) onStep(*this);
 }
 
 // a hauler's tyres: 2.4 m apart, 0.6 m wide; the front axle, and the rear tandem (two tyres over the same ground)
