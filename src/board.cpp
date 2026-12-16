@@ -1486,6 +1486,7 @@ std::string Board::State(bool full) {
             rr.Set("job", r.job); rr.Set("st", RunName(r.st)); rr.Set("why", r.why); rr.Set("loads", r.loads);
             rr.Set("buckets", r.bucketsIn); rr.Set("yield", r.yielding); rr.Set("driving", r.controlling); rr.Set("cycle", r.lastCycle);
             if (!r.blockedBy.empty()) { rr.Set("waitFor", r.blockedBy); rr.Set("waitSince", r.blockedSince); }
+            if (!r.resvFor.empty() && r.resvHold < 1e17) { V2 h = r.path.At(r.resvHold); Json q = Json::Arr(); q.Push(h.x); q.Push(h.z); rr.Set("givesWay", r.resvFor); rr.Set("holdAt", q); }   // where it stops to let that one by (Coordinate)
             if (!r.path.pts.empty() && r.st != Run::Loading && r.st != Run::Tipping && r.st != Run::Lowering && r.st != Run::Parked) {
                 std::vector<V2> pp; double last = -1e9;
                 for (auto& p : r.path.pts) if (p.s >= r.s - 2 || &p == &r.path.pts.back()) { if (p.s - last < 1.5 && &p != &r.path.pts.back()) continue; last = p.s; pp.push_back(p.p); }
