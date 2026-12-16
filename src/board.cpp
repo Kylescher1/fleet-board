@@ -142,9 +142,17 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     bladeParts.clear();   // a dozer's blade, where the game lists it as a part of its own: its height
     for (const Obs& o : snap.m) if (o.name.size() > 6 && o.name.compare(o.name.size() - 6, 6, "_blade") == 0) bladeParts[o.name.substr(0, o.name.size() - 6)] = o.y;
     if (host != snap.host) { host = snap.host; Log(1, host ? "this game drives the site again" : "a guest's game: the board watches, the host's game drives"); }
+    const bool firstLook = mach.empty();   // (the board's first look at the site, or the first after it was reloaded: nobody is new)
     for (const Obs& o : snap.m) {
         if (IsPart(o.name)) continue;
         MachineView& mv = mach[o.name];
+        // a truck that left the site (sold: gone for a while) or turns up somewhere else at once (bought again under the same name) is
+        // a new truck: what the board thought was in its body is forgotten
+        if (!o.remote && !firstLook && (mv.seen < 0 || now - mv.seen > 5 || Dist(o.p, mv.o.p) > 60)) if (auto rt = runs.find(o.name); rt != runs.end() && rt->second.st != Run::ToDump && rt->second.st != Run::Tipping && rt->second.st != Run::Lowering) {
+            TruckRun& r = rt->second; if (r.loaded || r.bucketsIn || r.stuckKg > 0) Log(0, "%s is a new truck here (it was gone, or moved %.0f m at once): taken for empty", o.name.c_str(), mv.seen < 0 ? 0.0 : Dist(o.p, mv.o.p));
+            r.loaded = false; r.bucketsIn = 0; r.estKg = r.stuckKg = 0; r.kgLive = false; r.kgFirst = -1; r.tipFlag.clear();
+        }
+        if (mv.seen < 0 || now - mv.seen > 5) carry.erase(o.name);
         if (mv.seen < 0) mv.prevP = o.p, mv.prevT = now, mv.prevH = o.h;
         if (o.remote && o.kind != Kind::Person) RemoteNews(mv, o); else mv.rem = MachineView::Remote();
         mv.o = o; mv.seen = now;
@@ -667,7 +675,10 @@ double Board::BackAlong(TruckRun& r, const MachineView& m, const std::vector<V2>
 }
 bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Controls& c) {
     double v = m.o.v, lat = 0, hr = 0, want = 0; std::string what; double left = BackAlong(r, m, r.path.backIn, c, lat, hr, want, what);
-    if (left < 0.25) {
+    // into a feeder or crusher (tipInto): it stops where its tail met the hopper before (lipShort), and comes up to it slowly
+    const bool plant = !tipInto.empty(); double lip = 0; if (plant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) lip = it->second;
+    if (plant && left >= 0.25) want = std::min(want, 0.25 + 0.3 * std::max(0.0, left - lip - 0.5));
+    if (left < std::max(0.25, lip)) {
         c.brake = 1; if (std::fabs(v) >= 0.1) return false;
         Place gp; double off = std::fabs(lat), turn = GoalOf(r, gp) ? std::fabs(Wrap(hr - gp.h)) : 0;   // in crooked: out again and once more, twice at most
         if ((off > 0.9 || turn > 10 * DEG) && r.inTries < 2 && r.goal != -1) { r.inTries++; int n = r.inTries; Log(0, "%s: not straight at %s (%.1f m, %.0f deg off): once more", r.name.c_str(), to.c_str(), off, turn / DEG); StartLeg(r, m, r.st, r.goal, "once more, to"); r.inTries = n; return false; }
@@ -675,13 +686,183 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
     }
     r.why = want < 0.3 && !what.empty() ? "waiting: " + what + " behind it" : "backing in to " + to;
     if (Dist(m.o.p, r.lastMoveP) > 1.0) { r.lastMoveP = m.o.p; r.lastMoveT = now; }
-    if (want < 0.15) { c.brake = 1; r.lastMoveT = now; return false; }
+    if (want < 0.15) { c.brake = 1; r.lastMoveT = now; r.inPushT = -1; return false; }
+    // into a plant, within 1.5 m of the mark, and it pushes back hard and does not move: its tail is against the hopper's apron. That is
+    // the place, then and from now on (further out it is something else in the way: a heap, a bank; nothing is learned from that)
+    if (plant && left < 1.5 && r.inPushT >= 0 && now - r.inPushT > 2.5 && std::fabs(lat) < 0.9) if (Place gp; GoalOf(r, gp) && std::fabs(Wrap(hr - gp.h)) < 12 * DEG) {
+        lipShort[r.goal] = left + 0.3; r.inPushT = -1; r.tipTouched = true;
+        Log(0, "%s: at %s, touched the hopper %.1f m short of the mark: stops there from now on", r.name.c_str(), to.c_str(), left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
     // it pushes against the foot of the place (a kerb, a ramp's lip, its own heap) a step short of it, in line: it is there
     if (left < 1.5 && now - r.lastMoveT > 5 && std::fabs(v) < 0.1 && std::fabs(lat) < 0.9) if (Place gp; GoalOf(r, gp) && std::fabs(Wrap(hr - gp.h)) < 12 * DEG) {
         Log(0, "%s: at %s, %.1f m short of the mark: near enough", r.name.c_str(), to.c_str(), left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
     BackTo(r, v, want, 0.85, c);
-    if (std::fabs(lat) > 4 || now - r.lastMoveT > 20) { r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "could not back in"; Log(2, "%s: could not back in to %s (tries again in 30 s)", r.name.c_str(), to.c_str()); c.drive = 0; c.brake = 1; }
+    if (plant && left < 1.5 && std::fabs(v) < 0.05 && c.drive < -0.3) { if (r.inPushT < 0) r.inPushT = now; } else r.inPushT = -1;
+    if (std::fabs(lat) > 4 || now - r.lastMoveT > 20) {
+        r.inFails++; if (r.inPulls < 2 && PullForward(r, m, to)) { c.drive = 0; c.brake = 1; return false; }
+        if (r.inFails >= 3 && left < 4 && std::fabs(lat) < 1.5) { Log(1, "%s: could not get onto the mark at %s (%d tries): tips %.1f m short of it", r.name.c_str(), to.c_str(), r.inFails, left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
+        r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "could not back in"; Log(2, "%s: could not back in to %s (tries again in 30 s)", r.name.c_str(), to.c_str()); c.drive = 0; c.brake = 1; }
     return false;
+}
+
+// ---- tipping, closed loop. Before the body goes up: is the truck where the load should land (its tail over the hopper or the edge,
+// or on the spot), stopped and braked? If not, it creeps there, twice at most. With the body up: it stays up while the load still comes
+// out (by its weight, where that is known; else by time), with one shake for what sticks. After: a load that is weighed and has not
+// come out gets two more raises at most, and then the truck goes on all the same and says so on its card: it never goes round
+// tipping again for what is stuck in its body (LoadedNow leaves that out), which is the loop #28 took away.
+bool Board::TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const {
+    plant = false; if (!GoalOf(r, gp)) return false;
+    if (gp.kind == PlaceKind::Dump) { std::string into; TipEdge(m, gp, &into); plant = !into.empty(); }
+    if (plant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) gp.p = gp.p + Dir(gp.h) * it->second;   // where its tail met the hopper
+    return true;
+}
+void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c) {
+    c.brake = 1; c.park = 1; c.drive = 0; double T = now - r.t0;
+    const double cap = set.tipSeconds * 2.5 + 40;   // one raise: no longer than this
+    if (r.st == Run::Tipping && r.tipT0 < 0) {      // a new tip
+        r.tipT0 = now; r.tipPh = 0; r.tipCreeps = r.tipRaises = r.tipMisses = 0; r.creepAt = -1; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.t0 = now;
+        r.tipKgKnown = m.o.kgKnown && r.kgLive && std::isfinite(m.o.kg);
+        r.tipCarried = r.tipKgKnown ? m.o.kg : r.estKg; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; T = 0;
+    }
+    const bool kg = r.tipKgKnown && m.o.kgKnown && std::isfinite(m.o.kg);
+    const double emptyAt = std::max(300.0, 0.05 * r.tipCarried);
+    auto tonnes = [](double k) { char b[24]; snprintf(b, sizeof b, "%.1f t", std::max(0.0, k) / 1000); return std::string(b); };
+    if (r.st == Run::Tipping && r.tipPh == 0) {   // where it stands
+        Place gp; bool plant = false;
+        if (!TipTarget(r, m, gp, plant) || r.goal == -1) gp.kind = PlaceKind::FillSite;   // (nothing to line up with: as a fill spot)
+        r.intoPlant = plant;
+        // (a fill site's spots are only where loads are spread: no creeping about among the others tipping there)
+        const double tol = gp.kind != PlaceKind::Dump ? 1e9 : plant ? 0.5 : r.onEdge ? 0.6 : 1.5, e = Dot(m.o.p - gp.p, Dir(m.o.h));   // e > 0: ahead of the mark, it goes back
+        // a creep only into clear ground: nobody behind it (the plant it tips into aside) or in front of its nose
+        auto clear = [&](int dir) {
+            if (dir < 0) { std::string what, into; if (plant) { Place e2; if (GoalOf(r, e2)) TipEdge(m, e2, &into); } tipInto = into; double lim = BehindLimit(m, what); tipInto.clear(); return lim > 0.3; }
+            V2 nose = m.o.p + Dir(m.o.h) * 1.6;
+            for (auto& kv : mach) { if (kv.first == r.name || now - kv.second.seen > 1 || Ignored(kv.first, kv.second)) continue; V2 d = kv.second.o.p - nose; double a = Dot(d, Dir(m.o.h)); if (a > -1 && a < 8 && std::fabs(Dot(d, Left(m.o.h))) < 3.5) return false; }
+            return true;
+        };
+        char b[120];
+        if (r.creepAt >= 0) {
+            bool reached = r.creepDir < 0 ? e < 0.3 * tol : e > -0.3 * tol, stalled = r.creepPushT >= 0 && now - r.creepPushT > 2.5;
+            if (reached || stalled || now - r.creepAt > 12) {
+                double was = lipShort.count(r.goal) ? lipShort[r.goal] : 0;
+                if (stalled && plant && r.creepDir < 0 && e > 0 && was + e < 1.5) {   // its tail met the hopper's apron: as far back as it goes, then and from now on
+                    lipShort[r.goal] = was + e + 0.3; r.tipTouched = true;
+                    Log(0, "%s: touched the hopper at %s %.1f m short of the mark: stops there from now on", r.name.c_str(), gp.name.c_str(), was + e);
+                }
+                r.creepAt = -1; r.iv = 0; return;   // (braked: looked at again once it stands)
+            }
+            if (!clear(r.creepDir)) { Log(1, "%s: no room to creep onto the mark at %s: tips where it stands", r.name.c_str(), gp.name.c_str()); r.creepAt = -1; r.tipCreeps = 2; r.iv = 0; return; }
+            c.brake = c.park = 0; c.steer = 0; double want = std::min(0.5, 0.2 + 0.5 * std::fabs(e));
+            if (r.creepDir < 0) BackTo(r, m.o.v, want, 0.6, c); else SpeedTo(r, m.o.v, want, c);
+            if (std::fabs(m.o.v) < 0.05 && std::fabs(c.drive) > 0.3) { if (r.creepPushT < 0) r.creepPushT = now; } else r.creepPushT = -1;   // pushes hard, does not move
+            snprintf(b, sizeof b, "tipping: creeping %s onto the mark (%.1f m)", r.creepDir < 0 ? "back" : "forward", std::fabs(e)); r.why = b; return;
+        }
+        r.why = "tipping: stopping on the mark";
+        if (tol < 1e8 && std::fabs(m.o.v) > 0.08 && T < 40) return;   // stopped first (where it matters where it stands)
+        if (std::fabs(e) > tol && r.tipCreeps < 2) {
+            r.tipCreeps++; r.creepAt = now; r.creepDir = e > 0 ? -1 : 1; r.creepPushT = -1; r.iv = 0;
+            Log(0, "%s: %.1f m %s the mark at %s: creeps %s (%d of 2)", r.name.c_str(), std::fabs(e), e > 0 ? "short of" : "past", gp.name.c_str(), e > 0 ? "back" : "forward", r.tipCreeps);
+            return;
+        }
+        if (std::fabs(e) > tol) { r.tipMisses++; Log(1, "%s: still %.1f m off the mark at %s: tips there", r.name.c_str(), std::fabs(e), gp.name.c_str()); }
+        else if (tol < 1e8) {   // to one side, or crooked (backed in: it faces the way the place does): not put right by a creep, but said and counted
+            double side = Dot(m.o.p - gp.p, Left(m.o.h)), turn = r.path.backIn.empty() ? 0 : std::fabs(Wrap(m.o.h - gp.h));
+            if (std::fabs(side) > (plant ? 0.8 : 1.5) || turn > 12 * DEG) { r.tipMisses++; Log(1, "%s: %.1f m to the side of the mark at %s, %.0f deg crooked: tips there", r.name.c_str(), std::fabs(side), gp.name.c_str(), turn / DEG); }
+        }
+        r.tipPh = 1; r.t0 = now; r.tipP0 = m.o.p; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; T = 0;
+        // (and up at once)
+    }
+    if (r.st == Run::Tipping && r.tipPh == 1) {
+        // up, and it stays up until the load is out: by its weight where that is known, else by time. What sticks, or is held by its own
+        // heap against the tailgate, is shaken loose once a raise: into a hopper or over an edge the body is dropped a little and raised
+        // again (a pull ahead would take the tail off the hopper); on the flat a short pull ahead, no more than 1.2 m from where it tipped
+        bool up = m.o.bedKnown ? m.o.bedDeg >= (m.o.bedMax > 20 ? std::min(set.tipDeg, m.o.bedMax - 3) : set.tipDeg) : T > set.tipSeconds;
+        if (up && r.upAt < 0) { r.upAt = now; r.tipRaises++; r.kgFellAt = std::max(r.kgFellAt, now); }
+        if (kg && m.o.kg < r.kgLow - 60) { r.kgLow = m.o.kg; r.kgFellAt = now; }
+        c.tip = 1; const bool empty = kg && m.o.kg < emptyAt, drop = r.intoPlant || r.onEdge; bool done = false;
+        if (r.jerkAt >= 0) {
+            double t = now - r.jerkAt, ahead = Dot(m.o.p - r.tipP0, Dir(m.o.h));
+            if (drop ? t < 0.7 : (ahead < 1.2 && t < 6)) { if (drop) c.tip = -1; else { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, 0.9, c); } }
+            else if (t > (drop ? 3.5 : 3.0) && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; }
+        } else if (r.upAt >= 0) {
+            if (empty) done = now - r.kgFellAt > 1.5;
+            else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : 4)) {
+                if (r.jerks < 1) { r.jerks++; r.jerkAt = now; r.iv = 0; } else done = true;
+            }
+        }
+        if (done || T > cap) {
+            if (kg && !empty && r.tipRaises < 3 && r.tipRaises > 0 && now - r.tipT0 < 3 * cap) {   // still in it: down a little, and up again
+                Log(1, "%s: %s still in the body: down a little and up again (%d of 2)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises);
+                r.tipPh = 2; r.t0 = now; c.tip = -1; return;
+            }
+            r.st = Run::Lowering; r.t0 = now; r.upAt = -1; c.tip = -1;
+        }
+        r.why = r.jerkAt >= 0 ? "tipping: shaking the rest out" : r.tipRaises > 1 ? "tipping again" : "tipping"; if (kg) r.why += ", " + tonnes(m.o.kg) + " left";
+        return;
+    }
+    if (r.st == Run::Tipping && r.tipPh == 2) {   // a retry: the body part way down, then up again
+        c.tip = -1; r.why = "tipping: down a little to tip again";
+        if (m.o.bedKnown ? m.o.bedDeg < 22 || T > set.tipSeconds : T > 0.4 * set.tipSeconds) { r.tipPh = 1; r.t0 = now; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgLow = m.o.kg; r.kgFellAt = now; }
+        return;
+    }
+    // down, and never off with it up
+    c.tip = -1; r.why = "lowering the body";
+    bool down = m.o.bedKnown ? m.o.bedDeg < 1.5 && T > 1 : T > set.tipSeconds;
+    if (!down && m.o.bedKnown && T > set.tipSeconds * 2.5) { r.why = "the body does not come down"; if (m.o.bedDeg > 6) return; }
+    if (down || T > set.tipSeconds * 2.5) {
+        c.tip = 0; TipDone(r, m, j);
+        if (j && j->draining) {
+            int pk = NearestPark(m.o.p);
+            if (pk) StartLeg(r, m, Run::ToPark, pk, "finished load, to park at");
+            else StopRun(r, "finished for the shift");
+        } else if (j) StartLeg(r, m, Run::ToLoad, j->load, "empty, to");
+    }
+}
+// a tip is over: what it carried, what stayed in, how often it was raised, and whether it stood where it should have
+void Board::TipDone(TruckRun& r, const MachineView& m, const Job* j) {
+    (void)j;
+    r.loads++; r.loaded = false;
+    if (r.cycleStart >= 0) r.lastCycle = now - r.cycleStart;
+    r.cycleStart = now;
+    TruckRun::TipStat s; s.t = now; s.weighed = r.tipKgKnown; s.carried = r.tipCarried > 0 ? r.tipCarried : -1;
+    s.left = r.tipKgKnown && m.o.kgKnown && std::isfinite(m.o.kg) ? std::max(0.0, m.o.kg) : -1;
+    s.retries = std::max(0, r.tipRaises - 1); s.creeps = r.tipCreeps; s.misses = r.tipMisses;
+    if (r.intoPlant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) {   // where it stopped for the hopper; a little closer each time it did not touch it, so a heap that has gone is not kept for ever
+        s.lip = it->second; if (!r.tipTouched && (it->second -= 0.05) <= 0.05) lipShort.erase(it);
+    }
+    r.tipTouched = false;
+    const double emptyAt = std::max(300.0, 0.05 * r.tipCarried); char b[160];
+    if (s.left >= emptyAt) {
+        s.flagged = true; r.stuckKg = s.left;
+        snprintf(b, sizeof b, "tipped, but %.1f t stayed in the body", s.left / 1000); r.tipFlag = b;
+        Log(2, "%s: load %d: %.1f t of %.1f t stayed in the body after %d raises: it goes on (that much is not taken for a load)", r.name.c_str(), r.loads, s.left / 1000, std::max(0.0, s.carried) / 1000, std::max(1, r.tipRaises));
+    } else if (m.o.bedKnown && r.tipRaises == 0) {
+        s.flagged = true; r.tipFlag = "the body did not go all the way up: some of the load may still be in it";
+        Log(2, "%s: load %d: the body never got to %.0f deg", r.name.c_str(), r.loads, set.tipDeg);
+    } else {
+        r.tipFlag.clear(); r.stuckKg = 0;
+        if (s.left >= 0) Log(0, "%s: load %d dumped (%.1f t out%s)", r.name.c_str(), r.loads, (s.carried - s.left) / 1000, s.retries ? ", tipped again" : "");
+        else Log(0, "%s: load %d dumped", r.name.c_str(), r.loads);
+    }
+    r.lastTip = s; r.tips++; r.tipsFlagged += s.flagged; r.tipRetries += s.retries; r.tipMissesAll += s.misses; if (s.left > 0) r.tipLeftKg += s.left;
+    r.bucketsIn = 0; r.estKg = 0; r.tipT0 = -1; r.tipPh = 0; r.inPulls = r.inFails = 0;
+    if (IsSpot(r.goal)) SpotTipped(r.goal);
+}
+// backing in failed close to its mark (a heap, a wheel off the line): forwards along the mark's own line, clear of what stopped it,
+// and straight back in along it. Not a new route: that may take it the long way round the plant (it did: 173 m) and back
+bool Board::PullForward(TruckRun& r, const MachineView& m, const std::string& to) {
+    Place gp; if (r.goal == -1 || r.path.backIn.size() < 2 || !GoalOf(r, gp)) return false;
+    Geometry G = GeometryOf(m.o); const double k = m.o.steer == Obs::Steer::Hinge ? G.lf + G.lr : G.lf;   // front axle to the rear one the line is for
+    const V2 d = Dir(gp.h), rear = r.path.backIn.back();
+    double at = Dot(m.o.p - rear, d) - k, side = std::fabs(Dot(m.o.p - rear, Left(gp.h)));
+    if (Dist(m.o.p, rear) > 40 || at < -2 || side > 8 || std::fabs(Wrap(m.o.h - gp.h)) > 60 * DEG) return false;
+    const double s = std::max(at, 0.0) + 12; V2 A = rear + d * (k + s);
+    if (ground) for (double a = 0; a <= 1.0001; a += 0.1) { V2 q = m.o.p + (A - m.o.p) * a; if (!ground->In(q, 5) || ground->Mul(q, d, false, Load::Full) < 0) return false; }   // only over ground it can drive
+    Path P; P.direct = true;
+    for (V2 q : {m.o.p, m.o.p + (A - m.o.p) * 0.5, A}) { PathPt t; t.p = q; t.s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, q); P.pts.push_back(t); }
+    P.backIn = {rear + d * s, rear + d * (s * 0.5), rear};
+    r.path = P; r.s = 0; r.backingIn = false; r.backS = 0; r.inPulls++; r.iv = 0; r.inPushT = -1; r.lastMoveT = now; r.lastMoveP = m.o.p;
+    Log(1, "%s: could not back in to %s: pulls forward %.0f m along its line and backs in again (%d of 2)", r.name.c_str(), to.c_str(), Dist(m.o.p, A), r.inPulls);
+    return true;
 }
 
 // Stuck at run time on something the map does not show (a stump, a bank, a rut, mud, a climb the wheels spin on). The ladder: it stops
@@ -876,6 +1057,9 @@ double Board::Follow(TruckRun& r, const MachineView& m, double sStop, Controls& 
 
 void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
     Job* j = FindJob(r.job);
+    // the body's weight is believed once it has been seen to be a load, or to change: a read that stays at 0 (a build where it is not
+    // where the board looks, a loader that does not add to it) would have every truck taken for empty
+    if (m.o.kgKnown && std::isfinite(m.o.kg) && !r.kgLive) { if (r.kgFirst < 0) r.kgFirst = m.o.kg; if (m.o.kg > 1000 || std::fabs(m.o.kg - r.kgFirst) > 400) r.kgLive = true; }
     bool sent = r.st == Run::ToPark || r.st == Run::Parked || (r.st == Run::Blocked && r.resume == Run::ToPark);   // sent somewhere, not on a job's round
     if ((!j || !j->active) && !sent) {
         if (r.st != Run::Idle) StopRun(r, j ? "job stopped" : "no job");
@@ -1164,8 +1348,8 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (there && !in && r.path.backIn.size()) { r.backingIn = true; r.iv = 0; r.backS = 0; r.lastMoveT = now; r.lastMoveP = m.o.p; c.drive = 0; c.brake = 1; return; }
         if (there || in) {
             c.drive = 0; c.brake = 1; c.park = 1; r.t0 = now; r.unstuck = r.blockedN = 0; r.strict = false;
-            if (r.st == Run::ToLoad) { r.st = Run::Loading; r.bucketsIn = 0; r.loaded = false; r.sendNow = false; r.kgAtLoad = m.o.kg; Log(0, "%s: at %s, ready for loading", r.name.c_str(), gp->name.c_str()); }
-            else if (r.st == Run::ToDump) { r.st = Run::Tipping; r.upAt = -1; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; r.jerkAt = -1; r.jerks = 0; Log(0, "%s: at %s, tipping", r.name.c_str(), gp->name.c_str()); }
+            if (r.st == Run::ToLoad) { r.st = Run::Loading; r.bucketsIn = 0; r.estKg = 0; r.loaded = false; r.sendNow = false; r.kgAtLoad = m.o.kg; Log(0, "%s: at %s, ready for loading", r.name.c_str(), gp->name.c_str()); }
+            else if (r.st == Run::ToDump) { r.st = Run::Tipping; r.tipT0 = -1; r.upAt = -1; Log(0, "%s: at %s, tipping", r.name.c_str(), gp->name.c_str()); }   // (TipStep checks where it stands first)
             else { r.st = Run::Parked; r.why = "arrived at " + gp->name; ReleaseLocks(r, true); Log(0, "%s: arrived at %s", r.name.c_str(), gp->name.c_str()); }
         }
         return; }
@@ -1175,53 +1359,15 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         bool byKg = j && j->truckKg > 0 && m.o.kgKnown && m.o.kg >= j->truckKg;
         r.why = j && !j->loader.empty() ? "loading: " + std::to_string(r.bucketsIn) + " of " + std::to_string(want) + " buckets" : "waiting for Send (loaded by hand)";
         if (j && !j->loader.empty()) { auto li = loaders.find(j->loader); if (li == loaders.end() || li->second.repT < 0 || now - li->second.repT > 3) r.why = "waiting for Send: Steady Loader is not running, load it by hand"; }
+        if ((r.loaded || r.sendNow || byKg) && j && !j->loader.empty() && Pouring(j->loader, r.name) && (r.pourSince < 0 || now - r.pourSince < 15)) {
+            if (r.pourSince < 0) { r.pourSince = now; } r.why = "loading: the last bucket is going in"; return; }
+        r.pourSince = -1;
         if (r.loaded || r.sendNow || byKg) {
             r.loaded = true; r.sendNow = false;
             if (j) StartLeg(r, m, Run::ToDump, j->dump, "loaded, to");
         }
         return; }
-    case Run::Tipping: case Run::Lowering: {
-        c.brake = 1; c.park = 1; double T = now - r.t0;
-        if (r.st == Run::Tipping) {
-            // up, and it stays up until the load is out: by its weight where that is known, else by time. What sticks, or is held by its own
-            // heap against the tailgate, is shaken loose: a short pull ahead and a stop; at an edge the body is dropped a little and raised again
-            bool up = m.o.bedKnown ? m.o.bedDeg >= (m.o.bedMax > 20 ? std::min(set.tipDeg, m.o.bedMax - 3) : set.tipDeg) : T > set.tipSeconds, kg = m.o.kgKnown && r.kgTop > 500;
-            if (up && r.upAt < 0) { r.upAt = now; r.kgFellAt = std::max(r.kgFellAt, now); }
-            if (kg && m.o.kg < r.kgLow - 60) { r.kgLow = m.o.kg; r.kgFellAt = now; }
-            c.tip = 1; bool empty = kg && m.o.kg < std::max(150.0, 0.015 * r.kgTop), done = false;
-            if (r.jerkAt >= 0) {
-                double t = now - r.jerkAt, far = Dist(m.o.p, r.jerkP);
-                if (r.onEdge ? t < 0.7 : (far < 1.6 && t < 6)) { if (r.onEdge) c.tip = -1; else { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, 0.9, c); } }
-                else if (t > (r.onEdge ? 3.5 : 3.0) && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; }
-            } else if (r.upAt >= 0) {
-                if (empty) done = now - r.kgFellAt > 1.5;
-                else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : 4)) {
-                    if (r.jerks < (kg ? 4 : 2)) { r.jerks++; r.jerkAt = now; r.jerkP = m.o.p; r.iv = 0; } else done = true;
-                }
-            }
-            if (done || T > set.tipSeconds * 2.5 + 40) {
-                if (kg && !empty) Log(1, "%s: %.0f kg would not come out of the body", r.name.c_str(), m.o.kg);
-                r.st = Run::Lowering; r.t0 = now; r.upAt = -1; c.tip = -1; c.drive = 0; c.brake = 1; c.park = 1;
-            }
-            r.why = r.jerkAt >= 0 ? "tipping: shaking the rest out" : "tipping"; if (kg) { char b[40]; snprintf(b, sizeof b, ", %.1f t left", std::max(0.0, m.o.kg) / 1000); r.why += b; }
-        } else {
-            c.tip = -1; r.why = "lowering the body";
-            bool down = m.o.bedKnown ? m.o.bedDeg < 1.5 && T > 1 : T > set.tipSeconds;
-            if (!down && m.o.bedKnown && T > set.tipSeconds * 2.5) { r.why = "the body does not come down"; if (m.o.bedDeg > 6) return; }   // never off with it up
-            if (down || T > set.tipSeconds * 2.5) {
-                c.tip = 0; r.loads++; r.loaded = false;
-                if (r.cycleStart >= 0) r.lastCycle = now - r.cycleStart;
-                r.cycleStart = now;
-                Log(0, "%s: load %d dumped%s", r.name.c_str(), r.loads, r.lastCycle > 0 ? "" : "");
-                if (IsSpot(r.goal)) SpotTipped(r.goal);
-                if (j && j->draining) {
-                    int pk = NearestPark(m.o.p);
-                    if (pk) StartLeg(r, m, Run::ToPark, pk, "finished load, to park at");
-                    else StopRun(r, "finished for the shift");
-                } else if (j) StartLeg(r, m, Run::ToLoad, j->load, "empty, to");
-            }
-        }
-        return; }
+    case Run::Tipping: case Run::Lowering: TipStep(r, m, j, c); return;
     case Run::Parked: {   // its brakes stay on until you get in, or it is given something else to do
         const Job* lj = JobOfLoader(r.name); if (lj && lj->active) { r.st = Run::Idle; r.controlling = false; return; }   // (Steady Loader drives it now)
         c.brake = 1; c.park = 1; return; }
@@ -1284,11 +1430,13 @@ void Board::BringLoaders() {
     }
 }
 bool Board::LoadedNow(TruckRun& r, const MachineView& m, const Job* j) {
-    if (!m.o.kgKnown || !std::isfinite(m.o.kg)) return r.loaded;
-    // worth a trip to the dump: most of what the job sends a truck on with, else 2 t. Less goes to be loaded (topped up)
-    const double worth = j && j->truckKg > 0 ? 0.6 * j->truckKg : 2000;
-    bool full = m.o.kg >= worth;
-    if (full != r.loaded) Log(0, "%s: %.1f t in its body: %s", r.name.c_str(), m.o.kg / 1000, full ? "it goes to tip" : "it goes to be loaded");
+    if (!m.o.kgKnown || !std::isfinite(m.o.kg) || !r.kgLive) return r.loaded;   // (a read that has never moved off 0 is not believed)
+    // worth a trip to the dump: most of what the job sends a truck on with, else 2 t. Less goes to be loaded (topped up).
+    // What stayed in the body after a tip that gave up does not count: it would only be sent to tip it again, and again (#28)
+    if (r.stuckKg > 0 && m.o.kg < 0.5 * r.stuckKg) r.stuckKg = 0;   // it came out after all
+    const double worth = j && j->truckKg > 0 ? 0.6 * j->truckKg : 2000, kg = m.o.kg - r.stuckKg;
+    bool full = kg >= worth;
+    if (full != r.loaded) Log(0, "%s: %.1f t in its body%s: %s", r.name.c_str(), m.o.kg / 1000, r.stuckKg > 0 ? " (some of it stuck)" : "", full ? "it goes to tip" : "it goes to be loaded");
     r.loaded = full; return full;
 }
 int Board::DigGrade(const char* loader, double* slope) {
@@ -1349,7 +1497,10 @@ int Board::LoaderOrder(const char* loader, FleetLoaderOrder* out) {
         FleetLoaderTruck& ft = out->trucks[out->truck_count++];
         snprintf(ft.name, sizeof ft.name, "%s", t.c_str());
         auto it = runs.find(t);
-        ft.ready = it != runs.end() && it->second.st == Run::Loading && !it->second.loaded; if (const MachineView* tm = Mach(ft.name); ft.ready && tm && tm->o.bedKnown && tm->o.bedDeg > 6) ft.ready = false;   // its body is still up
+        // ready: it stands to be loaded; and it stays so while a bucket is still going into it (the loader drops a bucket it is
+        // emptying the moment the truck is not ready: "the truck moved while dumping")
+        const bool pouring = it != runs.end() && it->second.st == Run::Loading && Pouring(loader, t);
+        ft.ready = it != runs.end() && it->second.st == Run::Loading && (!it->second.loaded || pouring); if (const MachineView* tm = Mach(ft.name); ft.ready && tm && tm->o.bedKnown && tm->o.bedDeg > 6) ft.ready = false;   // its body is still up
         int all = BucketsFor(*j, t); ft.buckets_wanted = it != runs.end() ? std::max(0, all - it->second.bucketsIn) : all; if (ft.ready || !out->buckets_per_truck) out->buckets_per_truck = all;
     }
     return 1;
@@ -1361,12 +1512,28 @@ void Board::LoaderReport(const char* loader, const FleetLoaderReport* rep) {
     std::string prevProblem = lr.rep.problem;
     lr.rep = *rep; lr.rep.state[sizeof lr.rep.state - 1] = 0; lr.rep.done_truck[sizeof lr.rep.done_truck - 1] = 0;
     lr.rep.loading[sizeof lr.rep.loading - 1] = 0; lr.rep.problem[sizeof lr.rep.problem - 1] = 0; lr.repT = now;
-    if (lr.rep.loading[0]) { auto it = runs.find(lr.rep.loading); if (it != runs.end() && it->second.st == Run::Loading) it->second.bucketsIn = lr.rep.buckets_in; }
+    if (lr.rep.loading[0]) {   // its buckets, and what each held on its way over (the body's weight is often not known)
+        if (std::isfinite(lr.rep.bucket_kg) && lr.rep.bucket_kg > lr.bucketPeak && lr.rep.bucket_kg < 1e5) lr.bucketPeak = lr.rep.bucket_kg;
+        auto it = runs.find(lr.rep.loading);
+        if (it != runs.end() && it->second.st == Run::Loading) {
+            if (lr.rep.buckets_in > it->second.bucketsIn) { it->second.estKg += (lr.rep.buckets_in - it->second.bucketsIn) * (lr.bucketPeak > 100 ? lr.bucketPeak : 5000.0); lr.bucketPeak = 0; }
+            it->second.bucketsIn = lr.rep.buckets_in;
+        }
+    }
     if (lr.rep.done_truck[0]) {
         auto it = runs.find(lr.rep.done_truck);
-        if (it != runs.end() && it->second.st == Run::Loading) { it->second.loaded = true; Log(0, "%s: %s is full, sent on", loader, lr.rep.done_truck); }
+        if (it != runs.end() && it->second.st == Run::Loading) {
+            TruckRun& t = it->second; t.loaded = true; Log(0, "%s: %s is full, sent on", loader, lr.rep.done_truck);
+            if (const Job* j = FindJob(t.job)) if (int all = BucketsFor(*j, t.name); all > t.bucketsIn) {   // its last buckets, not reported one by one
+                t.estKg += (all - t.bucketsIn) * (lr.bucketPeak > 100 ? lr.bucketPeak : 5000.0); t.bucketsIn = all; }
+            lr.bucketPeak = 0;
+        }
     }
     if (lr.rep.problem[0] && prevProblem != lr.rep.problem) Log(2, "%s: %s", loader, lr.rep.problem);
+}
+bool Board::Pouring(const std::string& loader, const std::string& truck) const {
+    auto it = loaders.find(loader); if (it == loaders.end() || it->second.repT < 0 || now - it->second.repT > 3) return false;
+    return truck == it->second.rep.loading && !strcmp(it->second.rep.state, "dumping");
 }
 std::string Board::LoaderStatus(const Job& j) const {
     if (j.loader.empty()) return "no loader: load the trucks yourself and press Send";
@@ -1514,6 +1681,12 @@ std::string Board::State(bool full) {
             const TruckRun& r = it->second; Json rr = Json::Obj();
             rr.Set("job", r.job); rr.Set("st", RunName(r.st)); rr.Set("why", r.why); rr.Set("loads", r.loads);
             rr.Set("buckets", r.bucketsIn); rr.Set("yield", r.yielding); rr.Set("driving", r.controlling); rr.Set("cycle", r.lastCycle);
+            if (r.lastTip.t >= 0) {   // its last tip: what it carried and what stayed in (kg; null: not weighed), raises after the first, creeps onto the mark, off the mark
+                const TruckRun::TipStat& ts = r.lastTip; Json q = Json::Obj();
+                q.Set("carried", ts.carried >= 0 ? Json(std::round(ts.carried)) : Json()); q.Set("left", ts.left >= 0 ? Json(std::round(ts.left)) : Json()); q.Set("weighed", ts.weighed);
+                q.Set("retries", ts.retries); q.Set("creeps", ts.creeps); q.Set("misses", ts.misses); q.Set("flagged", ts.flagged); q.Set("ago", std::floor(now - ts.t)); rr.Set("tip", std::move(q));
+            }
+            if (!r.tipFlag.empty()) rr.Set("tipFlag", r.tipFlag);
             if (!r.blockedBy.empty()) { rr.Set("waitFor", r.blockedBy); rr.Set("waitSince", r.blockedSince); }
             if (!r.path.pts.empty() && r.st != Run::Loading && r.st != Run::Tipping && r.st != Run::Lowering && r.st != Run::Parked) {
                 std::vector<V2> pp; double last = -1e9;
@@ -1538,17 +1711,18 @@ std::string Board::State(bool full) {
     Json js = Json::Arr();
     for (auto& jb : jobs) {
         Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
-        int loads = 0;
+        int loads = 0, tips = 0, flagged = 0, retries = 0, misses = 0; double leftKg = 0;
         double td = 0, tl = 0, tu = 0, tw = 0, tb = 0;
         for (auto& t : jb.trucks) {
             auto it = runs.find(t);
             if (it != runs.end()) {
-                loads += it->second.loads;
+                loads += it->second.loads; tips += it->second.tips; flagged += it->second.tipsFlagged; retries += it->second.tipRetries; misses += it->second.tipMissesAll; leftKg += it->second.tipLeftKg;
                 td += it->second.tDriving; tl += it->second.tWaitLoad;
                 tu += it->second.tWaitDump; tw += it->second.tWaitLane; tb += it->second.tBlocked;
             }
         }
         x.Set("loads", loads);
+        { Json q = Json::Obj(); q.Set("n", tips); q.Set("flagged", flagged); q.Set("retries", retries); q.Set("misses", misses); q.Set("leftKg", std::round(leftKg)); x.Set("tips", std::move(q)); }   // how the tips went
         double tot = td + tl + tu + tw + tb;
         Json st = Json::Obj();
         st.Set("totalS", std::round(tot));
@@ -1740,11 +1914,17 @@ void Board::JobChanged(Job& j) {
         for (auto& o : jobs) if (&o != &j) o.trucks.erase(std::remove(o.trucks.begin(), o.trucks.end(), t), o.trucks.end());
         TruckRun& r = runs[t]; if (r.name.empty()) r.name = t;
         if (r.job != j.id && r.roll) if (RollJob* x = FindRoll(r.roll)) EndRoll(*x, "its roller was put on a haul job");
-        if (r.job != j.id) { StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = false; r.tDriving = r.tWaitLoad = r.tWaitDump = r.tWaitLane = r.tBlocked = 0; }
+        if (r.job != j.id) {   // what is in its body stays there: a truck taken off with a load (or some buckets) and put back on goes to tip it
+            auto cy = carry.find(t); bool had = r.loaded || r.bucketsIn > 0 || (cy != carry.end() && cy->second.loaded);
+            if (cy != carry.end()) { r.bucketsIn = std::max(r.bucketsIn, cy->second.buckets); r.estKg = std::max(r.estKg, cy->second.est); carry.erase(cy); }
+            StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = had; r.tDriving = r.tWaitLoad = r.tWaitDump = r.tWaitLane = r.tBlocked = 0;
+            r.tips = r.tipsFlagged = r.tipRetries = r.tipMissesAll = 0; r.tipLeftKg = 0;
+        }
     }
     for (auto it = runs.begin(); it != runs.end();) {
         TruckRun& r = it->second;
         if (!JobOfTruck(r.name) && !r.roll && r.st != Run::ToPark && r.st != Run::Parked) {
+            if (r.loaded || r.bucketsIn > 0) carry[r.name] = Carry{true, r.bucketsIn, r.estKg};
             StopRun(r, "taken off the job");
             if (r.releaseOnce) { r.job = 0; ++it; } else it = runs.erase(it);
         } else ++it;
@@ -1770,6 +1950,7 @@ Json Board::CommandLocked(const Json& c) {
     if (op == "place.set") {
         PlaceKind k; V2 p;
         Place* pl = c.Has("id") ? FindPlace((int)c["id"].Num()) : nullptr;
+        if (pl) lipShort.erase(pl->id);   // (moved, maybe: where the hopper is from it is learned again)
         if (!pl) {
             if (!PlaceKindFrom(c["kind"].Str(), k)) return Err("kind must be dig, load, dump, park or fill");
             if (!readV(c, p)) return Err("x and z are needed");
