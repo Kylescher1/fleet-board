@@ -368,6 +368,7 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
         r.goal = fullSite; r.resume = Run::ToDump; r.st = Run::Blocked; r.t0 = now; r.why = w; r.path = Path(); r.ask = r.planning = false; return;
     }
     if (!p && goal != -1) { r.st = Run::Idle; r.why = "no place to drive to"; return; }
+    if (st != Run::ToLoad) { r.relevels = 0; r.levelTried.clear(); }   // (a new visit to the load place: re-levelling afresh)
     if (goal != r.viaGoal || st != r.viaSt) { r.viaDone = 0; r.viaGoal = goal; r.viaSt = st; }   // (waypoints: counted per leg)
     if (goal != r.goal || st != r.st) { r.trips++; r.ticket = now - (st == Run::ToDump ? 60 : 0); }   // a new trip, a new line (the same leg again keeps its line, and its place in the queue)
     r.sPlan = -1;
@@ -1458,6 +1459,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         bool byKg = j && j->truckKg > 0 && m.o.kgKnown && m.o.kg >= j->truckKg;
         r.why = j && !j->loader.empty() ? "loading: " + std::to_string(r.bucketsIn) + " of " + std::to_string(want) + " buckets" : "waiting for Send (loaded by hand)";
         if (j && !j->loader.empty()) { auto li = loaders.find(j->loader); if (li == loaders.end() || li->second.repT < 0 || now - li->second.repT > 3) r.why = "waiting for Send: Steady Loader is not running, load it by hand"; }
+        if (j && !r.loaded && !r.sendNow && !byKg && LevelStep(r, m, *j)) return;   // refused for its lean: on to flatter ground (board_level.cpp)
         if ((r.loaded || r.sendNow || byKg) && j && !j->loader.empty() && Pouring(j->loader, r.name) && (r.pourSince < 0 || now - r.pourSince < 15)) {
             if (r.pourSince < 0) { r.pourSince = now; } r.why = "loading: the last bucket is going in"; return; }
         r.pourSince = -1;
@@ -1648,6 +1650,8 @@ std::string Board::LoaderStatus(const Job& j) const {
     std::string s = it->second.rep.state;
     if (it->second.rep.problem[0]) s += std::string(": ") + it->second.rep.problem;
     else if (s == "full, waiting for a truck") s += WaitsFor(j);
+    if (const Place* lp = FindPlace(j.load)) if (auto L = levelAt.find(lp->id); L != levelAt.end() && L->second.gaveUp && Dist(L->second.at, lp->p) < 0.05)
+        s += ". " + lp->name + " stands on a slope: the trucks cannot stand level enough there to be loaded, move the load place to flatter ground";
     return s;
 }
 // Full and waiting for a truck: what the board knows of the trucks, so the card does not only say "waiting" while one stands at
