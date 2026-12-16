@@ -642,17 +642,26 @@ std::string Board::RemoteNote(const TruckRun& r) const {
 
 // what is behind a machine that backs up straight: how fast it may go
 double Board::BehindLimit(const MachineView& m, std::string& what) const {
-    Geometry G = GeometryOf(m.o); double lim = 1e9; V2 tail = m.o.p - Dir(m.o.h) * (G.lf + G.lr + 2.2);
+    Geometry G = GeometryOf(m.o); double lim = 1e9;
+    // (straight back along the front frame, and, folded, along the rear one too: a hauler backing out with its hinge at 30 degrees
+    // put its tail into a truck that stood waiting, which the straight line missed by metres. Not that one against a loader: the
+    // loader works right up beside the frame it fills, and the rear frame's line held a truck turning beside one for good)
+    const bool folded = m.o.steer == Obs::Steer::Hinge && std::fabs(m.o.g) > 8 * DEG;
+    const double hr = m.o.h - m.o.g; const V2 hinge = m.o.p - Dir(m.o.h) * G.lf;
+    for (int f = 0; f < (folded ? 2 : 1); f++) {
+    const double ah = f ? hr : m.o.h; const V2 tail = f ? hinge - Dir(hr) * (G.lr + 2.2) : m.o.p - Dir(m.o.h) * (G.lf + G.lr + 2.2);
     for (auto& kv : mach) {
         const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || kv.first == tipInto || Ignored(kv.first, o)) continue;
+        if (f && o.o.kind == Kind::Loader) continue;
         bool person = o.o.kind == Kind::Person; std::vector<V2> body{o.o.p};
         if (!person && o.o.headingKnown) { Geometry og = GeometryOf(o.o); for (double k : {0.33, 0.66, 1.0}) body.push_back(o.o.p - Dir(o.o.h) * (k * (og.lf + og.lr + 2.2))); }
         for (V2 b : body) {
-            V2 d = b - tail; double back = -Dot(d, Dir(m.o.h)), side = std::fabs(Dot(d, Left(m.o.h)));
+            V2 d = b - tail; double back = -Dot(d, Dir(ah)), side = std::fabs(Dot(d, Left(ah)));
             bool beside = person && back > -(G.lf + G.lr + 5) && back < 0 && side < 4.5;   // someone along its side
             if (!beside && !(back > -1 && back < (person ? 16 : 10) && side < (person ? 4.5 : 3.4))) continue;
             double v = beside ? 0 : std::sqrt(2 * 0.5 * std::max(0.0, back - (person ? 8 : 4))); if (v < lim) { lim = v; what = person ? PersonWhat(kv.first, o, "") : kv.first; }
         }
+    }
     }
     return lim;
 }
@@ -999,9 +1008,11 @@ void Board::LearnBad(const TruckRun& r, V2 at, const char* what) {
 // the survey shows the ground there changed (dug, filled, or the map has it now): the spot is let go
 void Board::ForgetChanged(const CostGrid& was, const CostGrid& g) {
     for (auto it = badSpots.begin(); it != badSpots.end();) {
-        double most = 0;
-        for (double dx = -it->r; dx <= it->r; dx += 1) for (double dz = -it->r; dz <= it->r; dz += 1) { V2 p = it->p + V2{dx, dz}; if (dx * dx + dz * dz <= it->r * it->r && was.In(p, 1) && g.In(p, 1)) most = std::max(most, std::fabs(g.Y(p) - was.Y(p))); }
-        if (most > 0.3) { Log(0, "the ground changed at %.0f, %.0f: the bad spot there is no longer avoided", it->p.x, it->p.z); it = badSpots.erase(it); } else ++it;
+        // (the ground there as a whole, not a sample or two: a truck that spins on the spot digs its own ruts, and that let it go again.
+        // One hauler got stuck five times at the same place on 16 Dec, the spot forgotten each time it had dug in)
+        double most = 0; int n = 0, moved = 0;
+        for (double dx = -it->r; dx <= it->r; dx += 1) for (double dz = -it->r; dz <= it->r; dz += 1) { V2 p = it->p + V2{dx, dz}; if (dx * dx + dz * dz <= it->r * it->r && was.In(p, 1) && g.In(p, 1)) { const double d = std::fabs(g.Y(p) - was.Y(p)); most = std::max(most, d); n++; if (d > 0.3) moved++; } }
+        if (most > 2.0 || (n && moved >= 0.35 * n)) { Log(0, "the ground changed at %.0f, %.0f: the bad spot there is no longer avoided", it->p.x, it->p.z); it = badSpots.erase(it); } else ++it;
     }
 }
 // A hinge that comes round swings the front about, standing most of all: in a tight place it is brought round as the machine rolls,
@@ -1279,7 +1290,16 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 // and behind the others that wait for it, not up alongside them: on open ground each comes its own way
                 if (r.path.planned) for (auto& kv : runs) {
                     const TruckRun& t = kv.second; const MachineView* tm = kv.first == r.name || t.goal != r.goal || t.st != r.st || t.holdsGoal || !t.controlling ? nullptr : Mach(kv.first); if (!tm || toGo(t) >= mineLeft) continue;
-                    for (const PathPt& q : r.path.pts) if (q.s > r.s - 1 && q.s < hold && Dist(q.p, tm->o.p) < 17) { hold = q.s; break; }
+                    // (not behind one that drives on along a one-lane road ahead of it: it goes in behind that one, as any follows another.
+                    // Counted where that one was, the wait came onto the road and so back before it: the follower stood off the road for as
+                    // long as the other was on it, on a 526 m stretch for minutes. On open ground it still comes in behind, not alongside)
+                    // (only when that one's own plan has it stop off the lane: one that will stand on it, for a roller say, is waited for
+                    // before the road as ever)
+                    bool clears = t.sPlan >= 0; for (auto& sp : t.path.spans) if (t.sPlan > sp.s0 - 2 && t.sPlan < sp.s1 + 2) clears = false;
+                    const bool drives = std::fabs(tm->o.v) > 0.5 && clears;
+                    for (const PathPt& q : r.path.pts) if (q.s > r.s - 1 && q.s < hold && Dist(q.p, tm->o.p) < 17) {
+                        bool lane = false; for (auto& sp : r.path.spans) if (q.s > sp.s0 - 2 && q.s < sp.s1 + 2) lane = true;
+                        if (!(drives && lane)) hold = q.s; break; }
                 }
                 for (size_t i = r.path.spans.size(); i-- > 0;) { const Span& sp = r.path.spans[i]; if (sp.s1 > hold - 14.5 && sp.s0 < L && r.s < sp.s0) hold = std::min(hold, HoldBefore(r, i)); }   // never on a one-lane road (and clear of those who come off it); one already on it drives on
                 if (hold < sStop) { sStop = std::max(hold, r.s); { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (w == goalLock.end() ? (fillBy.empty() ? " (one nearer goes first)" : " (" + fillBy + " tips close by)") : " (" + w->second + " is there)"); } }
@@ -1326,6 +1346,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 const MachineView* tm = Mach(kv.first); if (!tm) continue;
                 // (only behind one that goes on, or waits for this road itself: not behind one that stands for another reason)
                 if (std::fabs(tm->o.v) < 0.3 && !t.yielding && !t.held.count(sp.sec) && t.waitingFor.rfind("in line", 0) != 0) continue;
+                if (t.blockedBy == r.name) continue;   // (never behind one that stands because this one is in its way: each would wait for the other)
                 for (const Span& q : t.path.spans) if (q.sec == sp.sec && q.entry == sp.entry && t.s < q.s0 + 1) {
                     const double theirs = q.s0 - t.s; if (theirs >= mine - 0.5 && !(std::fabs(theirs - mine) < 0.5 && kv.first < r.name)) break;
                     const double at = std::max(r.s, sp.s0 - theirs - GeometryOf(Kind::Hauler).len - set.keepDist);
@@ -1446,7 +1467,10 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (r.unstuck && (Dist(m.o.p, r.stuckAt) > 40 && r.s > 40)) { r.unstuck = 0; r.strict = false; }   // well past it: the next one is a new story
         if (trying && r.pushT >= 0 && now - r.pushT > 4) { Unstick(r, m, c, "pushes and does not move"); return; }
         if (trying && r.tryT > 10) { Unstick(r, m, c, "gets no headway"); return; }
-        r.why = !r.waitingFor.empty() ? r.waitingFor : (r.st == Run::ToPark ? std::string("driving to") : std::string(RunName(r.st))) + " " + gp->name;
+        // (what it waits for, once it is near where it waits or stands: a turn at the place it will wait for hundreds of metres on is
+        // not why it drives. The page said "waiting its turn" of a truck doing 4 m/s, 670 m from the place)
+        const bool shows = !r.waitingFor.empty() && (std::fabs(m.o.v) < 0.5 || r.sPlan - r.s < 40);
+        r.why = shows ? r.waitingFor : (r.st == Run::ToPark ? std::string("driving to") : std::string(RunName(r.st))) + " " + gp->name;
         bool there = r.s >= L - 0.8 && left < 0.8 && std::fabs(m.o.v) < 0.25 && (r.holdsGoal || r.st == Run::ToPark);
         if (there && !in && r.path.backIn.size()) { r.backingIn = true; r.iv = 0; r.backS = 0; r.lastMoveT = now; r.lastMoveP = m.o.p; c.drive = 0; c.brake = 1; return; }
         if (there || in) {
