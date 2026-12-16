@@ -287,7 +287,8 @@ struct TruckRun {
     int tipsPosed = 0, lineUpsAll = 0; double tipSideSum = 0, tipTurnSum = 0, tipSideMax = 0, tipTurnMax = 0;   // over the job: how far off the mark its tips were (abs)
     // lining up on the mark of a tip (LineUp): its tail off the mark's line, or its back half crooked, once it has backed in: forwards
     // along the mark's line to a staging point (steering back onto the line on the way) and straight back in again, three times at most
-    int lineTries = 0; bool posed = false; double poseSide = 0, poseTurn = 0;
+    int lineTries = 0; double lineErr = 0; bool posed = false;   // (lineTries over 10: it gave up, a try did not get it closer; lineErr: how far off before the last try, in tolerances)
+    double poseSide = 0, poseTurn = 0;
     int inPulls = 0, inFails = 0; double inPushT = -1, pourSince = -1; bool tipTouched = false;   // backing in: pulled forward to back in again (twice at most); how often it could not; since when it pushes and does not move
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it

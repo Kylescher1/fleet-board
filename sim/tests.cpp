@@ -2820,10 +2820,10 @@ static void TestSureTip() {
 
 // lining up on a feeder (LineUp): backed in off the mark's line or crooked, it pulls forward along the line and backs in again until its
 // tail is within 0.2 m of the line and its back half within 3 deg (three times at most); no room ahead: it tips where it stands, counted
-struct LineRound { bool tipped = false; double side = 99, turn = 99, straight = 0; int lineups = -1, misses = -1; };
-static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}) {
-    // mode 0: knocked 1 m to the side and 15 deg round as it comes onto the mark; 1: the same with a machine parked on the mark's line ahead
-    // of it (no room to pull forward); 2: nothing done to it (how straight it comes in by itself)
+struct LineRound { bool tipped = false; double side = 99, turn = 99, straight = 0; int lineups = -1, misses = -1; Json tip, jobTips; };
+static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}, std::vector<std::pair<double, double>> knocks = {{1.0, 15}}) {
+    // knocked (m to the side, deg round its rear axle) as it comes onto the mark, once each time it backs in. mode 0: so; 1: the same with
+    // a machine parked on the mark's line ahead of it (no room to pull forward); 2: nothing done to it (how straight it comes in by itself)
     LineRound out; sim::World w; w.board.PlanOnOwnThread(false); static sim::World* lw; lw = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* s) { printf("      [%.0f] %s\n", lw->t, s); });
     NavData d; d.grid = Land(300, Flat); w.board.SetNav(d);
     w.Add("hauler_2", {0, 130}, 180); w.Add("feeder", {0.4, 60 - 5.68 - 3}, 0); w.Add("hauler_9", {80, -40}, 90); w.Step(1.0 / 60);
@@ -2836,7 +2836,7 @@ static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}) {
     x->kg = 10000; for (int k = 0; k < 60; k++) w.Step(1.0 / 60); Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
     const Geometry G = x->G(); const V2 mark{0, 60};
     auto pose = [&](double& side, double& turn) { V2 rear = x->p - Dir(x->hf) * G.lf - Dir(x->HR()) * G.lr, tail = rear - Dir(x->HR()) * 2.2; side = Dot(tail - mark, Left(0)); turn = Wrap(x->HR()) / DEG; };
-    bool knocked = false, seen = false;
+    size_t knocked = 0; bool armed = true, seen = false;
     std::function<void()> each = [&] {
         const TruckRun& r = w.board.Runs().at("hauler_2");
         if (r.backingIn && !seen) {   // the straight its planned way in ends with, along the mark's heading (front axle's points and the rear axle's)
@@ -2844,9 +2844,10 @@ static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}) {
             for (size_t i = L.size(); i-- > 1;) { if (std::fabs(L[i - 1].x) > 0.05 || std::fabs(L[i].x) > 0.05) break; len += Dist(L[i], L[i - 1]); }
             out.straight = len;
         }
-        if (mode < 2 && !knocked && r.backingIn && Dist(x->p, mark) < 2.5) {
-            knocked = true; double turn = 15 * DEG; V2 rear = x->p - Dir(x->hf) * G.lf - Dir(x->HR()) * G.lr;
-            x->hf = Wrap(x->hf + turn); x->p = rear + Dir(x->HR()) * G.lr + Dir(x->hf) * G.lf + V2{1.0, 0}; x->v = 0;   // round its rear axle, and a metre to the side
+        if (!r.backingIn) armed = true;
+        if (mode < 2 && armed && knocked < knocks.size() && r.backingIn && Dist(x->p, mark) < 2.5) {
+            double turn = knocks[knocked].second * DEG, aside = knocks[knocked].first; knocked++; armed = false; V2 rear = x->p - Dir(x->hf) * G.lf - Dir(x->HR()) * G.lr;
+            x->hf = Wrap(x->hf + turn); x->p = rear + Dir(x->HR()) * G.lr + Dir(x->hf) * G.lf + V2{aside, 0}; x->v = 0;   // round its rear axle, and to the side
             if (mode == 1) { auto* o = w.Find("hauler_9"); o->p = {0.5, 80}; o->hf = 0; o->v = 0; x = w.Find("hauler_2"); }
         }
     };
@@ -2855,8 +2856,8 @@ static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}) {
     StepUntil(w, 20, [&] { const TruckRun& r = w.board.Runs().at("hauler_2"); return r.tipPh == 1 || r.st != Run::Tipping; });
     pose(out.side, out.turn);
     out.tipped = StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::ToLoad; });
-    Json t = StateOf(w.board)["machines"]; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") { out.lineups = (int)t[i]["run"]["tip"]["lineups"].Num(); out.misses = (int)t[i]["run"]["tip"]["misses"].Num(); }
-    Json jobs = StateOf(w.board)["jobs"]; if (getenv("FLEET_LOG")) printf("      job tips: %s\n", jobs[(size_t)0]["tips"].Dump().c_str());
+    Json t = StateOf(w.board)["machines"]; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") { out.tip = t[i]["run"]["tip"]; out.lineups = (int)out.tip["lineups"].Num(); out.misses = (int)out.tip["misses"].Num(); }
+    Json jobs = StateOf(w.board)["jobs"]; out.jobTips = jobs[(size_t)0]["tips"];
     return out;
 }
 static void TestLineUp() {
@@ -2872,6 +2873,18 @@ static void TestLineUp() {
         printf("    knocked 1 m aside and 15 deg round at the mark: then %.2f m off, %.1f deg, after %d line-ups\n", r.side, r.turn, r.lineups);
         CHECK(r.tipped && r.lineups >= 1 && r.lineups <= 3, "lined up again, bounded (%d)", r.lineups);
         CHECK(std::fabs(r.side) < 0.2 && std::fabs(r.turn) < 3, "within 0.2 m and 3 deg: %.2f m, %.1f deg", r.side, r.turn);
+        CHECK(std::fabs(r.tip["side"].Num() - r.side) < 0.05 && std::fabs(r.tip["turn"].Num() - r.turn) < 0.5 && r.tip["lineups"].Num() == r.lineups, "on its card: %s", r.tip.Dump().c_str());
+        CHECK(r.jobTips["lineups"].Num() == r.lineups && r.jobTips.Has("sideMax") && r.jobTips.Has("turnMax") && std::fabs(r.jobTips["sideAvg"].Num() - std::fabs(r.side)) < 0.05, "and in the job: %s", r.jobTips.Dump().c_str());
+    }
+    {   // knocked again each time it comes in, less each time: three line-ups at most, then it tips where it is
+        LineRound r = LineUpRound(0, Geometry{0, 0, 0, 0}, {{1.0, 15}, {0.6, 8}, {0.35, 5}, {0.3, 4}});
+        printf("    knocked each time it comes in: %d line-ups, then %.2f m off, %.1f deg, %d misses\n", r.lineups, r.side, r.turn, r.misses);
+        CHECK(r.tipped && r.lineups == 3 && r.misses == 1, "three at most, then tipped there and counted (%d, %d)", r.lineups, r.misses);
+    }
+    {   // knocked the same each time: a line-up that gets it no closer is not tried again
+        LineRound r = LineUpRound(0, Geometry{0, 0, 0, 0}, {{1.0, 15}, {1.0, 15}, {1.0, 15}, {1.0, 15}});
+        printf("    knocked the same each time: %d line-ups\n", r.lineups);
+        CHECK(r.tipped && r.lineups == 1, "gave up when it got no closer (%d)", r.lineups);
     }
     {   // a long articulated hauler (rear axle some 7 m behind the front one, as the modded l40d)
         LineRound r = LineUpRound(0, Geometry{2.6, 4.4, 40 * DEG, 13.5});

@@ -685,9 +685,10 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
         c.drive = 0; c.brake = 1; Place gp; if (r.goal == -1 || !GoalOf(r, gp)) { r.inTries = 0; return true; }
         double side = 0, turn = 0, ts = 0, tt = 0; PoseAt(m, gp, side, turn); LineTol(plant, ts, tt);
         if (std::fabs(side) > ts || std::fabs(turn) > tt) {
-            bool blocked = false;
-            if (r.lineTries < 3) { if (LineUp(r, m, to, plant, side, turn, blocked)) return false; }
-            if (!blocked && r.lineTries < 3 && (std::fabs(side) > 0.9 || std::fabs(turn) > 10 * DEG) && r.inTries < 2) {   // (no room along its line to pull forward: a new way in)
+            bool blocked = false; const double err = std::fabs(side) / ts + std::fabs(turn) / tt;
+            if (r.lineTries > 0 && err > 0.8 * r.lineErr) { Log(1, "%s: lining up at %s gets it no closer (%.2f m, %.1f deg off): tips there", r.name.c_str(), to.c_str(), std::fabs(side), std::fabs(turn) / DEG); r.lineTries += 10; }   // (the same each time: no use going on)
+            else if (r.lineTries < 3) { r.lineErr = err; if (LineUp(r, m, to, plant, side, turn, blocked)) return false; }
+            if (!blocked && r.lineTries == 0 && (std::fabs(side) > 0.9 || std::fabs(turn) > 10 * DEG) && r.inTries < 2) {   // (no room along its line to pull forward: a new way in)
                 r.inTries++; int n = r.inTries, k = r.lineTries; Log(0, "%s: not straight at %s (%.1f m, %.0f deg off): once more", r.name.c_str(), to.c_str(), std::fabs(side), std::fabs(turn) / DEG); StartLeg(r, m, r.st, r.goal, "once more, to"); r.inTries = n; r.lineTries = k; return false; }
         }
         r.inTries = 0; r.posed = true; r.poseSide = side; r.poseTurn = turn; return true;
@@ -727,7 +728,8 @@ void Board::LineTol(bool plant, double& side, double& turn) const { double k = p
 bool Board::LineUp(TruckRun& r, const MachineView& m, const std::string& to, bool plant, double side, double turn, bool& blocked) {
     blocked = false; if (r.lineTries >= 3) return false;
     if (!PullForward(r, m, to, true, &blocked)) {
-        if (blocked) { Log(1, "%s: %.1f m to the side of the mark at %s, %.0f deg crooked, and no room ahead to pull forward and line up: tips there", r.name.c_str(), std::fabs(side), to.c_str(), std::fabs(turn) / DEG); }
+        Log(1, "%s: %.2f m to the side of the mark at %s, %.1f deg crooked, and %s: tips there", r.name.c_str(), std::fabs(side), to.c_str(), std::fabs(turn) / DEG,
+            blocked ? "no room ahead to pull forward and line up" : "no way to pull forward along its line (the ground, or it stands too far off it)");
         return false;
     }
     r.lineTries++;
@@ -860,9 +862,9 @@ void Board::TipDone(TruckRun& r, const MachineView& m, const Job* j) {
     TruckRun::TipStat s; s.t = now; s.weighed = r.tipKgKnown; s.carried = r.tipCarried > 0 ? r.tipCarried : -1;
     s.left = r.tipKgKnown && m.o.kgKnown && std::isfinite(m.o.kg) ? std::max(0.0, m.o.kg) : -1;
     s.retries = std::max(0, r.tipRaises - 1); s.creeps = r.tipCreeps; s.misses = r.tipMisses;
-    s.posed = r.posed; s.side = r.poseSide; s.turn = r.poseTurn; s.lineups = r.lineTries;
+    s.posed = r.posed; s.side = r.poseSide; s.turn = r.poseTurn;
     if (s.posed) { r.tipsPosed++; r.tipSideSum += std::fabs(s.side); r.tipTurnSum += std::fabs(s.turn); r.tipSideMax = std::max(r.tipSideMax, std::fabs(s.side)); r.tipTurnMax = std::max(r.tipTurnMax, std::fabs(s.turn)); }
-    r.lineUpsAll += r.lineTries; r.lineTries = 0; r.posed = false;
+    s.lineups = std::min(3, r.lineTries % 10); r.lineUpsAll += s.lineups; r.lineTries = 0; r.lineErr = 0; r.posed = false;
     if (r.intoPlant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) {   // where it stopped for the hopper; a little closer each time it did not touch it, so a heap that has gone is not kept for ever
         s.lip = it->second; if (!r.tipTouched && (it->second -= 0.05) <= 0.05) lipShort.erase(it);
     }
@@ -898,7 +900,7 @@ bool Board::PullForward(TruckRun& r, const MachineView& m, const std::string& to
     const V2 A = rear + d * (k + s), J = rear + d * (k + std::max(at, 0.0) + 0.45 * run);
     std::vector<V2> fw{m.o.p, m.o.p + (J - m.o.p) * 0.5, J, (J + A) * 0.5, A};
     if (ground) for (size_t i = 0; i + 1 < fw.size(); i++) for (double a = 0; a < 1; a += 0.2) { V2 q = fw[i] + (fw[i + 1] - fw[i]) * a; if (!ground->In(q, 5) || ground->Mul(q, d, false, Load::Full) < 0) return false; }   // only over ground it can drive
-    for (auto& kv : mach) {   // and nobody in the way of its nose there
+    if (lineup) for (auto& kv : mach) {   // and nobody in the way of its nose there (backing in failed: Follow stops for them as it goes)
         const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || Ignored(kv.first, o)) continue;
         V2 e = o.o.p - m.o.p; double a = Dot(e, d), w = std::fabs(Dot(o.o.p - rear, Left(gp.h)));
         if (a > -1 && a < s + 4 && w < 3.8) { if (blocked) *blocked = true; return false; }
