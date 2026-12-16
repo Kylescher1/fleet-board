@@ -17,6 +17,9 @@ static std::mt19937 rng; static double U(double a, double b) { return std::unifo
 static bool verbose; static int movedWhileDumping = 0; static void LogIt(const char* s) { if (strstr(s, "the truck moved while dumping")) movedWhileDumping++; if (verbose) printf("   %s\n", s); }
 // the way search's wall-clock cap per tick: none (0) here, so a run comes out the same on a slow CI runner as on a fast PC.
 // PLANMS=<ms> puts the game's cap back (1.5); a small one stands in for a slow CPU
+// OLD=1: the cycle's timing as it was before (travel speed, backing out, the boom, a bucket three quarters full for a waiting truck); OLD=<letters>: only those (f fast, b backing, r another bite's back-out, w waiting truck, a boom)
+static void Knobs(Cfg& c) { if (auto v = getenv("FAST")) c.fast = atof(v); if (auto v = getenv("BACKFAST")) c.backFast = atof(v); if (auto v = getenv("AGAIN")) c.again = atof(v); if (auto v = getenv("ARMEARLY")) c.armEarly = atof(v);
+    const char* e = getenv("OLD"); if (!e) return; const bool all = !strcmp(e, "1"); if (all || strchr(e, 'f')) c.fast = 1; if (all || strchr(e, 'b')) c.backFast = 1.8; if (all || strchr(e, 'r')) c.again = c.backOut; if (all || strchr(e, 'w')) c.fullWaiting = 1; if (all || strchr(e, 'a')) c.armEarly = 0; }
 static double PlanMs() { return getenv("PLANMS") ? atof(getenv("PLANMS")) : 0; }
 struct World {
     Pose p; double v = 0, gcmd = 0, lift = -32 * DEG, tilt = 41 * DEG, kg = 0, nose = 0, slope = 0, kf, kr, lag, face[3], dv = 0; double hitT = 0, minGap = 99; Truck k; double dig_h; V2 dig_p; int removed = 0; bool person = false; V2 man; bool manHeld = false; double manMin = 99; char part[160] = "";
@@ -81,7 +84,7 @@ static int MakeWayCase() {
     for (int which = 0; which < 3; which++) {
         rng.seed(77); wayLog.clear();
         World w; w.dig_h = 0; w.dig_p = {0, 0}; w.slope = 0; w.kf = 0.9; w.kr = 1.0; w.lag = 0.1; for (auto& f : w.face) f = 0.3;
-        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogWay; k.planMs = PlanMs(); k.dig = Core::Mark(w.See());
+        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogWay; k.planMs = PlanMs(); Knobs(k.cfg); k.dig = Core::Mark(w.See());
         w.p.p = w.dig_p - Dir(w.dig_h) * 7; w.kg = 5200;   // backed out, full
         w.k.id = 1; w.k.ready = false; w.k.p = {16, -9}; w.k.h = PI / 2; w.k.y = 1.1; w.Boxes();   // the truck, not there yet
         std::vector<V2> way; for (double x = 30; x >= -3; x -= 1.5) way.push_back({x, -9});   // its way in: backing in from the east, its body on the mark
@@ -116,14 +119,17 @@ static int MakeWayCase() {
 // bucket, then it stops). 1: only the middle lane is bare: one light bucket, then it digs beside it and loads the truck as ever.
 // 2: hard bare ground, the bucket gets nowhere: the same, by way of "gets nowhere". 3: a good pile: one bite a bucket, as ever.
 // 4: a thin pile, a third of a bucket a bite: it digs on (bite after bite, what is in stays in) until the bucket is full
+// 5, 6: a pile that leaves the bucket some four fifths full after a bite. 5: no truck there until it stands full and waits: it
+// takes a second bite (there is time for it). 6: a truck stands ready and waits: four fifths go to it, a bite less a bucket
 static std::vector<std::string> thinLog; static void LogThin(const char* s) { thinLog.push_back(s); if (verbose) printf("   %s\n", s); }
 static int ThinCase() {
+    const double THIN56 = getenv("THIN56") ? atof(getenv("THIN56")) : 0.78; int more5 = 0;
     int bad = 0; verbose = getenv("VERBOSE") != nullptr;
-    for (int which = 0; which < 5; which++) {
+    for (int which = 0; which < 7; which++) {
         rng.seed(91); thinLog.clear();
         World w; w.dig_h = 0; w.dig_p = {0, 0}; w.slope = 0; w.kf = 0.9; w.kr = 1.0; w.lag = 0.1; for (auto& f : w.face) f = 0.3;
-        if (which == 1) w.rich[0] = 0.04; else for (auto& q : w.rich) q = which == 0 ? 0.04 : which == 2 ? 0.01 : which == 3 ? 1 : 0.35;
-        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogThin; k.planMs = PlanMs(); k.dig = Core::Mark(w.See());
+        if (which == 1) w.rich[0] = 0.04; else for (auto& q : w.rich) q = which == 0 ? 0.04 : which == 2 ? 0.01 : which == 3 ? 1 : which >= 5 ? THIN56 : 0.35;
+        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogThin; k.planMs = PlanMs(); Knobs(k.cfg); k.dig = Core::Mark(w.See());
         w.p.p = w.dig_p - Dir(w.dig_h) * 7;
         auto Park = [&] { w.k.id++; w.k.kg = 0; w.k.ready = true; w.k.p = {12, -6}; w.k.h = 0; w.k.y = 1.1; w.Boxes(); };
         w.k.id = 0; Park();
@@ -131,6 +137,7 @@ static int ThinCase() {
         double t = 0, leave = -1, lightWait = 0; bool lanes[3] = {false, false, false}; int dn = 0;
         while (t < 900 && k.state != OFF && k.st.dumps < 4) {
             if (k.state == PUSH) lanes[k.lane] = true;
+            if (which == 5) w.k.ready = k.state == WAIT || k.state == TO_TRUCK || k.state == DUMP || k.state == LEAVE;
             if (k.state == WAIT && w.kg < 0.5 * k.cfg.bucketKg) lightWait += DT;
             Out o = k.Tick(w.See()); w.Step(o); t += DT;
             if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
@@ -139,7 +146,7 @@ static int ThinCase() {
         int light = 0, more = 0; for (auto& l : thinLog) { if (l.find("light bite") != std::string::npos && l.find(" kg") != std::string::npos) light++; if (l.find("not full yet") != std::string::npos) more++; }
         int tried = lanes[0] + lanes[1] + lanes[2];
         printf("thin %d (%s): %.0f s, %s%s%s, %d digs, %d dumps, %d light buckets logged, %d lanes tried, waited for a truck with a light bucket %.1f s, touched the truck %.2f s\n", which,
-               which == 0 ? "a skin of dirt everywhere" : which == 1 ? "the middle lane bare" : which == 2 ? "bare hard ground everywhere" : which == 3 ? "a good pile" : "a thin pile, a third of a bucket a bite", t, Name(k.state), k.state == OFF ? ": " : "", k.why.c_str(), k.st.digs, k.st.dumps, light, tried, lightWait, w.hitT);
+               which == 0 ? "a skin of dirt everywhere" : which == 1 ? "the middle lane bare" : which == 2 ? "bare hard ground everywhere" : which == 3 ? "a good pile" : which == 4 ? "a thin pile, a third of a bucket a bite" : which == 5 ? "a bite makes four fifths of a bucket, no truck waits" : "a bite makes four fifths of a bucket, a truck waits", t, Name(k.state), k.state == OFF ? ": " : "", k.why.c_str(), k.st.digs, k.st.dumps, light, tried, lightWait, w.hitT);
         printf("   extra bites %d, kg a dig min %.0f mean %.0f\n", more, k.st.digs ? k.st.kgMin : 0, k.st.digs ? k.st.kgSum / k.st.digs : 0);
         if (lightWait > 0 || w.hitT > 0) { printf("   FAILED: waited for a truck with next to nothing, or touched it\n"); bad++; }
         if (which < 3 && which != 1 && (k.state != OFF || k.why.find("move the dig place") == std::string::npos || tried < 2 || k.st.dumps > 1 || t > 600)) { printf("   FAILED: did not try other lanes and then ask for another dig place\n"); bad++; }
@@ -149,6 +156,9 @@ static int ThinCase() {
         if (footMin < 1e8) printf("   nearest foot of a dig %+.1f m (the face at +0.3 m or further)\n", footMin);
         if (footMin < -1.5) { printf("   FAILED: took the face for metres short of where it is\n"); bad++; }
         if (which == 3 && (k.st.dumps < 4 || more || light)) { printf("   FAILED: a full bucket did not go straight to the truck\n"); bad++; }
+        if (which == 5 && (k.st.dumps < 4 || k.st.kgMin < Core::FULL * k.cfg.bucketKg)) { printf("   FAILED: with no truck waiting it did not dig on until the bucket was full\n"); bad++; }
+        if (which == 6 && (k.st.dumps < 4 || k.st.kgMin < 0.74 * k.cfg.bucketKg || k.st.kgMin >= Core::FULL * k.cfg.bucketKg || more >= more5)) { printf("   FAILED: with a truck waiting it did not take the bucket four fifths full to it (or took a lighter one)\n"); bad++; }
+        if (which == 5) more5 = more;
         if (which == 4 && (k.st.dumps < 4 || !more || k.st.kgMin < 0.8 * k.cfg.bucketKg)) { printf("   FAILED: did not dig on until the bucket was full\n"); bad++; }
     }
     printf("thin: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
@@ -157,15 +167,17 @@ static int ThinCase() {
 // two or three bites a bucket, about four minutes a truck). Four trucks of three buckets each, several machines; it says the bite and the
 // time a truck. BED=<kg a metre> sets how much the skim of the surface brings (600). Fails on a touch, a stall-out, a rut
 static int BedCase() {
+    const double bedDist = getenv("BEDDIST") ? atof(getenv("BEDDIST")) : 14;   // BEDDIST=<m>: how far from the dig the trucks stand
+    double thinkT = 0; int noWays = 0;
     int bad = 0; verbose = getenv("VERBOSE") != nullptr; const double perM = atof(getenv("BED")) > 1 ? atof(getenv("BED")) : 600;
     double inSt[12] = {0}; double ktot = 0, ttot = 0; double tSum = 0, kgBite = 0, rutMax = 0, cutMean = 0; int trucks = 0, bites = 0, buckets = 0, noseUp = 0, runs = 0;
     for (int r = 0; r < 6; r++) {
         rng.seed(500 + r); thinLog.clear();
         World w; w.bed = perM; if (getenv("BEDLEN")) w.bedLen = atof(getenv("BEDLEN"));   // BEDLEN=<m>: the ore ends so far past its face
         w.dig_h = U(-PI, PI); w.dig_p = {U(-30, 30), U(-30, 30)}; w.slope = U(-0.03, 0.03); w.kf = U(0.75, 1.0); w.kr = U(0.9, 1.1); w.lag = U(0.05, 0.2); for (auto& f : w.face) f = U(0.0, 0.6);
-        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogThin; k.planMs = PlanMs(); k.dig = Core::Mark(w.See()); k.cfg.buckets = 3;
+        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogThin; k.planMs = PlanMs(); Knobs(k.cfg); k.dig = Core::Mark(w.See()); k.cfg.buckets = 3;
         w.p.p = w.dig_p - Dir(w.dig_h) * 7;
-        auto Park = [&] { w.k.id++; w.k.kg = 0; w.k.ready = true; w.k.want = 3; w.k.p = w.dig_p + Dir(w.dig_h + PI * 0.72) * 14; w.k.h = w.dig_h + PI * 0.5; w.k.y = w.Y(w.k.p) + 1.1; w.Boxes(); };
+        auto Park = [&] { w.k.id++; w.k.kg = 0; w.k.ready = true; w.k.want = 3; w.k.p = w.dig_p + Dir(w.dig_h + PI * 0.72) * bedDist; w.k.h = w.dig_h + PI * 0.5; w.k.y = w.Y(w.k.p) + 1.1; w.Boxes(); };
         w.k.id = 0; Park();
         if (!k.Start(w.See())) { printf("bed %d: did not start\n", r); bad++; continue; }
         double t = 0, leave = -1, kgAt = 0, firstT = -1, dumped = 0, dumpedFirst = 0; int truckN = 0, dn = 0; St was = k.state;
@@ -182,9 +194,10 @@ static int BedCase() {
         printf("bed %d: %s, %d trucks, %.0f s a truck, %d digs (%d dumps) mean %.0f kg a bucket, deepest cut %.2f m, nose>10 %d, touched %.2f s\n", r, Name(k.state), truckN, tt, k.st.digs, k.st.dumps, k.st.digs ? k.st.kgSum / k.st.digs : 0, w.cutMax, k.st.noseUp, w.hitT);
         if (truckN < 4 || w.hitT > 0 || w.cutMax > 0.40) { printf("   FAILED\n"); bad++; }
         if (per > 0) { ktot += dumped - dumpedFirst; ttot += t - firstT; }   // (what the trucks after the first took, in the time they took)
-        tSum += tt * per; trucks += per; buckets += k.st.digs; rutMax = std::max(rutMax, w.cutMax); cutMean += w.cutLen > 0 ? w.cutSum / w.cutLen : 0; noseUp += k.st.noseUp; runs++;
+        tSum += tt * per; trucks += per; buckets += k.st.digs; thinkT += k.st.thinkT; noWays += k.st.noWay; rutMax = std::max(rutMax, w.cutMax); cutMean += w.cutLen > 0 ? w.cutSum / w.cutLen : 0; noseUp += k.st.noseUp; runs++;
     }
     printf("bed: a bucket's time:"); for (int i = 1; i < 12; i++) if (inSt[i] > 0) printf(" %s %.1f s,", Name(St(i)), inSt[i] / std::max(1, buckets - runs * 3)); printf("\n");
+    printf("bed: thinking about the way %.1f s a bucket, %d searches that found none\n", thinkT / std::max(1, buckets), noWays);
     printf("bed: %.1f t an hour into the trucks\n", ktot / std::max(1.0, ttot) * 3.6);
     printf("bed: %.0f s a truck, %.0f kg a bite, %.2f bites a bucket, mean cut %.2f m, deepest %.2f m, nose-ups %d\n", trucks ? tSum / trucks : 0, bites ? kgBite / bites : 0, buckets ? double(bites) / buckets : 0, runs ? cutMean / runs : 0, rutMax, noseUp);
     printf("bed: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
@@ -239,13 +252,16 @@ int main(int c, char** a) {
     const double settle = getenv("SETTLE") ? atof(getenv("SETTLE")) : 0;
     int runs = c > 1 ? atoi(a[1]) : 300; int one = c > 2 ? atoi(a[2]) : -1; bool crowd = c > 3 && !strcmp(a[3], "people");
     int done = 0, fails = 0, touches = 0, dumps = 0, digs = 0, gate = 0, rep = 0, light = 0; double sm = 0, hm = 0, sp = 0, kmin = 1e9, kmax = 0, ksum = 0, tt = 0, man = 99, worst = 0; std::vector<double> cyc, sides;
+    // TRUCKNEAR, TRUCKFAR=<m>: how far from the dig place the trucks stand (15 to 28)
+    const double nearM = getenv("TRUCKNEAR") ? atof(getenv("TRUCKNEAR")) : 15, farM = getenv("TRUCKFAR") ? atof(getenv("TRUCKFAR")) : 28;
+    double inSt[12] = {0}, thinkT = 0; int noWays = 0, offWay = 0;
     int from = getenv("SIMFROM") ? atoi(getenv("SIMFROM")) : 0; for (int r = from; r < from + runs; r++) {
         if (one >= 0 && r != one) continue; rng.seed(1000 + r); verbose = one >= 0;
         World w; w.dig_h = U(-PI, PI); w.dig_p = {U(-50, 50), U(-50, 50)}; w.slope = U(-0.05, 0.05); w.kf = U(0.72, 1.02); w.kr = U(0.85, 1.12); w.lag = U(0.05, 0.25); for (auto& f : w.face) f = U(-0.4, 0.8);
         w.p = {w.dig_p, w.dig_h, 0}; w.gcmd = 0;
-        auto Park = [&]() { w.k.kg = 0; w.k.ready = true; w.k.id++; w.st = Stance(); w.st.stillN = 100; w.st.pitch = settle; w.lump = 0; for (int n = 0; n < 500; n++) { double ang = U(-75, 75) * DEG + PI, dist = U(15, 28); w.k.p = w.dig_p + Dir(w.dig_h + ang) * dist; w.k.h = U(-PI, PI); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
+        auto Park = [&]() { w.k.kg = 0; w.k.ready = true; w.k.id++; w.st = Stance(); w.st.stillN = 100; w.st.pitch = settle; w.lump = 0; for (int n = 0; n < 500; n++) { double ang = U(-75, 75) * DEG + PI, dist = U(nearM, farM); w.k.p = w.dig_p + Dir(w.dig_h + ang) * dist; w.k.h = U(-PI, PI); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
             bool ok = std::hypot(w.k.p.x - w.p.p.x, w.k.p.z - w.p.p.z) > 13; for (double q = -12; q < 3; q += 1) { V2 c = w.dig_p + Dir(w.dig_h) * q; if (Inside(w.k.rear, c, 3) || Inside(w.k.front, c, 3)) ok = false; } if (ok) break; } };
-        w.k.id = 0; Core k; k.log = LogIt; k.planMs = PlanMs(); k.dig = Core::Mark(w.See()); if (getenv("ONGRADE")) { k.onGrade = true; k.dig.slope = 0; k.dig.y -= atof(getenv("ONGRADE")); } w.p.p = w.p.p - Dir(w.dig_h) * 7; w.p.p = w.p.p + Left(w.dig_h) * U(-1.5, 1.5); w.p.h += U(-0.3, 0.3); Park();
+        w.k.id = 0; Core k; k.log = LogIt; k.planMs = PlanMs(); Knobs(k.cfg); k.dig = Core::Mark(w.See()); if (getenv("ONGRADE")) { k.onGrade = true; k.dig.slope = 0; k.dig.y -= atof(getenv("ONGRADE")); } w.p.p = w.p.p - Dir(w.dig_h) * 7; w.p.p = w.p.p + Left(w.dig_h) * U(-1.5, 1.5); w.p.h += U(-0.3, 0.3); Park();
         if (!k.Start(w.See())) continue; double t = 0, leave = -1, last = 0; St firstHit = OFF; double hitAt = 0, hitS = 0, hitZ = 0; int dn = 0; w.person = crowd;
         while (t < 1200 && k.state != OFF && k.st.dumps < 8) {
             if (settle > 0) {
@@ -254,18 +270,20 @@ int main(int c, char** a) {
                 w.k.ready = Judge(w.st, begun).ready;
             }
             if (crowd) { double ph = t * 0.05; V2 to = (w.dig_p + w.k.p) * 0.5 + V2{6 * sin(ph), 6 * cos(ph * 1.3)}; V2 d = to - w.man; double l = std::hypot(d.x, d.z), st = 1.4 * DT; w.man = t == 0 || l < st ? to : w.man + d * (st / l); }   // walks there (a new truck far off must not make him jump)
-            double t0 = NowMs(); Out o = k.Tick(w.See()); double ms = NowMs() - t0; tickN++; if (ms > 1) tickOver++; tickMax = std::max(tickMax, ms); double ht = w.hitT; w.manHeld = k.held; w.Step(o); t += DT; if (w.hitT > ht && ht == 0) { firstHit = k.state; hitAt = Along(k.line, w.p.p); V2 d = w.Org() - w.k.p; hitS = Dot(d, Left(w.k.h)); hitZ = Dot(d, Dir(w.k.h)); } if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
+            double t0 = NowMs(); Out o = k.Tick(w.See()); double ms = NowMs() - t0; tickN++; if (ms > 1) tickOver++; tickMax = std::max(tickMax, ms); double ht = w.hitT; w.manHeld = k.held; inSt[k.state] += DT; w.Step(o); t += DT; if (w.hitT > ht && ht == 0) { firstHit = k.state; hitAt = Along(k.line, w.p.p); V2 d = w.Org() - w.k.p; hitS = Dot(d, Left(w.k.h)); hitZ = Dot(d, Dir(w.k.h)); } if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; Park(); }
             if (one >= 0 && (int)(t * 60) % 60 == 0 && c > 4) printf("%.0f %s v %.2f along %.2f side %.2f g %.0f kg %.0f lift %.0f tilt %.0f\n", t, Name(k.state), w.v, Along(k.DigLine(0), w.p.p), Side(k.DigLine(0), w.p.p), w.p.g / DEG, w.kg, w.lift / DEG, w.tilt / DEG);
             if (k.st.digs > dn) { dn = k.st.digs; w.face[k.lane] += 0.25; }
             if (k.st.dumps > (int)(last)) { last = k.st.dumps; cyc.push_back(t); }
         }
         bool ok = k.st.dumps >= 8; done += ok; fails += !ok; if (w.hitT > 0) touches++; if ((!ok || w.hitT > 0) && one < 0) printf("run %d: %s, %d dumps, %s, touch %.2f s (%s; first in %s, %.1f along, at %.1f %.1f), t %.0f, in %s\n", r, ok ? "ok" : "FAILED", k.st.dumps, k.why.c_str(), w.hitT, w.part, Name(firstHit), hitAt, hitS, hitZ, t, Name(k.state));
-        dumps += k.st.dumps; digs += k.st.digs; gate += k.st.gateBack; rep += k.st.replans; sm = std::max(sm, k.st.sideMax); hm = std::max(hm, k.st.headMax); sp += k.st.spill; kmin = std::min(kmin, k.st.kgMin); kmax = std::max(kmax, k.st.kgMax); ksum += k.st.kgSum; if (ok) tt += t; man = std::min(man, w.manMin); light += k.st.noseUp;
+        dumps += k.st.dumps; digs += k.st.digs; gate += k.st.gateBack; rep += k.st.replans; sm = std::max(sm, k.st.sideMax); hm = std::max(hm, k.st.headMax); sp += k.st.spill; kmin = std::min(kmin, k.st.kgMin); kmax = std::max(kmax, k.st.kgMax); ksum += k.st.kgSum; thinkT += k.st.thinkT; noWays += k.st.noWay; offWay += k.st.offWay; if (ok) tt += t; man = std::min(man, w.manMin); light += k.st.noseUp;
     }
     printf("runs %d  finished 8 dumps %d  failed %d  touched the truck %d\n", one >= 0 ? 1 : runs, done, fails, touches);
     printf("digs %d  kg min %.0f mean %.0f max %.0f  nose>10deg %d\n", digs, kmin, digs ? ksum / digs : 0, kmax, light);
     printf("dumps %d  re-plans before the truck %d (of them given up on the run-in %d)  worst side %.2f m  worst angle %.1f deg  spilled %.0f kg per dump\n", dumps, rep, gate, sm, hm / DEG, dumps ? sp / dumps : 0);
     if (from) printf("from run %d\n", from); if (done) printf("mean time per cycle %.0f s\n", tt / done / 8); if (crowd) printf("person nearest to the machine's outline while it rolls %.2f m\n", man);
+    if (dumps) { printf("a bucket's time:"); for (int i = 1; i < 12; i++) if (inSt[i] > 0) printf(" %s %.1f s,", Name(St(i)), inSt[i] / dumps); printf("\n");
+        printf("thinking about the way %.1f s a bucket, %d searches that found none, %d times off the way\n", thinkT / dumps, noWays, offWay); }
     if (settle > 0) printf("buckets given up (the truck moved while dumping) %d\n", movedWhileDumping);
     printf("longest tick %.2f ms, over 1 ms %lld of %lld\n", tickMax, tickOver, tickN); return fails || touches || (settle > 0 && movedWhileDumping > 0);
 }
