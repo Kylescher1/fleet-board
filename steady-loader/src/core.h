@@ -406,7 +406,7 @@ public:
             Track(in, s, o); Speed(in, down ? 1.0 : a < -1.5 ? 0.6 : 0, o);
             if (down || lies || (T() > 6 && flat && e > -0.35)) {
                 if (!down) { shift = onGrade ? Cl(shift - e, 0, 3.0) : Cl(shift - e, -0.6, 1.2); Log("the bucket lies on the ground %+.2f m from the grade: digs from there", shift); }
-                Go(PUSH, "bucket on the ground"); touch = 0; touched = false; rise = 0; best = in.kg; grow = t; noseMax = 0; lowN = 0; cutAt = a; kgIn = in.kg; vTop = 0; }
+                Go(PUSH, "bucket on the ground"); touch = 0; touched = false; rise = 0; best = in.kg; grow = t; noseMax = 0; lowN = 0; cutAt = a; kgIn = in.kg; vTop = 0; pushFar = 0; pushStall = false; pushKgEnd = in.kg; }
             else if (T() > 9) {                           // it hangs: off again and at it from a little further back, then beside there
                 Log("the bucket stays %.2f m over the ground (boom %.0f, bucket %.0f, nose %.0f deg)", -e, in.lift / DEG, in.tilt / DEG, in.pitch / DEG);
                 if (++lowN > 4) Fail("the bucket does not get down to the ground"); else { if (lowN == 2 || lowN == 4) lane = (lane + 1) % 3; bite = 2; more = 1.0 * lowN; Go(BACK, "tries it again"); } } break; }
@@ -430,9 +430,14 @@ public:
             if (touched && a - pushA >= 0.6) { pushGain = in.kg - pushKg; pushA = a; pushKg = in.kg; }
             if (!touched) { pushA = a; pushKg = in.kg; pushGain = 1e9; }
             const double reach = 2.2 + (lanes[lane].poor ? 1.2 : 0), far = touched ? a - touch : 0;
-            const bool fills = pushGain >= 150 && nose < 4 * DEG && far < 6.0;
-            if (in.kg > kgIn + curlFrac * (cfg.bucketKg - kgIn) || stall > 0.35 || (touched && far > reach && !fills)) { if (far > reach + 0.3) Log("pushed %.1f m into it: still filling", far); Go(FILL, "material in"); best = in.kg; grow = t; }
-            else if (a > 9) Fail("no material found along the dig line");
+            const bool fills = pushGain >= 150 && nose < 4 * DEG && far < PUSH_MAX;
+            // a pile's face slows it as the bucket fills, and the curl does the rest there (curlFrac). On a bed it goes on at speed with
+            // the bucket filling as it goes: there it pushes on till the bucket is nearly full (the curl adds little to a bed)
+            const bool bedFills = fills && touched && in.v > 0.5 && in.kg < BED_FILL * cfg.bucketKg;
+            const bool half = in.kg > kgIn + curlFrac * (cfg.bucketKg - kgIn) && !bedFills;
+            if (half || stall > 0.35 || (touched && far > reach && !fills)) { if (far > reach + 0.3) Log("pushed %.1f m into it, %.0f kg in", far, in.kg);
+                pushFar = far; pushStall = stall > 0.35; pushKgEnd = in.kg; Go(FILL, "material in"); best = in.kg; grow = t; }
+            else if (a > 9 + (touched ? PUSH_MAX : 0)) Fail("no material found along the dig line");
             else if (T() > 25) { char b[160]; snprintf(b, sizeof b, "gets nowhere into the pile in lane %d (%.0f kg in the bucket)", lane, in.kg);
                 if (Poor(b, "it does not get into the pile: move the dig place")) { o.brake = 1; return o; } Go(BACK, "gets nowhere, tries it again"); } break; }
         case FILL: {                                      // boom up and bucket in together, the pile's answer decides how fast
@@ -453,9 +458,12 @@ public:
                 const bool poor = gain < std::min(LOW, 0.5 * room); nB++;
                 // a bite that came in thin but did come in (a bed of ore on the floor: the edge rode over it, 10 cm of it a bite): the next one
                 // there cuts deeper, 10 cm at a time to 30 cm; one that fills well eases off again
-                if (touched && !onGrade) { Lane& L = lanes[lane]; const double was = L.deep;
-                    if (gain < 0.40 && gain > 0.05 && room > 0.5) L.deep = std::min(0.30, L.deep + 0.10); else if (gain > 0.75) L.deep = std::max(0.0, L.deep - 0.05);
-                    if (L.deep != was) Log("lane %d: %.0f kg that bite: cuts %.0f cm under the ground next", lane, in.kg - kgIn, L.deep * 100); }
+                // (by what it took a metre pushed: a long push that brought little a metre, the front staying down and the machine
+                // rolling: deeper; a stall or the front coming up: shallower)
+                if (touched && !onGrade) { Lane& L = lanes[lane]; const double was = L.deep, perM = (pushKgEnd - kgIn) / std::max(0.5, pushFar);
+                    if (pushStall || noseMax > 6 * DEG) L.deep = std::max(0.0, L.deep - DEEP_STEP);
+                    else if (pushFar > 2.5 && perM < BED_RATE && gain > 0.05 && noseMax < 4 * DEG) L.deep = std::min(DEEP_MAX, L.deep + DEEP_STEP);
+                    if (L.deep != was) Log("lane %d: %.0f kg that bite, %.0f kg a metre over %.1f m: cuts %.0f cm under the ground next", lane, in.kg - kgIn, perM, pushFar, L.deep * 100); }
                 if (!poor && touched) { contact = touch; contactKnown = true; lanes[lane].at = touch; lanes[lane].known = true; }   // a bite that brought something: the face is there
                 const bool take = bite == 3 || frac >= FULL || (nB >= MAXB && frac >= 0.5);   // (bite 3: too steep there, it takes what it has)
                 if (!take && poor) {
@@ -560,7 +568,10 @@ private:
     struct Lane { bool known = false, lean = false; double at = 0, kg = 0, deep = 0; int n = 0, poor = 0; } lanes[3];   // deep: how far under the ground the edge cuts there (light bites: deeper)   // poor: buckets it came up (nearly) empty from there
     SlipMeter meter; Planner pl; Leg leg = THINK; size_t at = 0; double hold = 0, t = 0, t0 = 0, iv = 0, holdT = 0, stuck = 0, dumpLift = 0.7, dumpTilt = TILT_MIN, low = 0;
     double steepT = 0, shift = 0, armL = 0, armT = 0, cutAt = 0; int steepN = 0, lastDir = 1, rests = 0, lowN = 0; unsigned tick2 = 0;
-    double pushA = 0, pushKg = 0, pushGain = 1e9; double edgeTilt = 0, edgeLift = 0, rise = 0, best = 0, grow = 0, noseMax = 0, touch = 0, contact = 0, stall = 0, kg0 = 0, bed0 = 0, shakeT = 0, honkT = 0; bool touched = false, contactKnown = false, holdHinge = false;
+    // a bed of ore on the floor (not a pile): pushes on up to PUSH_MAX m past where it came in while the bucket fills, till BED_FILL of
+    // it; under BED_RATE kg a metre the next bite there cuts DEEP_STEP deeper, to DEEP_MAX under the ground
+    static constexpr double PUSH_MAX = 7.0, BED_FILL = 0.92, BED_RATE = 1000, DEEP_STEP = 0.05, DEEP_MAX = 0.15;
+    double pushA = 0, pushKg = 0, pushGain = 1e9, pushFar = 0, pushKgEnd = 0; bool pushStall = false; double edgeTilt = 0, edgeLift = 0, rise = 0, best = 0, grow = 0, noseMax = 0, touch = 0, contact = 0, stall = 0, kg0 = 0, bed0 = 0, shakeT = 0, honkT = 0; bool touched = false, contactKnown = false, holdHinge = false;
     double more = 0, kgIn = 0, vTop = 0; int noWay = 0;   // kgIn: in the bucket already as this bite went in
     // a lane that gave (next to) nothing: not that one again soon, and the next one pushed further in. So many in a row whatever the
     // lane: there is nothing to dig here, it stops and says so (on the board). True: it has stopped
