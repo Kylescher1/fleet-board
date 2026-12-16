@@ -24,7 +24,7 @@ Snapshot World::Snap() const {
         o.vKnown = true; o.v = x.v;
         o.drivable = x.kind == Kind::Hauler || x.kind == Kind::Loader || x.canDrive; if (!o.drivable) o.whyNot = "the simulator does not drive this kind"; o.digWhyNot = x.digWhyNot;
         o.steer = x.steer; o.geomKnown = x.geomKnown; if (x.geomKnown) { o.lf = x.geom.lf; o.lr = x.geom.lr; o.maxSteer = x.geom.gmax; o.len = x.geom.len; }
-        o.bedKnown = x.kind == Kind::Hauler; o.bedDeg = x.bed; if (o.bedKnown) o.axleBack = 5.68;
+        o.bedKnown = x.kind == Kind::Hauler; o.bedDeg = x.bed; if (o.bedKnown) o.axleBack = x.axleBack > 0 ? x.axleBack : 5.68; o.bedMax = x.bedMax; o.bodySize = x.bodySize;
         o.kgKnown = (x.kind == Kind::Hauler && !x.kgHidden) || x.kind == Kind::Loader; o.kg = o.kgKnown ? x.kg : 0;
         o.nctl = 6; o.ctl[0] = (float)x.in.drive; o.ctl[1] = (float)x.in.steer; o.ctl[2] = (float)x.in.tip; o.ctl[3] = (float)x.in.blade; o.ctl[4] = (float)x.in.brake; o.ctl[5] = (float)x.in.park;
         if (x.remote) { o.remote = true; o.drivable = false; o.whyNot = "another player is using it"; o.p = x.newsP; o.h = x.newsH; o.g = x.newsG; o.vKnown = false; o.v = 0; }   // as the glue gives it
