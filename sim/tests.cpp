@@ -3351,6 +3351,189 @@ static void TestManualPaths() {
     }
 }
 
+// ---- ore first (board_site.cpp): the ground's material says where the ore is; the board digs it rather than dirt
+static std::shared_ptr<OreGrid> OreLand(int n, std::function<double(double, double)> ore, double y = 0) {   // ore: m of rusty_ore on top there (0: dirt)
+    auto g = std::make_shared<OreGrid>(); g->w = g->h = n; g->step = 1; g->x0 = g->z0 = -n / 2.0; g->mats = {"dirt", "rusty_ore", "rock"};
+    for (int z = 0; z < n; z++) for (int x = 0; x < n; x++) { double t = ore(g->x0 + x, g->z0 + z); g->ore.push_back((float)t); g->top.push_back(t > 0 ? 1 : 0); g->y.push_back((float)y); }
+    return g;
+}
+static void TestOreNames() {
+    printf("ore first: what counts as ore\n");
+    for (const char* m : {"rusty_ore", "rusty_ore_2", "blue_ore_2", "quartz", "quartz_gravel"}) CHECK(IsOre(m), "%s is ore", m);
+    for (const char* m : {"rock", "gravel", "asphalt", "concrete", "roadmix", "sand", "ice", "snow", "dirt", "duff", ""}) CHECK(!IsOre(m), "%s is not ore", m);
+}
+static void TestOreSite() {
+    printf("ore first: an ore site passes over its points with no ore on top\n");
+    for (int mode = 0; mode < 4; mode++) {   // 0: ore over the middle point only; 1: no ore anywhere (dug as drawn); 2: ore first turned off; 3: as 0, with a grade under the ore
+        Board b; b.PlanOnOwnThread(false);
+        double oreX = 1e9, oreT = 1.2, skin = 0;   // the ore: over the cell of the point at x = oreX, its bottom at 3.8 m; skin: dug to its bottom, some ore left on half of it
+        auto inOre = [&](double x, double z) { return mode != 1 && std::fabs(x - oreX) < 2.5 && z >= 0 && z <= 6; };
+        auto land = [&] {
+            NavData d; d.grid = Land(120, [&](double x, double z) { return mode != 1 && std::fabs(x - oreX) <= 3.01 && z >= 0 && z <= 6 ? 3.8 + oreT + skin : 5.0; });   // (the loader digs its whole cell)
+            d.ore = OreLand(120, [&](double x, double z) { return inOre(x, z) ? (skin > 0 ? ((int)std::floor(x) + (int)std::floor(z)) % 2 ? skin : 0.0 : oreT) : 0.0; });
+            auto o = std::const_pointer_cast<OreGrid>(d.ore); for (size_t i = 0; i < o->y.size(); i++) o->y[i] = d.grid->y[i];
+            b.SetNav(d);
+        };
+        Snapshot sn; double t = 1; auto tick = [&] { sn.t = t += 0.1; b.Tick(sn); };
+        if (mode == 2) Cmd(b, R"({"op":"settings.set","settings":{"oreFirst":false}})");
+        land(); tick();
+        Json r = Cmd(b, R"({"op":"site.set","pts":[[-9,0],[9,0],[9,6],[-9,6]],"h":0,"step":6,"depth":1.5,"loads":50})");
+        int site = (int)r["id"].Num(); Json st = SiteOf(b, site);
+        CHECK(st["cells"].Size() == 3, "3 points (%d)", (int)st["cells"].Size());
+        if (st["cells"].Size() != 3) continue;
+        oreX = st["cells"][(size_t)1][(size_t)0].Num(); land();
+        Json j = Cmd(b, (R"({"op":"job.set","loader":"large_loader_2","site":)" + std::to_string(site) + "}").c_str());
+        CHECK(j["ok"].Bool(), "%s", j.Dump().c_str());
+        if (mode == 3) CHECK(Cmd(b, (R"({"op":"site.set","id":)" + std::to_string(site) + R"(,"grade":-5})").c_str())["ok"].Bool(), "grade");
+        tick(); tick(); st = SiteOf(b, site);
+        if (mode == 3) {
+            FleetLoaderOrder o; CHECK(b.LoaderOrder("large_loader_2", &o) && std::fabs(o.dig_x - oreX) < 1e-6 && o.has_grade && std::fabs(o.grade_y - 3.8) < 1e-6, "the grade (-5) is not cut below the ore's bottom: %.2f", o.grade_y);
+            oreT = 0; skin = 0.1; land(); tick(); tick(); st = SiteOf(b, site);   // down to the ore's bottom, ore left in patches over half of it
+            CHECK(st["cur"].Num() == 3 && st["done"].Str() == "111", "dug down to the ore's bottom: on (cur %d, %s)", (int)st["cur"].Num(), st["done"].Str().c_str());
+        } else if (mode == 0) {
+            CHECK(st["cur"].Num() == 1 && st["done"].Str() == "100", "the first point has no ore on top: passed over (cur %d, %s)", (int)st["cur"].Num(), st["done"].Str().c_str());
+            FleetLoaderOrder o; CHECK(b.LoaderOrder("large_loader_2", &o) && std::fabs(o.dig_x - oreX) < 1e-6, "the loader digs at the ore");
+            oreT = 0.5; land(); tick(); CHECK(SiteOf(b, site)["cur"].Num() == 1, "ore still on top: it stays");
+            oreT = 0; land(); tick(); st = SiteOf(b, site);   // dug out: done, and the last one (no ore) is passed over too
+            CHECK(st["cur"].Num() == 3 && st["done"].Str() == "111", "the ore is dug out: the site is done (cur %d, %s)", (int)st["cur"].Num(), st["done"].Str().c_str());
+        } else CHECK(st["cur"].Num() == 0 && st["done"].Str() == "000", "%s: dug as drawn (cur %d, %s)", mode == 1 ? "no ore anywhere" : "ore first off", (int)st["cur"].Num(), st["done"].Str().c_str());
+    }
+}
+static void TestOreDigPlace() {
+    printf("ore first: a job's dig place moves onto ore close by\n");
+    struct Case { const char* what; double x0, x1; bool on, start; };
+    for (Case c : {Case{"ore 12 m to the side", 10, 16, true, true}, Case{"ore 40 m away", 40, 46, true, true}, Case{"ore first off", 10, 16, false, true}, Case{"not started", 10, 16, true, false}, Case{"ore where the trucks stand", -3, 3, true, true}}) {
+        Board b; b.PlanOnOwnThread(false);
+        bool behind = c.x0 < 0;   // the last: the ore lies about the load spot, 12 to 22 m back
+        NavData d; d.grid = Land(200, Flat); d.ore = OreLand(200, [&](double x, double z) { return x >= c.x0 && x <= c.x1 && (behind ? z >= -22 && z <= -12 : z >= 0 && z <= 10) ? 1.5 : 0.0; }); b.SetNav(d);
+        if (!c.on) Cmd(b, R"({"op":"settings.set","settings":{"oreFirst":false}})");
+        Snapshot sn; double t = 1; auto tick = [&] { sn.t = t += 3; b.Tick(sn); };
+        Json r = Cmd(b, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0,"grade":-5})");
+        int job = (int)r["job"].Num(); char buf[200];
+        int dump = (int)Cmd(b, R"({"op":"place.set","kind":"dump","x":-100,"z":0,"h":0})")["id"].Num();
+        snprintf(buf, sizeof buf, R"({"op":"job.set","id":%d,"dump":%d,"addTruck":"hauler_2"})", job, dump); Cmd(b, buf);
+        if (c.start) { snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(b, buf)["ok"].Bool(), "start"); }
+        for (int k = 0; k < 4; k++) tick();
+        FleetLoaderOrder o; b.LoaderOrder("large_loader_2", &o);
+        Json js = StateOf(b)["jobs"][(size_t)0]; std::string note = js["oreNote"].Str();
+        bool moved = Dist({o.dig_x, o.dig_z}, {0, 0}) > 1;
+        if (!strcmp(c.what, "ore 12 m to the side")) {
+            CHECK(moved && o.dig_x >= 9 && o.dig_x <= 16, "%s: moved onto it (dig at %.1f, %.1f)", c.what, o.dig_x, o.dig_z);
+            CHECK(note.find("digging rusty_ore") == 0 && note.find("moved") != std::string::npos, "the card says so: %s", note.c_str());
+            CHECK(o.has_grade && std::fabs(o.grade_y - -1.5) < 1e-6, "the grade (-5) is not cut below the ore's bottom: %.2f", o.grade_y);
+            // dug out there: on to more ore, never further than 25 m from where it was set
+            V2 at{o.dig_x, o.dig_z};
+            NavData d2; d2.grid = d.grid; d2.ore = OreLand(200, [&](double x, double z) { return x >= 10 && x <= 16 && z >= 0 && z <= 10 && std::fabs(x - at.x) > 3 ? 1.5 : 0.0; }); b.SetNav(d2);
+            for (int k = 0; k < 10; k++) tick();
+            b.LoaderOrder("large_loader_2", &o);
+            CHECK(Dist({o.dig_x, o.dig_z}, at) > 1 && Dist({o.dig_x, o.dig_z}, {0, 0}) <= 25.01, "on to the ore left (%.1f, %.1f)", o.dig_x, o.dig_z);
+            // moved by hand: that is where it is measured from now
+            snprintf(buf, sizeof buf, R"({"op":"place.set","id":%d,"x":-60,"z":0})", (int)js["dig"].Num()); Cmd(b, buf);
+            for (int k = 0; k < 4; k++) tick();
+            b.LoaderOrder("large_loader_2", &o); note = StateOf(b)["jobs"][(size_t)0]["oreNote"].Str();
+            CHECK(std::fabs(o.dig_x - -60) < 1e-6 && note.find("no ore within 25 m") != std::string::npos, "moved by hand away from the ore: it stays (%.1f) and says why: %s", o.dig_x, note.c_str());
+            CHECK(o.has_grade && o.grade_y == -5, "off the ore: the grade as set (%.2f)", o.grade_y);
+        } else if (!strcmp(c.what, "ore 40 m away")) {
+            CHECK(!moved, "%s: it stays (%.1f)", c.what, o.dig_x);
+            CHECK(note == "digging dirt \xe2\x80\x94 no ore within 25 m", "the card says so: %s", note.c_str());
+        } else if (behind) {
+            CHECK(!moved && note.find("is where the trucks stand to load") != std::string::npos, "%s: it stays (%.1f, %.1f): %s", c.what, o.dig_x, o.dig_z, note.c_str());
+        } else if (!strcmp(c.what, "ore first off")) {
+            CHECK(!moved && note == "digging dirt" && o.grade_y == -5, "%s: it stays (%.1f): %s", c.what, o.dig_x, note.c_str());
+        } else {
+            CHECK(!moved && note.find("m away: the dig place moves onto it when the job runs") != std::string::npos, "%s: it stays (%.1f) and says where the ore is: %s", c.what, o.dig_x, note.c_str());
+        }
+    }
+}
+// the quarry with ore beside the dig place: what goes into the trucks, with ore first on and off (as the sell point weighs it)
+static void TestOreHaul() {
+    printf("ore first: the trucks get ore, not dirt\n");
+    double share[2] = {0, 0};
+    for (int on = 1; on >= 0; on--) {
+        sim::World w; w.Quarry(3, false);
+        if (!on) Cmd(w.board, R"({"op":"settings.set","settings":{"oreFirst":false}})");
+        w.ore = OreLand(300, [](double x, double z) { return x >= 8 && x <= 20 && z >= 0 && z <= 14 ? 1.0 : 0.0; }); w.OreSurvey();
+        Cmd(w.board, R"({"op":"job.start","id":1})");
+        for (int k = 0; k < 60 * 60 * 12; k++) w.Step(1.0 / 60);
+        double all = w.oreKg + w.dirtKg; share[on] = all > 0 ? w.oreKg / all : 0;
+        printf("  ore first %s: %.0f t loaded, %.0f%% ore\n", on ? "on" : "off", all / 1000, 100 * share[on]);
+        CHECK(all > 20000, "loads went out (%.0f kg)", all);
+    }
+    CHECK(share[1] > 0.5, "ore first: most of it ore (%.0f%%)", 100 * share[1]);
+    CHECK(share[0] < 0.2, "without: the dirt at the dig place (%.0f%% ore)", 100 * share[0]);
+}
+
+// the loader finds nothing to dig at its dig place (Steady Loader: "the bucket comes up empty: move the dig place"): the board moves
+// the dig place to the nearest face (ore first) and the job goes on; with none within 40 m it says so and leaves it to the user
+static void TestDigFail() {
+    printf("nothing to dig: the dig place moves to the nearest face\n");
+    for (int c = 0; c < 4; c++) {   // 0: a bank 12 m ahead; 1: ore 35 m to the side (cut to a grade); 2: nothing anywhere near;
+                                    // 3: as 0, but most of the bank was dug away since the survey, and the loader's words never change
+        sim::World w; w.board.PlanOnOwnThread(false); w.Quarry(3, false); w.loaders[0].thin = true;
+        if (c == 0) { w.earth = Land(700, [](double x, double z) { return std::fabs(x) <= 15 && z >= 20 && z <= 40 ? 3.0 : 0.0; }); w.Resurvey(); }
+        if (c == 1) {
+            w.ore = OreLand(300, [](double x, double z) { return x >= 30 && x <= 40 && z >= 0 && z <= 12 ? 1.0 : 0.0; }); w.OreSurvey();
+            int dig = 0; Json s = StateOf(w.board); for (size_t i = 0; i < s["places"].Size(); i++) if (s["places"][i]["kind"].Str() == "dig") dig = (int)s["places"][i]["id"].Num();
+            Cmd(w.board, ("{\"op\":\"place.set\",\"id\":" + std::to_string(dig) + ",\"grade\":-2}").c_str());
+        }
+        if (c == 2) { w.earth = Land(700, Flat); w.Resurvey(); }
+        if (c == 3) {
+            w.earth = Land(700, [](double x, double z) { return std::fabs(x) <= 15 && z >= 20 && z <= 40 ? 3.0 : 0.0; }); w.Resurvey();
+            w.earth = Land(700, [](double x, double z) { return x >= 8 && x <= 15 && z >= 20 && z <= 40 ? 3.0 : 0.0; });   // (no new survey)
+            w.loaders[0].sticky = true;
+        }
+        Cmd(w.board, R"({"op":"job.start","id":1})");
+        double movedAt = -1, kgAtMove = 0; V2 to;
+        for (int k = 0; k < 60 * 60 * 10; k++) {
+            w.Step(1.0 / 60);
+            if (k % 60 || movedAt >= 0) continue;
+            FleetLoaderOrder o; if (w.board.LoaderOrder("large_loader_2", &o) && Dist({o.dig_x, o.dig_z}, {0, 0}) > 1) { movedAt = w.t; kgAtMove = w.oreKg + w.dirtKg; to = {o.dig_x, o.dig_z}; }
+        }
+        Json js = StateOf(w.board)["jobs"][(size_t)0]; double got = w.oreKg + w.dirtKg - kgAtMove;
+        FleetLoaderOrder fo; w.board.LoaderOrder("large_loader_2", &fo); V2 last{fo.dig_x, fo.dig_z}; int moves = 0; { Json st = StateOf(w.board); for (size_t i = 0; i < st["log"].Size(); i++) if (st["log"][i]["text"].Str().find("moves its dig place") != std::string::npos) moves++; }
+        printf("  case %d: moved at %.0f s to %.1f, %.1f (%d moves, now at %.1f, %.1f); %.0f t after; %d empty buckets; %s\n", c, movedAt, to.x, to.z, moves, last.x, last.z, got / 1000, w.loaders[0].empties, js["digMoved"].Str().c_str());
+        CHECK(js["active"].Bool(), "case %d: the job keeps going", c);
+        if (c == 0) {
+            CHECK(movedAt > 0 && std::fabs(to.x) <= 15 && to.z >= 11 && to.z <= 19, "case 0: moved to the bank's foot (%.1f, %.1f)", to.x, to.z);
+            CHECK(Logged(w.board, "moves its dig place") && got > 20000 && w.loaders[0].problem.empty(), "case 0: logged, and loads go out from there (%.0f kg)", got);
+        } else if (c == 3) {
+            CHECK(moves >= 2 && w.loaders[0].problem.empty() && got > 20000, "case 3: it keeps looking until it digs (%d moves, now at %.1f, %.1f; %.0f kg since the first move)", moves, last.x, last.z, got);
+        } else if (c == 1) {
+            CHECK(movedAt > 0 && to.x >= 28 && to.x <= 40 && w.oreKg > 20000, "case 1: moved onto the ore (%.1f, %.1f), %.0f kg of ore", to.x, to.z, w.oreKg);
+        } else {
+            CHECK(movedAt < 0 && Logged(w.board, "no face within 40 m") && js["digMoved"].Str().find("move the dig place") != std::string::npos, "case 2: stays, and asks: %s", js["digMoved"].Str().c_str());
+        }
+    }
+}
+
+// ore on a hillside beside a flat dirt floor (as at NE-ORE): the dig place goes to the toe of the bank on the flat, facing up into
+// it, on ground its own check calls good, and never onto the slope
+static void TestOreOnSlope() {
+    printf("ore first: ore on a hillside, dirt on the flat floor\n");
+    Board b; b.PlanOnOwnThread(false);
+    auto hill = [](double x, double z) { return std::fabs(x) <= 12 && z > 10 ? std::min(z - 10, 30.0) * 0.5 : 0.0; };   // 50% up from z = 10
+    NavData d; d.grid = Land(300, hill); d.ore = OreLand(300, [](double x, double z) { return std::fabs(x) <= 12 && z >= 10 && z <= 40 ? 1.0 : 0.0; });
+    { auto o = std::const_pointer_cast<OreGrid>(d.ore); for (size_t i = 0; i < o->y.size(); i++) o->y[i] = d.grid->y[i]; }
+    b.SetNav(d);
+    Snapshot sn; double t = 1; auto tick = [&] { sn.t = t += 3; b.Tick(sn); };
+    tick(); tick();
+    Json r = Cmd(b, R"({"op":"dig.here","loader":"large_loader_2","x":-22,"z":2,"h":90})");   // on the flat, west of the hill, facing away
+    int job = (int)r["job"].Num(); char buf[200];
+    int dump = (int)Cmd(b, R"({"op":"place.set","kind":"dump","x":-100,"z":-60,"h":0})")["id"].Num();
+    snprintf(buf, sizeof buf, R"({"op":"job.set","id":%d,"dump":%d,"addTruck":"hauler_2"})", job, dump); Cmd(b, buf);
+    snprintf(buf, sizeof buf, R"({"op":"job.start","id":%d})", job); CHECK(Cmd(b, buf)["ok"].Bool(), "start");
+    for (int k = 0; k < 6; k++) tick();
+    FleetLoaderOrder o; b.LoaderOrder("large_loader_2", &o); V2 p{o.dig_x, o.dig_z}; double h = o.dig_heading;
+    Json js = StateOf(b)["jobs"][(size_t)0]; std::string note = js["oreNote"].Str();
+    const CostGrid* g = b.Ground(); Spot sp = g ? CheckSpot(*g, PlaceKind::Dig, p, h) : Spot();
+    double foot = hill(p.x, p.z), ahead = hill(p.x + Dir(h).x * 6, p.z + Dir(h).z * 6);
+    printf("  dig place at %.1f, %.1f facing %.0f deg; ground %.1f m, 6 m on %.1f m; check level %d; %s\n", p.x, p.z, h / DEG, foot, ahead, sp.level, note.c_str());
+    CHECK(Dist(p, {-22, 2}) > 1 && Dist(p, {-22, 2}) <= 25.01, "moved, within 25 m (%.1f, %.1f)", p.x, p.z);
+    CHECK(g && sp.level == 0, "its own ground check is good (level %d)", sp.level);
+    CHECK(foot < 0.3 && ahead >= 1.5, "at the foot of the bank, facing up into it (foot %.1f m, 6 m on %.1f m)", foot, ahead);
+    CHECK(note.find("ironstone") != std::string::npos || note.find("rusty_ore") != std::string::npos, "digging the ore: %s", note.c_str());
+}
+
 #include "tests_digger.inl"
 
 int main(int argc, char** argv) {
@@ -3358,10 +3541,10 @@ int main(int argc, char** argv) {
     if (const char* o = getenv("FLEET_ONLY"); o && !strcmp(o, "clearsway")) { TestLoaderClearsWay(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") { TestExcavatorJob(); TestExcavatorAutoSetup(); } if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "valley") TestValleyWait(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "flatback") TestBackInFlat(); if (s == "stuckattip") TestStuckAtTip(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "relevel") TestRelevel(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "digger") { TestExcavatorJob(); TestExcavatorAutoSetup(); } if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "behind") TestHeldBehind(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "valley") TestValleyWait(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "ore") { TestOreNames(); TestOreSite(); TestOreDigPlace(); TestOreHaul(); TestOreOnSlope(); TestDigFail(); } if (s == "digfail") TestDigFail(); if (s == "oreslope") TestOreOnSlope(); if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") { TestSureTip(); TestLineUp(); } if (s == "lineup") TestLineUp(); if (s == "flatback") TestBackInFlat(); if (s == "stuckattip") TestStuckAtTip(); if (s == "loaderwaits") TestLoaderWaits(); if (s == "relevel") TestRelevel(); if (s == "manual") TestManualPaths(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
     TestJson(); TestCommands(); TestHandLoading(); TestSureTip(); TestLineUp(); TestBackInFlat(); TestStuckAtTip(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestOldSpotterPlan(); TestTeam();
     TestStakedRoads(); TestGoto(); TestLoaderFar(); TestExcavatorJob(); TestExcavatorAutoSetup(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd(); TestLoaderWaits(); TestRelevel(); TestManualPaths(); TestHeldBehind();
-    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
+    if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestOreNames(); TestOreSite(); TestOreDigPlace(); TestOreHaul(); TestOreOnSlope(); TestDigFail(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
     if (!quick && !smoke) TestLongLane();
     TestLoaderClearsWay();
     if (!quick && !smoke) TestHaul();

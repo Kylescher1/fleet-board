@@ -46,6 +46,10 @@ How it is read: on the survey's own thread, with `ReadProcessMemory`, only while
 (`src/survey.h:1-9`, `src/survey.cpp:81-97`). It is sampled every 2nd cell into 64x64 tiles. Height is quantised
 to 0.01 m from -300 m, and water to 0.05 m (`src/survey.cpp:28-30,130-132`). The board's path-finding grid is
 resampled again to about 1 m (`src/survey.cpp:199-206`).
+Ore first: the board also gets the top layer's material and the ore from the surface down (contiguous layers whose
+material `IsOre` names ore, `src/board_site.cpp`), at the same ~1 m samples, as `NavData::ore` (`OreGrid`). It has
+**not been checked against the game** that layer 3 is the top, that a layer's thickness goes down as it is dug, or that
+loosened ore keeps its material id.
 
 **Consequence for a road-condition survey:** ruts and potholes at the 0.25 m cell scale are lost by the survey's
 2-cell sampling and by the 1 m nav grid. A survey that looks for ruts must read `gSurface` at full resolution
