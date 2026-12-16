@@ -58,6 +58,36 @@ typedef void (*FleetBoardLoaderReportFn)(const char* loader, const FleetLoaderRe
  * up or down. 0: dig as the ground lies. A separate function, so a board without it and a loader that never asks both work. */
 typedef int (*FleetBoardDigGradeFn)(const char* loader, double* slope);
 
+/* ---- excavators (optional: both looked up with GetProcAddress, so a board or a loader without them simply has none) ----
+ * Steady Loader can also work an excavator that stands at a job's dig place: it digs, swings to the truck at the load place,
+ * empties the bucket over its body and swings back; it never drives the excavator's tracks. Which of the machine's controls
+ * works which joint, which way and how fast is found by a setup run (each control moved a little, the joints watched). The
+ * board keeps what it found with its plan, and starts a job whose loader is an excavator only once that is done.
+ *
+ *   FleetBoardDiggerGet(name, &setup)   1 and fills `setup` when the board has one for that machine (or asks for one: state
+ *                                       FLEET_DIGGER_ASKED), 0 when not.
+ *   FleetBoardDiggerPut(name, &setup)   how the setup run goes, and at its end what it found (state DONE) or why not (FAILED).
+ */
+#define FLEET_DIGGER_NONE 0      /* never set up */
+#define FLEET_DIGGER_ASKED 1     /* the board's controls lab asks for a setup run */
+#define FLEET_DIGGER_RUNNING 2
+#define FLEET_DIGGER_DONE 3
+#define FLEET_DIGGER_FAILED 4
+typedef struct FleetDiggerSetup {
+    int version;             /* FLEET_LINK_VERSION */
+    int state;               /* FLEET_DIGGER_* */
+    char kind[48];           /* what the machine is built as ("drm_ex55"): a setup is not used on a machine of another kind */
+    int input[4];            /* the control that works the swing, boom, stick, bucket: its number in the machine's list (-1 none) */
+    double sign[4];          /* +1: a positive input makes that joint's angle (as Steady Loader measures it) grow; -1 the other way */
+    double rate[4];          /* rad/s at a full input */
+    double bucket_open, bucket_curl;   /* the bucket's angle at its two stops, rad */
+    double reach_min, reach_max;       /* m from the swing's centre at which it can empty the bucket */
+    double tail;             /* m: how far the house's tail swings out (a truck must stand further off than that) */
+    char note[128];          /* what it found, or why it failed */
+} FleetDiggerSetup;
+typedef int (*FleetBoardDiggerGetFn)(const char* machine, FleetDiggerSetup* out);
+typedef void (*FleetBoardDiggerPutFn)(const char* machine, const FleetDiggerSetup* in);
+
 /* Plans: where a machine means to go in the next seconds, so that each keeps out of the other's way. Newer builds only: each
  * side looks these up on its own (like FleetBoardDigGrade) and does without them when they are not there. FLEET_LINK_VERSION
  * and the structs above are not changed by them.

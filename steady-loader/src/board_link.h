@@ -84,6 +84,12 @@ public:
         std::snprintf(r.done_truck, sizeof r.done_truck, "%s", truck);
         report_(name_, &r);
     }
+    // an excavator's setup as the board keeps it (fleet_link.h); false with a board too old to keep one
+    bool DiggerGet(const char* machine, FleetDiggerSetup* out) {
+        if (!Find() || !dget_ || !machine || !out) return false; std::memset(out, 0, sizeof *out);
+        return dget_(machine, out) == 1 && out->version == FLEET_LINK_VERSION;
+    }
+    void DiggerPut(const char* machine, const FleetDiggerSetup& s) { if (Find() && dput_ && machine) dput_(machine, &s); }
 private:
     bool Find() {
         if (order_ && report_) return true;
@@ -93,6 +99,8 @@ private:
         order_ = (FleetBoardLoaderOrderFn)(void*)GetProcAddress(h, "FleetBoardLoaderOrder");
         report_ = (FleetBoardLoaderReportFn)(void*)GetProcAddress(h, "FleetBoardLoaderReport");
         grade_ = (FleetBoardDigGradeFn)(void*)GetProcAddress(h, "FleetBoardDigGrade");   // newer boards only
+        dget_ = (FleetBoardDiggerGetFn)(void*)GetProcAddress(h, "FleetBoardDiggerGet");    // (and these)
+        dput_ = (FleetBoardDiggerPutFn)(void*)GetProcAddress(h, "FleetBoardDiggerPut");
         put_ = (FleetBoardPutPlanFn)(void*)GetProcAddress(h, "FleetBoardPutPlan");        // newer still: plans both ways
         get_ = (FleetBoardGetPlanFn)(void*)GetProcAddress(h, "FleetBoardGetPlan");
         return order_ && report_;
@@ -103,7 +111,7 @@ private:
         for (int i = 0; i < 4; i++) if (!slots_[i].seen) { std::snprintf(slots_[i].name, sizeof slots_[i].name, "%s", loader); return &slots_[i]; }
         std::snprintf(slots_[0].name, sizeof slots_[0].name, "%s", loader); slots_[0].seen = false; return &slots_[0];
     }
-    FleetBoardLoaderOrderFn order_ = nullptr; FleetBoardLoaderReportFn report_ = nullptr; FleetBoardDigGradeFn grade_ = nullptr;
+    FleetBoardLoaderOrderFn order_ = nullptr; FleetBoardLoaderReportFn report_ = nullptr; FleetBoardDigGradeFn grade_ = nullptr; FleetBoardDiggerGetFn dget_ = nullptr; FleetBoardDiggerPutFn dput_ = nullptr;
     FleetBoardPutPlanFn put_ = nullptr; FleetBoardGetPlanFn get_ = nullptr;
     char name_[48] = {}; unsigned tries_ = 0; Slot slots_[4];
 };
