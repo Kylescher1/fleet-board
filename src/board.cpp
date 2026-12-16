@@ -229,6 +229,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
                     else if (r.st == Run::ToDump && !r.holdsGoal) r.tWaitDump += dt;
                     else r.tBlocked += dt;
                 } else if (r.st == Run::ToLoad || r.st == Run::ToDump) r.tDriving += dt;
+                if (jb->id == r.job) KpiTruck(r, *m, dt);
             }
         }
         if (Regrade* g = RegradeOf(r.name)) StepRegrade(*g, r, *m, c, dt);
@@ -276,7 +277,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     // Advance job active time & complete draining jobs once every truck has finished dumping and parked/stopped
     for (auto& jb : jobs) {
         if (!jb.active || jb.paused) continue;
-        jb.activeS += dt;
+        jb.activeS += dt; KpiTick(jb, dt);
         if (!jb.draining) continue;
         bool anyBusy = false;
         for (const auto& tn : jb.trucks) {
@@ -915,9 +916,127 @@ void Board::TipDone(TruckRun& r, const MachineView& m, const Job* j) {
         if (s.left >= 0) Log(0, "%s: load %d dumped (%.1f t out%s)", r.name.c_str(), r.loads, (s.carried - s.left) / 1000, s.retries ? ", tipped again" : "");
         else Log(0, "%s: load %d dumped", r.name.c_str(), r.loads);
     }
+    if (Job* kj = FindJob(r.job); kj && kj->active) {   // the job's dumps, for its rates (KPIs): kg out, weighed or from the loader's buckets
+        Job::KpiDump d; d.at = kj->activeS; d.weighed = s.weighed && s.carried >= 0 && s.left >= 0;
+        d.kg = d.weighed ? std::max(0.0, s.carried - s.left) : std::max(0.0, r.estKg > 0 ? r.estKg : r.tipCarried);
+        kj->kpiDumps.push_back(d); kj->kpiN++; r.kpiN++; if (d.kg > 0) { kj->kpiKg += d.kg; kj->kpiKgN++; if (!d.weighed) kj->kpiEst = true; }
+        kj->kpiAt = -1e9;   // (worked out again on the next tick)
+    }
     r.lastTip = s; r.tips++; r.tipsFlagged += s.flagged; r.tipRetries += s.retries; r.tipMissesAll += s.misses; if (s.left > 0) r.tipLeftKg += s.left;
     r.bucketsIn = 0; r.estKg = 0; r.tipT0 = -1; r.tipPh = 0; r.inPulls = r.inFails = 0;
     if (IsSpot(r.goal)) SpotTipped(r.goal);
+}
+// ---- operator KPIs (the job card's Performance): where each truck's time goes, what the loader does, dumps an hour, and what holds the job back
+// one tick of a truck on a running job: into exactly one part of its cycle (KpiPh); a wait also into what it waited for (KpiWhy)
+void Board::KpiTruck(TruckRun& r, const MachineView& m, double dt) {
+    const bool still = std::fabs(m.o.v) < 0.3;
+    auto why = [&]() -> int {
+        const std::string& w = r.waitingFor;
+        if (r.st == Run::Blocked || r.stuckBlocked) return KW_BLOCKED;
+        if (r.yielding || w.find("one-lane") != std::string::npos) return KW_LANE;
+        if (w.rfind("waiting its turn at", 0) == 0) return r.st == Run::ToDump ? KW_DUMPTURN : KW_LOADTURN;
+        if (w.rfind("giving way", 0) == 0 || w.find("clear of") != std::string::npos || w.find("making way") != std::string::npos) return KW_GIVEWAY;
+        if (r.ask || r.planning) return KW_ROUTE;
+        if (w.rfind("waiting", 0) == 0 || !r.heldBy.empty()) return KW_BEHIND;
+        return KW_OTHER;
+    };
+    int ph = KP_WAIT, k = -1;
+    if (r.st == Run::Loading) ph = KP_LOAD;
+    else if (r.st == Run::Tipping || r.st == Run::Lowering) ph = KP_DUMP;
+    else if (r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark) {
+        if (!still && !r.ask && !r.planning) ph = r.st == Run::ToDump ? KP_HAUL : KP_RETURN;
+        else {
+            k = why();
+            if (k == KW_DUMPTURN) ph = KP_DUMP;
+            else if (r.st == Run::ToLoad) { const Job* j = FindJob(r.job); const Place* lp = j ? FindPlace(j->load) : nullptr; if (k == KW_LOADTURN || (lp && Dist(m.o.p, lp->p) < 40)) ph = KP_WAITLOAD; }
+        }
+    } else k = r.st == Run::Blocked ? KW_BLOCKED : KW_OTHER;
+    r.kpiPh[ph] += dt; if (k >= 0) r.kpiWhy[k] += dt;
+}
+void Board::KpiReset(Job& j) {
+    j.kpiDumps.clear(); j.kpiN = 0; j.kpiKg = 0; j.kpiKgN = 0; j.kpiEst = false; std::fill(j.kpiLo, j.kpiLo + 5, 0.0); j.kpiAt = -1e9; j.kpiHint.clear();
+    for (int i = 0; i < 3; i++) j.kpiR[i] = j.kpiT[i] = -1;
+}
+static const char* const KPI_WHY[8] = {"its turn at the load place", "its turn at the dump", "one-lane road", "giving way to another truck", "a machine in the way", "working out its way", "stuck or blocked", "other"};
+static std::string KpiMin(double s) { char b[32]; if (s < 90) snprintf(b, sizeof b, "%.0f s", s); else snprintf(b, sizeof b, "%.0f min", s / 60); return b; }
+// a running job's tick: the loader's time, and once a second the rates and the hint the card shows
+void Board::KpiTick(Job& j, double dt) {
+    if (!j.loader.empty() && dt > 0) {
+        int k = KL_OTHER; auto it = loaders.find(j.loader);
+        if (it == loaders.end() || it->second.repT < 0 || now - it->second.repT > 3) k = KL_BLOCKED;   // nothing answers for it: it does not work
+        else if (auto b = runs.find(j.loader); b != runs.end() && b->second.bring) k = KL_OTHER;     // driven to its dig
+        else {
+            const FleetLoaderReport& rp = it->second.rep; const std::string st = rp.state;
+            auto has = [&](const char* w) { return st.find(w) != std::string::npos; };
+            if (rp.problem[0] || st.rfind("waits", 0) == 0 || st.rfind("stopped", 0) == 0 || has("cannot") || has("you are in it") || has("something else")) k = KL_BLOCKED;
+            else if (has("waiting for a truck")) k = KL_WAIT;
+            else if (has("truck") || st == "dumping" || st == "loading") k = KL_TRUCK;
+            else for (const char* d : {"pile", "bucket", "pushing in", "filling", "curling", "backing out", "digging", "dig", "lifting", "swinging back"}) if (has(d)) { k = KL_DIG; break; }
+        }
+        j.kpiLo[k] += dt;
+    }
+    if (now - j.kpiAt < 1) return;
+    j.kpiAt = now;
+    const double A = j.activeS;
+    while (!j.kpiDumps.empty() && j.kpiDumps.front().at < A - 3600) j.kpiDumps.pop_front();
+    const double W[3] = {900, 3600, 1e18};
+    for (int i = 0; i < 3; i++) {
+        const double span = std::min(W[i], A); if (A < 120) { j.kpiR[i] = j.kpiT[i] = -1; continue; }
+        int n = 0; double kg = 0; int kn = 0;
+        if (i == 2) { n = j.kpiN; kg = j.kpiKg; kn = j.kpiKgN; }
+        else for (auto& d : j.kpiDumps) if (d.at >= A - W[i]) { n++; if (d.kg > 0) { kg += d.kg; kn++; } }
+        j.kpiR[i] = n * 3600.0 / span; j.kpiT[i] = kn ? kg / 1000 * 3600.0 / span : -1;
+    }
+    // the hint: what holds the job back most, in the operator's words
+    double ph[6] = {}, wy[8] = {}, tot = 0;
+    for (auto& t : j.trucks) if (auto r = runs.find(t); r != runs.end() && r->second.job == j.id) {
+        for (int i = 0; i < 6; i++) { ph[i] += r->second.kpiPh[i]; tot += r->second.kpiPh[i]; }
+        for (int i = 0; i < 8; i++) wy[i] += r->second.kpiWhy[i];
+    }
+    double lt = 0; for (double x : j.kpiLo) lt += x;
+    std::string h; char b[240];
+    if (tot >= 120) {
+        int top = -1; for (int i = 0; i < 8; i++) if (i != KW_LOADTURN && (top < 0 || wy[i] > wy[top])) top = i;
+        const double loWait = lt > 60 ? j.kpiLo[KL_WAIT] / lt : 0, nearLoad = ph[KP_WAITLOAD] / tot, atDump = wy[KW_DUMPTURN] / tot, topShare = top >= 0 ? wy[top] / tot : 0;
+        const double moving = (ph[KP_HAUL] + ph[KP_RETURN]) / tot;
+        if (loWait >= 0.25) {
+            snprintf(b, sizeof b, "Loader waits for trucks %.0f%% → trucks are the bottleneck", loWait * 100); h = b;
+            if (top >= 0 && topShare >= 0.08 && top != KW_OTHER) h += ": " + std::string(KPI_WHY[top]) + " waits " + KpiMin(wy[top]);
+            else { snprintf(b, sizeof b, ": trucks drive %.0f%% of the time, add a truck or shorten the haul", moving * 100); h += b; }
+        } else if (nearLoad >= 0.2) {
+            snprintf(b, sizeof b, "Trucks wait near the load place %.0f%% → the loader is the bottleneck", nearLoad * 100); h = b;
+            if (lt > 60 && j.kpiLo[KL_BLOCKED] / lt >= 0.1) { snprintf(b, sizeof b, " (it is held up or stopped %.0f%% of the time)", j.kpiLo[KL_BLOCKED] / lt * 100); h += b; }
+        } else if (atDump >= 0.12) {
+            snprintf(b, sizeof b, "Trucks wait %.0f%% for their turn at the dump → the dump is the bottleneck (%s in all): a second dump spot helps", atDump * 100, KpiMin(wy[KW_DUMPTURN]).c_str()); h = b;
+        } else if (top >= 0 && topShare >= 0.1 && top != KW_OTHER) {
+            snprintf(b, sizeof b, "Trucks lose %.0f%% of their time to %s (%s in all)", topShare * 100, KPI_WHY[top], KpiMin(wy[top]).c_str()); h = b;
+        } else if (j.kpiR[1] >= 0 && j.kpiR[1] < 12) {
+            snprintf(b, sizeof b, "No wait stands out: trucks drive %.0f%% of their cycle, a shorter haul or another truck raises the rate", moving * 100); h = b;
+        }
+    }
+    j.kpiHint = h;
+}
+Json Board::KpiJ(const Job& j) const {
+    Json o = Json::Obj();
+    auto r1 = [](double x) { return x < 0 ? Json() : Json(std::round(x * 10) / 10); };
+    Json r = Json::Arr(), t = Json::Arr(); for (int i = 0; i < 3; i++) { r.Push(r1(j.kpiR[i])); t.Push(r1(j.kpiT[i])); }
+    o.Set("r", std::move(r)); o.Set("tph", std::move(t)); o.Set("n", j.kpiN);
+    if (j.kpiKgN) { o.Set("kg", std::round(j.kpiKg / j.kpiKgN)); if (j.kpiEst) o.Set("est", true); }
+    if (!j.loader.empty()) { Json l = Json::Arr(); for (double x : j.kpiLo) l.Push(std::round(x)); o.Set("lo", std::move(l)); }
+    Json ts = Json::Arr(); double wy[8] = {};
+    for (auto& tn : j.trucks) {
+        auto it = runs.find(tn); if (it == runs.end() || it->second.job != j.id) continue;
+        const TruckRun& u = it->second; Json x = Json::Obj(), p = Json::Arr(), w = Json::Arr();
+        for (double v : u.kpiPh) p.Push(std::round(v));
+        int a = -1, c = -1; for (int i = 0; i < 8; i++) { wy[i] += u.kpiWhy[i]; if (u.kpiWhy[i] >= 5) { if (a < 0 || u.kpiWhy[i] > u.kpiWhy[a]) { c = a; a = i; } else if (c < 0 || u.kpiWhy[i] > u.kpiWhy[c]) c = i; } }
+        for (int i : {a, c}) if (i >= 0) { Json q = Json::Arr(); q.Push(KPI_WHY[i]); q.Push(std::round(u.kpiWhy[i])); w.Push(std::move(q)); }
+        x.Set("n", tn); x.Set("ph", std::move(p)); x.Set("d", u.kpiN); if (w.Size()) x.Set("w", std::move(w)); ts.Push(std::move(x));
+    }
+    o.Set("trucks", std::move(ts));
+    { std::vector<int> ix; for (int i = 0; i < 8; i++) if (wy[i] >= 5) ix.push_back(i); std::sort(ix.begin(), ix.end(), [&](int a, int b) { return wy[a] > wy[b]; });
+      Json w = Json::Arr(); for (size_t i = 0; i < ix.size() && i < 3; i++) { Json q = Json::Arr(); q.Push(KPI_WHY[ix[i]]); q.Push(std::round(wy[ix[i]])); w.Push(std::move(q)); } o.Set("waits", std::move(w)); }
+    if (!j.kpiHint.empty()) o.Set("hint", j.kpiHint);
+    return o;
 }
 // backing in failed close to its mark (a heap, a wheel off the line), or it got there off the line or crooked (lineup): forwards along the
 // mark's own line, clear of what stopped it, and straight back in along it. Not a new route: that may take it the long way round the plant
@@ -1970,6 +2089,7 @@ std::string Board::State(bool full) {
             else if (dp >= 65) advice = "Haul flow looks healthy (" + std::to_string(dp) + "% moving)";
         }
         st.Set("advice", advice);
+        x.Set("kpi", KpiJ(jb));
         x.Set("stats", st);
         js.Push(std::move(x));
     }
@@ -2146,7 +2266,7 @@ void Board::JobChanged(Job& j) {
         if (r.job != j.id) {   // what is in its body stays there: a truck taken off with a load (or some buckets) and put back on goes to tip it
             auto cy = carry.find(t); bool had = r.loaded || r.bucketsIn > 0 || (cy != carry.end() && cy->second.loaded);
             if (cy != carry.end()) { r.bucketsIn = std::max(r.bucketsIn, cy->second.buckets); r.estKg = std::max(r.estKg, cy->second.est); carry.erase(cy); }
-            StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = had; r.tDriving = r.tWaitLoad = r.tWaitDump = r.tWaitLane = r.tBlocked = 0;
+            StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = had; r.tDriving = r.tWaitLoad = r.tWaitDump = r.tWaitLane = r.tBlocked = 0; r.kpiN = 0; std::fill(r.kpiPh, r.kpiPh + 6, 0.0); std::fill(r.kpiWhy, r.kpiWhy + 8, 0.0);
             r.tips = r.tipsFlagged = r.tipRetries = r.tipMissesAll = 0; r.tipLeftKg = 0; r.tipsPosed = r.lineUpsAll = 0; r.tipSideSum = r.tipTurnSum = r.tipSideMax = r.tipTurnMax = 0;
         }
     }
@@ -2339,11 +2459,11 @@ Json Board::CommandLocked(const Json& c) {
                 Json o = Ok(); o.Set("settingUp", true); return o;
             }
             bool fresh = !j->active;
-            if (fresh) j->activeS = 0;
+            if (fresh) { j->activeS = 0; KpiReset(*j); }
             for (const auto& tn : j->trucks) {
                 auto it = runs.find(tn);
                 if (it != runs.end()) {
-                    if (fresh) it->second.tDriving = it->second.tWaitLoad = it->second.tWaitDump = it->second.tWaitLane = it->second.tBlocked = 0;
+                    if (fresh) { it->second.tDriving = it->second.tWaitLoad = it->second.tWaitDump = it->second.tWaitLane = it->second.tBlocked = 0; it->second.kpiN = 0; std::fill(it->second.kpiPh, it->second.kpiPh + 6, 0.0); std::fill(it->second.kpiWhy, it->second.kpiWhy + 8, 0.0); }
                     if (it->second.st == Run::Parked || (j->draining && it->second.st == Run::ToPark)) StopRun(it->second, "job started");
                 }
             }
