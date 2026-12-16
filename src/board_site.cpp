@@ -100,6 +100,7 @@ void Board::SiteGo(Job& j, DigSite& s, const char* why) {
     if (!dig || dig->kind != PlaceKind::Dig) { places.push_back(Place{nextId++, PlaceKind::Dig, freeName("Dig"), p, h}); dig = &places.back(); j.dig = dig->id; }
     else if (!s.loadForSet) { s.loadFor = dig->p; s.loadForH = dig->h; s.loadForSet = FindPlace(j.load) != nullptr; }   // the load spot so far went with the old dig place
     dig->p = p; dig->h = h; dig->hasGrade = s.hasGrade; dig->grade = s.grade;
+    j.oreFloor = j.oreFloorSeen = NAN; j.oreAt = -1e9;   // the ore's bottom: found again at this point (OreTick)
     s.y0 = SiteGround(s, s.cur); s.loadsAt = 0;
     // the load spot: where it stood against the dig point it was put for, against this one. Only once the loader has gone
     // a good way, so the trucks are not sent somewhere new for every few metres
@@ -141,8 +142,11 @@ void Board::SiteTick() {
         double y = SiteGround(*s, s->cur);
         if (std::isnan(s->y0) && !std::isnan(y)) s->y0 = y;
         bool down = !std::isnan(y) && (s->hasGrade ? y <= s->grade + 0.25 : !std::isnan(s->y0) && y <= s->y0 - s->depth);
-        bool noOre = false;   // ore first: the ore over this point is dug out (or it never had any)
-        if (!down && SiteOreKnown(*s)) { OreLook L = SiteOre(*s, s->cur); noOre = L.known && L.frac < 0.15; }
+        bool noOre = false;   // ore first: the ore over this point is dug out (or it never had any), or dug down to its bottom (OreTick)
+        if (!down && SiteOreKnown(*s)) {
+            OreLook L = SiteOre(*s, s->cur); noOre = L.known && L.frac < 0.15;
+            if (!std::isnan(j.oreFloorSeen) && !std::isnan(y) && y <= j.oreFloorSeen + 0.25) noOre = true;
+        }
         if (!down && !noOre && s->loadsAt < s->loads) continue;
         s->done[s->cur] = 1;
         Log(0, "%s: %s point %d dug (%s)", j.name.c_str(), s->name.c_str(), s->cur + 1, down ? "the ground is down" : noOre ? "no ore left on top" : (std::to_string(s->loadsAt) + " truckloads").c_str());
@@ -175,7 +179,7 @@ std::string Board::SetJobSite(Job& j, int id) {
     for (auto& o : jobs) if (&o != &j && o.site == id) { o.site = 0; Log(1, "%s moved from %s to %s", s->name.c_str(), o.name.c_str(), j.name.c_str()); }
     j.site = id; s->lastSum = -1;
     if (s->cur >= 0 && s->cur < (int)s->cells.size() && !s->done[s->cur]) { SiteGo(j, *s, "to dig"); return ""; }
-    for (s->cur = 0; s->cur < (int)s->cells.size() && s->done[s->cur]; s->cur++) {}
+    s->cur = SiteNext(j, *s, 0);
     if (s->cur >= (int)s->cells.size()) Log(1, "%s is dug out already: press Start over on it to dig it again", s->name.c_str());
     else SiteGo(j, *s, "to dig first");
     return "";
@@ -195,9 +199,9 @@ Board::OreLook Board::OreIn(V2 p, double h, double a0, double a1, double half) c
     for (double a : {a0, a1}) for (double b : {-half, half}) { V2 c = p + u * a + v * b; lo[0] = std::min(lo[0], c.x); hi[0] = std::max(hi[0], c.x); lo[1] = std::min(lo[1], c.z); hi[1] = std::max(hi[1], c.z); }
     int i0 = std::max(0, (int)std::floor((lo[0] - g.x0) / g.step)), i1 = std::min(g.w - 1, (int)std::ceil((hi[0] - g.x0) / g.step));
     int k0 = std::max(0, (int)std::floor((lo[1] - g.z0) / g.step)), k1 = std::min(g.h - 1, (int)std::ceil((hi[1] - g.z0) / g.step));
-    std::map<int, int> all, ores; int ore = 0; double th = 0, fl = 0; int nfl = 0;
+    std::map<int, int> all, ores; int ore = 0, ny = 0; double th = 0, fl = 0, sy = 0; int nfl = 0;
     auto take = [&](size_t i) {
-        o.n++; int m = g.top[i]; all[m]++; float t = g.ore[i];
+        o.n++; int m = g.top[i]; all[m]++; float t = g.ore[i]; if (i < g.y.size()) { sy += g.y[i]; ny++; }
         if (t > 0) { ore++; ores[m]++; th += t; if (i < g.y.size()) { fl += g.y[i] - t; nfl++; } }
     };
     for (int k = k0; k <= k1; k++) for (int i = i0; i <= i1; i++) {
@@ -210,7 +214,7 @@ Board::OreLook Board::OreIn(V2 p, double h, double a0, double a1, double half) c
         if (i < 0 || k < 0 || i >= g.w || k >= g.h) return o;
         take((size_t)k * g.w + i);
     }
-    o.known = true; o.frac = (double)ore / o.n; o.thick = ore ? th / ore : 0; o.floor = nfl ? fl / nfl : NAN;
+    o.known = true; o.frac = (double)ore / o.n; o.thick = ore ? th / ore : 0; o.floor = nfl ? fl / nfl : NAN; o.y = ny ? sy / ny : NAN;
     const std::map<int, int>& from = o.frac >= 0.2 ? ores : all; int best = -1, bn = 0;
     for (auto& kv : from) if (kv.second > bn) { bn = kv.second; best = kv.first; }
     o.top = best >= 0 && best < (int)g.mats.size() && !g.mats[best].empty() ? g.mats[best] : "material " + std::to_string(best);
@@ -247,20 +251,29 @@ int Board::SiteNext(Job& j, DigSite& s, int from) {
     return r < 0 ? n : r;
 }
 
+// the nearest a point comes to a stretch
+static double SegDist(V2 p, V2 a, V2 b) { V2 d = b - a; double l2 = Dot(d, d), t = l2 > 0 ? Cl(Dot(p - a, d) / l2, 0.0, 1.0) : 0; return Dist(p, a + d * t); }
+
 void Board::OreTick() {
-    const double REACH = 25;   // m from where the dig place was set: how far it moves to find ore
+    const double REACH = 25, STAY = 0.35, GO = 0.6;   // m from where the dig place was set; ore on top along the dig line to stay, and to move there
     for (auto& j : jobs) {
         if (now - j.oreAt < 2 && now >= j.oreAt) continue;
         j.oreAt = now;
         Place* dig = FindPlace(j.dig); if (dig && dig->kind != PlaceKind::Dig) dig = nullptr;
-        std::string note; double floor = NAN; char b[200];
+        std::string note; char b[200];
         OreLook L = dig ? DigOre(*dig) : OreLook();
-        if (L.known && L.frac >= 0.2) {
+        // the ore's bottom along the dig line: found while it is mostly ore, and kept for that dig place while it is dug (as the ore
+        // goes, less of the line shows it, but the bottom is where it was)
+        if (!dig || !L.known || Dist(dig->p, j.oreFloorAt) > 0.1) j.oreFloorSeen = NAN;
+        if (L.known && L.frac >= 0.5 && !std::isnan(L.floor)) j.oreFloorSeen = L.floor;
+        if (dig) j.oreFloorAt = dig->p;
+        double floor = j.oreFloorSeen;
+        bool atFloor = !std::isnan(floor) && !std::isnan(L.y) && L.y <= floor + 0.25;   // dug down to the ore's bottom: what is left is under it
+        if (L.known && L.frac >= STAY && !atFloor) {
             snprintf(b, sizeof b, "digging %s (%.1f m of it)", L.top.c_str(), L.thick); note = b;
-            if (L.frac >= 0.5) floor = L.floor;
             if (j.oreMoved && Dist(dig->p, j.oreSetTo) < 0.1) { snprintf(b, sizeof b, ": moved %.0f m onto it from where it was set", Dist(dig->p, j.oreHome)); note += b; }
         } else if (L.known) {
-            note = "digging " + L.top;
+            note = atFloor ? "down to the bottom of the " + L.top : "digging " + L.top;
             if (set.oreFirst && !j.site) {
                 // where the dig place was set: the board's own moves are measured from there, so it never wanders off step by step
                 if (!j.oreMoved || Dist(dig->p, j.oreSetTo) > 0.1) { j.oreMoved = false; j.oreHome = dig->p; }
@@ -277,32 +290,34 @@ void Board::OreTick() {
                     cand.push_back({Dist(q, dig->p), q});
                 }
                 std::sort(cand.begin(), cand.end(), [](const std::pair<double, V2>& a, const std::pair<double, V2>& c) { return a.first < c.first; });
-                bool found = false; V2 to; OreLook T; int tried = 0;
+                bool found = false, inWay = false; V2 to; OreLook T; int tried = 0;
                 for (auto& c : cand) {
                     if (++tried > 400) break;
-                    OreLook o = OreIn(c.second, dig->h, 0, 8, 2); if (o.frac < 0.5) continue;
+                    OreLook o = OreIn(c.second, dig->h, 0, 8, 2); if (o.frac < GO) continue;
+                    // not where the truck stands: the loader comes up to the face from 6 m back and digs 8 m on, 4 m wide
+                    if (lp) { V2 bed = lp->p - Dir(lp->h) * 4.8, a = c.second - u * 6, e = c.second + u * 8; if (SegDist(lp->p, a, e) < 6 || SegDist(bed, a, e) < 6) { inWay = true; continue; } }
                     if (ground && CheckSpot(*ground, PlaceKind::Dig, c.second, dig->h).level >= 2) continue;
                     found = true; to = c.second; T = o; break;
                 }
                 bool canMove = j.active && !j.paused && !j.loader.empty() && !IsDigger(j.loader);   // (an excavator never drives its tracks)
-                if (!found) { snprintf(b, sizeof b, " \xe2\x80\x94 no ore within %.0f m", REACH); note += b; }
+                if (!found) { snprintf(b, sizeof b, inWay ? " \xe2\x80\x94 the ore within %.0f m is where the trucks stand to load" : " \xe2\x80\x94 no ore within %.0f m", REACH); note += b; }
                 else if (canMove && (now - j.oreMovedAt >= 20 || now < j.oreMovedAt)) {
                     V2 was = dig->p; double d = Dist(to, was); dig->p = to; PlacePathsMoved(*dig, was, dig->h);
                     if (!j.oreMoved) { j.oreMoved = true; j.oreHome = was; }
-                    j.oreSetTo = to; j.oreMovedAt = now;
+                    j.oreSetTo = to; j.oreMovedAt = now; j.oreFloorAt = to; j.oreFloorSeen = T.floor;
                     if (!j.loader.empty()) loaders[j.loader].orderVersion++;
-                    Log(0, "%s: %s moved %.0f m onto %s (it was digging %s)", j.name.c_str(), dig->name.c_str(), d, T.top.c_str(), L.top.c_str());
+                    Log(0, "%s: %s moved %.0f m onto %s (it was %s %s)", j.name.c_str(), dig->name.c_str(), d, T.top.c_str(), atFloor ? "down to the bottom of the" : "digging", L.top.c_str());
                     snprintf(b, sizeof b, "digging %s (%.1f m of it): moved %.0f m onto it from where it was set", T.top.c_str(), T.thick, Dist(to, j.oreHome)); note = b;
-                    if (T.frac >= 0.5) floor = T.floor;
                 } else {
                     snprintf(b, sizeof b, " \xe2\x80\x94 %s %.0f m away%s", T.top.c_str(), Dist(to, dig->p), canMove ? "" : j.loader.empty() || IsDigger(j.loader) ? "" : ": the dig place moves onto it when the job runs");
                     note += b;
                 }
             }
         }
-        // the ore's bottom: a grade is not cut below it (LoaderOrder). Changed by more than 15 cm only, so the loader is not
-        // told a new grade at every survey
-        double nf = set.oreFirst && !std::isnan(floor) ? std::ceil(floor * 10) / 10 : NAN;
+        // a grade is not cut below the ore's bottom (LoaderOrder). Changed by more than 15 cm only, so the loader is not told a new
+        // grade at every survey
+        floor = j.oreFloorSeen;
+        double nf = set.oreFirst && !std::isnan(floor) ? std::ceil(floor * 10 - 1e-6) / 10 : NAN;
         if (std::isnan(nf) != std::isnan(j.oreFloor) || (!std::isnan(nf) && std::fabs(nf - j.oreFloor) > 0.15)) {
             double was = j.oreFloor; j.oreFloor = nf;
             if (dig && !j.loader.empty()) {   // told again only when the height it cuts to changes (a new one makes it start that dig afresh)
@@ -392,7 +407,7 @@ Json Board::SiteCommand(const std::string& op, const Json& c) {
         Job* j = JobOfSite(s->id);
         if (remake) {
             V2 from = lm ? lm->o.p : V2{}; SiteCells(*s, lm ? &from : nullptr);
-            if (j) { int cur = 0; while (cur < (int)s->cells.size() && s->done[cur]) cur++; s->cur = cur; if (cur < (int)s->cells.size()) SiteGo(*j, *s, "to dig (the site changed)"); }
+            if (j) { s->cur = SiteNext(*j, *s, 0); if (s->cur < (int)s->cells.size()) SiteGo(*j, *s, "to dig (the site changed)"); }
         } else if (j && c.Has("grade") && s->cur >= 0 && s->cur < (int)s->cells.size()) SiteGo(*j, *s, "to dig");
         if (!loader.empty()) {   // as dig.here: the loader's job, made when it has none
             Job* lj = JobOfLoader(loader);
@@ -418,7 +433,7 @@ Json Board::SiteCommand(const std::string& op, const Json& c) {
     }
     if (op == "site.reset") {   // all of it again (it was dug, but not deep enough)
         s->done.assign(s->cells.size(), 0); s->cur = j ? 0 : -1; s->y0 = NAN; s->loadsAt = 0; s->hasOre = -1;
-        if (j) SiteGo(*j, *s, "to dig (started over)");
+        if (j) SiteGo(*j, *s, "to dig (started over)");   // (a point with no ore on top is passed over at the next tick)
         return ok(s->id);
     }
     return err("unknown op '" + op + "'");

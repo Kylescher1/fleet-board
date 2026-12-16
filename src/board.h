@@ -125,7 +125,7 @@ struct Job {
     std::vector<int> viaLoad, viaDump;   // waypoints the way to the load place, and to the dump, passes through, in order (manual.cpp)
     // (not saved) ore first (board_site.cpp, OreTick): what its dig place digs, for the card; the ore's bottom there (a grade is not
     // cut below it); and when the board moved the dig place onto ore, where it was set (home) and where it was put (setTo)
-    std::string oreNote; double oreFloor = NAN, oreAt = -1e9, oreMovedAt = -1e9; V2 oreHome, oreSetTo; bool oreMoved = false;
+    std::string oreNote; double oreFloor = NAN, oreFloorSeen = NAN, oreAt = -1e9, oreMovedAt = -1e9; V2 oreHome, oreSetTo, oreFloorAt; bool oreMoved = false;   // oreFloor: as told (to 10 cm); oreFloorSeen: as found at oreFloorAt
     bool startAfterSetup = false;    // (not saved) Start was pressed with an excavator not set up: its setup runs, then the job starts (board_digger.cpp)
 };
 // an ore site: an area the loader digs out one dig point after another (board_site.cpp). The points are made from the outline:
@@ -623,7 +623,7 @@ private:
     void SiteGo(Job& j, DigSite& s, const char* why);             // the job's dig place (and when it has gone far, its load spot) to the current point
     void SiteTick();                                              // dug down, or enough loads: on to the next point
     // ore first (board_site.cpp): the ground's material over a strip ahead of a dig point, facing u: along it from a0 to a1, half wide
-    struct OreLook { bool known = false; int n = 0; double frac = 0, thick = 0, floor = NAN; std::string top; };   // frac: of the samples, those with ore on top; thick: their mean ore; floor: the ore's bottom, mean; top: the most common top (ore, when frac >= 0.2)
+    struct OreLook { bool known = false; int n = 0; double frac = 0, thick = 0, floor = NAN, y = NAN; std::string top; };   // frac: of the samples, those with ore on top; thick: their mean ore; floor: the ore's bottom, mean; y: the ground, mean; top: the most common top (ore, when frac >= 0.2)
     OreLook OreIn(V2 p, double h, double a0, double a1, double half) const;
     OreLook DigOre(const Place& dig) const { return OreIn(dig.p, dig.h, 0, 8, 2); }   // along the dig line, as far as the loader looks for the pile
     OreLook SiteOre(const DigSite& s, int i) const;               // over a point's cell

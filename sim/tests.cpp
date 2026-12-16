@@ -3364,10 +3364,16 @@ static void TestOreNames() {
 }
 static void TestOreSite() {
     printf("ore first: an ore site passes over its points with no ore on top\n");
-    for (int mode = 0; mode < 3; mode++) {   // 0: ore over the middle point only; 1: no ore anywhere (dug as drawn); 2: ore first turned off
+    for (int mode = 0; mode < 4; mode++) {   // 0: ore over the middle point only; 1: no ore anywhere (dug as drawn); 2: ore first turned off; 3: as 0, with a grade under the ore
         Board b; b.PlanOnOwnThread(false);
-        double oreX = 1e9, oreT = 1.2;   // the ore: over the cell of the point at x = oreX
-        auto land = [&] { NavData d; d.grid = Land(120, [](double, double) { return 5.0; }); d.ore = OreLand(120, [&](double x, double z) { return mode != 1 && std::fabs(x - oreX) < 2.5 && z >= 0 && z <= 6 ? oreT : 0.0; }, 5.0); b.SetNav(d); };
+        double oreX = 1e9, oreT = 1.2, skin = 0;   // the ore: over the cell of the point at x = oreX, its bottom at 3.8 m; skin: dug to its bottom, some ore left on half of it
+        auto inOre = [&](double x, double z) { return mode != 1 && std::fabs(x - oreX) < 2.5 && z >= 0 && z <= 6; };
+        auto land = [&] {
+            NavData d; d.grid = Land(120, [&](double x, double z) { return mode != 1 && std::fabs(x - oreX) <= 3.01 && z >= 0 && z <= 6 ? 3.8 + oreT + skin : 5.0; });   // (the loader digs its whole cell)
+            d.ore = OreLand(120, [&](double x, double z) { return inOre(x, z) ? (skin > 0 ? ((int)std::floor(x) + (int)std::floor(z)) % 2 ? skin : 0.0 : oreT) : 0.0; });
+            auto o = std::const_pointer_cast<OreGrid>(d.ore); for (size_t i = 0; i < o->y.size(); i++) o->y[i] = d.grid->y[i];
+            b.SetNav(d);
+        };
         Snapshot sn; double t = 1; auto tick = [&] { sn.t = t += 0.1; b.Tick(sn); };
         if (mode == 2) Cmd(b, R"({"op":"settings.set","settings":{"oreFirst":false}})");
         land(); tick();
@@ -3378,8 +3384,13 @@ static void TestOreSite() {
         oreX = st["cells"][(size_t)1][(size_t)0].Num(); land();
         Json j = Cmd(b, (R"({"op":"job.set","loader":"large_loader_2","site":)" + std::to_string(site) + "}").c_str());
         CHECK(j["ok"].Bool(), "%s", j.Dump().c_str());
+        if (mode == 3) CHECK(Cmd(b, (R"({"op":"site.set","id":)" + std::to_string(site) + R"(,"grade":-5})").c_str())["ok"].Bool(), "grade");
         tick(); tick(); st = SiteOf(b, site);
-        if (mode == 0) {
+        if (mode == 3) {
+            FleetLoaderOrder o; CHECK(b.LoaderOrder("large_loader_2", &o) && std::fabs(o.dig_x - oreX) < 1e-6 && o.has_grade && std::fabs(o.grade_y - 3.8) < 1e-6, "the grade (-5) is not cut below the ore's bottom: %.2f", o.grade_y);
+            oreT = 0; skin = 0.1; land(); tick(); tick(); st = SiteOf(b, site);   // down to the ore's bottom, ore left in patches over half of it
+            CHECK(st["cur"].Num() == 3 && st["done"].Str() == "111", "dug down to the ore's bottom: on (cur %d, %s)", (int)st["cur"].Num(), st["done"].Str().c_str());
+        } else if (mode == 0) {
             CHECK(st["cur"].Num() == 1 && st["done"].Str() == "100", "the first point has no ore on top: passed over (cur %d, %s)", (int)st["cur"].Num(), st["done"].Str().c_str());
             FleetLoaderOrder o; CHECK(b.LoaderOrder("large_loader_2", &o) && std::fabs(o.dig_x - oreX) < 1e-6, "the loader digs at the ore");
             oreT = 0.5; land(); tick(); CHECK(SiteOf(b, site)["cur"].Num() == 1, "ore still on top: it stays");
@@ -3391,9 +3402,10 @@ static void TestOreSite() {
 static void TestOreDigPlace() {
     printf("ore first: a job's dig place moves onto ore close by\n");
     struct Case { const char* what; double x0, x1; bool on, start; };
-    for (Case c : {Case{"ore 12 m to the side", 10, 16, true, true}, Case{"ore 40 m away", 40, 46, true, true}, Case{"ore first off", 10, 16, false, true}, Case{"not started", 10, 16, true, false}}) {
+    for (Case c : {Case{"ore 12 m to the side", 10, 16, true, true}, Case{"ore 40 m away", 40, 46, true, true}, Case{"ore first off", 10, 16, false, true}, Case{"not started", 10, 16, true, false}, Case{"ore where the trucks stand", -3, 3, true, true}}) {
         Board b; b.PlanOnOwnThread(false);
-        NavData d; d.grid = Land(200, Flat); d.ore = OreLand(200, [&](double x, double z) { return x >= c.x0 && x <= c.x1 && z >= 0 && z <= 10 ? 1.5 : 0.0; }); b.SetNav(d);
+        bool behind = c.x0 < 0;   // the last: the ore lies about the load spot, 12 to 22 m back
+        NavData d; d.grid = Land(200, Flat); d.ore = OreLand(200, [&](double x, double z) { return x >= c.x0 && x <= c.x1 && (behind ? z >= -22 && z <= -12 : z >= 0 && z <= 10) ? 1.5 : 0.0; }); b.SetNav(d);
         if (!c.on) Cmd(b, R"({"op":"settings.set","settings":{"oreFirst":false}})");
         Snapshot sn; double t = 1; auto tick = [&] { sn.t = t += 3; b.Tick(sn); };
         Json r = Cmd(b, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0,"grade":-5})");
@@ -3404,7 +3416,7 @@ static void TestOreDigPlace() {
         for (int k = 0; k < 4; k++) tick();
         FleetLoaderOrder o; b.LoaderOrder("large_loader_2", &o);
         Json js = StateOf(b)["jobs"][(size_t)0]; std::string note = js["oreNote"].Str();
-        bool moved = o.dig_x > 1;
+        bool moved = Dist({o.dig_x, o.dig_z}, {0, 0}) > 1;
         if (!strcmp(c.what, "ore 12 m to the side")) {
             CHECK(moved && o.dig_x >= 9 && o.dig_x <= 16, "%s: moved onto it (dig at %.1f, %.1f)", c.what, o.dig_x, o.dig_z);
             CHECK(note.find("digging rusty_ore") == 0 && note.find("moved") != std::string::npos, "the card says so: %s", note.c_str());
@@ -3424,6 +3436,8 @@ static void TestOreDigPlace() {
         } else if (!strcmp(c.what, "ore 40 m away")) {
             CHECK(!moved, "%s: it stays (%.1f)", c.what, o.dig_x);
             CHECK(note == "digging dirt \xe2\x80\x94 no ore within 25 m", "the card says so: %s", note.c_str());
+        } else if (behind) {
+            CHECK(!moved && note.find("is where the trucks stand to load") != std::string::npos, "%s: it stays (%.1f, %.1f): %s", c.what, o.dig_x, o.dig_z, note.c_str());
         } else if (!strcmp(c.what, "ore first off")) {
             CHECK(!moved && note == "digging dirt" && o.grade_y == -5, "%s: it stays (%.1f): %s", c.what, o.dig_x, note.c_str());
         } else {
