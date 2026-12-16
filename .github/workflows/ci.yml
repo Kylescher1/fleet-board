@@ -34,6 +34,9 @@ jobs:
       - name: Build simulator, tests, and fake_game glue
         run: make -j"$(nproc)" CXX="ccache g++" all build/fake_game
 
+      - name: Goal benchmark, NE-ORE (smoke threshold only; prints dumps/h)
+        run: FLEET_ONLY=goal ./build/tests
+
       - name: Check dashboard startup and terrain updates in Chrome
         run: |
           npm install --prefix build --no-audit --no-fund --ignore-scripts playwright-core@1.66.0
