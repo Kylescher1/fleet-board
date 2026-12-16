@@ -641,11 +641,24 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
     // into a feeder or crusher (tipInto): it stops where its tail met the hopper before (lipShort), and comes up to it slowly
     const bool plant = !tipInto.empty(); double lip = 0; if (plant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) lip = it->second;
     if (plant && left >= 0.25) want = std::min(want, 0.25 + 0.3 * std::max(0.0, left - lip - 0.5));
+    if (r.st == Run::ToDump && left < 3) want = std::min(want, 0.35 + 0.25 * left);   // at a crawl the last 3 m: it stops where it should, and straight
+    // there (on the mark, at the hopper, or against the foot of the place): is its tail on the mark's line and its back half straight?
+    // If not, forwards along the line and back in again (LineUp), three times at most; a full new route only if that cannot be done
+    auto arrive = [&]() {
+        c.drive = 0; c.brake = 1; Place gp; if (r.goal == -1 || !GoalOf(r, gp)) { r.inTries = 0; return true; }
+        double side = 0, turn = 0, ts = 0, tt = 0; PoseAt(m, gp, side, turn); LineTol(plant, ts, tt);
+        if (std::fabs(side) > ts || std::fabs(turn) > tt) {
+            bool blocked = false; const double err = std::fabs(side) / ts + std::fabs(turn) / tt;
+            if (r.lineTries > 0 && err > 0.8 * r.lineErr) { Log(1, "%s: lining up at %s gets it no closer (%.2f m, %.1f deg off): tips there", r.name.c_str(), to.c_str(), std::fabs(side), std::fabs(turn) / DEG); r.lineTries += 10; }   // (the same each time: no use going on)
+            else if (r.lineTries < 3) { r.lineErr = err; if (LineUp(r, m, to, plant, side, turn, blocked)) return false; }
+            if (!blocked && r.lineTries == 0 && (std::fabs(side) > 0.9 || std::fabs(turn) > 10 * DEG) && r.inTries < 2) {   // (no room along its line to pull forward: a new way in)
+                r.inTries++; int n = r.inTries, k = r.lineTries; Log(0, "%s: not straight at %s (%.1f m, %.0f deg off): once more", r.name.c_str(), to.c_str(), std::fabs(side), std::fabs(turn) / DEG); StartLeg(r, m, r.st, r.goal, "once more, to"); r.inTries = n; r.lineTries = k; return false; }
+        }
+        r.inTries = 0; r.posed = true; r.poseSide = side; r.poseTurn = turn; return true;
+    };
     if (left < std::max(0.25, lip)) {
         c.brake = 1; if (std::fabs(v) >= 0.1) return false;
-        Place gp; double off = std::fabs(lat), turn = GoalOf(r, gp) ? std::fabs(Wrap(hr - gp.h)) : 0;   // in crooked: out again and once more, twice at most
-        if ((off > 0.9 || turn > 10 * DEG) && r.inTries < 2 && r.goal != -1) { r.inTries++; int n = r.inTries; Log(0, "%s: not straight at %s (%.1f m, %.0f deg off): once more", r.name.c_str(), to.c_str(), off, turn / DEG); StartLeg(r, m, r.st, r.goal, "once more, to"); r.inTries = n; return false; }
-        r.inTries = 0; return true;
+        return arrive();
     }
     r.why = want < 0.3 && !what.empty() ? "waiting: " + what + " behind it" : "backing in to " + to;
     if (Dist(m.o.p, r.lastMoveP) > 1.0) { r.lastMoveP = m.o.p; r.lastMoveT = now; }
@@ -654,10 +667,10 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
     // the place, then and from now on (further out it is something else in the way: a heap, a bank; nothing is learned from that)
     if (plant && left < 1.5 && r.inPushT >= 0 && now - r.inPushT > 2.5 && std::fabs(lat) < 0.9) if (Place gp; GoalOf(r, gp) && std::fabs(Wrap(hr - gp.h)) < 12 * DEG) {
         lipShort[r.goal] = left + 0.3; r.inPushT = -1; r.tipTouched = true;
-        Log(0, "%s: at %s, touched the hopper %.1f m short of the mark: stops there from now on", r.name.c_str(), to.c_str(), left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
+        Log(0, "%s: at %s, touched the hopper %.1f m short of the mark: stops there from now on", r.name.c_str(), to.c_str(), left); return arrive(); }
     // it pushes against the foot of the place (a kerb, a ramp's lip, its own heap) a step short of it, in line: it is there
     if (left < 1.5 && now - r.lastMoveT > 5 && std::fabs(v) < 0.1 && std::fabs(lat) < 0.9) if (Place gp; GoalOf(r, gp) && std::fabs(Wrap(hr - gp.h)) < 12 * DEG) {
-        Log(0, "%s: at %s, %.1f m short of the mark: near enough", r.name.c_str(), to.c_str(), left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
+        Log(0, "%s: at %s, %.1f m short of the mark: near enough", r.name.c_str(), to.c_str(), left); return arrive(); }
     BackTo(r, v, want, 0.85, c);
     if (plant && left < 1.5 && std::fabs(v) < 0.05 && c.drive < -0.3) { if (r.inPushT < 0) r.inPushT = now; } else r.inPushT = -1;
     if (std::fabs(lat) > 4 || now - r.lastMoveT > 20) {
@@ -665,6 +678,26 @@ bool Board::BackIn(TruckRun& r, const MachineView& m, const std::string& to, Con
         if (r.inFails >= 3 && left < 4 && std::fabs(lat) < 1.5) { Log(1, "%s: could not get onto the mark at %s (%d tries): tips %.1f m short of it", r.name.c_str(), to.c_str(), r.inFails, left); c.drive = 0; c.brake = 1; r.inTries = 0; return true; }
         r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "could not back in"; Log(2, "%s: could not back in to %s (tries again in 30 s)", r.name.c_str(), to.c_str()); c.drive = 0; c.brake = 1; }
     return false;
+}
+// How it stands to the mark of a tip: its tail (behind its last axle) to the left of the mark's line (m), and its back half (the rear frame of
+// an articulated one: what the load goes out of) turned from the mark's heading
+void Board::PoseAt(const MachineView& m, const Place& gp, double& side, double& turn) const {
+    Geometry G = GeometryOf(m.o); bool hinge = m.o.steer == Obs::Steer::Hinge; double hr = hinge ? m.o.h - m.o.g : m.o.h;
+    V2 rear = hinge ? m.o.p - Dir(m.o.h) * G.lf - Dir(hr) * G.lr : m.o.p - Dir(m.o.h) * G.lf, tail = rear - Dir(hr) * 2.2;
+    side = Dot(tail - gp.p, Left(gp.h)); turn = Wrap(hr - gp.h);
+}
+// near enough: into a feeder or crusher the settings' (0.2 m, 3 deg); on a dump spot two and a half times that
+void Board::LineTol(bool plant, double& side, double& turn) const { double k = plant ? 1 : 2.5; side = set.lineSide * k; turn = set.lineDeg * DEG * k; }
+bool Board::LineUp(TruckRun& r, const MachineView& m, const std::string& to, bool plant, double side, double turn, bool& blocked) {
+    blocked = false; if (r.lineTries >= 3) return false;
+    if (!PullForward(r, m, to, true, &blocked)) {
+        Log(1, "%s: %.2f m to the side of the mark at %s, %.1f deg crooked, and %s: tips there", r.name.c_str(), std::fabs(side), to.c_str(), std::fabs(turn) / DEG,
+            blocked ? "no room ahead to pull forward and line up" : "no way to pull forward along its line (the ground, or it stands too far off it)");
+        return false;
+    }
+    r.lineTries++;
+    Log(0, "%s: %.2f m to the side of the mark at %s, %.1f deg crooked: pulls forward along its line and backs in again to line up (%d of 3)", r.name.c_str(), std::fabs(side), to.c_str(), std::fabs(turn) / DEG, r.lineTries);
+    (void)plant; return true;
 }
 
 // ---- tipping, closed loop. Before the body goes up: is the truck where the load should land (its tail over the hopper or the edge,
@@ -727,9 +760,12 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             return;
         }
         if (std::fabs(e) > tol) { r.tipMisses++; Log(1, "%s: still %.1f m off the mark at %s: tips there", r.name.c_str(), std::fabs(e), gp.name.c_str()); }
-        else if (tol < 1e8) {   // to one side, or crooked (backed in: it faces the way the place does): not put right by a creep, but said and counted
-            double side = Dot(m.o.p - gp.p, Left(m.o.h)), turn = r.path.backIn.empty() ? 0 : std::fabs(Wrap(m.o.h - gp.h));
-            if (std::fabs(side) > (plant ? 0.8 : 1.5) || turn > 12 * DEG) { r.tipMisses++; Log(1, "%s: %.1f m to the side of the mark at %s, %.0f deg crooked: tips there", r.name.c_str(), std::fabs(side), gp.name.c_str(), turn / DEG); }
+        if (tol < 1e8) {   // to one side, or crooked (backed in: its back half faces the way the place does). Backed in, BackIn has lined it up
+            // (LineUp) as well as it could: what is left is said and counted; driven in forwards it is not put right, and counted only when well off
+            double side = 0, turn = 0, ts = 0, tt = 0; PoseAt(m, gp, side, turn); LineTol(plant, ts, tt); const bool back = !r.path.backIn.empty();
+            r.posed = true; r.poseSide = side; r.poseTurn = back ? turn : 0;
+            if (!back) { ts = plant ? 0.8 : 1.5; tt = 1e9; }
+            if (std::fabs(e) <= tol && (std::fabs(side) > ts + 0.02 || std::fabs(r.poseTurn) > tt + 0.5 * DEG)) { r.tipMisses++; Log(1, "%s: %.2f m to the side of the mark at %s, %.1f deg crooked: tips there", r.name.c_str(), std::fabs(side), gp.name.c_str(), std::fabs(r.poseTurn) / DEG); }
         }
         r.tipPh = 1; r.t0 = now; r.tipP0 = m.o.p; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; T = 0;
         // (and up at once)
@@ -789,6 +825,9 @@ void Board::TipDone(TruckRun& r, const MachineView& m, const Job* j) {
     TruckRun::TipStat s; s.t = now; s.weighed = r.tipKgKnown; s.carried = r.tipCarried > 0 ? r.tipCarried : -1;
     s.left = r.tipKgKnown && m.o.kgKnown && std::isfinite(m.o.kg) ? std::max(0.0, m.o.kg) : -1;
     s.retries = std::max(0, r.tipRaises - 1); s.creeps = r.tipCreeps; s.misses = r.tipMisses;
+    s.posed = r.posed; s.side = r.poseSide; s.turn = r.poseTurn;
+    if (s.posed) { r.tipsPosed++; r.tipSideSum += std::fabs(s.side); r.tipTurnSum += std::fabs(s.turn); r.tipSideMax = std::max(r.tipSideMax, std::fabs(s.side)); r.tipTurnMax = std::max(r.tipTurnMax, std::fabs(s.turn)); }
+    s.lineups = std::min(3, r.lineTries % 10); r.lineUpsAll += s.lineups; r.lineTries = 0; r.lineErr = 0; r.posed = false;
     if (r.intoPlant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) {   // where it stopped for the hopper; a little closer each time it did not touch it, so a heap that has gone is not kept for ever
         s.lip = it->second; if (!r.tipTouched && (it->second -= 0.05) <= 0.05) lipShort.erase(it);
     }
@@ -810,21 +849,31 @@ void Board::TipDone(TruckRun& r, const MachineView& m, const Job* j) {
     r.bucketsIn = 0; r.estKg = 0; r.tipT0 = -1; r.tipPh = 0; r.inPulls = r.inFails = 0;
     if (IsSpot(r.goal)) SpotTipped(r.goal);
 }
-// backing in failed close to its mark (a heap, a wheel off the line): forwards along the mark's own line, clear of what stopped it,
-// and straight back in along it. Not a new route: that may take it the long way round the plant (it did: 173 m) and back
-bool Board::PullForward(TruckRun& r, const MachineView& m, const std::string& to) {
-    Place gp; if (r.goal == -1 || r.path.backIn.size() < 2 || !GoalOf(r, gp)) return false;
-    Geometry G = GeometryOf(m.o); const double k = m.o.steer == Obs::Steer::Hinge ? G.lf + G.lr : G.lf;   // front axle to the rear one the line is for
-    const V2 d = Dir(gp.h), rear = r.path.backIn.back();
+// backing in failed close to its mark (a heap, a wheel off the line), or it got there off the line or crooked (lineup): forwards along the
+// mark's own line, clear of what stopped it, and straight back in along it. Not a new route: that may take it the long way round the plant
+// (it did: 173 m) and back. Forwards it steers onto the line over the first part (that takes the offset out) and runs straight along it for
+// the rest, so that it stands in line at the staging point; back in, the straight is its body's length and some, for it to settle on
+bool Board::PullForward(TruckRun& r, const MachineView& m, const std::string& to, bool lineup, bool* blocked) {
+    Place gp; if (r.goal == -1 || !GoalOf(r, gp)) return false; if (!lineup && r.path.backIn.size() < 2) return false;
+    Geometry G = GeometryOf(m.o); const bool hinge = m.o.steer == Obs::Steer::Hinge; const double k = hinge ? G.lf + G.lr : G.lf;   // front axle to the rear one the line is for
+    const V2 d = Dir(gp.h), rear = r.path.backIn.size() >= 2 ? r.path.backIn.back() : gp.p - d * k;
     double at = Dot(m.o.p - rear, d) - k, side = std::fabs(Dot(m.o.p - rear, Left(gp.h)));
     if (Dist(m.o.p, rear) > 40 || at < -2 || side > 8 || std::fabs(Wrap(m.o.h - gp.h)) > 60 * DEG) return false;
-    const double s = std::max(at, 0.0) + 12; V2 A = rear + d * (k + s);
-    if (ground) for (double a = 0; a <= 1.0001; a += 0.1) { V2 q = m.o.p + (A - m.o.p) * a; if (!ground->In(q, 5) || ground->Mul(q, d, false, Load::Full) < 0) return false; }   // only over ground it can drive
+    const double run = std::max(12.0, G.len + (hinge ? 5.0 : 3.0)) + std::min(6.0, 3 * side), s = std::max(at, 0.0) + run;
+    const V2 A = rear + d * (k + s), J = rear + d * (k + std::max(at, 0.0) + 0.45 * run);
+    std::vector<V2> fw{m.o.p, m.o.p + (J - m.o.p) * 0.5, J, (J + A) * 0.5, A};
+    if (ground) for (size_t i = 0; i + 1 < fw.size(); i++) for (double a = 0; a < 1; a += 0.2) { V2 q = fw[i] + (fw[i + 1] - fw[i]) * a; if (!ground->In(q, 5) || ground->Mul(q, d, false, Load::Full) < 0) return false; }   // only over ground it can drive
+    if (lineup) for (auto& kv : mach) {   // and nobody in the way of its nose there (backing in failed: Follow stops for them as it goes)
+        const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || Ignored(kv.first, o)) continue;
+        V2 e = o.o.p - m.o.p; double a = Dot(e, d), w = std::fabs(Dot(o.o.p - rear, Left(gp.h)));
+        if (a > -1 && a < s + 4 && w < 3.8) { if (blocked) *blocked = true; return false; }
+    }
     Path P; P.direct = true;
-    for (V2 q : {m.o.p, m.o.p + (A - m.o.p) * 0.5, A}) { PathPt t; t.p = q; t.s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, q); P.pts.push_back(t); }
-    P.backIn = {rear + d * s, rear + d * (s * 0.5), rear};
-    r.path = P; r.s = 0; r.backingIn = false; r.backS = 0; r.inPulls++; r.iv = 0; r.inPushT = -1; r.lastMoveT = now; r.lastMoveP = m.o.p;
-    Log(1, "%s: could not back in to %s: pulls forward %.0f m along its line and backs in again (%d of 2)", r.name.c_str(), to.c_str(), Dist(m.o.p, A), r.inPulls);
+    for (V2 q : fw) { PathPt t; t.p = q; t.s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, q); P.pts.push_back(t); }
+    for (double b = s; b > 0.01; b -= 1.5) { P.backIn.push_back(rear + d * b); } P.backIn.push_back(rear);
+    if (r.st == Run::Tipping) { r.st = Run::ToDump; r.tipT0 = -1; }
+    r.path = P; r.s = 0; r.backingIn = false; r.backS = 0; r.iv = 0; r.inPushT = -1; r.lastMoveT = now; r.lastMoveP = m.o.p; if (!lineup) r.inPulls++;
+    if (!lineup) Log(1, "%s: could not back in to %s: pulls forward %.0f m along its line and backs in again (%d of 2)", r.name.c_str(), to.c_str(), Dist(m.o.p, A), r.inPulls);
     return true;
 }
 
@@ -1580,7 +1629,7 @@ Json Board::SettingsJ() const {
     Json o = Json::Obj();
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
-    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("driveWhileSeated", set.driveWhileSeated);
+    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("lineSide", set.lineSide); o.Set("lineDeg", set.lineDeg); o.Set("driveWhileSeated", set.driveWhileSeated);
     o.Set("gradeSpeed", set.gradeSpeed); o.Set("bladeSeconds", set.bladeSeconds); o.Set("bladeWidth", set.bladeWidth); o.Set("gradeEveryTrips", set.gradeEveryTrips); o.Set("feedBelow", set.feedBelow);
     o.Set("vibInput", set.vibInput); o.Set("vibValue", set.vibValue); o.Set("rollYield", set.rollYield);
     Json rl = Json::Arr(); for (auto& n : set.rollers) rl.Push(n); o.Set("rollers", rl);
@@ -1591,7 +1640,7 @@ void Board::ReadSettings(const Json& j) {
     auto num = [&](const char* k, double& v, double lo, double hi) { if (j.Has(k) && j[k].t == Json::NUM) v = Cl(j[k].n, lo, hi); };
     num("maxSpeed", set.maxSpeed, 3, 50); num("laneSpeed", set.laneSpeed, 3, 50); num("keepDist", set.keepDist, 3, 40);
     num("holdDist", set.holdDist, 6, 60); num("waitDist", set.waitDist, 12, 120); num("tipSeconds", set.tipSeconds, 2, 60);
-    num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5);
+    num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5); num("lineSide", set.lineSide, 0.05, 1.5); num("lineDeg", set.lineDeg, 0.5, 15);
     num("gradeSpeed", set.gradeSpeed, 1, 12); num("bladeSeconds", set.bladeSeconds, 0.5, 10); num("bladeWidth", set.bladeWidth, 1.5, 8); num("gradeEveryTrips", set.gradeEveryTrips, 5, 500); num("feedBelow", set.feedBelow, 0.3, 8);
     num("bladeRate", set.bladeRate, 0.05, 2); if (j.Has("bladeOk") && j["bladeOk"].t == Json::NUM) set.bladeOk = (int)Cl(j["bladeOk"].n, -1, 0xE0);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
@@ -1656,7 +1705,8 @@ std::string Board::State(bool full) {
             if (r.lastTip.t >= 0) {   // its last tip: what it carried and what stayed in (kg; null: not weighed), raises after the first, creeps onto the mark, off the mark
                 const TruckRun::TipStat& ts = r.lastTip; Json q = Json::Obj();
                 q.Set("carried", ts.carried >= 0 ? Json(std::round(ts.carried)) : Json()); q.Set("left", ts.left >= 0 ? Json(std::round(ts.left)) : Json()); q.Set("weighed", ts.weighed);
-                q.Set("retries", ts.retries); q.Set("creeps", ts.creeps); q.Set("misses", ts.misses); q.Set("flagged", ts.flagged); q.Set("ago", std::floor(now - ts.t)); rr.Set("tip", std::move(q));
+                q.Set("retries", ts.retries); q.Set("creeps", ts.creeps); q.Set("misses", ts.misses); q.Set("flagged", ts.flagged); q.Set("ago", std::floor(now - ts.t));
+                if (ts.posed) { q.Set("side", std::round(ts.side * 100) / 100); q.Set("turn", std::round(ts.turn / DEG * 10) / 10); } q.Set("lineups", ts.lineups); rr.Set("tip", std::move(q));
             }
             if (!r.tipFlag.empty()) rr.Set("tipFlag", r.tipFlag);
             if (!r.blockedBy.empty()) { rr.Set("waitFor", r.blockedBy); rr.Set("waitSince", r.blockedSince); }
@@ -1684,18 +1734,21 @@ std::string Board::State(bool full) {
     Json js = Json::Arr();
     for (auto& jb : jobs) {
         Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
-        int loads = 0, tips = 0, flagged = 0, retries = 0, misses = 0; double leftKg = 0;
+        int loads = 0, tips = 0, flagged = 0, retries = 0, misses = 0, posed = 0, lineups = 0; double leftKg = 0, sideSum = 0, turnSum = 0, sideMax = 0, turnMax = 0;
         double td = 0, tl = 0, tu = 0, tw = 0, tb = 0;
         for (auto& t : jb.trucks) {
             auto it = runs.find(t);
             if (it != runs.end()) {
                 loads += it->second.loads; tips += it->second.tips; flagged += it->second.tipsFlagged; retries += it->second.tipRetries; misses += it->second.tipMissesAll; leftKg += it->second.tipLeftKg;
+                const TruckRun& u = it->second; posed += u.tipsPosed; lineups += u.lineUpsAll; sideSum += u.tipSideSum; turnSum += u.tipTurnSum; sideMax = std::max(sideMax, u.tipSideMax); turnMax = std::max(turnMax, u.tipTurnMax);
                 td += it->second.tDriving; tl += it->second.tWaitLoad;
                 tu += it->second.tWaitDump; tw += it->second.tWaitLane; tb += it->second.tBlocked;
             }
         }
         x.Set("loads", loads);
-        { Json q = Json::Obj(); q.Set("n", tips); q.Set("flagged", flagged); q.Set("retries", retries); q.Set("misses", misses); q.Set("leftKg", std::round(leftKg)); x.Set("tips", std::move(q)); }   // how the tips went
+        { Json q = Json::Obj(); q.Set("n", tips); q.Set("flagged", flagged); q.Set("retries", retries); q.Set("misses", misses); q.Set("leftKg", std::round(leftKg));
+          q.Set("lineups", lineups); if (posed) { q.Set("sideAvg", std::round(sideSum / posed * 100) / 100); q.Set("sideMax", std::round(sideMax * 100) / 100); q.Set("turnAvg", std::round(turnSum / posed / DEG * 10) / 10); q.Set("turnMax", std::round(turnMax / DEG * 10) / 10); }   // how far off the mark (m; deg), over the tips that were measured
+          x.Set("tips", std::move(q)); }   // how the tips went
         double tot = td + tl + tu + tw + tb;
         Json st = Json::Obj();
         st.Set("totalS", std::round(tot));
@@ -1876,6 +1929,7 @@ void Board::Tell(const Json& c, const Json& r, const std::string& oldName) {
     }
     else if (op == "place.del" || op == "road.del" || op == "job.del") say("deleted " + name);
     else if (op == "place.better") say("moved " + name + " to better ground");
+    else if (op == "place.lineup") say("lined " + name + " up with " + r["plant"].Str());
     else if (op == "truck.send") say("sent " + c["name"].Str() + " on");
     else if (op == "machine.goto" || op == "truck.park") { const Place* p = FindPlace((int)c["place"].Num()); say("sent " + c["name"].Str() + " to " + (p ? p->name : c["label"].Str().empty() ? std::string("a point on the map") : c["label"].Str())); }
     else if (op == "settings.set") say("changed the driving settings");
@@ -1892,7 +1946,7 @@ void Board::JobChanged(Job& j) {
             auto cy = carry.find(t); bool had = r.loaded || r.bucketsIn > 0 || (cy != carry.end() && cy->second.loaded);
             if (cy != carry.end()) { r.bucketsIn = std::max(r.bucketsIn, cy->second.buckets); r.estKg = std::max(r.estKg, cy->second.est); carry.erase(cy); }
             StopRun(r, "new job"); r.job = j.id; r.loads = 0; r.loaded = had; r.tDriving = r.tWaitLoad = r.tWaitDump = r.tWaitLane = r.tBlocked = 0;
-            r.tips = r.tipsFlagged = r.tipRetries = r.tipMissesAll = 0; r.tipLeftKg = 0;
+            r.tips = r.tipsFlagged = r.tipRetries = r.tipMissesAll = 0; r.tipLeftKg = 0; r.tipsPosed = r.lineUpsAll = 0; r.tipSideSum = r.tipTurnSum = r.tipSideMax = r.tipTurnMax = 0;
         }
     }
     for (auto it = runs.begin(); it != runs.end();) {
@@ -1953,6 +2007,21 @@ Json Board::CommandLocked(const Json& c) {
         Log(0, "%s moved %.0f m to better ground", pl->name.c_str(), Dist(at, pl->p)); V2 o = pl->p; double oh = pl->h; pl->p = at; pl->h = h; PlacePathsMoved(*pl, o, oh);
         for (auto& j : jobs) if (j.dig == pl->id || j.load == pl->id || j.dump == pl->id) JobChanged(j);
         return Ok();
+    }
+    if (op == "place.lineup") {   // a dump place by a feeder or crusher: its line through the plant's anchor, the way it faces kept (the game gives the plant's place only, not which way it lies)
+        Place* pl = FindPlace((int)c["id"].Num()); if (!pl) return Err("no such place"); if (pl->kind != PlaceKind::Dump) return Err("only a dump place lines up with a feeder");
+        const MachineView* best = nullptr; std::string bn; double bd = 1e9;
+        for (auto& kv : mach) {
+            static const char* const kinds[] = {"feeder", "crusher", "screener"}; bool plant = false; for (const char* k : kinds) if (kv.first.find(k) != std::string::npos) plant = true;
+            if (!plant || now - kv.second.seen > 5) continue;
+            V2 e = kv.second.o.p - pl->p; double back = -Dot(e, Dir(pl->h)), side = std::fabs(Dot(e, Left(pl->h)));
+            if (back > 0 && back < 30 && side < 10 && Len(e) < bd) { bd = Len(e); best = &kv.second; bn = kv.first; }
+        }
+        if (!best) return Err("no feeder or crusher behind " + pl->name + " (within 30 m behind it and 10 m to the side)");
+        double off = Dot(best->o.p - pl->p, Left(pl->h)); pl->p = pl->p + Left(pl->h) * off; lipShort.erase(pl->id);
+        Log(0, "%s lined up with %s: moved %.2f m to the side, so that its line runs through the middle of %s", pl->name.c_str(), bn.c_str(), std::fabs(off), bn.c_str());
+        for (auto& j : jobs) if (j.dig == pl->id || j.load == pl->id || j.dump == pl->id) JobChanged(j);
+        Json o = Ok(); o.Set("id", pl->id); o.Set("moved", std::round(off * 100) / 100); o.Set("plant", bn); return o;
     }
     if (op == "place.del") {
         int id = (int)c["id"].Num();

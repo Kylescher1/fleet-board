@@ -169,6 +169,8 @@ struct Settings {
     double tipSeconds = 9;           // when the body angle is unknown: how long to tip and to lower
     double tipDeg = 48;              // body angle that counts as tipped
     double laneOffset = 2.2;         // m: keep right of the road's line on two-lane roads
+    double lineSide = 0.2;           // m: a truck backed in to a feeder or crusher with its tail further than this off the mark's line pulls forward and backs in again (a dump spot: 2.5 times)
+    double lineDeg = 3;              // deg: and so with its back half more crooked than this against the mark
     double wander = 0.6;             // m: each trip's line up to this much to the side of the last, where there is room, so wheels do not all run in the same ruts (0: off)
     bool driveWhileSeated = false;   // false: a machine you sit in is yours, the board leaves it alone
     // road works (board_works.cpp)
@@ -293,8 +295,14 @@ struct TruckRun {
     double stuckKg = 0;              // what stayed in the body after the last tip gave up: only weight above this counts as a load
     bool kgLive = false;             // the body's weight read has been seen to go up: a read that stays 0 is not believed
     std::string tipFlag;             // "tipped, but 1.2 t stayed in the body": shown on its card until a tip goes right
-    struct TipStat { double carried = -1, left = -1, lip = 0; bool weighed = false; int retries = 0, creeps = 0, misses = 0; bool flagged = false; double t = -1; } lastTip;   // lip: m short of the mark it stood, for the hopper
+    struct TipStat { double carried = -1, left = -1, lip = 0; bool weighed = false; int retries = 0, creeps = 0, misses = 0; bool flagged = false; double t = -1;
+                     bool posed = false; double side = 0, turn = 0; int lineups = 0; } lastTip;   // lip: m short of the mark it stood, for the hopper; posed: how it stood (side: its tail to the left of the mark's line, m; turn: its back half against the mark's heading, rad); line-ups before it
     int tips = 0, tipsFlagged = 0, tipRetries = 0, tipMissesAll = 0; double tipLeftKg = 0;   // over the job
+    int tipsPosed = 0, lineUpsAll = 0; double tipSideSum = 0, tipTurnSum = 0, tipSideMax = 0, tipTurnMax = 0;   // over the job: how far off the mark its tips were (abs)
+    // lining up on the mark of a tip (LineUp): its tail off the mark's line, or its back half crooked, once it has backed in: forwards
+    // along the mark's line to a staging point (steering back onto the line on the way) and straight back in again, three times at most
+    int lineTries = 0; double lineErr = 0; bool posed = false;   // (lineTries over 10: it gave up, a try did not get it closer; lineErr: how far off before the last try, in tolerances)
+    double poseSide = 0, poseTurn = 0;
     int inPulls = 0, inFails = 0; double inPushT = -1, pourSince = -1; bool tipTouched = false;   // backing in: pulled forward to back in again (twice at most); how often it could not; since when it pushes and does not move
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
@@ -463,7 +471,11 @@ private:
     bool TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const;
     void TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c);
     void TipDone(TruckRun& r, const MachineView& m, const Job* j);
-    bool PullForward(TruckRun& r, const MachineView& m, const std::string& to);   // a back-in that failed near its mark: forward along the mark's line and in again
+    bool PullForward(TruckRun& r, const MachineView& m, const std::string& to, bool lineup = false, bool* blocked = nullptr);
+    // lining up at a tip: how its tail and back half stand to the mark's line, how close is close enough, and putting it right
+    void PoseAt(const MachineView& m, const Place& gp, double& side, double& turn) const;
+    void LineTol(bool plant, double& side, double& turn) const;
+    bool LineUp(TruckRun& r, const MachineView& m, const std::string& to, bool plant, double side, double turn, bool& blocked);   // false: it stays and tips where it stands (blocked: no room ahead)   // a back-in that failed near its mark: forward along the mark's line and in again
     std::map<int, double> lipShort;  // tips into a plant: how far short of the mark the tail met its hopper (learned at the first touch)
     struct Carry { bool loaded = false; int buckets = 0; double est = 0; };
     std::map<std::string, Carry> carry;

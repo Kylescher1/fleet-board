@@ -884,13 +884,21 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
 
 // Backing in to a tip: searched from the place outwards, the way it would drive out of it: straight first (so that it comes in
 // straight), then bends of any size either way, over ground that carries it. Where such a line starts well for the way it comes
-// from, it drives there forwards and reverses along it. One change of direction, at most some 45 m of reversing.
+// from, it drives there forwards and reverses along it. One change of direction, at most some 45 m of reversing. The straight at the
+// end (OUT) is long enough for the truck to settle on the mark's line before it gets there: its wheelbase and some more for an
+// articulated one, whose back half takes longer to come in line; where there is no room for that, the short one of old (7 m)
+static RouteAnswer PlanBackInOut(const RouteAsk& q, const Net& n, const CostGrid& g, double OUT);
 static RouteAnswer PlanBackIn(const RouteAsk& q, const Net& n, const CostGrid& g) {
+    const double out = std::max(7.0, q.wb + (q.lr > 0 ? 6.0 : 4.0));
+    RouteAnswer A = PlanBackInOut(q, n, g, out); if (A.ok || out <= 7.0) return A;
+    double ms = A.ms; A = PlanBackInOut(q, n, g, 7.0); A.ms += ms; return A;
+}
+static RouteAnswer PlanBackInOut(const RouteAsk& q, const Net& n, const CostGrid& g, double OUT) {
     double t0 = NowMs(); RouteAnswer A; A.name = q.name; A.id = q.id; A.why = "no way to back in"; if (!g.In(q.to, 5) || !g.In(q.from, 5)) return A;
     std::vector<uint8_t> extra; Field f(g); f.road = &n.onRoad; f.load = q.loaded ? Load::Full : Load::Empty; f.soft = {{q.from, 7}, {q.to, 4}};
     if (!q.avoid.empty()) { MarkAvoid(f, q, extra); f.hard = true; }
     f.Run({q.from});
-    struct Nd { V2 p; double h, len, c; int prev; double k; }; std::vector<Nd> nd; const double R = q.radius * 1.15, DS = 1.5, OUT = 7;
+    struct Nd { V2 p; double h, len, c; int prev; double k; }; std::vector<Nd> nd; const double R = q.radius * 1.15, DS = 1.5;
     using Q = std::pair<double, int>; std::priority_queue<Q, std::vector<Q>, std::greater<Q>> pq; std::unordered_map<long long, double> best;
     auto key = [&](const Nd& a) { long long x = std::llround(a.p.x), z = std::llround(a.p.z), t = std::llround(a.h / (12 * DEG)); t = (t % 30 + 30) % 30; return ((x + 100000) * 1000000 + (z + 100000)) * 30 + t; };
     struct Cand { double c; int i; }; std::vector<Cand> cs; nd.push_back({q.to, q.toH, 0, 0, -1, 0}); pq.push({0, 0}); const double tail = q.wb + 1;
