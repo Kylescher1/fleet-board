@@ -2788,7 +2788,23 @@ static void TestSureTip() {
         StepUntil(w, 10, [&] { return StateOfTruck(w) != Run::Idle; });
         CHECK(StateOfTruck(w) == Run::ToLoad, "a truck that turns up elsewhere is taken for empty (%s)", RunName(StateOfTruck(w)));
     }
-    for (int mode = 0; mode < 2; mode++) {   // over the ground: backing in to a feeder. 0: its apron 1 m short of the mark; 1: knocked off its line on the way in
+    {   // to one side of the mark: not put right by a creep, but counted and said
+        sim::World w; TipJob(w, true);
+        TipRound r = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Left(x.hf) * 1.2; });
+        Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
+        CHECK(r.tipped && tip["misses"].Num() == 1 && LogHas(w.board, "to the side of the mark"), "1.2 m to the side: a miss (%s)", tip.Dump().c_str());
+    }
+    for (int k = 0; k < 2; k++) {   // with Steady Loader: 0, weighed: a truck full by weight waits while the last bucket still pours in; 1, not weighed: what it carries from the buckets
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {30, -40}, 0); if (k) w.Find("hauler_2")->kgHidden = true;
+        int job = lay::StartJob(w, "large_loader_2", {0, 0}, 0, {0, 160}, 0, {"hauler_2"}); w.loaders.back().pours = true;
+        if (!k) lay::Do(w, "{\"op\":\"job.set\",\"id\":" + lay::N(job) + ",\"truckKg\":9000}");
+        bool sent = StepUntil(w, 400, [&] { return w.board.Runs().at("hauler_2").loads >= 1; });
+        Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
+        printf("    %s: tipped %d, buckets given up %d, carried %s\n", k ? "not weighed" : "full by weight mid-bucket", sent, w.loaders.back().dropped, tip["carried"].Dump().c_str());
+        CHECK(sent && w.loaders.back().dropped == 0, "no bucket given up for the truck leaving (%d)", w.loaders.back().dropped);
+        if (k) CHECK(!tip["weighed"].Bool() && tip["carried"].Num() > 9000 && tip["carried"].Num() < 11000 && tip["left"].t == Json::NUL, "carried from its buckets: %s", tip.Dump().c_str());
+    }
+    for (int mode = 0; mode < 3; mode++) {   // over the ground: backing in to a feeder. 0: its apron 1 m short of the mark; 1: knocked off its line on the way in
         sim::World w; w.board.PlanOnOwnThread(false); static sim::World* lw; lw = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* s) { printf("      [%.0f] %s\n", lw->t, s); });
         NavData d; d.grid = Land(300, Flat); w.board.SetNav(d);
         w.Add("hauler_2", {0, 130}, 180); w.Add("feeder", {5.5, 60 - 5.68 - 3}, 0); auto* x = w.Find("hauler_2"); w.Step(1.0 / 60);
@@ -2797,6 +2813,7 @@ static void TestSureTip() {
         char b[200]; snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump); int job = (int)Cmd(w.board, b)["id"].Num();
         snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", job); Cmd(w.board, b);
         if (mode == 0) x->wallZ = 61.0;
+        if (mode == 2) x->wallZ = 62.5;   // 2: something 2.5 m short of the mark (a heap): not taken for the hopper
 
         // knocked 5 m off its line 8 m from the mark while backing in: it pulls forward along the mark's line and backs in again
         bool knocked = false;
@@ -2806,7 +2823,8 @@ static void TestSureTip() {
         x->kg = 10000; for (int k = 0; k < 60; k++) w.Step(1.0 / 60); Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
         bool at = StepUntil(w, 200, [&] { return StateOfTruck(w) == Run::Tipping; }, knock);
         double e = Dot(x->p - V2{0, 60}, Dir(x->hf));
-        printf("    %s: at the tip %.2f m in front of the mark, %.2f m to the side\n", mode ? "knocked off its line" : "an apron 1 m short", e, x->p.x);
+        printf("    %s: at the tip %.2f m in front of the mark, %.2f m to the side\n", mode == 2 ? "a heap 2.5 m short" : mode ? "knocked off its line" : "an apron 1 m short", e, x->p.x);
+        if (mode == 2) { CHECK(touches() == 0, "a heap 2.5 m out is not learned as the hopper"); continue; }
         if (mode == 0) {
             CHECK(at && touches() == 1 && std::fabs(e - 1.0) < 0.1, "stopped at the apron in 1.5 s, learned it (%.2f m)", e);
             StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::ToLoad; });

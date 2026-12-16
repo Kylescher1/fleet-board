@@ -276,9 +276,9 @@ struct TruckRun {
     double stuckKg = 0;              // what stayed in the body after the last tip gave up: only weight above this counts as a load
     bool kgLive = false;             // the body's weight read has been seen to go up: a read that stays 0 is not believed
     std::string tipFlag;             // "tipped, but 1.2 t stayed in the body": shown on its card until a tip goes right
-    struct TipStat { double carried = -1, left = -1; bool weighed = false; int retries = 0, creeps = 0, misses = 0; bool flagged = false; double t = -1; } lastTip;
+    struct TipStat { double carried = -1, left = -1, lip = 0; bool weighed = false; int retries = 0, creeps = 0, misses = 0; bool flagged = false; double t = -1; } lastTip;   // lip: m short of the mark it stood, for the hopper
     int tips = 0, tipsFlagged = 0, tipRetries = 0, tipMissesAll = 0; double tipLeftKg = 0;   // over the job
-    int inPulls = 0, inFails = 0; double inPushT = -1;   // backing in: pulled forward to back in again (twice at most); how often it could not; since when it pushes and does not move
+    int inPulls = 0, inFails = 0; double inPushT = -1, pourSince = -1; bool tipTouched = false;   // backing in: pulled forward to back in again (twice at most); how often it could not; since when it pushes and does not move
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
 struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };

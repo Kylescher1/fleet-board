@@ -174,7 +174,7 @@ void World::Step(double dt) {
             V2 dig{o.dig_x, o.dig_z}; L.dig_h = o.dig_heading;
             const FleetLoaderTruck* ready = nullptr;
             for (int i = 0; i < o.truck_count; i++) if (o.trucks[i].ready && (L.loading.empty() || L.loading == o.trucks[i].name)) ready = &o.trucks[i];
-            if (!ready && !L.loading.empty()) { L.loading.clear(); L.bucketsIn = 0; }   // the truck went
+            if (!ready && !L.loading.empty()) { if (L.pouring) L.dropped++; L.pouring = false; L.loading.clear(); L.bucketsIn = 0; }   // the truck went
             if (!ready) {
                 // dig: in and out at the pile, the bucket fills
                 double ph = std::fmod(t, 14.0); V2 target = ph < 7 ? dig : dig - Dir(o.dig_heading) * 7;
@@ -189,11 +189,12 @@ void World::Step(double dt) {
                 V2 spot = tr ? bed + Left(tr->HR()) * 5.2 : dig;
                 V2 d = spot - lm->p; double l = Len(d); if (l > 0.05 && !L.still) lm->p = lm->p + d * (std::min(l, 2.5 * dt) / l);
                 if (tr) lm->hf = HeadingOf(bed - lm->p);
+                if (L.pours && !L.pouring && t - L.t0 > bucketSeconds - 1.5) { L.pouring = true; if (tr) tr->kg += 5200; }
                 if (t - L.t0 > bucketSeconds) {
-                    L.t0 = t; L.bucketsIn++; if (tr) tr->kg += 5200; lm->kg = 0;
+                    L.t0 = t; L.bucketsIn++; if (tr && !L.pours) tr->kg += 5200; lm->kg = 0; L.pouring = false;
                     if (L.bucketsIn >= o.buckets_per_truck) { snprintf(r.done_truck, sizeof r.done_truck, "%s", L.loading.c_str()); L.loading.clear(); L.bucketsIn = 0; }
                 }
-                L.state = "loading";
+                L.state = L.pouring ? "dumping" : "loading";
             }
         }
         snprintf(r.state, sizeof r.state, "%s", L.state.c_str());
