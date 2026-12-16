@@ -200,7 +200,8 @@ std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
         // there (Coordinate's claims) waiting for something else than this truck's own place. Routes through those met them nose to nose)
         auto it = runs.find(kv.first);
         const bool dwells = it != runs.end() && it->second.controlling && it->second.goal != r.goal && (it->second.st == Run::Loading || it->second.st == Run::Tipping || it->second.st == Run::Lowering
-            || ((it->second.st == Run::ToLoad || it->second.st == Run::ToDump || it->second.st == Run::ToPark) && std::fabs(o.o.v) < 0.3 && o.stillSince >= 0 && now - o.stillSince >= 3 && !claims.count(kv.first)));   // (looking ahead, not one that has just been given a new leg: it sets off)
+            || ((it->second.st == Run::ToLoad || it->second.st == Run::ToDump || it->second.st == Run::ToPark) && std::fabs(o.o.v) < 0.3 && o.stillSince >= 0 && now - o.stillSince >= 3 && !claims.count(kv.first)))
+            || (it != runs.end() && !ahead && m0 && std::fabs(o.o.v) < 0.3 && o.stillSince >= 0 && now - o.stillSince >= 3 && Dist(o.o.p, m0->o.p) < 40);   // (looking ahead, not one that has just been given a new leg: it sets off. But one that has stood a while right by where this one sets off, waiting with a plan of its own, is gone round all the same: backing out of a load place in a bend, a hauler swung its body past one waiting beside it, 2 cm off)
         if (it != runs.end() && it->second.controlling && !dwells && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first
             && !(!ahead && IsSpot(r.goal) && SiteOf(it->second.goal) == SiteOf(r.goal) && (it->second.st == Run::Tipping || it->second.st == Run::Lowering))) continue;   // it moves off by itself (not one that tips at the same fill site: round it)
         // one at the place this one goes to, or held up on its way into it: its turn comes first, and this one's only when it has gone
