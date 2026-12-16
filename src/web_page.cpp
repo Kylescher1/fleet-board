@@ -3650,7 +3650,7 @@ function jobsHtml() {
       for (const t of j.trucks) h += jobTruckRow(j, t, holds);
       if (j.loader && j.active && noLoaderMod(j.loaderStatus)) h += LOAD_YOURSELF(esc(nice(j.loader)));
       else if (j.loader && j.active) { const lm = machine(j.loader), ls = lm && lm.loaderRun && digsFor(lm) ? stateOf(lm) : null, b = ls && ls.bucket; h += `<div class="loaderline ${ls && ls.light ? "light" : ""}"><b>${esc(nice(j.loader))}:</b> ${esc(ls && ls.full ? ls.full : jobWords(loaderWords(j.loaderStatus)))}${b && b.cap ? bucketBar(b, ls.light) : ""}</div>`; }
-      if ((j.oreNote || j.digMoved) && j.loader) h += `<div class="loaderline"><b>Dig place:</b> ${esc([j.oreNote, j.digMoved].filter(Boolean).map(oreWords).join("; "))}</div>`;   // ore first, and moved where there was nothing to dig (board_site.cpp)
+      if ((j.oreNote || j.digMoved) && j.loader) h += `<div class="loaderline"><b>Dig place:</b> ${esc([j.oreNote, j.digMoved].filter(Boolean).map(oreWords).join("; "))}</div>`;   // ore first, and nothing to dig there (board_site.cpp)
       if (!setup) for (const f of ["dig", "load", "dump"]) if (pl(f)) h += groundNote(pl(f));
       if (missing.length && !j.active) h += `<div class="muted" style="margin-top:6px">Needs ${missing.join(", ")} before it can start.</div>`;
       // how it goes: loads, the rate, where the time went, how the tips went, and the CSV
@@ -3658,8 +3658,8 @@ function jobsHtml() {
       if (j.active || j.loads || st || tp) {
         h += fold(pk, "Performance", `${j.loads} load${j.loads === 1 ? "" : "s"}${rate ? ` · ${rate < 10 ? rate.toFixed(1) : Math.round(rate)} an hour` : ""}${tp && tp.flagged ? ` · ${tp.flagged} tip${tp.flagged === 1 ? "" : "s"} to check` : ""}`);
         if (folds[pk]) {
-          h += `<div class="tiles"><div><b>${j.loads}</b>load${j.loads === 1 ? "" : "s"} done</div><div title="${w ? `This page has watched the job run for ${fmtT(w.run)} and seen ${w.loads} load${w.loads === 1 ? "" : "s"}.` : ""}"><b>${rate ? (rate < 10 ? rate.toFixed(1) : Math.round(rate))FBPAGE",
-    R"FBPAGE() : "&ndash;"}</b>${rate ? "loads an hour" : "loads an hour, once a truck has tipped"}</div></div>`;
+          h += `<div class="tiles"><div><b>${j.loads}</b>load${j.loads === 1 ? "" : "s"} done</div><div title="${w ? `This page has watched the job run for ${fmtT(w.run)} and seen ${w.loads} load${w.loads === 1 ? "" : "s"}.` : ""}"><b>${rate ? (rate < 10 ? rate.toFixed(1) : Math.round(rate)) : "&ndash;"}</)FBPAGE",
+    R"FBPAGE(b>${rate ? "loads an hour" : "loads an hour, once a truck has tipped"}</div></div>`;
           if (j.kpi) h += jobKpiHtml(j);
           else if (st) { h += `<div class="muted small" style="margin:6px 0">Moving ${st.drivePct}% · Load ${st.loadPct}% · Dump ${st.dumpPct}%${st.lanePct ? ` · One-lane ${st.lanePct}%` : ""}${st.blockedPct ? ` · Blocked ${st.blockedPct}%` : ""}</div>`; if (st.advice) h += `<div class="loaderline">${esc(st.advice)}</div>`; }
           if (tp) h += `<div class="kv jtips"><span>Tips</span><span>${tp.n}${tp.flagged ? ` · <b class="bad-t">${tp.flagged} to check</b>` : ""}${tp.retries ? ` · ${tp.retries} tipped again` : ""}${tp.misses ? ` · ${tp.misses} off the mark` : ""}</span>${tp.leftKg > 150 ? `<span>Stayed in</span><span>${(tp.leftKg / 1000).toFixed(1)} t in all</span>` : ""}${tp.sideAvg != null ? `<span>Off the line</span><span>${tp.sideAvg} m on average, ${tp.sideMax} m at most · ${tp.turnAvg}° crooked on average</span>` : ""}${tp.lineups ? `<span>Line-ups</span><span>${tp.lineups}</span>` : ""}</div>`;
@@ -3770,8 +3770,8 @@ function rollsHtml() {
       const opts = rollers().map((q) => q.name), other = S.machines.filter((q) => q.drivable !== false && q.kind !== "person" && !q.roller && !isSell(q)).map((q) => q.name);
       const sel = (list2) => list2.map((n) => `<option value="${esc(n)}" ${n === j.roller ? "selected" : ""}>${esc(nice(n))}</option>`).join("");
       const dis = j.active ? "disabled" : "", num = (k, v, step, lo, hi, w = 62) => `<input type="number" data-rf="${k}" value="${v}" step="${step}" min="${lo}" max="${hi}" style="width:${w}px" ${["passes", "speed"].includes(k) ? "" : dis}>`;
-      h += `<div class="kv"><span>Roller</span><span class="field"><select data-rf="roller" ${dis}><option value="">pick one…</option>${opts.length ? `<)FBPAGE",
-    R"FBPAGE(optgroup label="Rollers">${sel(opts)}</optgroup>` : ""}${other.length ? `<optgroup label="Other machines the board drives">${sel(other)}</optgroup>` : ""}</select></span>`;
+      h += `<div class="kv"><span>Roller</span><span class="field"><select data-rf="roller" ${dis}><option value="">pick one…</option>${opts.length ? `<optgroup label=")FBPAGE",
+    R"FBPAGE(Rollers">${sel(opts)}</optgroup>` : ""}${other.length ? `<optgroup label="Other machines the board drives">${sel(other)}</optgroup>` : ""}</select></span>`;
       h += `<span>Road</span><span class="field"><select data-rf="road" ${dis}><option value="0">pick one…</option>${roads.map((r) => `<option value="${r.id}" ${r.id === j.road ? "selected" : ""}>${esc(r.label)} (${Math.round(runLen(r.pts))} m, ${r.oneLane === false ? "two lanes" : "one lane"})</option>`).join("")}</select></span>`;
       h += `<span>Stretch</span><span class="field">${num("from", j.from, 5, 0, 99999)} to ${j.to < 0 ? `<input type="number" data-rf="to" placeholder="end" step="5" style="width:62px" ${dis}>` : num("to", j.to, 5, 0, 99999)} <span class="muted">m along it; empty: to its end</span></span>`;
       h += `<span>Passes</span><span class="field">${num("passes", j.passes, 1, 1, 20, 50)} <span class="muted">over every strip</span></span>`;
@@ -3902,8 +3902,8 @@ function bindPlaces3(P) {
 }
 // what the ground is like where a place stands (the mod looks: slope, water, trees, drops), and a button to a better spot
 function groundNote(p) {
-  const g = p.gro)FBPAGE",
-    R"FBPAGE(und; if (!g || !g.level) return "";
+  const g = p.ground; if (!g || !)FBPAGE",
+    R"FBPAGE(g.level) return "";
   const b = g.better, far = b ? Math.hypot(b.x - p.x, b.z - p.z) : 0, turn = b ? Math.round(Math.abs(((b.h - p.h + 540) % 360 + 360) % 360 - 180)) : 0;
   return `<div class="need ${g.level > 1 ? "bad" : ""}"><b>${esc(p.name)}: ${g.level > 1 ? "bad ground" : "poor ground"}</b>${(g.notes || []).map(esc).join("<br>")}${b ? `<div class="btns"><button class="btn sm pri" data-better="${p.id}">${p.kind === "dig" ? "Dig from a better side" : far < 1 ? `Turn it ${turn}° to better ground` : `Move to better ground (${Math.round(far)} m)`}</button></div>` : ""}</div>`;
 }
@@ -4001,8 +4001,8 @@ async function startRoadWork(r, d) {
     const id = old ? old.id : q.id; if ((await api("regrade.start", { id })).ok) toast("Regrading… the log says how it goes"); else if (!old) gone("regrade.del", id); return;
   }
   const clear = d.mode === "clear", old = ((S.works || {}).jobs || []).find((j) => !j.feed && j.road === r.id && !!j.clear === clear && !j.active);
-  const q = await api("grade.set", { ...(old ? { id: old.id } : {}), dozer: d.who, road: r.id, width: d.width, ...(clear ? { clear: true)FBPAGE",
-    R"FBPAGE(, side: d.side } : {}) }); if (!q.ok) return;
+  const q = await api("grade.set", { ...(old ? { id: old.id } : {}), dozer: d.who, road: r.id, width: d.width, ...(clear ? { clear: true, side: d.side })FBPAGE",
+    R"FBPAGE( : {}) }); if (!q.ok) return;
   const id = old ? old.id : q.id; if ((await api("grade.start", { id })).ok) toast(clear ? "Clearing started" : "Grading started"); else if (!old) gone("grade.delete", id);
 }
 // the road works' card in Jobs, opened at one of its jobs
@@ -4094,15 +4094,15 @@ function settingsHtml() {
       if (title === "Rollers" && s.vibInput != null) b += `<div class="set-r" data-k="s:vib"><div class="set-l"><label for="set-vib">Drum vibration input</label><select id="set-vib" data-vibin="1"><option value="-1">not known: nothing written</option>${Array.from({ length: 16 }, (_, i) => i).filter((i) => ![0, 1, 4, 5, 12, 13].includes(i)).map((i) => `<option value="${i}" ${s.vibInput === i ? "selected" : ""}>+${(i * 4).toString(16).toUpperCase().padStart(2, "0")}</option>`).join("")}</select></div><p>The game's compactor switches its drum vibration with an input nobody has found yet. Find it in the controls lab: sit in the compactor, switch vibration on and off, and note the line that turns red. Then pick that line here. <span class="rng">Normally: not known.</span></p></div>`;
       h += grp(title, title, off ? `${off} changed` : rows.map((q) => q[1]).slice(0, 2).join(", ").toLowerCase() + (rows.length > 2 ? "…" : ""), b + `</div>`);
     }
-    if (s.oreFirst != null) h += grp("ore", "Digging", s.oreFirst ? "ore first" : "where it is told", `<div class="set-g"><div class="set-r"><div class="set-l"><label for="set-ore">Dig ore first</label><input type="checkbox" id="set-ore" data-set="oreFirst" ${s.oreFirst ? "checked" : ""}></div><p>Where the map knows the ground's material: an ore site passes over the points with no ore on top and is done with a point once its ore is gone; a job's dig place on dirt moves onto ore within 25 m (no further from its load spot than 15 m more) while the job runs; and a grade is not cut below the bottom of the ore. The job card says what its dig place digs. <span class="rng">Normally on.</span></p></div></div>`);
+    if (s.oreFirst != null) h += grp("ore", "Digging", s.oreFirst ? "ore first" : "where it is told", `<div class="set-g"><div class="set-r"><div class="set-l"><label for="set-ore">Dig ore first</label><input type="checkbox" id="set-ore" data-set="oreFirst" ${s.oreFirst ? "checked" : ""}></div><p>Where the map knows the ground's material: an ore site passes over the points with no ore on top and is done with a point once its ore is gone; a job's card says where the nearest ore within 25 m lies when its dig place is on dirt (the dig place is not moved: move it there yourself); and a grade is not cut below the bottom of the ore. The job card says what its dig place digs. <span class="rng">Normally on.</span></p></div></div>`);
     h += grp("seat", "When you get in", s.driveWhileSeated ? "the board keeps driving" : "the machine is yours", `<div class="set-g"><div class="set-r"><div class="set-l"><label for="set-seat">The board keeps driving it</label><input type="checkbox" id="set-seat" data-set="driveWhileSeated" ${s.driveWhileSeated ? "checked" : ""}></div><p>Off: a machine you sit in is yours, and the board waits until you get out. On: the board goes on driving it with you in it. <span class="rng">Normally off.</span></p></div></div>`);
     h += `<div class="btns" id="setReset" data-k="reset">${settingResetHtml()}</div>`;
   }
   h += grp("look", "Map and look, in this browser", `${themePick() === "auto" ? "theme as the computer" : themePick() + " theme"}${ui.labels ? "" : " · no names"}`, `<div class="set-g"><div class="set-r"><div class="set-l"><label for="set-labels">Names on the map</label><input type="checkbox" id="set-labels" data-labels="1" ${ui.labels ? "checked" : ""}></div></div>
     <div class="set-r"><div class="set-l"><label for="set-flip">Flip east and west</label><input type="checkbox" id="set-flip" data-flip="1" ${ui.flip ? "checked" : ""}></div><p>North is up. The map is read live from the game; the card at its top right switches what it shows.</p></div>
     <div class="set-r"><div class="set-l"><label for="themeSel">Theme</label><select id="themeSel" data-theme-pick="1">${[["auto", "Same as the computer"], ["light", "Light"], ["dark", "Dark"]].map(([v, t]) => `<option value="${v}" ${themePick() === v ? "selected" : ""}>${t}</option>`).join("")}</select></div></div></div>`);
-  h += grp("plan", "Plan", planCount() || "empty", `<div class="set-g"><div class="set-r"><p>Places, roads, jobs and the driving settings are kept in <code>mods\\fleet_board\\plan.json</code> and come back when the game st)FBPAGE",
-    R"FBPAGE(arts. Jobs come back stopped.</p><div class="btns"><a class="btn" href="/api/plan${team.token ? "?t=" + encodeURIComponent(team.token) : ""}" download="fleet_plan.json">Save a copy…</a><label class="btn" tabindex="0" role="button">Load a plan…<input type="file" accept=".json" data-import="1" hidden></label><button class="btn danger" data-clear="1">Clear the plan</button></div></div></div>`);
+  h += grp("plan", "Plan", planCount() || "empty", `<div class="set-g"><div class="set-r"><p>Places, roads, jobs and the driving settings are kept in <code>mods\\fleet_board\\plan.json</code> and come back when the ga)FBPAGE",
+    R"FBPAGE(me starts. Jobs come back stopped.</p><div class="btns"><a class="btn" href="/api/plan${team.token ? "?t=" + encodeURIComponent(team.token) : ""}" download="fleet_plan.json">Save a copy…</a><label class="btn" tabindex="0" role="button">Load a plan…<input type="file" accept=".json" data-import="1" hidden></label><button class="btn danger" data-clear="1">Clear the plan</button></div></div></div>`);
   h += `<div class="set-foot" data-k="foot"><button class="btn" data-help="start">How it works</button><button class="btn" data-help="keys">Keyboard</button>${S.host ? `<button class="btn" data-guideshow="1">Getting started list</button>` : ""}<span class="muted">Fleet Board for Dirt Town, talking to the game at ${esc(location.host)}.</span></div>`;
   return h;
 }
@@ -4232,8 +4232,8 @@ function renderLog(force) {
   if ((!force && S.logSeq === logShown) || (logHeld && !force)) return;
   logShown = S.logSeq;
   const sel = getSelection(); if (!force && sel && !sel.isCollapsed && el.contains(sel.anchorNode)) { logShown = -1; return; }   // text being copied stays
-  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4, names = logNames(), bad = L.filter(logProblem), show = logGroups(logFilter === "bad" ? bad : L).slice(-)FBPAGE",
-    R"FBPAGE(120);
+  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4, names = logNames(), bad = L.filter(logProblem), show = logGroups(logFilter === "bad" ? bad : L).sl)FBPAGE",
+    R"FBPAGE(ice(-120);
   el.innerHTML = show.map(({ l, n, t0 }) => `<div class="ln l${+l.level || 0} ${logProblem(l) ? "prob" : ""}"><span class="t" data-t="${+l.t}" title="${n > 1 ? `${n} times, first at ${fmtT(t0)}, last at` : "At"} ${fmtT(l.t)} site time">${ago(Math.max(0, S.t - l.t))}</span><span>${logText(l.text, names)}${l.who && !l.text.startsWith(l.who + " ") ? `<span class="by">${esc(l.who)}</span>` : ""}</span>${n > 1 ? `<span class="n" title="${n} times">×${n}</span>` : ""}</div>`).join("") || `<div class="muted" style="padding:6px 0">${logFilter === "bad" ? "No problems in the log." : "Nothing yet."}</div>`;
   for (const b of $("logFilter").children) { const on = b.dataset.lf === logFilter; b.setAttribute("aria-pressed", on); if (b.dataset.lf === "bad") b.textContent = bad.length ? `Problems ${bad.length}` : "Problems"; }
   if (atBottom || force) el.scrollTop = el.scrollHeight;
@@ -4334,8 +4334,8 @@ addEventListener("keydown", (e) => {
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (e.target.matches?.("input, select, textarea")) e.target.blur(); else closeModal(); return; }
   if (e.target.matches?.("input, select, textarea")) { e.stopPropagation(); return; }   // typed into a field of the window (Settings): only for the field
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === "?") { e.stopPropagation)FBPAGE",
-    R"FBPAGE((); if (helpAt === "welcome" || helpAt === "settings") openHelp(); else closeModal(); return; }
+  if (e.key === "?") { e.stopPropag)FBPAGE",
+    R"FBPAGE(ation(); if (helpAt === "welcome" || helpAt === "settings") openHelp(); else closeModal(); return; }
   if (e.target.closest && e.target.closest(".hp-nav") && /^Arrow/.test(e.key)) { const i = HELP.findIndex((q) => q[0] === helpAt), n = (i + (/Down|Right/.test(e.key) ? 1 : HELP.length - 1)) % HELP.length; e.preventDefault(); e.stopPropagation(); openHelp(HELP[n][0]); return; }
   if (e.key === "4" && helpAt === "settings") { e.stopPropagation(); closeModal(); return; }
   if (/^[vgdluprftiaosn0123wex[\]]$/i.test(e.key)) { closeModal(); return; }
@@ -4487,8 +4487,8 @@ Object.assign(HINT3, {
   sfinish: () => finishSite(), sback: () => { ui.sitePts.pop(); setHint(); },
   sloader: (e) => { const r = e.currentTarget.getBoundingClientRect(); pickLoaderThen(r.left, r.bottom + 4, () => setTool("site")); },
 });
-function siteHint())FBPAGE",
-    R"FBPAGE( {
+function siteH)FBPAGE",
+    R"FBPAGE(int() {
   if (!ui.digLoader) return "Pick the loader that digs it: press anywhere on the map";
   const n = ui.sitePts.length, more = S.machines.filter((m) => canLoad(m)).length > 1 && !n;
   return stepHint(`${esc(nice(ui.digLoader))} digs out an ore site${n ? ` · ${n} corner${n > 1 ? "s" : ""}` : ""}`, ["Click a corner, or press and drag a rectangle", "click round it", "double-click the last corner"], n ? 1 : 0, n ? "" : "It is dug point by point, from the edge nearest the loader.")
@@ -4632,8 +4632,8 @@ function manualDraw() {
     const [a, b] = toS(w.x, w.z), s = 7; cx.save();
     if (w.h != null) { const [dx, dy] = dirS(w.h); arrow(a, b, dx, dy, 22, MP.way, 2); }
     cx.beginPath(); cx.moveTo(a, b - s); cx.lineTo(a + s, b); cx.lineTo(a, b + s); cx.lineTo(a - s, b); cx.closePath(); cx.fillStyle = MP.way; cx.fill(); cx.lineWidth = 2; cx.strokeStyle = "#fff"; cx.stroke();
-    cx.font = "600 11px system-ui, sans-serif"; cx.fillStyle = "#26231d"; cx.strokeStyle =)FBPAGE",
-    R"FBPAGE( "rgba(255,255,255,.9)"; cx.lineWidth = 3; cx.strokeText(w.name, a + 10, b - 8); cx.fillText(w.name, a + 10, b - 8); cx.restore();
+    cx.font = "600 11px system-ui, sans-serif"; cx.fillStyle = "#26231d"; cx.strokeSt)FBPAGE",
+    R"FBPAGE(yle = "rgba(255,255,255,.9)"; cx.lineWidth = 3; cx.strokeText(w.name, a + 10, b - 8); cx.fillText(w.name, a + 10, b - 8); cx.restore();
   }
   const mp = ui.mp; if (ui.tool === "mpath" && mp) {   // the line being drawn, the pointer's point on the end
     let pts = mp.pts.slice(); if (mouse.w && mouse.over) pts.push([mouse.w[0], mouse.w[1]]);
@@ -4783,8 +4783,8 @@ function haulEnds(j, ms) {
 }
 function renderHaul() {
   const box = $("haul"); if (!box) return;
-  if )FBPAGE",
-    R"FBPAGE((!connected) { if (STRIP_ONLY) { haulKey = ""; box.innerHTML = `<div class="hl-none">${everConnected ? "Lost the board: trying again…" : "Connecting to the board…"}</div>`; } return; }
+)FBPAGE",
+    R"FBPAGE(  if (!connected) { if (STRIP_ONLY) { haulKey = ""; box.innerHTML = `<div class="hl-none">${everConnected ? "Lost the board: trying again…" : "Connecting to the board…"}</div>`; } return; }
   const jobs = S.jobs.filter((j) => j.active && j.trucks && j.trucks.length);
   const key = jobs.map((j) => j.id + ":" + j.trucks.join(",")).join("|");
   if (key !== haulKey) {
