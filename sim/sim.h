@@ -43,6 +43,8 @@ struct FakeLoader {
     // pours: each bucket goes into the body over its last 1.5 s ("dumping", as Steady Loader says), not all at once; a truck that
     // stops being ready meanwhile makes it give the bucket up (dropped: as Steady Loader's "the truck moved while dumping")
     bool pours = false, pouring = false; int dropped = 0;
+    // refuses: it does not take a truck the board calls ready, and says why in its report's problem ("" as an older Steady Loader)
+    bool refuses = false; std::string problem;
 };
 
 class World {

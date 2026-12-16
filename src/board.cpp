@@ -1519,7 +1519,7 @@ int Board::LoaderOrder(const char* loader, FleetLoaderOrder* out) {
         // ready: it stands to be loaded; and it stays so while a bucket is still going into it (the loader drops a bucket it is
         // emptying the moment the truck is not ready: "the truck moved while dumping")
         const bool pouring = it != runs.end() && it->second.st == Run::Loading && Pouring(loader, t);
-        ft.ready = it != runs.end() && it->second.st == Run::Loading && (!it->second.loaded || pouring); if (const MachineView* tm = Mach(ft.name); ft.ready && tm && tm->o.bedKnown && tm->o.bedDeg > 6) ft.ready = false;   // its body is still up
+        ft.ready = it != runs.end() && it->second.st == Run::Loading && (!it->second.loaded || pouring); if (const MachineView* tm = Mach(ft.name); ft.ready && tm && tm->o.bedKnown && tm->o.bedDeg > (it->second.bucketsIn > 0 ? 10 : 6)) ft.ready = false;   // its body is still up (one being loaded: as loosely as Steady Loader judges it, ready.h)
         int all = BucketsFor(*j, t); ft.buckets_wanted = it != runs.end() ? std::max(0, all - it->second.bucketsIn) : all; if (ft.ready || !out->buckets_per_truck) out->buckets_per_truck = all;
     }
     return 1;
@@ -1529,6 +1529,7 @@ void Board::LoaderReport(const char* loader, const FleetLoaderReport* rep) {
     std::lock_guard<std::mutex> l(mu);
     LoaderRun& lr = loaders[loader]; lr.name = loader;
     std::string prevProblem = lr.rep.problem;
+    const bool waits = !strncmp(rep->state, "full, waiting for a truck", sizeof rep->state); if (!waits) lr.waitSince = -1; else if (lr.waitSince < 0) lr.waitSince = now;
     lr.rep = *rep; lr.rep.state[sizeof lr.rep.state - 1] = 0; lr.rep.done_truck[sizeof lr.rep.done_truck - 1] = 0;
     lr.rep.loading[sizeof lr.rep.loading - 1] = 0; lr.rep.problem[sizeof lr.rep.problem - 1] = 0; lr.repT = now;
     if (lr.rep.loading[0]) {   // its buckets, and what each held on its way over (the body's weight is often not known)
@@ -1557,12 +1558,40 @@ bool Board::Pouring(const std::string& loader, const std::string& truck) const {
 std::string Board::LoaderStatus(const Job& j) const {
     if (j.loader.empty()) return "no loader: load the trucks yourself and press Send";
     auto it = loaders.find(j.loader);
-    if (it == loaders.end() || it->second.repT < 0) return "the Steady Loader mod is not installed or not on: nothing digs by itself. Load the trucks yourself and press Send";
+    if (it == loaders.end() || it->second.repT < 0) {
+        if (!Mach(j.loader)) return j.loader + " is not on this site";   // (Steady Loader answers only for a loader it finds: after a reload, say, on another site)
+        return "the Steady Loader mod is not installed or not on: nothing digs by itself. Load the trucks yourself and press Send";
+    }
     if (now - it->second.repT > 3) return "the Steady Loader mod has stopped answering: load the trucks yourself and press Send";
     if (auto b = runs.find(j.loader); b != runs.end() && b->second.bring) return "on its way to its dig: " + b->second.why;
     std::string s = it->second.rep.state;
     if (it->second.rep.problem[0]) s += std::string(": ") + it->second.rep.problem;
+    else if (s == "full, waiting for a truck") s += WaitsFor(j);
     return s;
+}
+// Full and waiting for a truck: what the board knows of the trucks, so the card does not only say "waiting" while one stands at
+// the load place. (Steady Loader says it itself when it does not take a truck the board calls ready: its report's problem.)
+std::string Board::WaitsFor(const Job& j) const {
+    const Place* lp = FindPlace(j.load); const std::string at = lp ? lp->name : "the load place";
+    if (j.trucks.empty()) return ": the job has no trucks";
+    const TruckRun* next = nullptr; double nextLeft = 1e18;
+    for (const auto& t : j.trucks) {
+        auto r = runs.find(t); if (r == runs.end()) continue; const TruckRun& tr = r->second; const MachineView* tm = Mach(t);
+        if (tr.st == Run::Loading) {
+            if (tr.loaded) return ": " + t + " is full and is sent on";
+            if (tm && tm->o.bedKnown && tm->o.bedDeg > (tr.bucketsIn > 0 ? 10 : 6)) { char b[160]; snprintf(b, sizeof b, ": %s stands at %s with its body up %.0f deg: not loaded until it is down", t.c_str(), at.c_str(), tm->o.bedDeg); return b; }
+            auto l = loaders.find(j.loader); const double since = std::max(tr.t0, l != loaders.end() && l->second.waitSince >= 0 ? l->second.waitSince : now);
+            if (now - since > 10) { char b[200]; snprintf(b, sizeof b, ": %s has stood ready at %s for %.0f s, but Steady Loader does not take it", t.c_str(), at.c_str(), now - since); return b; }
+            return "";
+        }
+        const bool blocked = tr.st == Run::Blocked && tr.resume == Run::ToLoad;   // (held up on its way: its why says by what)
+        if ((tr.st == Run::ToLoad && tr.controlling) || blocked) { double left = blocked || tr.ask || tr.planning || tr.path.pts.empty() ? 1e9 : tr.path.Length() - tr.s; if (!next || left < nextLeft) { next = &tr; nextLeft = left; } }
+    }
+    if (!next) return ": none of its trucks is on its way to " + at;
+    const std::string& why = next->st == Run::Blocked ? next->why : next->waitingFor;
+    std::string w = why.empty() ? std::string() : " (" + why + ")";
+    if (nextLeft > 1e8) return ": next is " + next->name + w;
+    char b[96]; snprintf(b, sizeof b, ": next is %s, %.0f m off", next->name.c_str(), nextLeft); return b + w;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

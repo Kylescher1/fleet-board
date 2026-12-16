@@ -314,6 +314,7 @@ struct LoaderRun {
     // its plan (FleetBoardPutPlan): the line it will drive, with when it gets to each point, and the ground it works on
     std::vector<V2> planP; std::vector<float> planT; V2 zoneP; double zoneR = 0, planAt = -1;
     double bucketPeak = 0;           // the most its bucket held on its way to the truck it loads (bucket_kg is 0 again once it is in)
+    double waitSince = -1;           // since when it has said "full, waiting for a truck" (-1: it says something else)
 };
 struct MachineView {                 // what the board keeps about each machine between ticks
     Obs o; double seen = -1; V2 prevP; double prevT = -1; double vEst = 0; double hMotion = 0; bool hMotionKnown = false;
@@ -548,7 +549,7 @@ private:
     std::map<std::string, Ver> vers; int planSeq = 0; Actor actor;   // actor: whose command runs now
     void Revise(); Json Stale(const Json& c); void Tell(const Json& c, const Json& r, const std::string& oldName);
     const Ver* VerOf(const std::string& key) const { auto it = vers.find(key); return it == vers.end() ? nullptr : &it->second; }
-    std::string LoaderStatus(const Job& j) const;
+    std::string LoaderStatus(const Job& j) const; std::string WaitsFor(const Job& j) const;
     bool LoaderFar(const Job& j) const; Dest BringTo(const Job& j, const Place& dig, int tryN) const; void BringLoaders();   // a job's loader that starts far from its dig
 
     // ---- road works (board_works.cpp)
