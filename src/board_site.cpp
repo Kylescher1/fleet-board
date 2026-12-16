@@ -299,6 +299,7 @@ int Board::DigAdvance(const char* loader, double by, double* x, double* z) {
     }
     j->advNo.clear();
     const V2 was = dig->p; const double wasH = dig->h; dig->p = to; PlacePathsMoved(*dig, was, wasH);
+    if (dig->hasGrade && dig->onGrade && dig->gradeGroup < 0) dig->grade += dig->gradeSlope / 100 * by;   // a grade set by hand is given at the place, rising along its line: the same plane from where it is now (Steady Loader keeps it too, core.h FollowFace)
     j->oreMoved = true; j->oreSetTo = to; if (Dist(j->oreFloorAt, was) < 0.1) j->oreFloorAt = to;   // (home stays where it was set; the ore's bottom found there holds)
     snprintf(b, sizeof b, "moved %.0f m along its line %s", std::fabs(by), by > 0 ? "to the face as it was dug back" : "back toward a spill");
     Log(0, "%s: %s moves %s %.0f m along its line %s", j->name.c_str(), loader, dig->name.c_str(), std::fabs(by), by > 0 ? "to the face" : "back toward the spill");
