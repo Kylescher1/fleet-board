@@ -7,7 +7,9 @@
 <script id="themeBoot">
 // light or dark: what Settings > Look says (localStorage.fbTheme), else what the computer is set to. Here at the top, so that the page never flashes in the other one
 const themeDark = matchMedia("(prefers-color-scheme: dark)"), themePick = () => localStorage.fbTheme || "auto";
-function setTheme(t) { if (t) { if (t === "auto") delete localStorage.fbTheme; else localStorage.fbTheme = t; } document.documentElement.dataset.theme = /^(light|dark)$/.test(themePick()) ? themePick() : themeDark.matches ? "dark" : "light"; }
+// /?strip=1 (or #strip): only the haul line, dark, for a small window laid over the top of the game
+const STRIP_ONLY = /[?&]strip=1\b/.test(location.search) || location.hash === "#strip"; if (STRIP_ONLY) document.documentElement.classList.add("strip-only");
+function setTheme(t) { if (t) { if (t === "auto") delete localStorage.fbTheme; else localStorage.fbTheme = t; } document.documentElement.dataset.theme = STRIP_ONLY ? "dark" : /^(light|dark)$/.test(themePick()) ? themePick() : themeDark.matches ? "dark" : "light"; }
 themeDark.addEventListener("change", () => setTheme()); addEventListener("storage", (e) => { if (e.key === "fbTheme") setTheme(); }); setTheme();
 </script>
 <style>
@@ -472,6 +474,40 @@ canvas#map:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px
   #hint { width: calc(100% - 100px); }
 }
 #menu .mi .lt { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; } #menu .mi .lt small { color: var(--ink2); font-size: var(--fs-s); white-space: normal; } #menu .mi .lt b { font-weight: 600; white-space: normal; }
+/* ---- the haul line: each running job's trucks along one line, the load at the left end, the tip at the right; loaded (filled) going right, empty (outlined) coming back */
+#haul { grid-column: 1 / -1; grid-row: 2; background: var(--bar); color: var(--bar-ink); border-top: 1px solid var(--bar-line); display: flex; flex-direction: column; font-size: var(--fs-s); font-variant-numeric: tabular-nums; min-width: 0; }
+#haul:empty { display: none; }
+#app { grid-template-rows: 52px auto minmax(0, 1fr); }
+#side, #mapwrap { grid-row: 3; }
+.hl-row { display: grid; grid-template-columns: 230px minmax(0, 1fr) 180px; align-items: center; gap: 14px; padding: 2px 12px; min-height: 40px; }
+.hl-row + .hl-row { border-top: 1px solid var(--bar-line); }
+.hl-end { min-width: 0; line-height: 1.3; } .hl-end.r { text-align: right; }
+.hl-end .hl-a { display: flex; gap: 6px; align-items: baseline; white-space: nowrap; overflow: hidden; } .hl-end.r .hl-a { justify-content: flex-end; }
+.hl-end .hl-a b { font-weight: 650; overflow: hidden; text-overflow: ellipsis; } .hl-end .hl-a i { font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .6px; padding: 0 4px; border-radius: 3px; color: #fff; flex: none; }
+.hl-end .hl-k { display: block; color: var(--bar-ink2); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hl-end .hl-k.wait { color: #f3cf85; } .hl-end .hl-k.bad { color: #f7a296; } .hl-end .hl-rate { color: #fff; font-weight: 700; }
+.hl-track { position: relative; height: 36px; min-width: 0; }
+.hl-track::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; background: var(--bar-line); }
+.hl-cap { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 2px; } .hl-cap.l { left: 0; background: var(--load); } .hl-cap.r { left: 100%; background: var(--dump); }
+.hl-lane { position: absolute; top: 50%; height: 6px; margin-top: -3px; background: #e8702a8c; border-radius: 2px; transition: left .5s, width .5s; }
+.hl-t { --c: #e8702a; position: absolute; left: 0; top: 0; height: 16px; min-width: 30px; padding: 0 4px; border-radius: 4px; border: 2px solid var(--c); background: var(--bar); color: var(--bar-ink); font: 700 10px/12px system-ui, sans-serif; display: flex; align-items: center; justify-content: center; gap: 2px; white-space: nowrap; cursor: pointer; transition: left .3s linear, top .3s ease-out, opacity .3s; }
+.hl-t.up { top: 0; } .hl-t.dn { top: 20px; }
+.hl-t.full { background: var(--c); color: #15130f; }
+.hl-t.idle { opacity: .45; }
+.hl-t.wait::after { content: "❚❚"; position: absolute; top: -7px; right: -8px; font-size: 7px; line-height: 11px; letter-spacing: -1px; padding: 0 2px 0 1px; border-radius: 6px; background: #e0a63a; color: #15130f; }
+.hl-t.bad { border-color: #ee7565; background: #c0392b; color: #fff; box-shadow: 0 0 0 2px rgba(238,117,101,.4); }
+.hl-t.bad::after { content: "!"; position: absolute; top: -7px; right: -7px; width: 11px; height: 11px; font-size: 9px; line-height: 11px; text-align: center; border-radius: 50%; background: #fff; color: #c0392b; }
+@keyframes hlBad { 50% { box-shadow: 0 0 0 4px rgba(238,117,101,.15); } } .hl-t.bad { animation: hlBad 1.2s ease-in-out infinite; }
+.hl-none { padding: 0 12px; color: var(--bar-ink2); display: flex; align-items: center; min-height: 40px; }
+@media (max-width: 860px) { #app { grid-template-rows: 52px auto minmax(0, 1fr) auto; } #mapwrap { grid-row: 3; } #side { grid-row: 4; } .hl-row { grid-template-columns: 96px minmax(0, 1fr) 90px; gap: 10px; padding: 2px 8px; } }
+@media (prefers-reduced-motion: reduce) { .hl-t, .hl-lane { transition: none; } }
+/* the haul line alone (/?strip=1): nothing else on the page */
+.strip-only, .strip-only body { background: var(--bar); }
+.strip-only body > :not(#app):not(#join):not(script) { display: none !important; }
+.strip-only #app { display: flex; flex-direction: column; height: 100%; }
+.strip-only #app > :not(#haul) { display: none !important; }
+.strip-only #haul, .strip-only #haul:empty { display: flex; flex: 1; border: 0; justify-content: center; }
+.strip-only .hl-row { flex: 1 1 0; min-height: 0; }
 </style>
 </head>
 <body>
@@ -505,6 +541,7 @@ canvas#map:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px
       <button id="stopall" title="Stop every job and brake every machine the board drives (Shift+Esc)"><i aria-hidden="true"></i><span id="stopText">STOP ALL</span></button>
     </div>
   </header>
+  <div id="haul" role="group" aria-label="Haul line: each truck between the load and the tip"></div>
   <aside id="side"><button id="sheetGrip" aria-label="Make the panel larger or smaller" aria-expanded="true"></button>
     <div id="strip" role="group" aria-label="The fleet at a glance"></div>
     <nav id="tabs" role="tablist">
@@ -679,10 +716,10 @@ async function poll() {
     lastOk = now;
     if (!view.fitted && (S.machines.length || S.places.length)) { if (!viewBack()) fitNow(); view.fitted = true; }
     if (!document.hidden) markDirty(anyMoved || anyRec ? 320 : 0);
-    if (!document.hidden) { renderSide(); renderLog(); setConn(); renderSettings(); renderGuide(); } teamUpdate();
+    if (!document.hidden) { renderSide(); renderLog(); setConn(); renderSettings(); renderGuide(); renderHaul(); } teamUpdate();
   } catch (e) {
     needFull = true;
-    if (connected || !everConnected) { connected = false; setConn(); if (!document.hidden) markDirty(); }
+    if (connected || !everConnected) { connected = false; setConn(); if (!document.hidden) { markDirty(); renderHaul(); } }
   } finally { polling = false; if (team.soon) { team.soon = false; setTimeout(poll, 0); } }
 }
 async function pollTrails() { if (!connected || !ui.trails || document.hidden) return; try { trails = await (await fetch("/api/trails", { cache: "no-store" })).json(); markDirty(); } catch (e) {} }
@@ -4279,7 +4316,7 @@ guideEl.onclick = (e) => {
 setInterval(() => { if (!connected || document.hidden) renderGuide(); }, 1000);   // (with the game answering, each state renders it)
 // the first visit: the welcome, once the site is there. Who came as a guest gets it again the first time as a host
 const firstVisit = setInterval(() => {
-  const seen = localStorage.fbSeenHelp; if (seen && seen !== "guest") { clearInterval(firstVisit); return; }
+  const seen = localStorage.fbSeenHelp; if (STRIP_ONLY || (seen && seen !== "guest")) { clearInterval(firstVisit); return; }
   if (!connected || (seen === "guest" && !S.host)) return;
   clearInterval(firstVisit); localStorage.fbSeenHelp = S.host ? "1" : "guest"; guideSave(); if (!helpAt) openWelcome();
 }, 300);
@@ -4603,6 +4640,98 @@ function bindManualJob(card, id) {
   card.querySelectorAll("[data-mpvrm]").forEach((el) => (el.onclick = () => { const j = jobById(id), [f, i] = el.dataset.mpvrm.split(":"); if (j) api("job.set", { id, [f]: (j[f] || []).filter((_, k) => k !== +i) }); }));
 }
 
+// ======================================================================================================== the haul line
+// Each running job on one line: its load at the left end, its tip at the right. A truck sits as far along as it has got
+// on the way it drives now (run.s of run.len): loaded ones (filled) go right towards the tip, empty ones (outlined) come
+// back left. Paused marks: waiting (the why in its tooltip); red: stuck. /?strip=1 shows only this, for a small window over the game.
+const haulLeg = new Map();   // truck -> { key: the leg it is on, L: the longest route seen for that leg, f: where it was put last }
+let haulKey = "";
+const hlClamp = (x) => Math.max(0, Math.min(1, x));
+const haulShort = (n) => { const m = machine(n), d = /(\d+)\D*$/.exec(n); return ((m && m.kind) || n).charAt(0).toUpperCase() + (d ? d[1] : ""); };
+function haulPos(m) {   // { f: 0 load .. 1 tip, full, idle, toDump, L, len }
+  const r = m.run, h = haulLeg.get(m.name); if (!r) return null;
+  const st = r.st || "", leg = st === "blocked" ? r.resume || "" : st;
+  let q;
+  if (st === "loading") q = { f: 0, full: !!r.buckets };
+  else if (st === "tipping" || st === "lowering") q = { f: 1, full: st === "tipping" };
+  else if (leg === "to dump" || leg === "to load") {
+    const toDump = leg === "to dump", key = leg + "|" + ((r.dest && r.dest.name) || "");
+    let g = h && h.key === key ? h : { key, L: 0, f: h ? h.f : toDump ? 0 : 1 };
+    if (r.len > 0) { g.L = Math.max(g.L, r.len); const a = hlClamp(1 - Math.max(0, r.len - (r.s || 0)) / g.L); g.f = toDump ? a : 1 - a; }
+    haulLeg.set(m.name, g); return { f: g.f, full: toDump, toDump, L: g.L, len: r.len };
+  } else q = { f: h ? h.f : 0, full: !!r.loaded, idle: true };
+  haulLeg.set(m.name, { key: st, L: 0, f: q.f }); return q;
+}
+function haulEnds(j, ms) {
+  const pn = (id) => { const p = S.places.find((x) => x.id === id); return p ? p.name : ""; };
+  const ld = j.loader && machine(j.loader), ls = ld ? stateOf(ld) : null;
+  const atLoad = ms.filter((m) => m.run.st === "loading"), atTip = ms.filter((m) => m.run.st === "tipping" || m.run.st === "lowering");
+  const queued = ms.filter((m) => m.run.st === "to load" && Math.abs(m.v || 0) < 0.3 && (haulLeg.get(m.name) || {}).f < 0.12).length;
+  let l2, l2c = "", l2t = "";
+  if (atLoad.length) {
+    const m = atLoad[0], b = /(\d+) of (\d+) buckets/.exec(m.run.why || ""), n = b ? `${b[1]} of ${b[2]} buckets in` : j.buckets ? `${m.run.buckets || 0} of ${j.buckets} buckets in` : "loading";
+    l2 = `${nice(m.name)} · ${n}`; l2t = fleetCap(fleetNames(m.run.why || "loading"));
+  } else if (ls) { l2 = ls.short || ls.text || ""; l2t = ls.full || ls.text || ""; l2c = ls.cls === "bad" || ls.cls === "wait" ? ls.cls : ""; }
+  else l2 = j.loader ? "" : "loaded by hand";
+  if (queued) l2 += ` · ${queued} in line`;
+  const tipN = (j.tips && j.tips.n) || 0, act = (j.stats && j.stats.activeS) || 0, rate = act >= 60 ? (tipN * 3600) / act : null;
+  const r2 = atTip.length ? atTip.map((m) => `${nice(m.name)} ${m.run.st}`).join(", ") : `${tipN} tipped`;
+  const lName = pn(j.load) || pn(j.dig) || "Load", dName = pn(j.dump) || "Tip";
+  return `<div class="hl-end" title="${esc(j.name + (ld ? " · loader " + nice(ld.name) + (l2t ? ": " + l2t : "") : ""))}"><span class="hl-a"><i style="background:var(--load)">LOAD</i><b>${esc(lName)}</b></span><span class="hl-k ${l2c}">${esc(l2)}</span></div>`
+    + `<div class="hl-track"><span class="hl-cap l"></span><span class="hl-cap r"></span></div>`
+    + `<div class="hl-end r" title="${esc(j.name)}: ${tipN} tipped${rate != null ? `, ${rate.toFixed(1)} an hour` : ""}${j.paused ? " (paused)" : ""}"><span class="hl-a"><b>${esc(dName)}</b><i style="background:var(--dump)">TIP</i></span><span class="hl-k">${esc(r2)} · <span class="hl-rate">${rate != null ? rate.toFixed(1) : "–"}</span>/h${j.paused ? " · paused" : ""}</span></div>`;
+}
+function renderHaul() {
+  const box = $("haul"); if (!box) return;
+  if (!connected) { if (STRIP_ONLY) { haulKey = ""; box.innerHTML = `<div class="hl-none">${everConnected ? "Lost the board: trying again…" : "Connecting to the board…"}</div>`; } return; }
+  const jobs = S.jobs.filter((j) => j.active && j.trucks && j.trucks.length);
+  const key = jobs.map((j) => j.id + ":" + j.trucks.join(",")).join("|");
+  if (key !== haulKey) {
+    haulKey = key;
+    box.innerHTML = jobs.length ? jobs.map((j) => `<div class="hl-row" data-hl="${j.id}"></div>`).join("") : STRIP_ONLY ? `<div class="hl-none">No haul job running</div>` : "";
+  }
+  for (const j of jobs) {
+    const row = box.querySelector(`[data-hl="${j.id}"]`); if (!row) continue;
+    const ms = j.trucks.map(machine).filter((m) => m && m.run && m.run.job === j.id);
+    const ends = haulEnds(j, ms);
+    // the ends are text: written afresh; the track keeps its icons, so that they glide from one place to the next
+    if (!row.firstChild) row.innerHTML = ends;
+    else { const t = document.createElement("div"); t.innerHTML = ends; const [a, , b] = t.children; row.replaceChild(a, row.children[0]); row.replaceChild(b, row.children[2]); }
+    const tr = row.children[1], w = tr.clientWidth || 600, seen = new Set(), lanes = [], lanes2 = [];
+    const put = [];
+    for (const m of ms) {
+      const p = haulPos(m); if (!p) continue; seen.add(m.name);
+      const s = stateOf(m), r = m.run;
+      let el = tr.querySelector(`[data-n="${CSS.escape(m.name)}"]`);
+      if (!el) { el = document.createElement("span"); el.className = "hl-t"; el.dataset.n = m.name; el.style.left = (p.f * w - 15) + "px"; el.addEventListener("click", () => { if (!STRIP_ONLY) showMachine(m.name); }); tr.appendChild(el); }
+      const bad = s.cls === "bad", wait = !bad && (s.cls === "wait" || (r.st !== "loading" && r.st !== "tipping" && r.st !== "lowering" && !p.idle && Math.abs(m.v || 0) < 0.3));
+      el.className = "hl-t " + (p.full ? "full up" : "dn") + (bad ? " bad" : wait ? " wait" : "") + (p.idle ? " idle" : "");
+      el.style.setProperty("--c", hueOf(m));
+      el.textContent = p.idle ? haulShort(m.name) : p.full ? haulShort(m.name) + " ▸" : "◂ " + haulShort(m.name);
+      el.title = `${nice(m.name)} · ${p.full ? "loaded" : "empty"} · ${s.full || s.text || r.st}${(r.why && !(s.full || "").includes(r.why)) ? "\n" + fleetCap(fleetNames(r.why)) : ""}`;
+      put.push({ el, x: p.f * w, up: p.full });
+      if (r.lanes && p.L > 0) for (const [a, b] of r.lanes) {   // one-lane stretches of its route, placed the same way the truck is
+        const fa = hlClamp(1 - (p.len - a) / p.L), fb = hlClamp(1 - (p.len - b) / p.L);
+        (p.toDump ? lanes : lanes2).push(p.toDump ? [fa, fb] : [1 - fb, 1 - fa]);
+      }
+    }
+    // trucks at the same spot: side by side, not on top of each other (the ends hold a line of them)
+    for (const up of [true, false]) {
+      const g = put.filter((q) => q.up === up).sort((a, b) => a.x - b.x); let last = -1e9;
+      for (const q of g) { q.x = Math.max(q.x, last + 34); last = q.x; }
+      const over = last - w; if (over > 0) for (const q of g) q.x -= over * (q.x / Math.max(1, last));
+      for (const q of g) q.el.style.left = Math.round(q.x - 15) + "px";
+    }
+    for (const el of [...tr.querySelectorAll(".hl-t")]) if (!seen.has(el.dataset.n)) el.remove();
+    const spans = (lanes.length ? lanes : lanes2).filter(([a, b]) => b - a > 0.002).sort((a, b) => a[0] - b[0]), merged = [];
+    for (const sp of spans) { const l = merged[merged.length - 1]; if (l && sp[0] <= l[1] + 0.01) l[1] = Math.max(l[1], sp[1]); else merged.push([...sp]); }
+    const lk = merged.slice(0, 10).map(([a, b]) => `${(a * 100).toFixed(1)}:${((b - a) * 100).toFixed(1)}`).join(",");
+    if (tr.dataset.lanes !== lk) {
+      tr.dataset.lanes = lk; for (const el of [...tr.querySelectorAll(".hl-lane")]) el.remove();
+      for (const [a, b] of merged.slice(0, 10)) { const el = document.createElement("span"); el.className = "hl-lane"; el.title = "One-lane road"; el.style.left = a * 100 + "%"; el.style.width = (b - a) * 100 + "%"; tr.insertBefore(el, tr.firstChild); }
+    }
+  }
+}
 new ResizeObserver(resize).observe(cv); resize();
 setTool("select"); renderSide(true);
 </script>
