@@ -276,9 +276,9 @@ struct Cfg { double bucketKg = 5200, truckKg = 0, backOut = 5.5, speed = 2.2, cl
     // fast: on a straight, clear stretch of its way, well before the way's end, it drives this much faster than `speed` (1: never)
     // backFast: backing out of the pile along the lane it came in by, till a few metres before where it stops (m/s; the last metres at 1.8)
     // again: how far before the pile's foot it backs for another bite into the same bucket (room to lower the bucket; backOut for a full one)
-    // fullWaiting: with a truck standing ready a bucket this full goes to it (the truck's wait costs more than the last bite brings); Core::FULL with none
+    // fullWaiting: with a truck standing ready a bucket this full goes to it; 0.85 (= Core::FULL, full loads, the owner's choice): set lower to trade load for the truck's wait
     // armEarly: the boom starts up this far before the bed on the last straight of the way (it used to stand 2 s before the truck for it)
-    double fast = 1.36, backFast = 2.5, again = 3.2, fullWaiting = 0.75, armEarly = 10.5; };
+    double fast = 1.36, backFast = 2.5, again = 3.2, fullWaiting = 0.85, armEarly = 10.5; };
 enum St { OFF, TO_DIG, LOWER, PUSH, FILL, CURL, BACK, WAIT, TO_TRUCK, DUMP, LEAVE, CLEAR };
 inline const char* Name(St s) { static const char* n[] = {"off", "going to the pile", "lowering the bucket", "pushing in", "filling", "curling", "backing out", "full, waiting for a truck", "going to the truck", "dumping", "leaving the truck", "making way for a truck"}; return n[s]; }
 struct Stats { int digs = 0, dumps = 0, replans = 0, gateBack = 0, noseUp = 0, cleared = 0, noWay = 0, offWay = 0; double thinkT = 0;   // noWay: way searches that found none; offWay: left the way it planned; thinkT: s standing still planning

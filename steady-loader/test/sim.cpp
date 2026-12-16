@@ -157,7 +157,9 @@ static int ThinCase() {
         if (footMin < -1.5) { printf("   FAILED: took the face for metres short of where it is\n"); bad++; }
         if (which == 3 && (k.st.dumps < 4 || more || light)) { printf("   FAILED: a full bucket did not go straight to the truck\n"); bad++; }
         if (which == 5 && (k.st.dumps < 4 || k.st.kgMin < Core::FULL * k.cfg.bucketKg)) { printf("   FAILED: with no truck waiting it did not dig on until the bucket was full\n"); bad++; }
-        if (which == 6 && (k.st.dumps < 4 || k.st.kgMin < 0.74 * k.cfg.bucketKg || k.st.kgMin >= Core::FULL * k.cfg.bucketKg || more >= more5)) { printf("   FAILED: with a truck waiting it did not take the bucket four fifths full to it (or took a lighter one)\n"); bad++; }
+        // (the owner wants full loads: fullWaiting is FULL by default, so a waiting truck changes nothing; the shortcut is checked only when set lower)
+        if (which == 6 && k.cfg.fullWaiting < Core::FULL && (k.st.dumps < 4 || k.st.kgMin < 0.74 * k.cfg.bucketKg || k.st.kgMin >= Core::FULL * k.cfg.bucketKg || more >= more5)) { printf("   FAILED: with a truck waiting it did not take the bucket four fifths full to it (or took a lighter one)\n"); bad++; }
+        if (which == 6 && k.cfg.fullWaiting >= Core::FULL && (k.st.dumps < 4 || k.st.kgMin < Core::FULL * k.cfg.bucketKg)) { printf("   FAILED: with a truck waiting it took a bucket short of full\n"); bad++; }
         if (which == 5) more5 = more;
         if (which == 4 && (k.st.dumps < 4 || !more || k.st.kgMin < 0.8 * k.cfg.bucketKg)) { printf("   FAILED: did not dig on until the bucket was full\n"); bad++; }
     }
