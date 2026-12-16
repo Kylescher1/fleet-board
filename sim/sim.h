@@ -28,6 +28,8 @@ struct SimM {
     double carried = 0; bool earthBlade = false;  // what the blade carries (m3); its blade moves the earth (World::earth), which then also moves it
     // over rough ground (World::jolts): what it spilt and how often it stalled hitting a hole or a bump too fast
     int spills = 0, stalls = 0; double spiltKg = 0, worstJolt = 0, joltT = -1, stallT = -1;
+    // tipping: the game does not say what is in its body (kgHidden); what stays stuck in it whatever is done (stickKg)
+    bool kgHidden = false; double stickKg = 0;
     // walkers
     V2 walkTo; double pause = 0;
     Geometry G() const { return geomKnown ? geom : GeometryOf(kind); }
@@ -38,6 +40,9 @@ struct SimM {
 struct FakeLoader {
     std::string name; std::string state = "idle"; std::string loading; int bucketsIn = 0; double t0 = 0; double kg = 0;
     std::string done; bool still = false; int phase = 0; V2 home, spot, goingTo; double dig_h = 0;
+    // pours: each bucket goes into the body over its last 1.5 s ("dumping", as Steady Loader says), not all at once; a truck that
+    // stops being ready meanwhile makes it give the bucket up (dropped: as Steady Loader's "the truck moved while dumping")
+    bool pours = false, pouring = false; int dropped = 0;
 };
 
 class World {
@@ -65,6 +70,7 @@ public:
     std::shared_ptr<NavGrid> earth; double surveyEvery = 10, lastSurvey = -1e9; bool earthDirty = false;
     double bladeRate = 0.35, bladeCap = 3.0, bladeMin = -0.4, bladeMax = 1.2;   // m/s, m3, m below and above the tracks
     double cutM3 = 0, fillM3 = 0;
+    std::vector<GradeStick> sticks;   // grade sticks set in the game: in every survey
     void Resurvey();
     double EarthY(V2 p) const;
     // wheel wear (off unless RutArea is called): every tyre that rolls over the ground presses it down perPass m (a full

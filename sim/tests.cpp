@@ -1300,19 +1300,12 @@ static void TestSafetyRegressions() {
         CHECK(b.Tick(s).empty(), "no lab input or release brake after a player takes over");
         s.t = 0.4; s.m[0].drivable = true;
         CHECK(b.Tick(s).empty(), "lab test stays cancelled when control returns");
-        Cmd(b, R"({"op":"spotter.set","autoStop":true,"near":2,"stop":4})");
-        Cmd(b, R"({"op":"machine.test","name":"hauler_2","what":"creep"})");
-        Obs person; person.name = "walker_2"; person.kind = Kind::Person; person.p = {3, 0};
-        s.t = 0.6; s.m[0].v = 1; s.m.push_back(person);
-        auto out = b.Tick(s);
-        CHECK(out.size() == 1 && out[0].drive == 0 && out[0].brake == 1, "spotter brakes on the triggering tick even beyond the near-miss radius");
         b.PlanOnOwnThread(false);
         NavData nav; nav.grid = Land(100, Flat); nav.roads.push_back({"old", "Old road", {{0, 0}, {0, 20}}});
         b.SetNav(nav); b.Tick(s);
         CHECK(b.Ground() && !b.TheNet()->edges.empty(), "old site surveyed");
-        s.reset = true; s.m.pop_back(); b.Tick(s);
+        s.reset = true; b.Tick(s);
         CHECK(!b.Ground() && b.TheNet()->edges.empty(), "discard the old survey and grade sticks on reload");
-        CHECK(StateOf(b)["spotter"]["total"].Num() == 0, "no near misses carried to the new site");
     }
     // 1. plan.clear while driving must still emit a brake+park frame on the next tick
     {
@@ -1469,6 +1462,41 @@ static void TestClear() {
         CHECK((int)jj["passes"].Num() == 2, "two trees 7 m apart across the road: two passes (%d)", (int)jj["passes"].Num());
         Cmd(w.board, R"({"op":"stopall"})"); for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
     }
+    // the sides: trees up to `side` m beyond the road's edges are cleared too, not those further out or past its ends,
+    // and not one whose pass would go through water (reported as out of reach)
+    {
+        auto wetSide = [](double x, double z) { return x > 88 && x < 96.5 && z > -62 && z < -48 ? 1.0 : 0.0; };
+        auto g3 = Land(300, Flat, wetSide); g3->trees = {{106, -80}, {112, -70}, {100, -33}, {94, -55}};
+        NavData nd; nd.grid = g3; w.board.SetNav(nd); w.Step(1.0 / 60);
+        Json rr = Cmd(w.board, R"({"op":"road.set","pts":[[100,-100],[100,-40]],"oneLane":false})"); int sr = (int)rr["id"].Num();
+        snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d,"width":7,"side":0})", sr); int j0 = (int)Cmd(w.board, c)["id"].Num();
+        snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", j0); Cmd(w.board, c);
+        for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
+        CHECK(WorksJob(w.board, j0)["why"].Str().find("no trees") != std::string::npos, "no margin: the trees beside the road are not its (%s)", WorksJob(w.board, j0)["why"].Str().c_str());
+        snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d,"width":7,"side":3})", sr); Json js = Cmd(w.board, c); int j3 = (int)js["id"].Num();
+        CHECK(WorksJob(w.board, j3)["side"].Num() == 3, "the margin is kept (%s)", WorksJob(w.board, j3).Dump().c_str());
+        snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", j3); Cmd(w.board, c);
+        int got = 0; bool wet = false; auto gs = g3;
+        for (int k = 0; k < 60 * 600 && WorksJob(w.board, j3)["active"].Bool(); k++) {
+            w.Step(1.0 / 60);
+            if (D().blade < 0 && wetSide(D().p.x, D().p.z) > 0) wet = true;
+            if (D().blade < 0 && k % 30 == 0) {
+                auto n = std::make_shared<NavGrid>(*gs); size_t before = n->trees.size();
+                n->trees.erase(std::remove_if(n->trees.begin(), n->trees.end(), [&](V2 t) { return Dist(t, D().p) < 2.5; }), n->trees.end());
+                if (n->trees.size() != before) { got += (int)(before - n->trees.size()); gs = n; NavData n2; n2.grid = gs; w.board.SetNav(n2); }
+            }
+        }
+        bool far = false, end = false, inWater = false, side = false;
+        for (V2 t : gs->trees) { far |= t.x == 112; end |= t.z == -33; inWater |= t.x == 94; side |= t.x == 106; }
+        Json jj = WorksJob(w.board, j3);
+        printf("    sides: %d knocked down, %s (%s)\n", got, jj["st"].Str().c_str(), jj["why"].Str().c_str());
+        CHECK(!side && got == 1, "the tree 2.5 m beyond the edge is cleared (%d knocked)", got);
+        CHECK(far && end && inWater, "not the one further out, the one past the road's end, or the one in the water");
+        CHECK(!wet, "the blade never down in the water beside the road");
+        CHECK(jj["why"].Str().find("1 tree still standing") != std::string::npos, "the one out of reach is reported (%s)", jj["why"].Str().c_str());
+        Cmd(w.board, R"({"op":"stopall"})"); for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
+        NavData back; back.grid = g; w.board.SetNav(back); w.Step(1.0 / 60);
+    }
     // a road with no trees: nothing to do
     r = Cmd(w.board, R"({"op":"road.set","pts":[[60,0],[60,100]],"oneLane":false})"); int road2 = (int)r["id"].Num();
     snprintf(c, sizeof c, R"({"op":"grade.set","clear":true,"dozer":"dozer_2","road":%d})", road2); int job2 = (int)Cmd(w.board, c)["id"].Num();
@@ -1585,102 +1613,12 @@ static void TestDrainAndStats() {
     }
 }
 
-static void TestSpotter() {
-    printf("safety spotter: near misses, people on busy roads, last-resort stop\n");
-    auto spotJ = [](Board& b) { Json s = StateOf(b); return s["spotter"]; };
-    {   // 1. a hauler the player drives passes a person 3 m off: logged once, nothing stopped (the board cannot stop it)
-        sim::World w; w.board.PlanOnOwnThread(false);
-        w.Add("hauler_2", {0, -40}, 0); w.Add("walker_3", {3, 0}, 0); w.Find("walker_3")->pause = 1e9; w.seated = "hauler_2";
-        for (int k = 0; k < 60 * 20; k++) { auto* h = w.Find("hauler_2"); h->in.drive = 0.45; h->in.steer = 0; h->in.brake = 0; w.Step(1.0 / 60); }
-        Json sp = spotJ(w.board);
-        printf("    driven by the player: %d near miss(es), closest %.1f m at %.0f km/h\n", (int)sp["total"].Num(), sp["misses"][(size_t)0]["dist"].Num(), sp["misses"][(size_t)0]["kmh"].Num());
-        CHECK((int)sp["total"].Num() == 1 && !sp["misses"][(size_t)0]["driven"].Bool(), "one near miss, not the board's: %s", sp.Dump().c_str());
-        CHECK(sp["misses"][(size_t)0]["dist"].Num() < 3.3, "the closest it came is kept (%.1f m)", sp["misses"][(size_t)0]["dist"].Num());
-        CHECK(sp["stoppedAgo"].t == Json::NUL, "no stop for a machine the board does not drive");
-        CHECK(Cmd(w.board, R"({"op":"spotter.clear"})")["ok"].Bool() && (int)spotJ(w.board)["total"].Num() == 0, "cleared");
-    }
-    {   // 2. the board drives a truck up a road with someone standing on it: a warning; the truck's own rules hold it, no stop needed
-        sim::World w; w.board.PlanOnOwnThread(false);
-        w.Add("hauler_2", {40, -60}, 0); w.Add("walker_3", {40, 30}, 0); w.Find("walker_3")->pause = 1e9;
-        CHECK(Cmd(w.board, R"({"op":"road.set","name":"Haul road","pts":[[40,-70],[40,0],[40,70]],"oneLane":false})")["ok"].Bool(), "road");
-        w.Step(1.0 / 60);
-        CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":40,"z":65})")["ok"].Bool(), "goto");
-        bool warned = false; double closest = 1e9;
-        for (int k = 0; k < 60 * 40; k++) { w.Step(1.0 / 60); Json sp = k % 30 ? Json() : spotJ(w.board); if (k % 30 == 0 && sp["onRoads"].Size()) warned = true; closest = std::min(closest, Dist(w.Find("hauler_2")->p, w.Find("walker_3")->p)); }
-        Json sp = spotJ(w.board);
-        printf("    a person on a road the board drives on: warned %s, the truck stayed %.1f m away, %d near miss(es)\n", warned ? "yes" : "no", closest, (int)sp["total"].Num());
-        CHECK(warned, "a person on a busy road is reported");
-        CHECK(sp["stoppedAgo"].t == Json::NUL, "the truck's own rules were enough: no stop all");
-    }
-    {   // 3. the last resort: someone turns up right in front of a truck the board drives
-        sim::World w; w.board.PlanOnOwnThread(false);
-        w.Add("hauler_2", {0, -60}, 0); w.Add("walker_3", {200, 200}, 0); w.Find("walker_3")->pause = 1e9; w.Step(1.0 / 60);
-        CHECK(!spotJ(w.board)["autoStop"].Bool(), "the last-resort stop is off by default (until stale figures are cleaned up upstream)");
-        CHECK(Cmd(w.board, R"({"op":"spotter.set","autoStop":true})")["ok"].Bool(), "switched on");
-        CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60})")["ok"].Bool(), "goto");
-        for (int k = 0; k < 60 * 12; k++) w.Step(1.0 / 60);
-        auto* h = w.Find("hauler_2"); double v0 = h->v;
-        w.Find("walker_3")->p = h->p + Dir(h->hf) * 3.0;   // (out from behind something)
-        for (int k = 0; k < 60 * 5; k++) w.Step(1.0 / 60);
-        Json sp = spotJ(w.board); auto r = w.board.Runs().find("hauler_2");
-        printf("    someone 3 m in front of a truck at %.1f m/s: %s, it is now at %.2f m/s\n", v0, sp["stoppedAgo"].t == Json::NUM ? "everything stopped" : "no stop", w.Find("hauler_2")->v);
-        CHECK(v0 > 1, "it was moving (%.2f)", v0);
-        CHECK(sp["stoppedAgo"].t == Json::NUM, "the spotter stopped everything: %s", sp.Dump().c_str());
-        CHECK(r == w.board.Runs().end() || r->second.st == Run::Idle, "the truck's run is over");
-        CHECK(std::fabs(w.Find("hauler_2")->v) < 0.05, "and it stands");
-    }
-    {   // 3b. a figure that has stood still for a long time may be stale (a guest who left): logged, but no stop
-        sim::World w; w.board.PlanOnOwnThread(false);
-        w.Add("hauler_2", {0, -60}, 0); w.Add("walker_9", {0, 30}, 0); w.Find("walker_9")->pause = 1e9; w.Step(1.0 / 60);
-        Cmd(w.board, R"({"op":"spotter.set","autoStop":true})");
-        for (int k = 0; k < 60 * 35; k++) w.Step(1.0 / 60);   // it stands there for 35 s
-        CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":-10})")["ok"].Bool(), "goto");
-        for (int k = 0; k < 60 * 10; k++) w.Step(1.0 / 60);
-        auto* h = w.Find("hauler_2"); h->p = w.Find("walker_9")->p - Dir(h->hf) * 3.0;   // (a position read wrong puts it right by the figure)
-        for (int k = 0; k < 60 * 3; k++) w.Step(1.0 / 60);
-        Json sp = spotJ(w.board);
-        printf("    a figure standing still for 35 s, 3 m from a moving truck: %d near miss(es), %s\n", (int)sp["total"].Num(), sp["stoppedAgo"].t == Json::NUM ? "everything stopped" : "no stop");
-        CHECK(sp["stoppedAgo"].t == Json::NUL, "a possibly stale figure does not stop the site");
-    }
-    {   // 3c. from the review on #11: Clear removes the stop banner; a site reload (time going back) does not blind the spotter;
-        //      a dozer the board is grading with counts as board-driven
-        sim::World w; w.board.PlanOnOwnThread(false);
-        w.Add("hauler_2", {0, -60}, 0); w.Add("walker_3", {200, 200}, 0); w.Find("walker_3")->pause = 1e9; w.Step(1.0 / 60);
-        Cmd(w.board, R"({"op":"spotter.set","autoStop":true})");
-        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60})");
-        for (int k = 0; k < 60 * 12; k++) w.Step(1.0 / 60);
-        auto* h = w.Find("hauler_2"); w.Find("walker_3")->p = h->p + Dir(h->hf) * 3.0;
-        for (int k = 0; k < 60 * 3; k++) w.Step(1.0 / 60);
-        CHECK(spotJ(w.board)["stoppedAgo"].t == Json::NUM, "stopped (setup)");
-        CHECK(Cmd(w.board, R"({"op":"spotter.clear"})")["ok"].Bool() && spotJ(w.board)["stoppedAgo"].t == Json::NUL, "Clear also clears the stop");
-        w.t = 1; w.Step(1.0 / 60);   // the site reloads: game time starts again from nothing
-        w.Find("walker_3")->p = {200, 200};
-        for (int k = 0; k < 60 * 2; k++) w.Step(1.0 / 60);
-        // a player-driven pass right after the reload is still seen
-        w.seated = "hauler_2"; w.Find("walker_3")->p = w.Find("hauler_2")->p + V2{3, 25};
-        for (int k = 0; k < 60 * 10; k++) { auto* hh = w.Find("hauler_2"); hh->in.drive = 0.45; hh->in.steer = 0; hh->in.brake = 0; hh->in.park = 0; w.Step(1.0 / 60); }
-        CHECK((int)spotJ(w.board)["total"].Num() >= 1, "after a site reload the spotter still watches (%d)", (int)spotJ(w.board)["total"].Num());
-    }
-    {
-        sim::World w; w.board.PlanOnOwnThread(false);
-        { auto& x = w.Add("dozer_2", {0, -5}, 0); x.steer = Obs::Steer::Tracks; x.geom = {1.5, 1.5, 0.5, 6}; x.geomKnown = x.canDrive = true; }
-        w.Add("walker_3", {200, 200}, 0); w.Find("walker_3")->pause = 1e9;
-        NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
-        Json r = Cmd(w.board, R"({"op":"road.set","pts":[[0,0],[0,80]],"oneLane":false})"); int road = (int)r["id"].Num();
-        char c[200]; snprintf(c, sizeof c, R"({"op":"grade.set","dozer":"dozer_2","road":%d,"width":3})", road); int job = (int)Cmd(w.board, c)["id"].Num();
-        snprintf(c, sizeof c, R"({"op":"grade.start","id":%d})", job); Cmd(w.board, c);
-        bool grading = false; for (int k = 0; k < 60 * 120 && !grading; k++) { w.Step(1.0 / 60); if (std::fabs(w.Find("dozer_2")->v) > 0.6 && WorksJob(w.board, job)["st"].Str() == "grading") grading = true; }
-        CHECK(grading, "the dozer grades (setup)");
-        auto* dz = w.Find("dozer_2"); w.Find("walker_3")->p = {1.0, dz->p.z + 30};   // standing on the road it grades, 30 m ahead
-        bool warned = false; for (int k = 0; k < 60 * 2 && !warned; k++) { w.Step(1.0 / 60); if (spotJ(w.board)["onRoads"].Size()) warned = true; }
-        CHECK(warned, "a person on a road a board-driven dozer is grading is reported: %s", spotJ(w.board).Dump().c_str());
-    }
-    {   // 4. settings: kept within bounds and saved with the plan
-        Board b; CHECK(Cmd(b, R"({"op":"spotter.set","near":7,"stop":9,"autoStop":false})")["ok"].Bool(), "set");
-        Json s; Json::Parse(b.PlanJson(), s); CHECK(s["spotter"]["near"].Num() == 7 && s["spotter"]["stop"].Num() == 4 && !s["spotter"]["autoStop"].Bool(), "bounded and saved: %s", s["spotter"].Dump().c_str());
-        Board b2; std::string e; CHECK(b2.LoadPlan(b.PlanJson(), &e), "%s", e.c_str());
-        Json s2; Json::Parse(b2.PlanJson(), s2); CHECK(s2["spotter"]["near"].Num() == 7 && !s2["spotter"]["autoStop"].Bool(), "loaded back");
-    }
+static void TestOldSpotterPlan() {   // the safety spotter is gone: a plan saved while it was there still loads
+    printf("a plan with the old spotter settings\n");
+    Board b; std::string e;
+    CHECK(b.LoadPlan(R"({"fleetBoardPlan":1,"nextId":1,"places":[],"roads":[],"jobs":[],"spotter":{"near":7,"stop":2.5,"autoStop":true}})", &e), "%s", e.c_str());
+    Json s; Json::Parse(b.PlanJson(), s); CHECK(!s.Has("spotter"), "and does not save it again");
+    CHECK(!Cmd(b, R"({"op":"spotter.set","autoStop":true})")["ok"].Bool(), "spotter commands are gone");
 }
 
 
@@ -2335,14 +2273,17 @@ static double RoadBump(double x, double z) {
     }
     return y;
 }
-struct RegradeResult { bool done = false; int rounds = 0; double hi = 0, lo = 0, minClear = 1e9, near = 1e9, deepest = 0, t = 0; int conflicts = 0, loads = 0; std::string closest, why; };
-static RegradeResult RunRegrade(bool seen, bool traffic, bool crown, double minutes) {
-    sim::World w; w.board.PlanOnOwnThread(false); w.earth = Land(260, RoadBump);
+struct RegradeResult { bool done = false; int rounds = 0; double hi = 0, lo = 0, minClear = 1e9, near = 1e9, deepest = 0, t = 0, offMean = 0, offWorst = 0, spare = 0; int conflicts = 0, loads = 0; std::string closest, why, balance; };
+// extra: more of the job's settings ("depth", "gradeGroup"); lower: how far below the road's line (0.004 z) the job is
+// asked to finish, for offMean / offWorst (the finished middle of the stretch against that); sticks: grade sticks in the game;
+// s0, s1: the stretch, m along the road (from z = -70)
+static RegradeResult RunRegrade(bool seen, bool traffic, bool crown, double minutes, const char* extra = "", double lower = 0, std::vector<GradeStick> sticks = {}, int s0 = 10, int s1 = 130) {
+    sim::World w; w.board.PlanOnOwnThread(false); w.earth = Land(260, RoadBump); w.sticks = sticks;
     auto& d = w.Add("dozer_2", {6, -72}, 0); d.steer = Obs::Steer::Tracks; d.geom = {1.5, 1.5, 0.5, 6}; d.geomKnown = d.canDrive = true; d.bladeSeen = seen;
     if (traffic) { w.Add("hauler_2", {0, -95}, 0); w.Add("walker", {4, 10}, 0); }
     w.Resurvey(); w.Step(1.0 / 60);
     int road = (int)Cmd(w.board, R"({"op":"road.set","name":"Haul road","oneLane":true,"pts":[[0,-70],[0,0],[0,70]]})")["id"].Num();
-    char b[300]; snprintf(b, sizeof b, R"({"op":"regrade.set","machine":"dozer_2","road":%d,"s0":10,"s1":130,"crown":%s,"tol":0.08,"maxRounds":5})", road, crown ? "true" : "false");
+    char b[300]; snprintf(b, sizeof b, R"({"op":"regrade.set","machine":"dozer_2","road":%d,"s0":%d,"s1":%d,"crown":%s,"tol":0.08,"maxRounds":5%s})", road, s0, s1, crown ? "true" : "false", extra);
     int id = (int)Cmd(w.board, b)["id"].Num(); w.Step(1.0 / 60);
     std::vector<float> before = w.earth->y;
     Cmd(w.board, R"({"op":"lab.bladeok","name":"dozer_2"})");   // checked in the controls lab
@@ -2361,6 +2302,11 @@ static RegradeResult RunRegrade(bool seen, bool traffic, bool crown, double minu
         Json st = StateOf(w.board)["regrades"][(size_t)0]; if (!st["active"].Bool() && st["phase"].Str() != "off") { res.done = st["phase"].Str() == "done"; res.why = st["why"].Str(); break; }
     }
     Json st = StateOf(w.board)["regrades"][(size_t)0]; res.rounds = (int)st["round"].Num(); res.hi = st["hi"].Num(); res.lo = st["lo"].Num(); res.t = w.t; if (res.why.empty()) res.why = st["why"].Str();
+    res.spare = st["spareM3"].Num(); res.balance = st["balance"].Str();
+    {   // the middle of the stretch (clear of where the target eases in at its ends) against the depth asked for
+        double sum = 0; int n = 0; for (int z = s0 - 70 + 15; z <= s1 - 70 - 15; z++) for (int x = -1; x <= 1; x++) { size_t i = (size_t)(z + 130) * 260 + (x + 130); double e = w.earth->y[i] - (0.004 * z - lower); sum += e; n++; res.offWorst = std::max(res.offWorst, std::fabs(e)); }
+        res.offMean = sum / n;
+    }
     // never deeper than needed: nowhere on the road cut more than tolerance below the target (the smoothed line, here the grade itself)
     for (int z = -58; z <= 58; z++) for (int x = -2; x <= 2; x++) { size_t i = (size_t)(z + 130) * 260 + (x + 130); double target = 0.004 * z - (crown ? 0.02 * std::fabs(x) : 0); res.deepest = std::max(res.deepest, std::min((double)before[i], target) - w.earth->y[i]); }
     printf("    %s%s%s: %s in %.0f s, %d rounds; %.0f cm high, %.0f cm low; deepest under the line %.0f cm; cut %.1f m3, dropped %.1f m3; closest %.2f m (%s)%s\n", seen ? "blade height read" : "blade height counted", traffic ? ", a hauler and a person on the road" : "", crown ? ", crowned" : "",
@@ -2388,7 +2334,16 @@ static void TestRegrade() {
         r = Cmd(w.board, b); CHECK(!r["ok"].Bool() && r["error"].Str().find("The blade works") != std::string::npos, "and refused until it is checked in the lab: %s", r.Dump().c_str());
         CHECK(Cmd(w.board, R"({"op":"lab.bladeok","name":"dozer_2"})")["ok"].Bool(), "checked");
         r = Cmd(w.board, b); CHECK(r["ok"].Bool(), "then it starts: %s", r.Dump().c_str()); snprintf(b, sizeof b, R"({"op":"regrade.stop","id":%d})", id); Cmd(w.board, b);
-        std::string plan = w.board.PlanJson(), e; Board b2; CHECK(b2.LoadPlan(plan, &e) && b2.PlanJson() == plan, "a regrade job is kept in the plan");
+        // a depth to grade, and grade sticks: kept with the job; sticks of a colour there are none of: refused, and said so
+        snprintf(b, sizeof b, R"({"op":"regrade.set","id":%d,"depth":0.25,"gradeGroup":5})", id); Cmd(w.board, b); snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id);
+        r = Cmd(w.board, b); CHECK(!r["ok"].Bool() && r["error"].Str().find("no purple grade sticks") != std::string::npos, "no sticks of its colour: %s", r.Dump().c_str());
+        Json j0 = StateOf(w.board)["regrades"][(size_t)0]; CHECK(j0["depth"].Num() == 0.25 && j0["gradeGroup"].Num() == 5, "depth and grade sticks in the state: %s", j0.Dump().c_str());
+        std::string plan = w.board.PlanJson(), e; Board b2; CHECK(b2.LoadPlan(plan, &e) && b2.PlanJson() == plan && plan.find("\"depth\":0.25") != std::string::npos && plan.find("\"gradeGroup\":5") != std::string::npos, "a regrade job is kept in the plan, its depth and sticks too");
+        // finished above grade: the road has no earth for that, and the job says so before it starts
+        snprintf(b, sizeof b, R"({"op":"regrade.set","id":%d,"depth":-0.2,"gradeGroup":-1})", id); Cmd(w.board, b); snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id);
+        r = Cmd(w.board, b); j0 = StateOf(w.board)["regrades"][(size_t)0];
+        CHECK(r["ok"].Bool() && j0["shortM3"].Num() > 5 && j0["balance"].Str().find("short") != std::string::npos, "20 cm above grade: earth short, said so: %s", j0.Dump().c_str());
+        snprintf(b, sizeof b, R"({"op":"regrade.stop","id":%d})", id); Cmd(w.board, b);
     }
     RegradeResult a = RunRegrade(true, false, false, 40);
     CHECK(a.done && a.rounds <= 4 && a.hi <= 0.08 && a.lo <= 0.08, "within tolerance in a few rounds: %s", a.why.c_str());
@@ -2402,6 +2357,31 @@ static void TestRegrade() {
     CHECK(c.minClear > 0.3 && c.conflicts == 0, "no contact with the hauler (%.2f m, %s), never both ways on the one-lane road (%d)", c.minClear, c.closest.c_str(), c.conflicts);
     CHECK(c.loads >= 2, "the hauler got through: %d trips", c.loads);
     CHECK(c.near > 1.0, "keeps clear of the person: %.1f m", c.near);
+    // a depth to grade: the target that far under grade (the road's line, or yellow grade sticks 10 cm under it, set off to its
+    // sides so not all in a line), not lowered only as far as the holes need; the spoil it makes said before it starts
+    auto first = [&](const char* extra, std::vector<GradeStick> sticks) {
+        sim::World w; w.board.PlanOnOwnThread(false); w.earth = Land(260, RoadBump); w.sticks = sticks;
+        auto& d = w.Add("dozer_2", {6, -72}, 0); d.steer = Obs::Steer::Tracks; d.geom = {1.5, 1.5, 0.5, 6}; d.geomKnown = d.canDrive = true;
+        w.Resurvey(); w.Step(1.0 / 60); Cmd(w.board, R"({"op":"lab.bladeok","name":"dozer_2"})");
+        char b[300]; int road = (int)Cmd(w.board, R"({"op":"road.set","oneLane":true,"pts":[[0,-70],[0,0],[0,70]]})")["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"regrade.set","machine":"dozer_2","road":%d,"s0":10,"s1":130%s})", road, extra); int id = (int)Cmd(w.board, b)["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"regrade.start","id":%d})", id); Json r = Cmd(w.board, b); CHECK(r["ok"].Bool(), "%s: %s", extra, r.Dump().c_str());
+        Json st = StateOf(w.board)["regrades"][(size_t)0]; snprintf(b, sizeof b, R"({"op":"regrade.stop","id":%d})", id); Cmd(w.board, b); return st;
+    };
+    std::vector<GradeStick> st; for (int z = -80; z <= 80; z += 10) st.push_back({2, {z % 20 ? 7.0 : -7.0, (double)z}, 0.004 * z - 0.1});
+    st.push_back({1, {0, 0}, 5.0});   // a blue one: not theirs
+    Json f0 = first("", {}), f1 = first(R"(,"depth":0.3)", {}), f2 = first(R"(,"gradeGroup":2)", st), f3 = first(R"(,"gradeGroup":2,"depth":-0.1)", st);
+    printf("    first look, cm high at worst: %.0f on the line (lowered %.0f cm), %.0f 30 cm under it, %.0f to the sticks, %.0f on the sticks' grade; spoil %.0f, %.0f, %.0f, %.0f m3\n", f0["firstHi"].Num() * 100, f0["lowered"].Num() * 100,
+           f1["firstHi"].Num() * 100, f2["firstHi"].Num() * 100, f3["firstHi"].Num() * 100, f0["spareM3"].Num(), f1["spareM3"].Num(), f2["spareM3"].Num(), f3["spareM3"].Num());
+    double area = 120 * 4.5;
+    CHECK(std::fabs(f1["firstHi"].Num() - f0["firstHi"].Num() - (0.3 - f0["lowered"].Num())) < 0.03 && f1["lowered"].Num() == 0, "30 cm under the line: the target 30 cm down, not lowered for earth besides");
+    CHECK(std::fabs(f1["spareM3"].Num() - 0.3 * area) < 0.15 * 0.3 * area && f1["balance"].Str().find("spoil") != std::string::npos, "and the spoil said: %s", f1["balance"].Str().c_str());
+    CHECK(std::fabs(f2["firstHi"].Num() - f0["firstHi"].Num() - (0.1 - f0["lowered"].Num())) < 0.03, "to the sticks, 10 cm under the line: %.2f against %.2f", f2["firstHi"].Num(), f0["firstHi"].Num());
+    CHECK(std::fabs(f3["firstHi"].Num() - f0["firstHi"].Num() + f0["lowered"].Num()) < 0.03 && std::fabs(f3["spareM3"].Num() - f0["spareM3"].Num()) < 3, "10 cm above the sticks: on the road's line again, its earth as before: %s", f3["balance"].Str().c_str());
+    // and graded to a depth, on a stretch short enough for its spoil to go off the ends: the ruts' 30 m, 10 cm under the line
+    RegradeResult dp = RunRegrade(true, false, false, 30, R"(,"depth":0.1)", 0.1, {}, 40, 70);
+    printf("      10 cm under the line: the middle %.1f cm off on average, %.1f cm at worst; %s\n", dp.offMean * 100, dp.offWorst * 100, dp.balance.c_str());
+    CHECK(dp.done && std::fabs(dp.offMean) < 0.04 && dp.offWorst < 0.1, "graded 10 cm under the line: %s, %.2f m off on average", dp.why.c_str(), dp.offMean);
 }
 
 
@@ -2695,6 +2675,149 @@ static void TestSoak() {
     (void)pausedB;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// tipping, closed loop (TipStep): the pose is checked before the body goes up, the load is followed out, a load that sticks gets
+// two more raises at most and is then flagged (and never sent to tip again), weight or no weight
+struct TipSite { int job = 0, dump = 0; V2 mark{0, 120}; };
+static TipSite TipJob(sim::World& w, bool feeder) {
+    w.Add("hauler_2", {0, 0}, 0);
+    if (feeder) w.Add("feeder", {5.5, 120 - 5.68 - 3}, 0);   // behind the dump spot, a little to the side (out of the way there)
+    TipSite s; int load = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":0,"z":40,"h":0})")["id"].Num();
+    s.dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":0,"z":120,"h":0})")["id"].Num();
+    char b[200]; snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, s.dump); s.job = (int)Cmd(w.board, b)["id"].Num();
+    snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", s.job); Cmd(w.board, b); return s;
+}
+static Run StateOfTruck(sim::World& w) { return w.board.Runs().at("hauler_2").st; }
+static bool StepUntil(sim::World& w, double seconds, std::function<bool()> done, std::function<void()> each = nullptr) {
+    for (int k = 0; k < seconds * 60; k++) { w.Step(1.0 / 60); if (each) each(); if (done()) return true; }
+    return false;
+}
+// a hand-loaded round to the dump: `atTip` once, the tick it gets there; returns the front's distance off the mark (along its heading) when the body starts up
+struct TipRound { bool tipped = false; double eUp = 99, maxAhead = 0; int raises = 0; };
+static TipRound TipOnce(sim::World& w, double kg, std::function<void(sim::SimM&)> atTip = nullptr, V2 mark = {0, 120}) {
+    TipRound out; auto* x = w.Find("hauler_2");
+    if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; })) return out;
+    x->kg = kg; for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
+    Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
+    if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Tipping; })) return out;
+    if (atTip) atTip(*x);
+    bool wasUp = false; V2 p0 = x->p; bool rose = false;
+    out.tipped = StepUntil(w, 240, [&] { return StateOfTruck(w) == Run::ToLoad; }, [&] {
+        if (x->bed > 3 && !rose) { rose = true; out.eUp = Dot(x->p - mark, Dir(x->hf)); p0 = x->p; }
+        if (rose) out.maxAhead = std::max(out.maxAhead, Dist(x->p, p0));
+        bool up = x->bed > 30; if (up && !wasUp) out.raises++; wasUp = up;
+    });
+    return out;
+}
+static void TestSureTip() {
+    printf("tipping: the pose first, the load followed out, a stuck load flagged and never tipped again\n");
+    {   // off the mark when it stops: it creeps back onto it before the body goes up (into a feeder: within half a metre)
+        sim::World w; TipJob(w, true);
+        TipRound r = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Dir(x.hf) * 1.6; });
+        printf("    1.6 m past where it should stand: %.2f m off when the body went up\n", r.eUp);
+        CHECK(r.tipped, "tipped and went on");
+        CHECK(std::fabs(r.eUp) < 0.5, "corrected onto the mark before tipping: %.2f m off", r.eUp);
+        CHECK(LogHas(w.board, "creeps back"), "said it crept back");
+        Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
+        CHECK(tip["creeps"].Num() == 1 && !tip["flagged"].Bool() && tip["left"].Num() < 300, "its tip on its card: %s", tip.Dump().c_str());
+        CHECK(r.maxAhead < 0.3, "into a feeder no pull ahead with the body up: %.2f m", r.maxAhead);
+        // its tail meets the hopper's apron 1 m short of the mark: it stops there, learns it, and stops short of it from then on
+        w.Find("hauler_2")->wallZ = 121.0;
+        TipRound r2 = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Dir(x.hf) * 1.6; });
+        CHECK(r2.tipped && LogHas(w.board, "touched the hopper"), "learned where the hopper is (%.2f m)", r2.eUp);
+        TipRound r3 = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Dir(x.hf) * 1.6; });
+        double lip = r3.eUp - 1.0; printf("    against a hopper 1 m short: then %.2f m from it when tipping\n", lip);
+        CHECK(r3.tipped && lip > -0.05 && lip < 0.5, "stands by the hopper, not against it: %.2f m", lip);
+    }
+    {   // the load sticks (3 t stays in whatever is done): two more raises at most, flagged, and not sent to tip it again
+        sim::World w; TipSite s = TipJob(w, false); w.Find("hauler_2")->stickKg = 3000;
+        TipRound r = TipOnce(w, 10000);
+        printf("    3 t stuck: %d raises\n", r.raises);
+        CHECK(r.tipped, "goes on after all");
+        CHECK(r.raises >= 2 && r.raises <= 3, "raised again, bounded: %d", r.raises);
+        CHECK(LogHas(w.board, "stayed in the body"), "said so");
+        Json t = StateOf(w.board)["machines"]; Json run; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") run = t[i]["run"];
+        CHECK(run["tipFlag"].Str().find("3.0 t stayed") != std::string::npos && run["tip"]["flagged"].Bool(), "flagged on its card: %s", run.Dump().c_str());
+        Json jobs = StateOf(w.board)["jobs"]; CHECK(jobs.Size() == 1 && jobs[(size_t)0]["tips"]["flagged"].Num() == 1 && jobs[(size_t)0]["tips"]["retries"].Num() >= 1, "and in the job: %s", jobs[(size_t)0]["tips"].Dump().c_str());
+        // stopped and started with the 3 t still in it: it goes to be loaded, not to tip the stuck load again (the loop #28 took away)
+        char b[80]; snprintf(b, sizeof b, R"({"op":"job.stop","id":%d})", s.job); Cmd(w.board, b); for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", s.job); Cmd(w.board, b);
+        StepUntil(w, 10, [&] { return StateOfTruck(w) != Run::Idle; });
+        CHECK(StateOfTruck(w) == Run::ToLoad, "with only the stuck load in it: to be loaded (%s)", RunName(StateOfTruck(w)));
+    }
+    {   // the game does not say what is in the body: by the body's angle and time; into a feeder it never pulls ahead
+        sim::World w; TipJob(w, true); w.Find("hauler_2")->kgHidden = true;
+        TipRound r = TipOnce(w, 10000);
+        printf("    not weighed: tipped %s, %.2f m off, moved %.2f m with the body up\n", r.tipped ? "yes" : "no", r.eUp, r.maxAhead);
+        CHECK(r.tipped && r.raises == 1, "tipped once (%d)", r.raises);
+        CHECK(r.maxAhead < 0.3, "the tail stays over the hopper: %.2f m", r.maxAhead);
+        Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
+        CHECK(tip["left"].t == Json::NUL && !tip["weighed"].Bool(), "what is left not claimed: %s", tip.Dump().c_str());
+    }
+    {   // what it has in its body when the weight is not known: kept when it is taken off a job and put back; forgotten when it is a new truck
+        sim::World w; TipSite s = TipJob(w, false); auto* x = w.Find("hauler_2"); x->kgHidden = true;
+        StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; }); x->kg = 10000;
+        Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})"); StepUntil(w, 5, [&] { return StateOfTruck(w) == Run::ToDump; });
+        char b[160]; snprintf(b, sizeof b, R"({"op":"job.set","id":%d,"removeTruck":"hauler_2"})", s.job); Cmd(w.board, b); for (int k = 0; k < 120; k++) w.Step(1.0 / 60);
+        snprintf(b, sizeof b, R"({"op":"job.set","id":%d,"addTruck":"hauler_2"})", s.job); Cmd(w.board, b);
+        StepUntil(w, 10, [&] { auto it = w.board.Runs().find("hauler_2"); return it != w.board.Runs().end() && it->second.st != Run::Idle; });
+        CHECK(StateOfTruck(w) == Run::ToDump, "taken off loaded and put back: to tip (%s)", RunName(StateOfTruck(w)));
+        snprintf(b, sizeof b, R"({"op":"job.stop","id":%d})", s.job); Cmd(w.board, b); for (int k = 0; k < 60; k++) w.Step(1.0 / 60);
+        x->p = x->p + V2{90, 0}; for (int k = 0; k < 60; k++) w.Step(1.0 / 60);   // sold and bought again: turns up elsewhere
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", s.job); Cmd(w.board, b);
+        StepUntil(w, 10, [&] { return StateOfTruck(w) != Run::Idle; });
+        CHECK(StateOfTruck(w) == Run::ToLoad, "a truck that turns up elsewhere is taken for empty (%s)", RunName(StateOfTruck(w)));
+    }
+    {   // to one side of the mark: not put right by a creep, but counted and said
+        sim::World w; TipJob(w, true);
+        TipRound r = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Left(x.hf) * 1.2; });
+        Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
+        CHECK(r.tipped && tip["misses"].Num() == 1 && LogHas(w.board, "to the side of the mark"), "1.2 m to the side: a miss (%s)", tip.Dump().c_str());
+    }
+    for (int k = 0; k < 2; k++) {   // with Steady Loader: 0, weighed: a truck full by weight waits while the last bucket still pours in; 1, not weighed: what it carries from the buckets
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {30, -40}, 0); if (k) w.Find("hauler_2")->kgHidden = true;
+        int job = lay::StartJob(w, "large_loader_2", {0, 0}, 0, {0, 160}, 0, {"hauler_2"}); w.loaders.back().pours = true;
+        if (!k) lay::Do(w, "{\"op\":\"job.set\",\"id\":" + lay::N(job) + ",\"truckKg\":9000}");
+        bool sent = StepUntil(w, 400, [&] { return w.board.Runs().at("hauler_2").loads >= 1; });
+        Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
+        printf("    %s: tipped %d, buckets given up %d, carried %s\n", k ? "not weighed" : "full by weight mid-bucket", sent, w.loaders.back().dropped, tip["carried"].Dump().c_str());
+        CHECK(sent && w.loaders.back().dropped == 0, "no bucket given up for the truck leaving (%d)", w.loaders.back().dropped);
+        if (k) CHECK(!tip["weighed"].Bool() && tip["carried"].Num() > 9000 && tip["carried"].Num() < 11000 && tip["left"].t == Json::NUL, "carried from its buckets: %s", tip.Dump().c_str());
+    }
+    for (int mode = 0; mode < 3; mode++) {   // over the ground: backing in to a feeder. 0: its apron 1 m short of the mark; 1: knocked off its line on the way in
+        sim::World w; w.board.PlanOnOwnThread(false); static sim::World* lw; lw = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* s) { printf("      [%.0f] %s\n", lw->t, s); });
+        NavData d; d.grid = Land(300, Flat); w.board.SetNav(d);
+        w.Add("hauler_2", {0, 130}, 180); w.Add("feeder", {5.5, 60 - 5.68 - 3}, 0); auto* x = w.Find("hauler_2"); w.Step(1.0 / 60);
+        int load = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":0,"z":110,"h":180})")["id"].Num();
+        int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":0,"z":60,"h":0})")["id"].Num();
+        char b[200]; snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump); int job = (int)Cmd(w.board, b)["id"].Num();
+        snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", job); Cmd(w.board, b);
+        if (mode == 0) x->wallZ = 61.0;
+        if (mode == 2) x->wallZ = 62.5;   // 2: something 2.5 m short of the mark (a heap): not taken for the hopper
+
+        // knocked 5 m off its line 8 m from the mark while backing in: it pulls forward along the mark's line and backs in again
+        bool knocked = false;
+        std::function<void()> knock = [&] { const TruckRun& r = w.board.Runs().at("hauler_2"); if (mode == 1 && !knocked && r.backingIn && x->p.z < 70) { knocked = true; x->p.x += 5; x->v = 0; } };
+        auto touches = [&] { int n = 0; Json lg = StateOf(w.board)["log"]; for (size_t i = 0; i < lg.Size(); i++) n += lg[i]["text"].Str().find("touched the hopper") != std::string::npos; return n; };
+        if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; })) { CHECK(false, "mode %d: loads", mode); continue; }
+        x->kg = 10000; for (int k = 0; k < 60; k++) w.Step(1.0 / 60); Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
+        bool at = StepUntil(w, 200, [&] { return StateOfTruck(w) == Run::Tipping; }, knock);
+        double e = Dot(x->p - V2{0, 60}, Dir(x->hf));
+        printf("    %s: at the tip %.2f m in front of the mark, %.2f m to the side\n", mode == 2 ? "a heap 2.5 m short" : mode ? "knocked off its line" : "an apron 1 m short", e, x->p.x);
+        if (mode == 2) { CHECK(touches() == 0, "a heap 2.5 m out is not learned as the hopper"); continue; }
+        if (mode == 0) {
+            CHECK(at && touches() == 1 && std::fabs(e - 1.0) < 0.1, "stopped at the apron in 1.5 s, learned it (%.2f m)", e);
+            StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::ToLoad; });
+            TipRound r2 = TipOnce(w, 10000, nullptr, V2{0, 60});
+            printf("    the next load: %.2f m from the apron, touched it %d times in all\n", r2.eUp - 1.0, touches());
+            CHECK(r2.tipped && touches() == 1 && r2.eUp - 1.0 > 0.05 && r2.eUp - 1.0 < 0.5, "next time it stops short of it: %.2f m", r2.eUp - 1.0);
+        } else {
+            CHECK(knocked && at && LogHas(w.board, "pulls forward") && !LogHas(w.board, "tries again in 30 s"), "pulled forward and backed in again");
+            CHECK(std::fabs(e) < 0.6 && std::fabs(x->p.x) < 0.9, "onto the same mark (%.2f m, %.2f m to the side)", e, x->p.x);
+        }
+    }
+}
+
 // ---- scale: the board's Tick runs on the game's main thread every frame, so it must stay short with many machines and
 // pages polling State(). FLEET_ONLY=perf: 4, 10 and 20 haulers on three jobs, people about, roads with one-lane stretches,
 // three pages each asking for the state four times a second (full every 2.5 s) and for the trails every 4 s.
@@ -2760,8 +2883,8 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     bool quick = argc > 1 && !strcmp(argv[1], "quick");
     bool smoke = argc > 1 && !strcmp(argv[1], "smoke");
-    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestSpotter(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
-    TestJson(); TestCommands(); TestHandLoading(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestSpotter(); TestTeam();
+    if (const char* o = getenv("FLEET_ONLY")) { std::string s = o; if (s == "loaderfar") TestLoaderFar(); if (s == "pits") TestPits(); if (s == "end") TestBeyondEnd(); if (s == "two") TestTwoTrucks(); if (s == "real") TestRealGround(); if (s == "terrain") TestTerrain(); if (s == "haul") TestHaul(); if (s == "lane") TestLongLane(); if (s == "grade") TestGrading(); if (s == "feed") TestFeed(); if (s == "clear") TestClear(); if (s == "lanelayouts") TestLaneLayouts(); if (s == "stuck") TestStuck(); if (s == "twitch") TestTwitch(); if (s == "standing") TestStanding(); if (s == "hard") TestHardGround(); if (s == "moving") TestMoving(); if (s == "haul6") { double held = 0; int k = 0; RunResult r = RunQuarry(6, 40, 0.80, [&](sim::World& w) { if (++k == 1 && getenv("FLEET_SEED")) w.rng.seed(atoi(getenv("FLEET_SEED"))); if (k % 60) return; for (auto& kv : w.board.Runs()) if (kv.second.why.find("person") != std::string::npos) { held += 1; if (getenv("FLEET_DBG")) { auto* x = w.Find(kv.first); printf("  %.0f %s at %.0f,%.0f v %.1f s %.0f/%.0f:", w.t, kv.first.c_str(), x->p.x, x->p.z, x->v, kv.second.s, kv.second.path.Length()); for (auto& q : w.m) if (q.kind == Kind::Person) printf(" %s %.0f,%.0f -> %.0f,%.0f pause %.0f;", q.name.c_str(), q.p.x, q.p.z, q.walkTo.x, q.walkTo.z, q.pause); printf("\n"); } } }); printf("held for people %.0f truck-s\n", held); printf("haul6: %d loads, closest %.2f m (%s), %d conflicts, %d stuck\n", r.loads, r.minClear, r.closest.c_str(), r.laneConflicts, r.blocked); } if (s == "safety") TestSafetyRegressions(); if (s == "drain") TestDrainAndStats(); if (s == "spot") TestOldSpotterPlan(); if (s == "team") TestTeam(); if (s == "ghost") TestGhostWalkers(); if (s == "remote") TestRemote(); if (s == "fill") { TestFillCommands(); TestFillHaul(); } if (s == "site") { TestSiteCommands(); TestSiteGround(); TestSiteHaul(); } if (s == "roadcond") TestRoadCondition(); if (s == "roller") TestRoll(); if (s == "regrade") TestRegrade(); if (s == "rough") TestRough(); if (s == "wander") TestWander(); if (s == "soak") TestSoak(); if (s == "perf") TestPerf(); if (s == "turns") TestTurns(); if (s == "goto") TestGoto(); if (s == "person") TestPersonAndSeat(); if (s == "tip") TestSureTip(); printf("\n%d checks, %d failed\n", checks, fails); return fails ? 1 : 0; }
+    TestJson(); TestCommands(); TestHandLoading(); TestSureTip(); TestNoRoads(); TestPersonAndSeat(); TestSafetyRegressions(); TestDrainAndStats(); TestOldSpotterPlan(); TestTeam();
     TestStakedRoads(); TestGoto(); TestLoaderFar(); TestGrading(); TestFeed(); TestClear(); TestHardGround(); TestTerrain(); TestChanges(); TestBeyondEnd();
     if (!smoke) { TestTwoTrucks(); TestPits(); TestRealGround(); TestStuck(); TestTwitch(); TestMoving(); TestTurns(); TestGhostWalkers(); TestRemote(); TestSiteCommands(); TestSiteGround(); TestSiteHaul(); TestFillCommands(); TestFillHaul(); TestRoadCondition(); TestRoll(); TestRegrade(); TestRough(); TestWander(); }
     if (!quick && !smoke) TestLongLane();

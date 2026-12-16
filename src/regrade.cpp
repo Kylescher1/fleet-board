@@ -4,7 +4,11 @@
 //
 // The target: the road's surveyed line, smoothed along its length (a median over 17 m, then a mean over 21 m: a pothole,
 // a rut or a heap is gone from it, the hills are not), flat or crowned across, and lowered only as far as is needed for
-// the cuts to give the fills enough earth ("never deeper than needed").
+// the cuts to give the fills enough earth ("never deeper than needed"). Or, asked for, a depth to grade: the finished road
+// that far below (or above) grade, where grade is that line or the grade sticks of a colour (Board::GradeOf along the
+// road's middle). Then the line is not lowered for earth: the depth asked for is kept, and the job says how far the cuts
+// and fills are from balancing (earth short for the fills, or spoil, pushed off the ends of the stretch). Within a few
+// metres of the stretch's ends the target eases from the ground's line to that depth, as the ground beyond is not graded.
 //
 // The blade: written to the input set as "dozer blade input" in the mod's settings (the glue says whether one is set; the
 // job will not start without). Its height comes from the "<dozer>_blade" part's place where the game lists one, else it is
@@ -37,6 +41,18 @@ void ReadRegrade(Regrade& g, const Json& j) {
     num("width", g.width, 0, 20); num("crownPct", g.crownPct, 0, 6); num("tol", g.tol, 0.02, 0.5);
     double r = g.maxRounds; num("maxRounds", r, 1, 20); g.maxRounds = (int)r;
     if (j.Has("crown")) g.crown = j["crown"].Bool();
+    num("depth", g.depth, -2, 3); if (std::fabs(g.depth) < 0.0005) g.depth = 0;
+    if (j.Has("gradeGroup") && j["gradeGroup"].t == Json::NUM) { int k = (int)j["gradeGroup"].Num(); g.gradeGroup = k < 0 || k > 7 ? -1 : k; }
+}
+
+static const char* const STICKS[8] = {"red", "blue", "yellow", "green", "black", "purple", "pink", "cyan"};   // as the page's STICK_COLOURS
+// the cuts and fills against each other, when they are far enough apart to say so ("" when they balance)
+static std::string Balance(const Regrade& g) {
+    char b[160];
+    if (g.shortM3 > 0.5) snprintf(b, sizeof b, "about %.1f m3 of earth short for the fills: the low spots will be left low", g.shortM3);
+    else if (g.spareM3 > 0.5) snprintf(b, sizeof b, "about %.1f m3 of spoil over: pushed off the ends of the stretch", g.spareM3);
+    else return "";
+    return b;
 }
 
 Regrade* Board::FindRegrade(int id) { for (auto& g : regrades) if (g.id == id) return &g; return nullptr; }
@@ -91,14 +107,33 @@ bool Board::RegradeSetup(Regrade& g, std::string& err) {
     std::vector<double> med(ns), prof(ns);
     for (int i = 0; i < ns; i++) { std::vector<double> v; for (int k = std::max(0, i - 8); k <= std::min(ns - 1, i + 8); k++) v.insert(v.end(), xs[k].begin(), xs[k].end()); med[i] = Median(v); }
     for (int i = 0; i < ns; i++) { double s = 0; int c = 0; for (int k = std::max(0, i - 10); k <= std::min(ns - 1, i + 10); k++) s += med[k], c++; prof[i] = s / c; }
-    g.prof = prof; g.prof.push_back(prof.back());
-    // lowered only as far as the fills need it to be
-    g.delta = 0; g.shortM3 = 0;
-    for (double d = 0; d >= -0.15 - 1e-9; d -= 0.005) {
-        g.delta = d; double cut = 0, fill = 0;
-        for (int i = 0; i < ns; i++) { int k = 0; for (double lat = -W / 2 + 0.25; lat <= W / 2 - 0.2; lat += 0.5, k++) { if (k >= (int)xs[i].size()) break; double e = xs[i][k] - RegradeTarget(g, i, lat); (e > 0 ? cut : fill) += std::fabs(e) * 0.5; } }
-        g.shortM3 = std::max(0.0, fill - cut); if (cut >= fill) break;
+    // grade: that line, or the grade sticks' (the plane through the nearest of the colour, at each metre along the middle);
+    // the target that depth below it, eased in from the line over the stretch's first and last few metres
+    bool asked = g.gradeGroup >= 0 || g.depth != 0;
+    if (asked) {
+        std::vector<double> want(ns);
+        for (int i = 0; i < ns; i++) {
+            double gy = prof[i];
+            if (g.gradeGroup >= 0) {
+                Place q; q.gradeGroup = g.gradeGroup; double h; q.p = LinePt(g, i, 0, &h); q.h = h; double sl;
+                if (!GradeOf(q, gy, sl)) { char b[120]; snprintf(b, sizeof b, "no %s grade sticks within 80 m of the road %d m along the stretch", STICKS[g.gradeGroup], i); err = b; return false; }
+            }
+            want[i] = gy - g.depth;
+        }
+        auto ramp = [&](double off) { return Cl(std::fabs(off) / 0.12, 3.0, std::max(3.0, g.L / 3)); };   // no steeper than about 12% to the depth
+        double R0 = ramp(want[0] - prof[0]), R1 = ramp(want[ns - 1] - prof[ns - 1]);
+        for (int i = 0; i < ns; i++) prof[i] += (want[i] - prof[i]) * std::min({1.0, i / R0, (ns - 1 - i) / R1});
     }
+    g.prof = prof; g.prof.push_back(prof.back());
+    // lowered only as far as the fills need it to be (to the road's own line and no depth asked: else the depth is kept)
+    auto balance = [&](double& cut, double& fill) {
+        cut = fill = 0;
+        for (int i = 0; i < ns; i++) { int k = 0; for (double lat = -W / 2 + 0.25; lat <= W / 2 - 0.2; lat += 0.5, k++) { if (k >= (int)xs[i].size()) break; double e = xs[i][k] - RegradeTarget(g, i, lat); (e > 0 ? cut : fill) += std::fabs(e) * 0.5; } }
+    };
+    g.delta = 0; double cut = 0, fill = 0;
+    if (!asked) for (double d = 0; d >= -0.15 - 1e-9; d -= 0.005) { g.delta = d; balance(cut, fill); if (cut >= fill) break; }
+    else balance(cut, fill);
+    g.shortM3 = std::max(0.0, fill - cut); g.spareM3 = std::max(0.0, cut - fill);
     // lanes: as the grading job's passes (board_works.cpp): blade widths side by side, overlapping by 15% at least
     g.lanes.clear(); int nl = std::max(1, (int)std::ceil((W - set.bladeWidth) / (set.bladeWidth * 0.85) - 1e-6) + 1);
     for (int k = 0; k < nl; k++) g.lanes.push_back(nl == 1 ? 0 : -(W - set.bladeWidth) / 2 + std::max(0.0, W - set.bladeWidth) * k / (nl - 1));
@@ -245,7 +280,8 @@ void Board::StepRegrade(Regrade& g, TruckRun& r, const MachineView& m, Controls&
             RoadWear& w = wear[g.road]; w.metres = 0; w.slow = 1; w.slowN = 0; w.roughOf = nullptr; w.graded = now; w.jobs++;
             g.ph = Regrade::Ph::Done; g.active = false; g.why = "done: within " + std::to_string((int)std::lround(g.tol * 100)) + " cm after " + std::to_string(g.round) + (g.round == 1 ? " round" : " rounds"); Log(0, "%s: %s", g.name.c_str(), g.why.c_str()); r.why = g.why; break; }
         if (g.round >= g.maxRounds) {
-            snprintf(b, sizeof b, "stopped after %d rounds: still %.0f cm high, %.0f cm low at worst%s", g.round, g.worstHi * 100, g.worstLo * 100, g.shortM3 > 0.5 ? ": the road has too little earth for its holes" : "");
+            snprintf(b, sizeof b, "stopped after %d rounds: still %.0f cm high, %.0f cm low at worst%s", g.round, g.worstHi * 100, g.worstLo * 100,
+                     g.shortM3 > 0.5 ? ": the road has too little earth for its holes" : g.spareM3 > 0.5 && (g.gradeGroup >= 0 || g.depth != 0) ? ": more spoil than it can push off the ends" : "");
             g.ph = Regrade::Ph::Failed; g.active = false; g.why = b; r.why = b; Log(2, "%s: %s", g.name.c_str(), b); break;
         }
         g.round++; RegradeEval(g, true); if (g.plan.empty()) { g.ph = Regrade::Ph::Done; g.active = false; g.why = "done"; break; }
@@ -258,12 +294,13 @@ void Board::StepRegrade(Regrade& g, TruckRun& r, const MachineView& m, Controls&
 Json Board::RegradeJ(const Regrade& g, bool run) const {
     Json o = Json::Obj(); o.Set("id", g.id); o.Set("name", g.name); o.Set("machine", g.machine); o.Set("road", g.road); o.Set("s0", g.s0); o.Set("s1", g.s1);
     o.Set("width", g.width); o.Set("crown", g.crown); o.Set("crownPct", g.crownPct); o.Set("tol", g.tol); o.Set("maxRounds", g.maxRounds);
+    o.Set("gradeGroup", g.gradeGroup); o.Set("depth", g.depth);
     if (!run) return o;
     o.Set("active", g.active); o.Set("phase", PhName(g.ph)); o.Set("why", g.why); o.Set("round", g.round); o.Set("pass", g.pass); o.Set("passes", g.passes);
     {   // the road's condition, as the grading jobs keep it (board_works.cpp)
         std::vector<V2> line; if (RoadLine(g.road, line)) { auto it = wear.find(g.road); double len = 0; for (size_t i = 1; i < line.size(); i++) len += Dist(line[i - 1], line[i]); o.Set("cond", Condition(g.road, it != wear.end() ? it->second : RoadWear(), len)); }
     }
-    if (!g.prof.empty()) { o.Set("hi", g.worstHi); o.Set("lo", g.worstLo); o.Set("firstHi", g.firstHi); o.Set("firstLo", g.firstLo); o.Set("lowered", -g.delta); o.Set("shortM3", g.shortM3); o.Set("length", g.L); o.Set("lanes", (int)g.lanes.size()); }
+    if (!g.prof.empty()) { o.Set("hi", g.worstHi); o.Set("lo", g.worstLo); o.Set("firstHi", g.firstHi); o.Set("firstLo", g.firstLo); o.Set("lowered", -g.delta); o.Set("shortM3", g.shortM3); o.Set("spareM3", g.spareM3); o.Set("balance", Balance(g)); o.Set("length", g.L); o.Set("lanes", (int)g.lanes.size()); }
     return o;
 }
 
@@ -304,7 +341,9 @@ bool Board::RegradeCommand(const std::string& op, const Json& c, Json& out) {
     char b[220]; snprintf(b, sizeof b, "%s: %s on %.0f m of road, %zu lanes; %.0f cm high and %.0f cm low at worst%s", g->name.c_str(), n.c_str(), g->L, g->lanes.size(), g->worstHi * 100, g->worstLo * 100,
                           g->delta < -0.004 ? (", the line lowered " + std::to_string((int)std::lround(-g->delta * 100)) + " cm to have earth enough for the holes").c_str() : "");
     Log(0, "%s", b);
-    if (g->shortM3 > 0.5) Log(1, "%s: about %.1f m3 of earth short for the holes even so: they will be left a little low", g->name.c_str(), g->shortM3);
+    if (g->gradeGroup >= 0 || g->depth != 0) Log(0, "%s: to %s, %.0f cm %s it", g->name.c_str(), g->gradeGroup >= 0 ? (std::string(STICKS[g->gradeGroup]) + " grade sticks").c_str() : "the road's line", std::fabs(g->depth) * 100, g->depth >= 0 ? "below" : "above");
+    if (g->gradeGroup >= 0 || g->depth != 0) { if (std::string bal = Balance(*g); !bal.empty()) Log(1, "%s: cut and fill do not balance: %s", g->name.c_str(), bal.c_str()); }
+    else if (g->shortM3 > 0.5) Log(1, "%s: about %.1f m3 of earth short for the holes even so: they will be left a little low", g->name.c_str(), g->shortM3);
     if (g->plan.empty()) { g->ph = Regrade::Ph::Done; g->why = "already within " + std::to_string((int)std::lround(g->tol * 100)) + " cm: nothing to do"; Log(0, "%s: %s", g->name.c_str(), g->why.c_str()); return ok(g->id); }
     g->active = true; RegradeLeg(*g, r, *m);
     return ok(g->id);
