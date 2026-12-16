@@ -120,7 +120,8 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     std::lock_guard<std::mutex> l(mu);
     if (snap.reset || snap.t < now - 0.5) {
         // site reloaded or switched: stop active jobs/runs/tests and clear stale timestamps & locks
-        for (auto& j : jobs) { j.active = false; j.paused = false; j.draining = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
+        for (auto& j : jobs) { j.active = false; j.paused = false; j.draining = false; DiggerWithdraw(j, "the site was reloaded"); if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
+        for (auto& kv : diggerCals) if (kv.second.s.state == FLEET_DIGGER_ASKED || kv.second.s.state == FLEET_DIGGER_RUNNING) { kv.second.s.state = FLEET_DIGGER_NONE; snprintf(kv.second.s.note, sizeof kv.second.s.note, "not set up (the site was reloaded)"); }
         for (auto& kv : runs) StopRun(kv.second, "site reloaded");
         for (auto& x : rolls) if (x.active) EndRoll(x, "site reloaded");
         for (auto& g : regrades) if (g.active) StopRegrade(g, "site reloaded");
@@ -197,6 +198,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     PumpNav(); PumpCond();
     for (auto it = badSpots.begin(); it != badSpots.end();) if (now > it->until || it->t > now + 1) { Log(0, "the bad ground at %.0f, %.0f (%s) is no longer avoided: its time is up", it->p.x, it->p.z, it->what.c_str()); it = badSpots.erase(it); } else ++it;
     SiteTick();   // an ore site: on to its next dig point when this one is dug
+    DiggerTick();   // an excavator just set up: its job's places fitted to its reach, and the job that waited for it starts (board_digger.cpp)
 
     BringLoaders();   // a job's loader that is far from its dig
     Coordinate();     // the trucks' plans against each other: who goes first where they meet (board_route.cpp)
@@ -368,6 +370,7 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
         r.goal = fullSite; r.resume = Run::ToDump; r.st = Run::Blocked; r.t0 = now; r.why = w; r.path = Path(); r.ask = r.planning = false; return;
     }
     if (!p && goal != -1) { r.st = Run::Idle; r.why = "no place to drive to"; return; }
+    if (st != Run::ToLoad) { r.relevels = 0; r.levelTried.clear(); }   // (a new visit to the load place: re-levelling afresh)
     if (goal != r.viaGoal || st != r.viaSt) { r.viaDone = 0; r.viaGoal = goal; r.viaSt = st; }   // (waypoints: counted per leg)
     if (goal != r.goal || st != r.st) { r.trips++; r.ticket = now - (st == Run::ToDump ? 60 : 0); }   // a new trip, a new line (the same leg again keeps its line, and its place in the queue)
     r.sPlan = -1;
@@ -1473,6 +1476,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         bool byKg = j && j->truckKg > 0 && m.o.kgKnown && m.o.kg >= j->truckKg;
         r.why = j && !j->loader.empty() ? "loading: " + std::to_string(r.bucketsIn) + " of " + std::to_string(want) + " buckets" : "waiting for Send (loaded by hand)";
         if (j && !j->loader.empty()) { auto li = loaders.find(j->loader); if (li == loaders.end() || li->second.repT < 0 || now - li->second.repT > 3) r.why = "waiting for Send: Steady Loader is not running, load it by hand"; }
+        if (j && !r.loaded && !r.sendNow && !byKg && LevelStep(r, m, *j)) return;   // refused for its lean: on to flatter ground (board_level.cpp)
         if ((r.loaded || r.sendNow || byKg) && j && !j->loader.empty() && Pouring(j->loader, r.name) && (r.pourSince < 0 || now - r.pourSince < 15)) {
             if (r.pourSince < 0) { r.pourSince = now; } r.why = "loading: the last bucket is going in"; return; }
         r.pourSince = -1;
@@ -1663,6 +1667,8 @@ std::string Board::LoaderStatus(const Job& j) const {
     std::string s = it->second.rep.state;
     if (it->second.rep.problem[0]) s += std::string(": ") + it->second.rep.problem;
     else if (s == "full, waiting for a truck") s += WaitsFor(j);
+    if (const Place* lp = FindPlace(j.load)) if (auto L = levelAt.find(lp->id); L != levelAt.end() && L->second.gaveUp && Dist(L->second.at, lp->p) < 0.05)
+        s += ". " + lp->name + " stands on a slope: the trucks cannot stand level enough there to be loaded, move the load place to flatter ground";
     return s;
 }
 // Full and waiting for a truck: what the board knows of the trucks, so the card does not only say "waiting" while one stands at
@@ -1865,7 +1871,7 @@ std::string Board::State(bool full) {
     o.Set("machines", std::move(ms));
     Json js = Json::Arr();
     for (auto& jb : jobs) {
-        Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
+        Json x = JobJ(jb); x.Set("loaderStatus", LoaderStatus(jb)); if (jb.startAfterSetup) x.Set("settingUp", true); if (const Ver* v = VerOf("job:" + std::to_string(jb.id))) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); }
         int loads = 0, tips = 0, flagged = 0, retries = 0, misses = 0, posed = 0, lineups = 0; double leftKg = 0, sideSum = 0, turnSum = 0, sideMax = 0, turnMax = 0;
         double td = 0, tl = 0, tu = 0, tw = 0, tb = 0;
         for (auto& t : jb.trucks) {
@@ -2220,6 +2226,8 @@ Json Board::CommandLocked(const Json& c) {
         if (c.Has("loader")) {
             std::string prevLoader = j->loader;
             std::string l = c["loader"].Str();
+            if (!l.empty() && l != prevLoader) if (std::string w = DiggerCannot(l); !w.empty()) return Err(l + " cannot be a job's loader: " + w);   // (board_digger.cpp)
+            if (l != prevLoader) DiggerWithdraw(*j, "another loader was chosen");
             for (auto& o : jobs) if (&o != j && o.loader == l && !l.empty()) { o.loader.clear(); o.active = false; Log(1, "%s moved from %s to %s", l.c_str(), o.name.c_str(), j->name.c_str()); }
             j->loader = l;
             if (!prevLoader.empty() && prevLoader != l) loaders[prevLoader].orderVersion++;
@@ -2246,6 +2254,7 @@ Json Board::CommandLocked(const Json& c) {
     }
     if (op == "job.del") {
         int id = (int)c["id"].Num(); Job* j = FindJob(id); if (!j) return Err("no such job");
+        DiggerWithdraw(*j, "its job was deleted");
         j->trucks.clear(); j->active = false; JobChanged(*j);
         jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [&](const Job& x) { return x.id == id; }), jobs.end());
         return Ok();
@@ -2257,10 +2266,15 @@ Json Board::CommandLocked(const Json& c) {
             if (!j->load || !j->dump) return Err("set a load place and a dump place first");
             if (j->trucks.empty() && j->loader.empty()) return Err("add a truck or a loader first");
             if (!j->loader.empty() && !j->dig) return Err("set the loader's dig place first");
-            if (std::string w = DiggerNotReady(j->loader); !w.empty()) return Err(w);   // (board_digger.cpp)
+            if (std::string w = DiggerCannot(j->loader); !w.empty()) return Err(j->loader + " cannot be a job's loader: " + w);   // (board_digger.cpp)
             if (const Place* d = FindPlace(j->dig); d && !j->loader.empty()) if (std::string w = DiggerDigOff(j->loader, d->p); !w.empty()) return Err(w);
             if (const Place* f = FindPlace(j->dump); f && f->kind == PlaceKind::FillSite && !FillFull(*f).empty()) return Err(FillFull(*f) + ": mark more area, set a higher target or start it over");
             if (const DigSite* s = j->site ? FindSite(j->site) : nullptr) if (s->cur >= (int)s->cells.size()) return Err(s->name + " is dug out: press Start over on it, or take it off the job");
+            if (!j->active && IsDigger(j->loader) && !DiggerNotReady(j->loader).empty()) {   // an excavator not set up: its setup first, then the job starts (DiggerTick)
+                if (std::string w = DiggerAsk(j->loader); !w.empty()) return Err(w);
+                j->startAfterSetup = true; Log(1, "%s starts once %s is set up (about a minute: get out of it and stand 15 m clear)", j->name.c_str(), j->loader.c_str());
+                Json o = Ok(); o.Set("settingUp", true); return o;
+            }
             bool fresh = !j->active;
             if (fresh) j->activeS = 0;
             for (const auto& tn : j->trucks) {
@@ -2271,7 +2285,7 @@ Json Board::CommandLocked(const Json& c) {
                 }
             }
             j->active = true; j->paused = false; j->draining = false; Log(1, "%s started", j->name.c_str());
-        } else if (op == "job.stop") { j->active = false; j->paused = false; j->draining = false; Log(1, "%s stopped", j->name.c_str()); }
+        } else if (op == "job.stop") { DiggerWithdraw(*j, "the job was stopped"); j->active = false; j->paused = false; j->draining = false; Log(1, "%s stopped", j->name.c_str()); }
         else if (op == "job.pause") { if (j->active) { j->paused = true; Log(1, "%s paused", j->name.c_str()); } }
         else if (op == "job.drain") {
             if (!host) return Err("only the host's game can finish jobs");
@@ -2296,13 +2310,15 @@ Json Board::CommandLocked(const Json& c) {
                 } else StopRun(r, "finished for the shift");
             }
         }
-        else { j->paused = false; Log(1, "%s goes on", j->name.c_str()); }
+        else { if (std::string w = DiggerNotReady(j->loader); !w.empty() && j->paused) return Err(w + " (Stop the job, then Start it: that sets it up first)");
+               j->paused = false; Log(1, "%s goes on", j->name.c_str()); }
         if (!j->loader.empty()) loaders[j->loader].orderVersion++;
         return Ok();
     }
     if (op == "dig.here") {   // the one-click way: this loader digs here; makes the job and a load place when missing
         std::string l = c["loader"].Str(); V2 p;
         if (l.empty() || !readV(c, p)) return Err("loader, x and z are needed");
+        if (std::string w = DiggerCannot(l); !w.empty()) return Err(l + " cannot be a job's loader: " + w);   // (board_digger.cpp)
         double h = c["h"].Num() * DEG;
         if (IsDigger(l)) DiggerSnapDig(l, p);   // an excavator digs only so far out from it (board_digger.cpp)
         Job* j = JobOfLoader(l);
@@ -2398,6 +2414,8 @@ Json Board::CommandLocked(const Json& c) {
         return Ok();
     }
     if (op == "stopall") {
+        for (auto& j : jobs) DiggerWithdraw(j, "STOP was pressed");
+        for (auto& kv : diggerCals) if (kv.second.s.state == FLEET_DIGGER_ASKED || kv.second.s.state == FLEET_DIGGER_RUNNING) { kv.second.s.state = FLEET_DIGGER_NONE; snprintf(kv.second.s.note, sizeof kv.second.s.note, "not set up (STOP was pressed)"); Log(1, "%s: excavator setup stopped", kv.first.c_str()); }
         for (auto& j : jobs) { j.active = false; j.paused = false; j.draining = false; if (!j.loader.empty()) loaders[j.loader].orderVersion++; }
         for (auto& kv : runs) if (kv.second.st != Run::Idle) StopRun(kv.second, "everything stopped");
         for (auto& kv : tests) kv.second.until = 0;

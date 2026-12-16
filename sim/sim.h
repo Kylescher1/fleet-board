@@ -25,6 +25,7 @@ struct SimM {
     // another player's machine (multiplayer): the board hears where it is every newsEvery s, as long as news is on
     bool remote = false, news = true; double newsEvery = 0.1, newsT = -1, newsH = 0, newsG = 0; V2 newsP;
     double vmax = 9;                              // top speed, m/s (a roller: slow)
+    std::string digWhyNot;                        // an excavator Steady Loader cannot read (as the glue says of the game's own one)
     bool bladeCtl = true, bladeSeen = true;       // the glue has its blade input set; its blade's height is read (as the "_blade" part's)
     double carried = 0; bool earthBlade = false;  // what the blade carries (m3); its blade moves the earth (World::earth), which then also moves it
     // over rough ground (World::jolts): what it spilt and how often it stalled hitting a hole or a bump too fast
@@ -46,10 +47,16 @@ struct FakeLoader {
     bool pours = false, pouring = false; int dropped = 0;
     // refuses: it does not take a truck the board calls ready, and says why in its report's problem ("" as an older Steady Loader)
     bool refuses = false; std::string problem;
+    // judges: as Steady Loader does (ready.h), it takes a truck only when it has stood still a second and stands about level: its lean
+    // read off the ground under the truck's rear frame (World::hills, else the board's ground); refused for 2 s, it says why (problem)
+    bool judges = false; std::map<std::string, V2> stillP; std::map<std::string, int> stillN; std::string vetoKey; double vetoT = -1; int refusedLean = 0; double worstLeanDeg = 0;
     // waits: as Steady Loader does, full it backs out 7 m from the pile and waits there for a truck (not to and fro as above).
     // clears: and, as Steady Loader does now (core.h MakeWay, from the board's FleetBoardLoadWay), it does not wait on the trucks'
     // way in, and moves clear for a truck that has stood waiting for it for 10 s. madeWay: how often it did (2: only that, as if neither the way in nor the truck's way were known)
     bool waits = false; int clears = 0; int madeWay = 0; V2 waitAt; bool full = false; double digT = -1; sl::WayKeeper keeper;
+    // an excavator: answers the board's setup ask as Steady Loader does (digger_glue.inl): not with anyone in it or within 15 m; it then
+    // runs setupSeconds and puts what it "found" (setupFails: a reason instead). setupBegun: how often it began; setupNotes: its notes
+    bool digger = false, setupFails = false; double setupSeconds = 40, setupT = -1; int setupBegun = 0; double reachMin = 2.8, reachMax = 5.5;
 };
 
 class World {

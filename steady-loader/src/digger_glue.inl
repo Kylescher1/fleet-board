@@ -1,10 +1,11 @@
 // Steady Loader: the game glue for excavators (digger.h), included by game.cpp inside its namespace after everything the loaders use.
-// An excavator works only for a Fleet Board job, and only once its setup has been run from the board's controls lab:
+// An excavator works only for a Fleet Board job, and only once its setup has been run (the board asks for it: see "setup" below):
 //   seen:  a machine of the mods' class (builds.h dataVtable) whose bodies are an excavator's (mod_digger.inl). Its controls are its own
 //          list, written at row + MOD_INPUTS + 4 k, as Fleet Board writes a mod's dump truck's (seen working in the game).
-//   setup: asked by the board (FleetBoardDiggerGet says ASKED) while nobody sits in it and nobody stands near: each control that may be
-//          a joint's is moved a little each way and the joints watched (digger.h Setup). What it found goes back to the board, which
-//          keeps it with its plan (FleetBoardDiggerPut).
+//   setup: asked by the board (FleetBoardDiggerGet says ASKED: a job with it was started before it was set up, or its Set up button)
+//          while nobody sits in it and nobody stands near: each control that may be a joint's is moved a little each way and the joints
+//          watched (digger.h Setup). How far it has got, and at the end what it found, goes back to the board, which keeps it with its
+//          plan (FleetBoardDiggerPut). Once the board no longer asks (the job stopped, STOP, Cancel), it lets go of the levers at once.
 //   job:   the board's order (dig place, trucks, buckets per truck), as for a loader; the cycle is digger.h's Digger.
 // NOT seen in the game yet: any of it on a real excavator. The game's own excavator is used only if it turns out to be of the mods'
 // class; otherwise a line in the log says what it is, and the board is told it cannot be worked.
@@ -16,7 +17,7 @@ struct DigUnit {
     ModDigger md; dig::Setup setup; dig::Digger core; BoardLink link;
     bool ordered = false, active = false, go = false, failed = false, setupOn = false, calOk = false, writing = false;
     std::vector<int> used;                         // the controls it writes
-    int sayT = 0, pollT = 0, brake = -1; unsigned ver = 0; std::string problem, calKind;
+    int sayT = 0, pollT = 0, brake = -1; unsigned ver = 0; std::string problem, calKind, setupSaid;
     std::map<std::string, int> ids;
     int Id(const std::string& n) { return ids.emplace(n, (int)ids.size() + 1).first->second; }
     std::string NameOf(int id) const { for (auto& k : ids) if (k.second == id) return k.first; return ""; }
@@ -129,22 +130,26 @@ void TickDigger(DigUnit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool
     // the setup the board keeps, or asks for
     FleetDiggerSetup have{}; bool got = u.link.DiggerGet(u.name.c_str(), &have);
     if (got && have.state == FLEET_DIGGER_DONE && !u.calOk) {
-        if (u.kind != have.kind) { if (!u.failed) ml->Log(MOD, "%s: its setup was made on a %s, and this is a %s: run the setup again", u.name.c_str(), have.kind, u.kind.c_str()); u.problem = "its setup was made on another kind of machine: run its setup again in the controls lab"; }
+        if (u.kind != have.kind) { if (!u.failed) ml->Log(MOD, "%s: its setup was made on a %s, and this is a %s: run the setup again", u.name.c_str(), have.kind, u.kind.c_str()); u.problem = "its setup was made on another kind of machine: stop its job and press Set up this excavator on the job card"; }
         else { dig::Cal c; c.ok = true; for (int j = 0; j < 4; j++) { c.input[j] = have.input[j]; c.sign[j] = have.sign[j] < 0 ? -1 : 1; c.rate[j] = have.rate[j]; } c.open = have.bucket_open; c.curl = have.bucket_curl; c.reachMin = have.reach_min; c.reachMax = have.reach_max; c.tail = have.tail;
-            bool sane = true; for (int j = 0; j < 4; j++) sane = sane && c.input[j] >= 0 && c.input[j] < (int)u.md.ctl.size() && c.rate[j] > 0.01; if (sane) { u.core.cal = c; u.calOk = true; u.problem.clear(); } else u.problem = "its setup does not fit this machine: run its setup again"; }
+            bool sane = true; for (int j = 0; j < 4; j++) sane = sane && c.input[j] >= 0 && c.input[j] < (int)u.md.ctl.size() && c.rate[j] > 0.01; if (sane) { u.core.cal = c; u.calOk = true; u.problem.clear(); } else u.problem = "its setup does not fit this machine: stop its job and press Set up this excavator on the job card"; }
     }
     if (got && have.state != FLEET_DIGGER_DONE) u.calOk = false;
     bool clear = true; if (ok) for (const V2& p : sc.people) clear = clear && Dist(p, in.c) > (u.calOk ? u.core.cal.reachMax : 12) + 3;
     if (got && have.state == FLEET_DIGGER_ASKED && !u.setupOn && ok && !seated && u.mine && !lost && canStart) {
         if (!clear) { if (++u.sayT >= 30) { u.sayT = 0; u.link.DiggerPut(u.name.c_str(), DigPut(u, FLEET_DIGGER_ASKED, nullptr, "waits: everybody must stand clear of its reach (15 m or more)")); } }
-        else { std::array<std::vector<int>, dig::NJ> c; std::vector<int> r; DigCandidates(u.md.ctl, c, r, u.brake); u.setup.Start((int)u.md.ctl.size(), c, r); u.used = r; for (auto& l : c) u.used.insert(u.used.end(), l.begin(), l.end()); u.setupOn = true; u.go = false; u.calOk = false;
+        else { std::array<std::vector<int>, dig::NJ> c; std::vector<int> r; DigCandidates(u.md.ctl, c, r, u.brake); u.setup.Start((int)u.md.ctl.size(), c, r); u.used = r; for (auto& l : c) u.used.insert(u.used.end(), l.begin(), l.end()); u.setupOn = true; u.go = false; u.calOk = false; u.setupSaid.clear();
             ml->Log(MOD, "%s: setup: moving each control a little to see what it does (stand clear)", u.name.c_str()); u.link.DiggerPut(u.name.c_str(), DigPut(u, FLEET_DIGGER_RUNNING, nullptr, "moving each control a little: stand clear")); }
     }
     // ---- the setup run
+    if (u.setupOn && (!got || (have.state != FLEET_DIGGER_ASKED && have.state != FLEET_DIGGER_RUNNING))) {   // the board took its ask back
+        u.setupOn = false; DigWrite(u, row, std::vector<double>(u.md.ctl.size(), 0.0), true); u.writing = false; ml->Log(MOD, "%s: setup stopped: the board no longer asks for it", u.name.c_str()); return;
+    }
     if (u.setupOn) {
         std::string why = !ok ? bad : seated ? "you got in" : !clear ? "somebody came near" : lost ? "it cannot tell where you are" : !u.mine ? "another player's game runs it" : "";
         if (!why.empty()) { u.setupOn = false; DigWrite(u, row, std::vector<double>(u.md.ctl.size(), 0.0), true); u.writing = false; ml->Log(MOD, "%s: setup stopped: %s", u.name.c_str(), why.c_str()); u.link.DiggerPut(u.name.c_str(), DigPut(u, FLEET_DIGGER_FAILED, nullptr, "stopped: " + why)); return; }
         std::vector<double> v = u.setup.Tick(in); DigWrite(u, row, v, true); run.push_back(u.idx); runSite = site;
+        if (std::string d = u.setup.Doing(); !d.empty() && d != u.setupSaid) { u.setupSaid = d; u.link.DiggerPut(u.name.c_str(), DigPut(u, FLEET_DIGGER_RUNNING, nullptr, d + " (stand clear)")); }   // how far it has got, for the job card
         if (u.setup.Done() || u.setup.Failed()) {
             u.setupOn = false; DigWrite(u, row, std::vector<double>(v.size(), 0.0), true);
             for (auto& s : u.setup.tried) ml->Log(MOD, "%s: setup: %s", u.name.c_str(), s.c_str());
@@ -182,7 +187,7 @@ void TickDigger(DigUnit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool
     if (u.ordered && ++u.sayT >= 10) {
         u.sayT = 0;
         std::string say = seated ? "you are in it" : lost ? "waits: it cannot tell where you stand" : !ok ? "cannot work" : !u.calOk ? "not set up" : u.failed ? "stopped" : !active ? "standing by" : u.core.held ? "waits: somebody is within its reach" : u.core.Doing();
-        std::string pb = !ok ? bad : !u.calOk ? (u.problem.empty() ? "run its setup in the board's controls lab first" : u.problem) : u.failed ? u.problem + " (pause and resume the job to try again)" : "";
+        std::string pb = !ok ? bad : !u.calOk ? (u.problem.empty() ? "not set up yet: Start its job (it sets itself up first) or press Set up this excavator on the job card" : u.problem) : u.failed ? u.problem + " (pause and resume the job to try again)" : "";
         bool beside = u.core.state == dig::D_TO_TRUCK || u.core.state == dig::D_DUMP; std::string t = beside ? u.NameOf(u.core.loadTruck) : "";
         u.link.Say(say.c_str(), 0, t.c_str(), t.empty() ? 0 : u.core.bucketsIn, pb.c_str());
     }

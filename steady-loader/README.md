@@ -44,8 +44,8 @@ truck at the load place, empties the bucket over the middle of its body, swings 
 that keeps the bucket off the truck's cab, and lifts higher when it must. Anyone within its reach (plus 2.5 m) holds it still.
 
 It works the excavators that are mods built from parts, such as the DRM EX-55 and the Long Reach Excavator. Before it can work
-one, it learns which control moves the boom, the stick, the bucket and the swing, and how far the arm reaches. That is a setup run
-from Fleet Board, once for each excavator. The board keeps the result with its plan (clearing the plan keeps it), and a job with
+one, it learns which control moves the boom, the stick, the bucket and the swing, and how far the arm reaches. That is a setup run,
+which Fleet Board asks for the first time a job with it starts, once for each excavator. The board keeps the result with its plan (clearing the plan keeps it), and a job with
 an excavator that is not set up does not start.
 
 Whether it can work the game's own excavator is not known yet. If it cannot, `modloader.log` has a line from Steady Loader
@@ -54,18 +54,15 @@ saying so, and a setup asked for it fails with that reason.
 What to do once in the game:
 1. Install both mods (Fleet Board and Steady Loader) and start the game.
 2. Place the mod excavator on flat open ground, with no truck near it. Get out of it.
-3. In Fleet Board, select the excavator, open **Controls lab**, and press **Set up the excavator**. Stand at least 15 m away.
-   It moves each control a little, then opens and curls the bucket. It takes a minute or two. The panel then says **Set up**
-   and lists the controls it found and the arm's reach. If it says the setup failed, the note says why. `modloader.log` lists
-   every control it tried.
-4. Watch it during the setup. If any part moves the wrong way, or something other than the arm moves, press **Forget it** and
-   say so.
-5. Make a job with **Dig here**, choosing the excavator, with the dig place in front of it. It digs only in a band of its
-   reach (about 3.7 to 4.3 m out for a mini excavator), and the board moves the dig place into that band. Do **Dig here**
-   after the setup, so the board knows the band. The board puts the load place beside the excavator, with the truck's front
-   pointing away from the dig. Set the buckets per truck and
-   the dump place, add the trucks, and start the job.
-6. Watch the first loads from outside its reach. Pause the job if the bucket comes near a cab.
+3. In Fleet Board, right-click the excavator and press **Load trucks with it**. That makes a job with the dig place in front of it
+   and the load place beside it. Add a dump place and trucks, then press **Set up, then start** and stand at least 15 m away.
+   The board asks for the setup first. Steady Loader moves each control a little, then opens and curls the bucket. That takes about a
+   minute, and the job card shows how far it has got. Once the setup is done, the board fits the dig place to the band it digs (about
+   3.7 to 4.3 m out for a mini excavator) and the load place to its reach, then starts the job. If the setup fails, the card says why.
+   `modloader.log` lists every control it tried. (The controls lab's **Set up the excavator** runs the setup without a job.)
+4. Watch it during the setup. If any part moves the wrong way, or something other than the arm moves, press **Cancel the setup**
+   (or STOP ALL, or Alt+End), then **Forget it** in the controls lab, and say so.
+5. Watch the first loads from outside its reach. Pause the job if the bucket comes near a cab.
 
 Things it takes as given, which only the game can show:
 - The mod's bodies are named like the excavator's parts (boom, stick or arm, bucket, house or upper).

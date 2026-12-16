@@ -44,6 +44,7 @@ struct Obs {
     double axleBack = 0;             // a truck that tips: its rearmost axle, metres behind its place when it stands straight (0: not known)
     bool geomKnown = false; double lf = 0, lr = 0, maxSteer = 0, len = 0;   // Wheels: lf = wheelbase, lr = 0, maxSteer rad. Else as Geometry
     std::string whyNot;              // not drivable: why, in words for the page ("" when it is)
+    std::string digWhyNot;           // an excavator Steady Loader cannot work as a job's loader: why ("" when it can, or is not known not to)
     bool remote = false;             // multiplayer: another player's game runs it, so its place comes over the network (late, in steps, or not at all)
 };
 struct Snapshot {
@@ -112,6 +113,7 @@ struct Job {
     double activeS = 0;              // total seconds the job has been actively running (not paused)
     int site = 0;                    // an ore site the loader works through (DigSite): the board moves the dig place from point to point
     std::vector<int> viaLoad, viaDump;   // waypoints the way to the load place, and to the dump, passes through, in order (manual.cpp)
+    bool startAfterSetup = false;    // (not saved) Start was pressed with an excavator not set up: its setup runs, then the job starts (board_digger.cpp)
 };
 // an ore site: an area the loader digs out one dig point after another (board_site.cpp). The points are made from the outline:
 // rows across the way it digs, the row at the edge it comes from first, each row walked from one end to the other and back
@@ -304,7 +306,10 @@ struct TruckRun {
     // along the mark's line to a staging point (steering back onto the line on the way) and straight back in again, three times at most
     int lineTries = 0; double lineErr = 0; bool posed = false;   // (lineTries over 10: it gave up, a try did not get it closer; lineErr: how far off before the last try, in tolerances)
     double poseSide = 0, poseTurn = 0;
-    int inPulls = 0, inFails = 0; double inPushT = -1, pourSince = -1; bool tipTouched = false;   // backing in: pulled forward to back in again (twice at most); how often it could not; since when it pushes and does not move
+    int inPulls = 0, inFails = 0; double inPushT = -1, pourSince = -1; bool tipTouched = false;
+    // re-levelling at the load place (board_level.cpp): Steady Loader will not load a truck that leans too far, so it moves on to
+    // flatter ground close by and stands again, twice at most per visit. leanSince: since when the loader has said so
+    int relevels = 0; double leanSince = -1; std::vector<V2> levelTried;   // backing in: pulled forward to back in again (twice at most); how often it could not; since when it pushes and does not move
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
 struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };
@@ -483,6 +488,15 @@ private:
     void PoseAt(const MachineView& m, const Place& gp, double& side, double& turn) const;
     void LineTol(bool plant, double& side, double& turn) const;
     bool LineUp(TruckRun& r, const MachineView& m, const std::string& to, bool plant, double side, double turn, bool& blocked);   // false: it stays and tips where it stands (blocked: no room ahead)   // a back-in that failed near its mark: forward along the mark's line and in again
+    // load places on a slope: where trucks stand instead (the flatter stand a few metres on that a truck had to move on to, to be
+    // loaded), for the place's pose `at`/`atH`; gaveUp: none was level enough, the card says to move the place
+    struct LevelStand { V2 at; double atH = 0; bool has = false, gaveUp = false; V2 p; double h = 0; };
+    std::map<int, LevelStand> levelAt;
+    LevelStand& LevelOf(const Place& p);
+    bool StandFor(const Place& lp, V2& p, double& h);                          // the flatter stand to plan to at load place lp (false: the place itself)
+    bool LoadRefused(const Job& j, const TruckRun& r, double& deg, double& lim, bool& nose) const;   // its loader says it leans too far to load
+    bool Relevel(TruckRun& r, const MachineView& m, const Job& j, double deg, double lim, bool nose);  // on to flatter ground (false: nowhere)
+    bool LevelStep(TruckRun& r, const MachineView& m, const Job& j);            // Loading: refused for its lean a while, it moves on (true)
     std::map<int, double> lipShort;  // tips into a plant: how far short of the mark the tail met its hopper (learned at the first touch)
     struct Carry { bool loaded = false; int buckets = 0; double est = 0; };
     std::map<std::string, Carry> carry;
@@ -596,10 +610,15 @@ private:
     Json SiteCommand(const std::string& op, const Json& c);       // site.set, site.del, site.skip, site.reset
     void SitesToPlan(Json& plan) const; void SitesFromPlan(const Json& plan);
     // excavators (board_digger.cpp): each one's setup, kept with the plan
-    struct DiggerCal { FleetDiggerSetup s{}; double askT = -1, putT = -1; };
+    struct DiggerCal { FleetDiggerSetup s{}; double askT = -1, putT = -1, runT = -1; bool fresh = false; };   // runT: it began; fresh: a setup just done, not yet acted on (DiggerTick)
     std::map<std::string, DiggerCal> diggerCals;
     bool IsDigger(const std::string& n) const;
     std::string DiggerNotReady(const std::string& n) const;           // "" or why a job may not start with it as its loader
+    std::string DiggerWaits(const std::string& n) const;              // asked and not begun: what the board sees holding it ("" when nothing)
+    std::string DiggerCannot(const std::string& n) const;             // "" or why it can never be a job's loader (not an excavator Steady Loader can read)
+    std::string DiggerAsk(const std::string& n);                      // ask for its setup run: "" or why not now (seated, a slope, no host...)
+    void DiggerWithdraw(Job& j, const char* why);                     // a job that waited for its excavator's setup no longer does: the ask is taken back
+    void DiggerTick();                                                // each tick: a setup that finished starts the job that waited for it
     Json DiggerJ(const std::string& n) const; Json DiggerCommand(const std::string& op, const Json& c);   // digger.setup, digger.forget
     void DiggersToPlan(Json& plan) const; void DiggersFromPlan(const Json& plan);
     bool DiggerLoadSpot(const std::string& n, V2 dig, Place& lp) const;   // where a truck stands to be loaded by it
@@ -671,6 +690,10 @@ private:
 // the lengths a driver needs per machine kind (from the game's machine files; hauler.toml, large_loader.toml)
 struct Geometry { double lf, lr, gmax, len; };
 Geometry GeometryOf(Kind k);
-Geometry GeometryOf(const Obs& o);    // the glue's own numbers when it has them
+Geometry GeometryOf(const Obs& o);
+// how a truck whose front stands at p, facing h, leans by the map (its rear frame, where Steady Loader measures it): sin of its lean
+// sideways and of its nose up; and against what Steady Loader takes (ready.h: 0.17 and 0.2), the worse of the two (1: at the limit)
+void StandLean(const CostGrid& g, V2 p, double h, double& roll, double& pitch);
+double LeanRatio(const CostGrid& g, V2 p, double h);    // the glue's own numbers when it has them
 
 }  // namespace fb

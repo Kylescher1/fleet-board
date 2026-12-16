@@ -1,4 +1,5 @@
 #include "sim.h"
+#include "../steady-loader/src/ready.h"
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
@@ -21,7 +22,7 @@ Snapshot World::Snap() const {
     for (auto& x : m) {
         Obs o; o.name = x.name; o.kind = x.kind; o.p = x.p; o.y = x.y; o.headingKnown = true; o.h = x.hf; o.g = x.g;
         o.vKnown = true; o.v = x.v;
-        o.drivable = x.kind == Kind::Hauler || x.kind == Kind::Loader || x.canDrive; if (!o.drivable) o.whyNot = "the simulator does not drive this kind";
+        o.drivable = x.kind == Kind::Hauler || x.kind == Kind::Loader || x.canDrive; if (!o.drivable) o.whyNot = "the simulator does not drive this kind"; o.digWhyNot = x.digWhyNot;
         o.steer = x.steer; o.geomKnown = x.geomKnown; if (x.geomKnown) { o.lf = x.geom.lf; o.lr = x.geom.lr; o.maxSteer = x.geom.gmax; o.len = x.geom.len; }
         o.bedKnown = x.kind == Kind::Hauler; o.bedDeg = x.bed; if (o.bedKnown) o.axleBack = 5.68;
         o.kgKnown = (x.kind == Kind::Hauler && !x.kgHidden) || x.kind == Kind::Loader; o.kg = o.kgKnown ? x.kg : 0;
@@ -167,6 +168,22 @@ void World::Step(double dt) {
     // the stand-in loader (Steady Loader's side of fleet_link.h)
     for (auto& L : loaders) {
         SimM* lm = Find(L.name); if (!lm) continue;
+        if (L.digger) {   // the excavator's setup, as digger_glue.inl runs it
+            FleetDiggerSetup q{}; const bool got = board.DiggerGet(L.name.c_str(), &q) == 1;
+            auto put = [&](int st, const char* note) { FleetDiggerSetup s{}; s.version = FLEET_LINK_VERSION; s.state = st; snprintf(s.kind, sizeof s.kind, "excavator/9"); snprintf(s.note, sizeof s.note, "%s", note);
+                for (int k = 0; k < 4; k++) { s.input[k] = st == FLEET_DIGGER_DONE ? k + 2 : -1; s.sign[k] = k & 1 ? -1 : 1; s.rate[k] = st == FLEET_DIGGER_DONE ? 0.5 + 0.1 * k : 0; }
+                if (st == FLEET_DIGGER_DONE) { s.bucket_open = 0.7; s.bucket_curl = -1.9; s.reach_min = L.reachMin; s.reach_max = L.reachMax; s.tail = 1.8; }
+                board.DiggerPut(L.name.c_str(), &s); };
+            bool clear = seated != L.name; for (auto& x : m) if (x.kind == Kind::Person && Dist(x.p, lm->p) <= 15) clear = false;
+            if (L.setupT >= 0) {
+                if (!got || (q.state != FLEET_DIGGER_ASKED && q.state != FLEET_DIGGER_RUNNING)) L.setupT = -1;   // the board no longer asks: it lets go, and says nothing
+                else if (!clear) { L.setupT = -1; put(FLEET_DIGGER_FAILED, "stopped: somebody came near"); }
+                else if (t - L.setupT > L.setupSeconds) { L.setupT = -1; if (L.setupFails) put(FLEET_DIGGER_FAILED, "no control moved the swing (9 tried)"); else put(FLEET_DIGGER_DONE, "reach 2.8 to 5.5 m"); }
+            } else if (got && q.state == FLEET_DIGGER_ASKED) {
+                if (clear) { L.setupT = t; L.setupBegun++; put(FLEET_DIGGER_RUNNING, "moving each control a little: stand clear"); }
+                else if (std::fmod(t, 0.5) < 1.0 / 60) put(FLEET_DIGGER_ASKED, "waits: everybody must stand clear of its reach (15 m or more)");
+            }
+        }
         FleetLoaderOrder o; FleetLoaderReport r{}; r.version = FLEET_LINK_VERSION;
         int have = board.LoaderOrder(L.name.c_str(), &o);
         L.goingTo = lm->p;
@@ -174,7 +191,27 @@ void World::Step(double dt) {
         else {
             V2 dig{o.dig_x, o.dig_z}; L.dig_h = o.dig_heading;
             const FleetLoaderTruck* ready = nullptr;
-            for (int i = 0; i < o.truck_count; i++) if (o.trucks[i].ready && !L.refuses && (L.loading.empty() || L.loading == o.trucks[i].name)) ready = &o.trucks[i];
+            std::string veto, vkey;
+            for (int i = 0; i < o.truck_count; i++) if (o.trucks[i].ready && !L.refuses && (L.loading.empty() || L.loading == o.trucks[i].name)) {
+                if (L.judges) if (SimM* tr = Find(o.trucks[i].name)) {   // as Steady Loader (game.cpp ReadHauler, ready.h)
+                    V2& sp = L.stillP[tr->name]; int& sn = L.stillN[tr->name]; if (Dist(sp, tr->p) > 0.05) { sp = tr->p; sn = 0; } else sn++;
+                    sl::Stance st; st.stillN = sn; const CostGrid* gr = hills ? hills.get() : board.Ground();
+                    if (gr) {   // its rear frame: behind the hinge, along its rear heading
+                        const Geometry G = tr->G(); const double hr = tr->HR(); const V2 hinge = tr->p - Dir(tr->hf) * G.lf, f = Dir(hr), l = Left(hr); double sx = 0, sz = 0; int n = 0;
+                        for (double a = -G.lr - 2; a <= 0.01; a += 0.5) for (double w : {-1.4, 0.0, 1.4}) { V2 q = hinge + f * a + l * w; if (!gr->In(q, 1)) continue; int k = gr->At(q); sx += gr->gx[k]; sz += gr->gz[k]; n++; }
+                        if (n) { sx /= n; sz /= n; double al = sx * f.x + sz * f.z, cr = sx * l.x + sz * l.z, k = 1 / std::sqrt(1 + al * al + cr * cr); st.roll = cr * k; st.pitch = al * k; }
+                    }
+                    const bool begun = L.loading == tr->name && L.bucketsIn > 0; sl::Readiness rd = sl::Judge(st, begun);
+                    if (!rd.ready) { if (vkey.empty()) { vkey = tr->name + "/" + std::to_string((int)rd.why); veto = sl::WhyNotTaken(tr->name, rd, true, 0, 45); }
+                                     if (rd.why == sl::NotReady::Leans || rd.why == sl::NotReady::Nose) L.worstLeanDeg = std::max(L.worstLeanDeg, rd.deg); continue; }
+                }
+                ready = &o.trucks[i];
+            }
+            if (L.judges) {   // its reason, once the same one has lasted 2 s (game.cpp: u.veto)
+                if (vkey != L.vetoKey) { L.vetoKey = vkey; L.vetoT = t; L.problem.clear(); }
+                else if (!vkey.empty() && t - L.vetoT > 2 && L.problem.empty()) { L.problem = veto; if (veto.find("deg") != std::string::npos) L.refusedLean++; }
+                else if (!vkey.empty() && !L.problem.empty() && L.problem != veto && veto.find("deg") != std::string::npos) L.problem = veto;
+            }
             if (!ready && !L.loading.empty()) { if (L.pouring) L.dropped++; L.pouring = false; L.loading.clear(); L.bucketsIn = 0; }   // the truck went
             if (!ready && L.waits) {
                 // as Steady Loader: to the pile, 5 s there, and full back out 7 m to wait for a truck
