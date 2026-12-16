@@ -5,7 +5,7 @@
 Loading and hauling ore, from a day of live runs on an ore pit.
 
 **Digging**
-- Ore first (Settings → Digging, on by default): ore sites skip points with no ore and stop at the ore's bottom. A plain job's dig place on dirt moves onto ore within 25 m. When the loader reports nothing to dig, its dig place moves to the nearest face (#47).
+- Ore first (Settings → Digging, on by default): ore sites skip points with no ore and stop at the ore's bottom. A plain job's dig place on dirt moves onto ore within 25 m. When the loader reports nothing to dig, its dig place moves to the nearest face (#47). Changed in #60: the dig place moves by itself only forward along its line. Otherwise the card says where the ore is, or asks you to move the dig place.
 - The dig place follows the face as it is dug back, along its own line only, 8 m at most (#54).
 - Steady Loader: a bucket under 85% gets another bite; no false faces; it stops and says so on an empty pile (#41). Longer pushes and a slightly deeper cut on a bed of ore, about one bite a bucket instead of three; no rocking back and forth on its way to the truck (#49).
 - Excavators: choose one, press **Load trucks with it**, then **Set up, then start**. It sets itself up (#44).
