@@ -638,16 +638,13 @@ std::string Board::RemoteNote(const TruckRun& r) const {
 
 // what is behind a machine that backs up straight: how fast it may go
 double Board::BehindLimit(const MachineView& m, std::string& what) const {
-    // the tail and the way back go by the rear frame: an articulated truck backing round a bend points its back half elsewhere than
-    // its cab, and looked along the cab's line it backed into one standing behind its rear frame (16 Dec, two haulers in a pit)
-    Geometry G = GeometryOf(m.o); double lim = 1e9; const bool hinge = m.o.steer == Obs::Steer::Hinge; const double hr = hinge ? m.o.h - m.o.g : m.o.h;
-    V2 tail = hinge ? m.o.p - Dir(m.o.h) * G.lf - Dir(hr) * (G.lr + 2.2) : m.o.p - Dir(m.o.h) * (G.lf + G.lr + 2.2);
+    Geometry G = GeometryOf(m.o); double lim = 1e9; V2 tail = m.o.p - Dir(m.o.h) * (G.lf + G.lr + 2.2);
     for (auto& kv : mach) {
         const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || kv.first == tipInto || Ignored(kv.first, o)) continue;
         bool person = o.o.kind == Kind::Person; std::vector<V2> body{o.o.p};
         if (!person && o.o.headingKnown) { Geometry og = GeometryOf(o.o); for (double k : {0.33, 0.66, 1.0}) body.push_back(o.o.p - Dir(o.o.h) * (k * (og.lf + og.lr + 2.2))); }
         for (V2 b : body) {
-            V2 d = b - tail; double back = -Dot(d, Dir(hr)), side = std::fabs(Dot(d, Left(hr)));
+            V2 d = b - tail; double back = -Dot(d, Dir(m.o.h)), side = std::fabs(Dot(d, Left(m.o.h)));
             bool beside = person && back > -(G.lf + G.lr + 5) && back < 0 && side < 4.5;   // someone along its side
             if (!beside && !(back > -1 && back < (person ? 16 : 10) && side < (person ? 4.5 : 3.4))) continue;
             double v = beside ? 0 : std::sqrt(2 * 0.5 * std::max(0.0, back - (person ? 8 : 4))); if (v < lim) { lim = v; what = person ? PersonWhat(kv.first, o, "") : kv.first; }
