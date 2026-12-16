@@ -191,7 +191,7 @@ double ModLoadKg(uintptr_t m, const ModTruck& t, const std::string& nm) {
         return -1;
     }
     if (!k.believed) { k.believed = true; ml->Log(MOD, "%s: body load read as %.0f kg via the game's own figure for its body (container %d): it changes (%.0f to %.0f kg seen), so the board weighs this truck from now on", nm.c_str(), (double)kg, num, k.gate.lo, k.gate.hi); }
-    return kg;
+    return std::max(0.0f, kg);
 }
 std::map<uintptr_t, ModDigger> modDiggers;   // mods' machines that are excavators (mod_digger.inl): Steady Loader works them for a job
 bool DiggerAt(uintptr_t m) {

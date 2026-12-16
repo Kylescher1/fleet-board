@@ -3050,7 +3050,8 @@ static void TestSureTip() {
         CHECK(!g.See(350) && g.See(5200) && g.See(0), "a bucket lands in the body: believed from then on, and when it is empty again");
         fb::LoadGate t; t.See(21000); CHECK(!t.live && t.See(20500) && t.See(300), "a truck that was full when first seen: believed as its load goes out");
         fb::LoadGate n; n.See(1000); CHECK(!n.See(NAN) && !n.See(9000) && !n.See(0) && n.bad, "one reading that is no weight, and it is never believed");
-        fb::LoadGate h; CHECK(!h.See(-5) && !fb::LoadGate().See(4e5), "below nothing, or more than any truck carries: no weight");
+        fb::LoadGate h; CHECK(!h.See(-900) && h.bad && !fb::LoadGate().See(4e5), "well below nothing, or more than any truck carries: no weight");
+        fb::LoadGate z; z.See(9000); CHECK(z.See(-0.02) && !z.bad && z.lo == 0 && z.last == 0, "a hair under nothing as the body empties is nothing: still believed");
     }
     {   // to one side of the mark: not put right by a creep, but counted and said
         sim::World w; TipJob(w, true);

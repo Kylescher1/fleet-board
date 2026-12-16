@@ -15,11 +15,12 @@ namespace fb {
 struct LoadGate {
     static constexpr double MOVED = 400, MOST = 3e5;   // kg: less of a change than this may be noise; more than this is no truck's load
     double lo = 0, hi = 0, last = 0; bool any = false, live = false, bad = false;
-    static bool Sane(double kg) { return std::isfinite(kg) && kg >= 0 && kg <= MOST; }
+    static bool Sane(double kg) { return std::isfinite(kg) && kg > -50 && kg <= MOST; }   // (a sum of floats: an empty body may read a hair under 0)
     // one reading; true once it is believed. One reading that is no weight at all, and nothing read there is believed again
     bool See(double kg) {
         if (!Sane(kg)) { bad = true; live = false; return false; }
         if (bad) return false;
+        kg = std::max(0.0, kg);
         if (!any) { lo = hi = kg; any = true; } else { lo = std::min(lo, kg); hi = std::max(hi, kg); }
         last = kg; if (hi - lo > MOVED) live = true;
         return live;
