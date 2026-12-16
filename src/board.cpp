@@ -133,7 +133,6 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         navOut.reset(); navGrid.reset(); net.reset(); ground.reset(); staked.clear();
         netBusy = gridDirty = false; graphDirty = true; navMs = 0;
         checks.clear(); badSpots.clear(); wear.clear(); wearPrev.clear(); wearT = -1;
-        SpotterReset();
         lastSetOff = snap.t - 100;
         if (now > 0) Log(1, "site reloaded: active jobs stopped and timers reset");
         now = snap.t;
@@ -283,7 +282,6 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
             ReleaseLocks(it->second, true); ReleaseGoal(it->second); ReleaseLeaving(it->second);
             it = runs.erase(it);
         } else ++it;
-    SpotterTick(out);                    // people against moving machines (board_spotter.cpp)
     return out;
 }
 
@@ -1475,7 +1473,6 @@ std::string Board::PlanJson() {
     Json rj = Json::Arr(); for (auto& r : rolls) rj.Push(RollJ(r, false)); o.Set("rolls", rj);
     Json rg = Json::Arr(); for (auto& x : regrades) rg.Push(RegradeJ(x, false)); o.Set("regrades", rg);
     o.Set("settings", SettingsJ());
-    { Json sp = Json::Obj(); sp.Set("near", spot.near); sp.Set("stop", spot.stop); sp.Set("autoStop", spot.autoStop); o.Set("spotter", sp); }
     SitesToPlan(o);
     return o.Dump();
 }
@@ -1627,7 +1624,6 @@ std::string Board::State(bool full) {
     for (auto& ln : lines) { Json x = Json::Obj(); x.Set("t", ln.t); x.Set("level", ln.level); x.Set("text", ln.text); if (!ln.who.empty()) x.Set("who", ln.who); lg.Push(std::move(x)); }
     o.Set("log", std::move(lg));
     o.Set("works", WorksJ());
-    o.Set("spotter", SpotterJ());
     return o.Dump();
 }
 std::string Board::Trails() {
@@ -1762,7 +1758,6 @@ static Json Ok() { Json o = Json::Obj(); o.Set("ok", true); return o; }
 Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
     if (op.rfind("grade.", 0) == 0 || op.rfind("roll.", 0) == 0 || op == "machine.mark") return WorksCommand(c);   // road works (board_works.cpp, board_roll.cpp)
-    if (op.rfind("spotter.", 0) == 0) return SpotterCommand(c);   // the safety spotter (board_spotter.cpp)
     if (op.rfind("site.", 0) == 0) return SiteCommand(op, c);   // ore sites: board_site.cpp
     if (op == "road.fix") return RoadFix(c);
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
@@ -2123,7 +2118,6 @@ Json Board::CommandLocked(const Json& c) {
             }
             nid = std::max(nid, (int)p["nextId"].Num(1));
             ReadSettings(p["settings"]);
-            if (p.Has("spotter")) { Json sc = p["spotter"]; sc.Set("op", "spotter.set"); SpotterCommand(sc); }
         }
         places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
         SitesFromPlan(op == "plan.load" ? c["plan"] : Json()); for (auto& j : jobs) if (j.site && !FindSite(j.site)) j.site = 0;
