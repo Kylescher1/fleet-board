@@ -22,6 +22,7 @@ struct World {
     Pose p; double v = 0, gcmd = 0, lift = -32 * DEG, tilt = 41 * DEG, kg = 0, nose = 0, slope = 0, kf, kr, lag, face[3], dv = 0; double hitT = 0, minGap = 99; Truck k; double dig_h; V2 dig_p; int removed = 0; bool person = false; V2 man; bool manHeld = false; double manMin = 99; char part[160] = "";
     // SETTLE=<sin of the truck's nose-up lean>: the truck is judged as game.cpp judges one (ready.h). Each lump of a tonne that
     // lands in its body sinks it a few centimetres (it has not "stood still" for a second after) and tips it 0.6 deg on its springs
+    double bed = 0, bedLen = 1e9, cutMax = 0, cutSum = 0, cutLen = 0;   // BED: kg a metre at a skim of the surface; the deepest cut, the mean one
     Stance st; double lump = 0; double rich[3] = {1, 1, 1};   // how much of what the bucket scoops is material, per lane (THIN)
     double Y(V2 q) const { return slope * Dot(q - dig_p, Dir(dig_h)); }
     V2 Org() const { return p.p - Dir(p.h) * AXLE_Z; }
@@ -42,8 +43,24 @@ struct World {
         In now = See(); double lipY = now.y + LipY(lift, tilt) * cos(now.pitch) + LipZ(lift, tilt) * sin(now.pitch) - Y(lip);
         double pen = cos(p.h - dig_h) > 0.8 ? al - face[ln] : -1; double res = 0;
         nose = 0;
+        if (bed > 0) {
+            // BED: a bed of ore on the floor (live, 16 Dec): the surface is the plane, the material goes on under it. Skimming the top
+            // (the edge a few cm over it) brings ~0.6 t a metre of loose ore; every cm the edge cuts under it 50 kg a metre more. What is
+            // in the bucket holds it back, more so the deeper it cuts; cut too deep, the front comes up on it. What spills off the
+            // heap: a bucket near its heap takes in less and less
+            if (pen > 0 && pen < bedLen && lipY < 0.25) {
+                double cut = Cl(-lipY, 0, 0.6), skim = Cl((0.25 - lipY) / 0.22, 0, 1), full = kg / 5200.0;
+                res = (0.35 + 9.0 * cut + 1.3 * full * full + 4.0 * cut * full) * (tilt > 25 * DEG ? 1.3 : 1) * skim;
+                double perM = (bed * skim + 5000 * cut) * Cl(1.15 - 0.85 * full * full, 0, 1) * cos(std::max(0.0, tilt));
+                double take = std::max(0.0, v) * DT * perM + std::max(0.0, o.tilt) * 900 * DT * skim * Cl(1.2 - full, 0, 1);
+                if (kg < 5900) kg += take;
+                cutMax = std::max(cutMax, cut); if (v > 0.05 && cut > 0.01) { cutSum += cut * v * DT; cutLen += v * DT; }
+                if (getenv("BEDDBG") && fmod(al, 0.5) < v * DT) printf("      al %.1f cut %.2f v %.2f kg %.0f tilt %.1f lift %.1f o.tilt %.2f o.lift %.2f\n", al, cut, v, kg, tilt / DEG, lift / DEG, o.tilt, o.lift);
+                if (cut > 0.22) nose = Cl((cut - 0.22) * 0.6, 0, 0.15);
+            }
+        } else
         if (pen > 0 && lipY < 1.2 + pen) { res = (0.8 + 2.4 * pen * pen) * (kg > 4800 ? 1.4 : 1) * (tilt > 25 * DEG ? 1.3 : 1) * std::max(0.15, rich[ln]); double take = std::max(0.0, v) * 2300 * DT * Cl(1.2 - lipY, 0.2, 1.2) * cos(std::max(0.0, tilt)) + std::max(0.0, o.tilt) * 500 * DT * Cl(pen, 0, 1.5); if (kg < 5600) kg += take * rich[ln]; if (lipY < 0) nose = Cl(-lipY * 0.4, 0, 0.15); }
-        if (lipY < -0.03) nose = std::max(nose, Cl(-lipY * 0.4, 0, 0.15));
+        if (lipY < -0.03 && bed <= 0) nose = std::max(nose, Cl(-lipY * 0.4, 0, 0.15));
         if (v > 0) a -= res; else if (res > 4.0 * dv && fabs(v) < 0.02) a = std::min(a, 0.0);
         double brk = o.brake * 3.5 * DT; v += a * DT; v = fabs(v) < brk ? 0 : v - (v > 0 ? brk : -brk);
         if (o.drive == 0 && o.brake == 0) v *= 0.995;
@@ -136,7 +153,44 @@ static int ThinCase() {
     }
     printf("thin: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
 }
+// BED=1: a bed of ore on a bench's floor, not a pile (live, 16 Dec: large_loader_3, a 5200 kg bucket, three a truck; 1.3 to 1.5 t a bite,
+// two or three bites a bucket, about four minutes a truck). Four trucks of three buckets each, several machines; it says the bite and the
+// time a truck. BED=<kg a metre> sets how much the skim of the surface brings (600). Fails on a touch, a stall-out, a rut
+static int BedCase() {
+    int bad = 0; verbose = getenv("VERBOSE") != nullptr; const double perM = atof(getenv("BED")) > 1 ? atof(getenv("BED")) : 600;
+    double inSt[12] = {0}; double ktot = 0, ttot = 0; double tSum = 0, kgBite = 0, rutMax = 0, cutMean = 0; int trucks = 0, bites = 0, buckets = 0, noseUp = 0, runs = 0;
+    for (int r = 0; r < 6; r++) {
+        rng.seed(500 + r); thinLog.clear();
+        World w; w.bed = perM; if (getenv("BEDLEN")) w.bedLen = atof(getenv("BEDLEN"));   // BEDLEN=<m>: the ore ends so far past its face
+        w.dig_h = U(-PI, PI); w.dig_p = {U(-30, 30), U(-30, 30)}; w.slope = U(-0.03, 0.03); w.kf = U(0.75, 1.0); w.kr = U(0.9, 1.1); w.lag = U(0.05, 0.2); for (auto& f : w.face) f = U(0.0, 0.6);
+        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogThin; k.planMs = PlanMs(); k.dig = Core::Mark(w.See()); k.cfg.buckets = 3;
+        w.p.p = w.dig_p - Dir(w.dig_h) * 7;
+        auto Park = [&] { w.k.id++; w.k.kg = 0; w.k.ready = true; w.k.want = 3; w.k.p = w.dig_p + Dir(w.dig_h + PI * 0.72) * 14; w.k.h = w.dig_h + PI * 0.5; w.k.y = w.Y(w.k.p) + 1.1; w.Boxes(); };
+        w.k.id = 0; Park();
+        if (!k.Start(w.See())) { printf("bed %d: did not start\n", r); bad++; continue; }
+        double t = 0, leave = -1, kgAt = 0, firstT = -1, dumped = 0, dumpedFirst = 0; int truckN = 0, dn = 0; St was = k.state;
+        while (t < 1500 && k.state != OFF && truckN < 4) {
+            Out o = k.Tick(w.See()); w.Step(o); t += DT; if (firstT >= 0) inSt[k.state] += DT;
+            if (k.state == PUSH && was != PUSH) kgAt = w.kg;
+            if (was == PUSH && k.state != PUSH) { bites++; kgBite += w.kg - kgAt; }
+            was = k.state;
+            if (o.honk) leave = t + 4; if (leave > 0 && t > leave) { leave = -1; dumped += w.k.kg; if (firstT < 0) { firstT = t; dumpedFirst = dumped; } truckN++; Park(); }
+            if (k.st.digs > dn) { dn = k.st.digs; w.face[k.lane] += 0.25; }
+        }
+        // the first truck is waiting there from the start: from its leaving on, the time a truck
+        int per = truckN - 1; double tt = per > 0 ? (t - firstT) / per : 0;
+        printf("bed %d: %s, %d trucks, %.0f s a truck, %d digs (%d dumps) mean %.0f kg a bucket, deepest cut %.2f m, nose>10 %d, touched %.2f s\n", r, Name(k.state), truckN, tt, k.st.digs, k.st.dumps, k.st.digs ? k.st.kgSum / k.st.digs : 0, w.cutMax, k.st.noseUp, w.hitT);
+        if (truckN < 4 || w.hitT > 0 || w.cutMax > 0.40) { printf("   FAILED\n"); bad++; }
+        if (per > 0) { ktot += dumped - dumpedFirst; ttot += t - firstT; }   // (what the trucks after the first took, in the time they took)
+        tSum += tt * per; trucks += per; buckets += k.st.digs; rutMax = std::max(rutMax, w.cutMax); cutMean += w.cutLen > 0 ? w.cutSum / w.cutLen : 0; noseUp += k.st.noseUp; runs++;
+    }
+    printf("bed: a bucket's time:"); for (int i = 1; i < 12; i++) if (inSt[i] > 0) printf(" %s %.1f s,", Name(St(i)), inSt[i] / std::max(1, buckets - runs * 3)); printf("\n");
+    printf("bed: %.1f t an hour into the trucks\n", ktot / std::max(1.0, ttot) * 3.6);
+    printf("bed: %.0f s a truck, %.0f kg a bite, %.2f bites a bucket, mean cut %.2f m, deepest %.2f m, nose-ups %d\n", trucks ? tSum / trucks : 0, bites ? kgBite / bites : 0, buckets ? double(bites) / buckets : 0, runs ? cutMean / runs : 0, rutMax, noseUp);
+    printf("bed: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
+}
 int main(int c, char** a) {
+    if (getenv("BED")) return BedCase();
     if (getenv("MAKEWAY")) return MakeWayCase();
     if (getenv("THIN")) return ThinCase();
     const double settle = getenv("SETTLE") ? atof(getenv("SETTLE")) : 0;

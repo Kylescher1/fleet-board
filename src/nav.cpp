@@ -871,11 +871,11 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     // how fast: by the bend over 5 m, and at a walk where there is little room
     for (size_t i = 0; i < P.pts.size(); i++) {
         V2 a = P.At(P.pts[i].s - 5), b = P.pts[i].p, c = P.At(P.pts[i].s + 5); double k = P.pts[i].s > 4 && P.pts[i].s < s - 4 ? std::fabs(Wrap(HeadingOf(c - b) - HeadingOf(b - a))) / 5 : 0;
-        P.pts[i].v = Cl(std::sqrt(1.3 / std::max(k, 1e-3)), 2, 99); int j = g.At(b); if (g.In(b, 1) && (g.treeD[j] < 2.8 || g.ledgeD[j] < 2)) P.pts[i].v = std::min(P.pts[i].v, 2.5);
+        P.pts[i].v = Cl(std::sqrt(1.7 / std::max(k, 1e-3)), 2, 99); /* (1.7 m/s2 across: 1.3 had the haulers at 2 to 4 m/s on a winding haul road, live 16 Dec) */ int j = g.At(b); if (g.In(b, 1) && (g.treeD[j] < 2.8 || g.ledgeD[j] < 2)) P.pts[i].v = std::min(P.pts[i].v, 2.5);
         if (!g.In(b, 1)) continue;
         // and by the ground: downhill so the brakes hold, leaning, over bumps, through the soft (not uphill: it needs its run)
         V2 u = Unit(c - a); double up = g.gx[j] * u.x + g.gz[j] * u.z, cr = std::fabs(g.gx[j] * u.z - g.gz[j] * u.x), ld = q.loaded ? 1 : 0.35;
-        auto slow = [&](double over, double per) { if (over > 0) P.pts[i].v = std::min(P.pts[i].v, std::max(2.0, 6.0 - ld * per * over)); };
+        auto slow = [&](double over, double per) { if (over > 0) P.pts[i].v = std::min(P.pts[i].v, std::max(2.0, 7.5 - ld * per * over)); };
         slow(-up - 0.10, 22); slow(cr - 0.08, 28); slow(g.rough[j] - 0.12, 20); if (g.bog[j] > 0.5) P.pts[i].v = std::min(P.pts[i].v, q.loaded ? 3.0 : 4.0);
     }
     RideLine(P, g, n, q, q.hasH ? run : 0); RideCaps(P, g, q.loaded);
