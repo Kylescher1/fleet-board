@@ -145,7 +145,7 @@ public:
 
     // false (why says it) when it cannot dig from where it stands
     bool Start(const DIn& in) {
-        if (!cal.ok) { why = "it has not been set up: run its setup in the board's controls lab"; return false; }
+        if (!cal.ok) { why = "it has not been set up: Start its job on the board (it sets itself up first)"; return false; }
         if (!digSet) { why = "no dig place"; return false; }
         ArmPlane a(in); double sk = hypot(a.R(in.K) - a.R(in.S), in.K.y - in.S.y); hang = Cl(0.45 * sk, 0.5, 2.0); drag = Cl(0.3 * cal.reachMax, 0.8, 4.0);
         double lat = a.Lat(in.K), r; YawFor(in.c, digP, lat, r);

@@ -69,7 +69,7 @@ typedef int (*FleetBoardDigGradeFn)(const char* loader, double* slope);
  *   FleetBoardDiggerPut(name, &setup)   how the setup run goes, and at its end what it found (state DONE) or why not (FAILED).
  */
 #define FLEET_DIGGER_NONE 0      /* never set up */
-#define FLEET_DIGGER_ASKED 1     /* the board's controls lab asks for a setup run */
+#define FLEET_DIGGER_ASKED 1     /* the board asks for a setup run (a job started with it not set up, or Set up pressed) */
 #define FLEET_DIGGER_RUNNING 2
 #define FLEET_DIGGER_DONE 3
 #define FLEET_DIGGER_FAILED 4
