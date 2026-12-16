@@ -641,17 +641,26 @@ std::string Board::RemoteNote(const TruckRun& r) const {
 
 // what is behind a machine that backs up straight: how fast it may go
 double Board::BehindLimit(const MachineView& m, std::string& what) const {
-    Geometry G = GeometryOf(m.o); double lim = 1e9; V2 tail = m.o.p - Dir(m.o.h) * (G.lf + G.lr + 2.2);
+    Geometry G = GeometryOf(m.o); double lim = 1e9;
+    // (straight back along the front frame, and, folded, along the rear one too: a hauler backing out with its hinge at 30 degrees
+    // put its tail into a truck that stood waiting, which the straight line missed by metres. Not that one against a loader: the
+    // loader works right up beside the frame it fills, and the rear frame's line held a truck turning beside one for good)
+    const bool folded = m.o.steer == Obs::Steer::Hinge && std::fabs(m.o.g) > 8 * DEG;
+    const double hr = m.o.h - m.o.g; const V2 hinge = m.o.p - Dir(m.o.h) * G.lf;
+    for (int f = 0; f < (folded ? 2 : 1); f++) {
+    const double ah = f ? hr : m.o.h; const V2 tail = f ? hinge - Dir(hr) * (G.lr + 2.2) : m.o.p - Dir(m.o.h) * (G.lf + G.lr + 2.2);
     for (auto& kv : mach) {
         const MachineView& o = kv.second; if (kv.first == m.o.name || now - o.seen > 1 || kv.first == tipInto || Ignored(kv.first, o)) continue;
+        if (f && o.o.kind == Kind::Loader) continue;
         bool person = o.o.kind == Kind::Person; std::vector<V2> body{o.o.p};
         if (!person && o.o.headingKnown) { Geometry og = GeometryOf(o.o); for (double k : {0.33, 0.66, 1.0}) body.push_back(o.o.p - Dir(o.o.h) * (k * (og.lf + og.lr + 2.2))); }
         for (V2 b : body) {
-            V2 d = b - tail; double back = -Dot(d, Dir(m.o.h)), side = std::fabs(Dot(d, Left(m.o.h)));
+            V2 d = b - tail; double back = -Dot(d, Dir(ah)), side = std::fabs(Dot(d, Left(ah)));
             bool beside = person && back > -(G.lf + G.lr + 5) && back < 0 && side < 4.5;   // someone along its side
             if (!beside && !(back > -1 && back < (person ? 16 : 10) && side < (person ? 4.5 : 3.4))) continue;
             double v = beside ? 0 : std::sqrt(2 * 0.5 * std::max(0.0, back - (person ? 8 : 4))); if (v < lim) { lim = v; what = person ? PersonWhat(kv.first, o, "") : kv.first; }
         }
+    }
     }
     return lim;
 }

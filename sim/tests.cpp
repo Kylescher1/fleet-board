@@ -796,6 +796,7 @@ static void TestValleyWait() {
         for (auto& kv : w.board.Runs()) {
             const TruckRun& r = kv.second; auto* x = w.Find(kv.first); if (!x || std::fabs(x->v) > 0.3 || r.waitingFor.rfind("waiting its turn", 0) != 0 || r.path.pts.empty()) continue;
             const double left = r.path.Length() - r.s;
+            if (r.s < 30) continue;   // (still at the place it has just left: it waits there for the one-lane road, not part way)
             {   // (behind the one whose turn it is, standing no nearer than it, it could not have come any closer)
                 auto a = r.waitingFor.find('('), b = r.waitingFor.find(" is there)"); if (a != std::string::npos && b != std::string::npos && b > a) {
                     auto h = w.board.Runs().find(r.waitingFor.substr(a + 1, b - a - 1));
