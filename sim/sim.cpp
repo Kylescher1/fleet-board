@@ -112,7 +112,7 @@ double World::EarthY(V2 p) const {
     const NavGrid& g = *earth; int i = (int)std::lround((p.x - g.x0) / g.step), k = (int)std::lround((p.z - g.z0) / g.step);
     if (i < 0 || k < 0 || i >= g.w || k >= g.h) return 0; return g.y[(size_t)k * g.w + i];
 }
-void World::Resurvey() { auto c = std::make_shared<NavGrid>(*earth); NavData d; d.grid = c; board.SetNav(d); lastSurvey = t; earthDirty = false; }
+void World::Resurvey() { auto c = std::make_shared<NavGrid>(*earth); NavData d; d.grid = c; d.sticks = sticks; board.SetNav(d); lastSurvey = t; earthDirty = false; }
 
 // the blade: a strip a metre deep and 3.6 m wide, 3 m ahead of the dozer's place. Moving forward it cuts what stands above its edge
 // (as much as it can carry) and drops what it carries where the ground is below it. Standing, it rests on the ground
