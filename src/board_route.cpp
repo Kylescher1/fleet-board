@@ -238,7 +238,6 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     // the loaders' working ground, at every job that runs: not through it while there is any other way (a full truck turned round right
     // in front of the bucket, and loader and truck planned round each other until both stood)
     for (auto& x : jobs) if (const Place* dig = &x == j || (x.active && !x.loader.empty()) ? FindPlace(x.dig) : nullptr) { V2 c = dig->p - Dir(dig->h) * 5; double d = std::min(Dist(c, q.from), Dist(c, q.to)); q.avoid.push_back({c, 11, x.loader.empty() ? -1 : Cl(d - 4, 0, 8)}); }
-    for (auto& lk : loaders) if (lk.second.planAt >= 0 && now - lk.second.planAt < 2 && lk.second.zoneR > 0) q.avoid.push_back({lk.second.zoneP, lk.second.zoneR + 6});   // the ground a loader says it works on (FleetBoardPutPlan): round it where there is another way
     if (from) q.noBackOut = true;   // (on its way: from a point ahead of it, forwards)
     else { std::string what; q.noBackOut = now < r.noBackUntil || BehindLimit(m, what) < 1.0; }
     if (r.mustBack && !from) { q.mustBack = q.canBack; r.mustBack = false; }
