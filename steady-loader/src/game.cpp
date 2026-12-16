@@ -417,7 +417,8 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         u.core.mayAdvance = [&u](double by) {
             if (!u.ordered) return true;
             double x = 0, z = 0; if (!u.link.DigAdvance(u.name.c_str(), by, &x, &z)) return false;
-            u.ox = x; u.oz = z; ml->Log(MOD, "%s: its dig place moves %.1f m along its line, to %.1f, %.1f", u.name.c_str(), by, x, z); return true;
+            u.ox = x; u.oz = z; if (u.hasGy && u.onGrade) u.gy += u.gs * by;   // (the grade at the place goes along its slope with it: the board's next order is not read as a new dig place)
+            ml->Log(MOD, "%s: its dig place moves %.1f m along its line, to %.1f, %.1f", u.name.c_str(), by, x, z); return true;
         };
         Out out = u.core.Tick(in); Write(u, row, out); wrote = engine = true; u.core.mayAdvance = nullptr;
         if (u.ordered && ++u.planTick % 10 == 0) {   // its way, for the board's trucks to keep out of (six times a second)

@@ -72,7 +72,7 @@ bool Board::LevelStep(TruckRun& r, const MachineView& m, Job& j) {
     // job runs on. The map is scaled by how much more the truck leans than the map says where it stands, as in Relevel
     if (ground) {
         const double r0 = LeanRatio(*ground, m.o.p, m.o.h), rm = std::sin(std::fabs(deg) * DEG) / (nose ? PITCH_MAX : ROLL_MAX), k = Cl(rm / std::max(r0, 0.1), 1.0, 2.5);
-        j.loadFailed.push_back(m.o.p);
+        j.loadFailed.push_back(m.o.p); while (j.loadFailed.size() > 32) j.loadFailed.erase(j.loadFailed.begin());   // (kept short here too: MoveLoadLevel may say no before it does)
         char b[120]; snprintf(b, sizeof b, "truck leaned %.0f\xc2\xb0%s", deg, nose ? " nose up or down" : "");
         if (MoveLoadLevel(j, *lp, k, b)) return true;
     }
@@ -133,6 +133,9 @@ bool Board::FindLevelLoad(const Job& j, const Place& lp, double k, V2& at, doubl
 // to a spot that failed), says so, and sends its trucks that are on their way there, or stand there not yet loaded, to it
 bool Board::MoveLoadLevel(Job& j, Place& lp, double k, const std::string& why) {
     if (!ground || lp.kind != PlaceKind::Load || j.loader.empty() || IsDigger(j.loader) || j.loadMoves >= 6) return false;
+    // never from under a truck that is being loaded there (buckets in it, or one going in now): it would stand at the old spot with
+    // half a load while the loader took the rest to the new one (another truck's route failing, PumpNav, asked for the move)
+    for (auto& t : j.trucks) if (auto it = runs.find(t); it != runs.end() && it->second.goal == lp.id && it->second.st == Run::Loading && (it->second.bucketsIn > 0 || it->second.loaded || Pouring(j.loader, t))) return false;
     j.loadFailed.push_back(lp.p); { V2 sp; double sh; if (StandFor(lp, sp, sh)) j.loadFailed.push_back(sp); }
     while (j.loadFailed.size() > 32) j.loadFailed.erase(j.loadFailed.begin());
     V2 at; double h = lp.h, lean = 0; if (!FindLevelLoad(j, lp, k, at, h, lean)) return false;
@@ -163,7 +166,7 @@ void Board::LoadLevelTick() {
         LevelStand& L = LevelOf(*lp); if (L.mapOn == ground.get()) continue;
         const double was = L.mapRatio, ratio = FrameLean(*ground, sp, sh); L.mapOn = ground.get(); L.mapRatio = ratio;
         if (was < 0 || was > 0.8 || ratio <= 1.0) continue;
-        bool busy = false; for (auto& t : j.trucks) if (auto it = runs.find(t); it != runs.end() && it->second.goal == lp->id && it->second.st == Run::Loading && (it->second.bucketsIn > 0 || it->second.loaded)) busy = true;
+        bool busy = false; for (auto& t : j.trucks) if (auto it = runs.find(t); it != runs.end() && it->second.goal == lp->id && it->second.st == Run::Loading && (it->second.bucketsIn > 0 || it->second.loaded || Pouring(j.loader, t))) busy = true;   // (or the first bucket going in now)
         if (busy) { L.mapOn = nullptr; L.mapRatio = was; continue; }   // (being loaded there: looked at again once it has gone)
         double ro, pi; StandLean(*ground, sp, sh, ro, pi);
         char b[160]; snprintf(b, sizeof b, "the ground under the stand changed: a truck would lean %.0f\xc2\xb0 there", std::asin(std::min(1.0, std::max(std::fabs(ro), std::fabs(pi)))) / DEG);
