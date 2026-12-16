@@ -305,7 +305,7 @@ struct TruckRun {
     // operator KPIs (the job card's Performance): seconds in each phase of the cycle, every active tick in exactly one (KpiPh), and
     // what the waits were for (KpiWhy). Counted while its job runs and is not paused; zeroed with the counters above
     double kpiPh[6] = {}, kpiWhy[8] = {}; int kpiN = 0;   // (kpiN: its dumps since then)
-    double kgTop = 0, kgLow = 0, kgFellAt = 0, jerkAt = -1; int jerks = 0; V2 jerkP; bool onEdge = false; int inTries = 0;   // emptying the body
+    double riseS = 0, kgTop = 0, kgLow = 0, kgFellAt = 0, jerkAt = -1; int jerks = 0; V2 jerkP; bool onEdge = false; int inTries = 0;   // emptying the body
     Dest dest;                       // where it goes when goal is -1 (machine.goto)
     Run resume = Run::Idle;          // blocked: what it was doing
     double personT = -100;           // when it last stood for a person: it waits until they are clear, it does not creep at them

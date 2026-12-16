@@ -693,6 +693,30 @@ static void TestLongLane() { LongLane({{2, 600, 0, true, true}, {3, 600, 0, true
 // Each site is level ground where `open` says (strips along lines, boxes) and steep banks everywhere else: in the cuttings
 // there is no going round and no passing. The same checks as the long road: no contact, never nose to nose on a one-lane
 // stretch, never all still for 2 minutes, every truck hauls.
+// time at the dump: from when the truck comes within 40 m of where it tips (on its way there) until it is 40 m off again on its way back,
+// sampled once a second. Backing in, lining up, creeping, the body up and down: all of it (the tip's own place is where it stood to tip)
+struct DumpDwell {
+    struct T { std::vector<std::pair<double, V2>> way; V2 tipAt; bool tipped = false; double gone = -1; fb::Run last = fb::Run::Idle; };
+    std::map<std::string, T> t; std::vector<double> d;
+    void Tick(sim::World& w) {
+        for (auto& kv : w.board.Runs()) {
+            auto* x = w.Find(kv.first); if (!x) continue; T& q = t[kv.first]; const fb::Run st = kv.second.st;
+            if (st == fb::Run::ToDump && q.last != fb::Run::ToDump && !q.tipped) q.way.clear();
+            if (st == fb::Run::ToDump || st == fb::Run::Tipping || st == fb::Run::Lowering) q.way.push_back({w.t, x->p});
+            if (st == fb::Run::Tipping && !q.tipped) { q.tipped = true; q.tipAt = x->p; }
+            if (q.tipped && st != fb::Run::Tipping && st != fb::Run::Lowering && (Dist(x->p, q.tipAt) > 40 || st == fb::Run::Loading)) {
+                double t0 = w.t; for (size_t i = q.way.size(); i-- > 0;) { if (Dist(q.way[i].second, q.tipAt) > 40) break; t0 = q.way[i].first; }
+                d.push_back(w.t - t0); q.tipped = false; q.way.clear();
+            }
+            q.last = st;
+        }
+    }
+    void Print(const char* what) const {
+        if (d.empty()) { printf("    at the dump (%s): no tips\n", what); return; }
+        std::vector<double> s = d; std::sort(s.begin(), s.end()); double m = 0; for (double v : s) m += v; m /= s.size();
+        printf("    at the dump (%s): %zu tips, mean %.1f s, median %.1f s, max %.1f s\n", what, s.size(), m, s[s.size() / 2], s.back());
+    }
+};
 namespace lay {
 struct Area { std::vector<V2> pts; double half = 0; bool box = false; };   // a strip `half` wide each side of a line (one point: a disc); box: two corners
 static Area Strip(std::vector<V2> p, double half) { return Area{p, half, false}; }
@@ -745,9 +769,11 @@ static void RunScene(const Scene& S) {
     w.Step(1.0 / 60);
     for (size_t i = 0; i < S.roads.size(); i++) if (S.roads[i].lanes) Do(w, "{\"op\":\"road.set\",\"id\":" + N(-(double)(i + 1)) + ",\"oneLane\":" + (S.roads[i].lanes == 1 ? "true" : "false") + "}");
     S.setup(w);
-    double clear = 1e9, quiet = 0, worst = 0, worstAt = 0; std::string near; int both = 0, stuck = 0, onLaneWait = 0; std::set<std::string> seen; bool said = false;
+    if (getenv("FLEET_UNWEIGHED")) for (auto& n : S.trucks) if (auto* x = w.Find(n)) x->kgHidden = true;   // as the delivered haulers live: the board cannot weigh them
+    double clear = 1e9, quiet = 0, worst = 0, worstAt = 0; std::string near; int both = 0, stuck = 0, onLaneWait = 0; std::set<std::string> seen; bool said = false; DumpDwell dwell;
     for (int i = 0; i < 60 * 60 * S.minutes; i++) {
         w.Step(1.0 / 60);
+        if (i % 60 == 0) dwell.Tick(w);
         if (i % 60 == 0 && S.during) S.during(w, i / 60);
         if (i % 10) continue;
         std::string who; double cl = w.MinClearance(&who); if (cl < clear) { clear = cl; near = who + " at " + std::to_string((int)w.t) + " s"; }
@@ -793,6 +819,7 @@ static void RunScene(const Scene& S) {
         if (quiet > 180 && !said) { said = true; printf("    JAM at %.0f s\n", w.t); for (auto& kv : w.board.Runs()) { auto* x = w.Find(kv.first); printf("      %s: %s, %s; at %.0f,%.0f h %.0f, s %.0f of %.0f, blocked by '%s'\n", kv.first.c_str(), RunName(kv.second.st), (kv.second.why + " | " + kv.second.waitingFor).c_str(), x->p.x, x->p.z, x->hf / DEG, kv.second.s, kv.second.path.Length(), kv.second.blockedBy.c_str()); printf("        sPlan %.0f resvHold %.0f for '%s', backing %d backingIn %d turn %zu ask %d planning %d holdsGoal %d leaving %d v %.2f\n", kv.second.sPlan, kv.second.resvHold > 1e17 ? -1.0 : kv.second.resvHold, kv.second.resvFor.c_str(), (int)kv.second.backing, (int)kv.second.backingIn, kv.second.path.turn.size(), (int)kv.second.ask, (int)kv.second.planning, (int)kv.second.holdsGoal, kv.second.leaving, x->v); } }
     }
     int least = 99, total = 0; std::string per; for (auto& n : S.trucks) { auto it = w.board.Runs().find(n); int l = it == w.board.Runs().end() ? 0 : it->second.loads; total += l; least = std::min(least, l); per += " " + N(l); }
+    dwell.Print(S.name.c_str());
     printf("%s: %d loads in %.0f minutes (%s), all still for at most %.0f s (at %.0f), %d nose to nose, %d stuck, closest %.2f m (%s)\n", S.name.c_str(), total, S.minutes, per.c_str() + 1, worst, worstAt, both, stuck, clear, near.c_str());
     CHECK(!onLaneWait, "no wait on a one-lane road not yet gone onto: %d", onLaneWait);
     CHECK(least >= S.minLoads, "every truck hauls: %d", least); CHECK(clear > 0.3, "never touch: %.2f m, %s", clear, near.c_str()); CHECK(!both && !stuck && worst < 120, "%d nose to nose, %d stuck, all still for %.0f s", both, stuck, worst);
@@ -3009,7 +3036,7 @@ static bool StepUntil(sim::World& w, double seconds, std::function<bool()> done,
     return false;
 }
 // a hand-loaded round to the dump: `atTip` once, the tick it gets there; returns the front's distance off the mark (along its heading) when the body starts up
-struct TipRound { bool tipped = false; double eUp = 99, maxAhead = 0; int raises = 0; };
+struct TipRound { bool tipped = false; double eUp = 99, maxAhead = 0, secs = 0, bedMoving = 0; int raises = 0; };   // secs: from stopping at the tip to driving off
 static TipRound TipOnce(sim::World& w, double kg, std::function<void(sim::SimM&)> atTip = nullptr, V2 mark = {0, 120}) {
     TipRound out; auto* x = w.Find("hauler_2");
     if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; })) return out;
@@ -3017,12 +3044,13 @@ static TipRound TipOnce(sim::World& w, double kg, std::function<void(sim::SimM&)
     Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
     if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Tipping; })) return out;
     if (atTip) atTip(*x);
-    bool wasUp = false; V2 p0 = x->p; bool rose = false;
-    out.tipped = StepUntil(w, 240, [&] { return StateOfTruck(w) == Run::ToLoad; }, [&] {
+    bool wasUp = false; V2 p0 = x->p; bool rose = false; const double t0 = w.t;
+    out.tipped = StepUntil(w, 240, [&] { return StateOfTruck(w) == Run::ToLoad; }, [&] { out.secs = w.t - t0; if (StateOfTruck(w) != Run::Tipping && std::fabs(x->v) > 0.05) out.bedMoving = std::max(out.bedMoving, x->bed);
         if (x->bed > 3 && !rose) { rose = true; out.eUp = Dot(x->p - mark, Dir(x->hf)); p0 = x->p; }
         if (rose) out.maxAhead = std::max(out.maxAhead, Dist(x->p, p0));
         bool up = x->bed > 30; if (up && !wasUp) out.raises++; wasUp = up;
     });
+    for (int k = 0; k < 8 * 60; k++) { w.Step(1.0 / 60); if (std::fabs(x->v) > 0.05) out.bedMoving = std::max(out.bedMoving, x->bed); }   // driving off: the body the rest of the way down
     return out;
 }
 static void TestSureTip() {
@@ -3030,7 +3058,7 @@ static void TestSureTip() {
     {   // off the mark when it stops: it creeps back onto it before the body goes up (into a feeder: within half a metre)
         sim::World w; TipJob(w, true);
         TipRound r = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Dir(x.hf) * 1.6; });
-        printf("    1.6 m past where it should stand: %.2f m off when the body went up\n", r.eUp);
+        printf("    1.6 m past where it should stand: %.2f m off when the body went up, %.1f s at the tip\n", r.eUp, r.secs);
         CHECK(r.tipped, "tipped and went on");
         CHECK(std::fabs(r.eUp) < 0.5, "corrected onto the mark before tipping: %.2f m off", r.eUp);
         CHECK(LogHas(w.board, "creeps back"), "said it crept back");
@@ -3042,13 +3070,13 @@ static void TestSureTip() {
         TipRound r2 = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Dir(x.hf) * 1.6; });
         CHECK(r2.tipped && LogHas(w.board, "touched the hopper"), "learned where the hopper is (%.2f m)", r2.eUp);
         TipRound r3 = TipOnce(w, 10000, [](sim::SimM& x) { x.p = x.p + Dir(x.hf) * 1.6; });
-        double lip = r3.eUp - 1.0; printf("    against a hopper 1 m short: then %.2f m from it when tipping\n", lip);
+        double lip = r3.eUp - 1.0; printf("    against a hopper 1 m short: then %.2f m from it when tipping, %.1f s at the tip\n", lip, r3.secs);
         CHECK(r3.tipped && lip > -0.05 && lip < 0.5, "stands by the hopper, not against it: %.2f m", lip);
     }
     {   // the load sticks (3 t stays in whatever is done): two more raises at most, flagged, and not sent to tip it again
         sim::World w; TipSite s = TipJob(w, false); w.Find("hauler_2")->stickKg = 3000;
         TipRound r = TipOnce(w, 10000);
-        printf("    3 t stuck: %d raises\n", r.raises);
+        printf("    3 t stuck: %d raises, %.1f s at the tip\n", r.raises, r.secs);
         CHECK(r.tipped, "goes on after all");
         CHECK(r.raises >= 2 && r.raises <= 3, "raised again, bounded: %d", r.raises);
         CHECK(LogHas(w.board, "stayed in the body"), "said so");
@@ -3064,8 +3092,9 @@ static void TestSureTip() {
     {   // the game does not say what is in the body: by the body's angle and time; into a feeder it never pulls ahead
         sim::World w; TipJob(w, true); w.Find("hauler_2")->kgHidden = true;
         TipRound r = TipOnce(w, 10000);
-        printf("    not weighed: tipped %s, %.2f m off, moved %.2f m with the body up\n", r.tipped ? "yes" : "no", r.eUp, r.maxAhead);
-        CHECK(r.tipped && r.raises == 2, "tipped, and raised once more for what sticks (%d)", r.raises);
+        printf("    not weighed: tipped %s, %.2f m off, moved %.2f m with the body up, %.1f s at the tip\n", r.tipped ? "yes" : "no", r.eUp, r.maxAhead, r.secs);
+        CHECK(r.tipped && r.raises == 1, "tipped: up at once and held right up, so not raised again (%d)", r.raises);
+        CHECK(r.bedMoving < 6.5, "never drives with the body up: %.1f deg at most while moving", r.bedMoving);
         CHECK(r.maxAhead < 0.3, "the tail stays over the hopper: %.2f m", r.maxAhead);
         Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
         CHECK(tip["left"].t == Json::NUL && !tip["weighed"].Bool(), "what is left not claimed: %s", tip.Dump().c_str());
@@ -3137,15 +3166,16 @@ static void TestSureTip() {
         bool knocked = false;
         std::function<void()> knock = [&] { const TruckRun& r = w.board.Runs().at("hauler_2"); if (mode == 1 && !knocked && r.backingIn && x->p.z < 70) { knocked = true; x->p.x += 5; x->v = 0; } };
         auto touches = [&] { int n = 0; Json lg = StateOf(w.board)["log"]; for (size_t i = 0; i < lg.Size(); i++) n += lg[i]["text"].Str().find("touched the hopper") != std::string::npos; return n; };
+        DumpDwell dwell; int fr = 0; std::function<void()> tick = [&] { if (fr++ % 60 == 0) dwell.Tick(w); knock(); };
         if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; })) { CHECK(false, "mode %d: loads", mode); continue; }
         x->kg = 10000; for (int k = 0; k < 60; k++) w.Step(1.0 / 60); Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
-        bool at = StepUntil(w, 200, [&] { return StateOfTruck(w) == Run::Tipping; }, knock);
+        bool at = StepUntil(w, 200, [&] { return StateOfTruck(w) == Run::Tipping; }, tick);
         double e = Dot(x->p - V2{0, 60}, Dir(x->hf));
         printf("    %s: at the tip %.2f m in front of the mark, %.2f m to the side\n", mode == 2 ? "a heap 2.5 m short" : mode ? "knocked off its line" : "an apron 1 m short", e, x->p.x);
         if (mode == 2) { CHECK(touches() == 0, "a heap 2.5 m out is not learned as the hopper"); continue; }
         if (mode == 0) {
             CHECK(at && touches() == 1 && std::fabs(e - 1.0) < 0.1, "stopped at the apron in 1.5 s, learned it (%.2f m)", e);
-            StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::ToLoad; });
+            StepUntil(w, 150, [&] { return !dwell.d.empty(); }, tick);
             TipRound r2 = TipOnce(w, 10000, nullptr, V2{0, 60});
             printf("    the next load: %.2f m from the apron, touched it %d times in all\n", r2.eUp - 1.0, touches());
             CHECK(r2.tipped && touches() == 1 && r2.eUp - 1.0 > 0.05 && r2.eUp - 1.0 < 0.5, "next time it stops short of it: %.2f m", r2.eUp - 1.0);
@@ -3153,6 +3183,8 @@ static void TestSureTip() {
             CHECK(knocked && at && LogHas(w.board, "pulls forward") && !LogHas(w.board, "tries again in 30 s"), "pulled forward and backed in again");
             CHECK(std::fabs(e) < 0.6 && std::fabs(x->p.x) < 0.9, "onto the same mark (%.2f m, %.2f m to the side)", e, x->p.x);
         }
+        StepUntil(w, 150, [&] { return !dwell.d.empty(); }, tick);
+        dwell.Print(mode ? "backing in to a feeder, knocked off its line" : "backing in to a feeder, apron 1 m short");
     }
 }
 
