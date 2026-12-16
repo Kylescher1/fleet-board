@@ -385,6 +385,9 @@ public:
     bool GradeOf(const Place& d, double& y, double& slope, int* n = nullptr) const;
     std::vector<GradeStick> gradeSticks;
     void LoaderReport(const char* loader, const FleetLoaderReport* rep);
+    // ---- excavators as a job's loader (board_digger.cpp, fleet_link.h FleetDiggerSetup), any thread
+    int DiggerGet(const char* machine, FleetDiggerSetup* out);
+    void DiggerPut(const char* machine, const FleetDiggerSetup* in);
     // ---- road condition (roadcond.h), any thread
     std::shared_ptr<const RoadConds> RoadCond();      // the latest, worked out off the tick when the ground or the roads change (null: not yet)
     std::vector<std::vector<V2>> RoadLines();          // every road's line (staked and drawn): where the survey reads the fine ground
@@ -534,6 +537,15 @@ private:
     Json SiteJ(const DigSite& s, bool progress) const;
     Json SiteCommand(const std::string& op, const Json& c);       // site.set, site.del, site.skip, site.reset
     void SitesToPlan(Json& plan) const; void SitesFromPlan(const Json& plan);
+    // excavators (board_digger.cpp): each one's setup, kept with the plan
+    struct DiggerCal { FleetDiggerSetup s{}; double askT = -1, putT = -1; };
+    std::map<std::string, DiggerCal> diggerCals;
+    bool IsDigger(const std::string& n) const;
+    std::string DiggerNotReady(const std::string& n) const;           // "" or why a job may not start with it as its loader
+    Json DiggerJ(const std::string& n) const; Json DiggerCommand(const std::string& op, const Json& c);   // digger.setup, digger.forget
+    void DiggersToPlan(Json& plan) const; void DiggersFromPlan(const Json& plan);
+    bool DiggerLoadSpot(const std::string& n, V2 dig, Place& lp) const;   // where a truck stands to be loaded by it
+    double DiggerKeep(const std::string& n) const;                    // m a truck coming to it keeps from its middle
     // fill sites (board_fill.cpp). A truck bound for one goes to one of its spots: the goal SPOT0 + site * 1024 + spot
     static constexpr int SPOT0 = 1 << 24;
     static bool IsSpot(int goal) { return goal >= SPOT0; }
