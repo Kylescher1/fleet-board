@@ -801,7 +801,8 @@ bool Board::LineUp(TruckRun& r, const MachineView& m, const std::string& to, boo
 // ---- tipping, closed loop. Before the body goes up: is the truck where the load should land (its tail over the hopper or the edge,
 // or on the spot), stopped and braked? If not, it creeps there, twice at most. With the body up: it stays up while the load still comes
 // out (by its weight, where that is known; else by time), with one shake for what sticks. After: a load that is weighed and has not
-// come out gets two more raises at most, and then the truck goes on all the same and says so on its card: it never goes round
+// come out gets two more raises at most (one not weighed gets one more only when its body was slow to go up, did not go right up,
+// or its angle is not known), and then the truck goes on all the same and says so on its card: it never goes round
 // tipping again for what is stuck in its body (LoadedNow leaves that out), which is the loop #28 took away.
 bool Board::TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const {
     plant = false; if (!GoalOf(r, gp)) return false;
@@ -873,7 +874,7 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
         // heap against the tailgate, is shaken loose once a raise: into a hopper or over an edge the body is dropped a little and raised
         // again (a pull ahead would take the tail off the hopper); on the flat a short pull ahead, no more than 1.2 m from where it tipped
         bool up = m.o.bedKnown ? m.o.bedDeg >= (m.o.bedMax > 20 ? std::min(set.tipDeg, m.o.bedMax - 3) : set.tipDeg) : T > set.tipSeconds;
-        if (up && r.upAt < 0) { r.upAt = now; r.tipRaises++; r.kgFellAt = std::max(r.kgFellAt, now); }
+        if (up && r.upAt < 0) { r.upAt = now; r.tipRaises++; r.kgFellAt = std::max(r.kgFellAt, now); r.riseS = T; }
         if (kg && m.o.kg < r.kgLow - 60) { r.kgLow = m.o.kg; r.kgFellAt = now; }
         c.tip = 1; const bool empty = kg && m.o.kg < emptyAt, drop = r.intoPlant || r.onEdge; bool done = false;
         if (r.jerkAt >= 0) {
@@ -882,13 +883,18 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             else if (t > (drop ? 3.5 : 3.0) && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; }
         } else if (r.upAt >= 0) {
             if (empty) done = now - r.kgFellAt > 1.5;
-            else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : 8)) {   // (not weighed: longer up, a heavy load of ore slides slowly)
-                if (r.jerks < (kg ? 1 : 2)) { r.jerks++; r.jerkAt = now; r.iv = 0; } else done = true;
+            else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : r.jerks ? 4 : 8)) {   // (not weighed: longer up, a heavy load of ore slides slowly; 4 s more after the shake)
+                if (r.jerks < 1) { r.jerks++; r.jerkAt = now; r.iv = 0; } else done = true;
             }
         }
         if (done || T > cap) {
-            if (((kg && !empty && r.tipRaises < 3) || (!kg && r.tipRaises < 2)) && r.tipRaises > 0 && now - r.tipT0 < 3 * cap) {   // (not weighed: it cannot tell what stuck, so always a second raise)   // still in it: down a little, and up again
-                if (kg) Log(1, "%s: %s still in the body: down a little and up again (%d of 2)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises); else Log(0, "%s: not weighed: down a little and up again, for what sticks", r.name.c_str());
+            // not weighed, it cannot see what stuck: a second raise only on what the body itself says. The angle not known (by time
+            // only), the body slow to get up (a heavy load pulling on the rams: more than the settings' tip time), or short of the
+            // full raise it goes to while it is held up: then once more. Up at once, and held right up: the load slid off it
+            const bool full = !m.o.bedKnown || m.o.bedMax <= 20 || m.o.bedDeg >= m.o.bedMax - 5;
+            const char* why = !m.o.bedKnown ? "its body angle is not known" : r.riseS > set.tipSeconds ? "its body was slow to go up" : !full ? "its body did not go right up" : nullptr;
+            if (((kg && !empty && r.tipRaises < 3) || (!kg && why && r.tipRaises < 2)) && r.tipRaises > 0 && now - r.tipT0 < 3 * cap) {   // still in it: down a little, and up again
+                if (kg) Log(1, "%s: %s still in the body: down a little and up again (%d of 2)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises); else Log(0, "%s: not weighed, and %s: down a little and up again, for what sticks", r.name.c_str(), why);
                 r.tipPh = 2; r.t0 = now; c.tip = -1; return;
             }
             r.st = Run::Lowering; r.t0 = now; r.upAt = -1; c.tip = -1;
@@ -903,7 +909,9 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     }
     // down, and never off with it up
     c.tip = -1; r.why = "lowering the body";
-    bool down = m.o.bedKnown ? m.o.bedDeg < 1.5 && T > 1 : T > set.tipSeconds;
+    // with the angle known it goes on once the body is under 6 deg: the rest comes down as it starts off (the body-down rule in Tick
+    // keeps lowering it, and holds it still while it is above 6 deg). Not known: by time, all the way down
+    bool down = m.o.bedKnown ? m.o.bedDeg < 6 : T > set.tipSeconds;
     if (!down && m.o.bedKnown && T > set.tipSeconds * 2.5) { r.why = "the body does not come down"; if (m.o.bedDeg > 6) return; }
     if (down || T > set.tipSeconds * 2.5) {
         c.tip = 0; TipDone(r, m, j);
