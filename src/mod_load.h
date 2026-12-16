@@ -1,11 +1,12 @@
 // Fleet Board: what a mod's truck has in its body, kg, as the game itself holds it.
 //
-// The game's own hauler keeps its load in the machine (builds.h haulerKg). A mod's truck does not: its file's [[container]] row gets a
-// number among the site's containers when it comes onto the site, and the site keeps one list of every container's load, a float of kg
-// each. Read off the game's own state dump (its line "bed tip %.2f load_kg %.0f tailgate %s", which prints list[number] for a machine
-// of the mods' class), in build 25c710534b58, from the game's file and not yet beside a running game: so a reading is not believed
-// until it has been seen to change, as a truck's load does when it is loaded or tips. A number that stands still (a wrong place, a
-// list of something else) is never believed, and the board tips that truck by time as it did before.
+// The game's own hauler keeps its load in the machine (builds.h haulerKg). So does a mod's truck, elsewhere: each step the game works
+// out what is in every container (its loose grains, what lies heaped in it by material and weight, what is on its way in) and hands
+// the sum to the container's machine. Its own hauler puts it at haulerKg; a machine of the mods' class puts it right behind its
+// container's number. Read off the game's code in build 25c710534b58 (the one routine that writes both, and the game's own state
+// dump), from the game's file and not yet beside a running game: so a reading is not believed until it has been seen to change, as a
+// truck's load does when it is loaded or tips. A number that stands still (a wrong place) is never believed, and the board tips that
+// truck by time as it did before.
 #pragma once
 #include <algorithm>
 #include <cmath>

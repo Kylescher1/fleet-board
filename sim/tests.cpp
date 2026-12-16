@@ -3031,7 +3031,18 @@ static void TestSureTip() {
         StepUntil(w, 10, [&] { return StateOfTruck(w) != Run::Idle; });
         CHECK(StateOfTruck(w) == Run::ToLoad, "a truck that turns up elsewhere is taken for empty (%s)", RunName(StateOfTruck(w)));
     }
-    {   // a mod's truck, weighed by the game's figure for its container (mod_load.h): believed only once that figure has changed
+    {   // a truck whose weight is not believed at first and is from its first bucket on (a mod's truck, mod_load.h): loaded and sent as
+        // any other, and its tip is by weight
+        sim::World w; TipJob(w, true); auto* x = w.Find("hauler_2"); x->kgHidden = true;
+        StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; }); for (int k = 0; k < 120; k++) w.Step(1.0 / 60);
+        x->kg = 5200; x->kgHidden = false; for (int k = 0; k < 120; k++) w.Step(1.0 / 60);
+        CHECK(StateOfTruck(w) == Run::Loading, "weighed from its first bucket: still being loaded (%s)", RunName(StateOfTruck(w)));
+        x->kg = 10400; Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
+        StepUntil(w, 400, [&] { return w.board.Runs().at("hauler_2").loads > 0; });
+        Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];
+        CHECK(tip["weighed"].Bool() && tip["carried"].Num() > 9000 && tip["left"].Num() < 600, "its tip is weighed: %s", tip.Dump().c_str());
+    }
+    {   // a mod's truck, weighed by the game's own figure for its body (mod_load.h): believed only once that figure has changed
         fb::LoadGate g; bool any = false; for (int k = 0; k < 600; k++) any |= g.See(0);
         CHECK(!any && !g.live, "a figure that stays 0 is never believed");
         fb::LoadGate c; for (int k = 0; k < 600; k++) any |= c.See(18250 + (k % 7) * 20);

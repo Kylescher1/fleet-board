@@ -169,29 +169,28 @@ ModTruck* ModTruckAt(uintptr_t m, const std::string& nm) {
         t.steer == MT_HINGE ? "bends in the middle" : t.steer == MT_WHEELS ? "steers its front wheels" : "on tracks", t.lf, t.lr, t.axleBack, t.bedMax, t.cDrive, t.cSteer, t.cTip, t.cBrake, t.cPark);
     return &t;
 }
-// what a mod's truck carries, kg, or -1: the game's own figure for its container (mod_load.h), believed once it has been seen to change
+// what a mod's truck carries, kg, or -1: the game's own figure for its body (mod_load.h), believed once it has been seen to change
 struct ModKg { LoadGate gate; std::string said; bool first = false, believed = false; };
 std::map<uintptr_t, ModKg> modKgs;   // by machine
 bool modKgOn = true;
 void ForgetModKg(uintptr_t m) { modKgs.erase(m); }
-double ModLoadKg(uintptr_t site, uintptr_t m, const ModTruck& t, const std::string& nm) {
+double ModLoadKg(uintptr_t m, const ModTruck& t, const std::string& nm) {
     const Build::ModLoad at = build->modLoad(); ModKg& k = modKgs[m]; const char* why = nullptr;
-    uint8_t has = 0; int num = -1; uintptr_t b = 0, e = 0; float kg = NAN;
+    uint8_t has = 0; int num = -1; float kg = NAN;
     if (!modKgOn) why = "\"mod truck load\" is off in the mod's settings";
-    else if (!at.loads) why = "where the game keeps it is not known in this build of the game";
+    else if (!at.kg) why = "where the game keeps it is not known in this build of the game";
     else if (k.gate.bad) return -1;
     else if (!Rd(t.spec + at.has, has) || !has) why = "its file has no [[container]]";
-    else if (!Rd(m + at.number, num) || num < 0) why = "the game has given its body no container";
-    else if (!Rd(site + at.loads, b) || !Rd(site + at.loads + 8, e) || !b || e < b || (e - b) % 4 || (e - b) / 4 > 4096 || (uintptr_t)num >= (e - b) / 4) why = "its container is not in the game's list of loads";
-    else if (!Rd(b + 4 * (uintptr_t)num, kg)) why = "the game's list of loads could not be read";
+    else if (!Rd(m + at.number, num) || num < 0 || num > 4096) why = "the game has given its body no container";
+    else if (!Rd(m + at.kg, kg)) why = "it could not be read";
     if (why) { if (k.said != why) { k.said = why; ml->Log(MOD, "%s: body load not read: %s. It tips by time", nm.c_str(), why); } return -1; }
     k.said.clear();
     if (!k.gate.See(kg)) {
-        if (k.gate.bad) ml->Log(MOD, "%s: body load not read: what the game holds for container %d is no weight (%g). It tips by time", nm.c_str(), num, (double)kg);
-        else if (!k.first) { k.first = true; ml->Log(MOD, "%s: body load read as %.0f kg via the game's container %d: not believed until it is seen to change (it tips by time till then)", nm.c_str(), (double)kg, num); }
+        if (k.gate.bad) ml->Log(MOD, "%s: body load not read: what the game holds for it (container %d) is no weight (%g). It tips by time", nm.c_str(), num, (double)kg);
+        else if (!k.first) { k.first = true; ml->Log(MOD, "%s: body load read as %.0f kg via the game's own figure for its body (container %d): not believed until it is seen to change (it tips by time till then)", nm.c_str(), (double)kg, num); }
         return -1;
     }
-    if (!k.believed) { k.believed = true; ml->Log(MOD, "%s: body load read as %.0f kg via the game's container %d: it changes (%.0f to %.0f kg seen), so the board weighs this truck from now on", nm.c_str(), (double)kg, num, k.gate.lo, k.gate.hi); }
+    if (!k.believed) { k.believed = true; ml->Log(MOD, "%s: body load read as %.0f kg via the game's own figure for its body (container %d): it changes (%.0f to %.0f kg seen), so the board weighs this truck from now on", nm.c_str(), (double)kg, num, k.gate.lo, k.gate.hi); }
     return kg;
 }
 std::map<uintptr_t, ModDigger> modDiggers;   // mods' machines that are excavators (mod_digger.inl): Steady Loader works them for a job
@@ -437,7 +436,7 @@ void OnTick(uintptr_t site) {
             if (Rd(m + MOD_BODIES, live) && live && ReadPose(m, at3(mt->front), f) && ReadPose(m, at3(mt->rear), r) && ReadPose(m, at3(mt->bed), bd)) {
                 o.kind = Kind::Hauler; o.p = {f.P[0] + f.R[2][0] * mt->ahead, f.P[2] + f.R[2][2] * mt->ahead}; o.y = f.P[1]; posOk = true; o.headingKnown = true; o.h = Yaw(f); o.g = mt->steer == MT_HINGE ? Wrap(Yaw(f) - Yaw(r)) : 0;
                 o.steer = mt->steer == MT_HINGE ? Obs::Steer::Hinge : mt->steer == MT_WHEELS ? Obs::Steer::Wheels : Obs::Steer::Tracks; o.bodySize = mt->size; o.geomKnown = true; o.lf = mt->lf; o.lr = mt->lr; o.maxSteer = mt->maxSteer; o.len = mt->len; o.axleBack = mt->axleBack; o.bedKnown = true; o.bedDeg = TurnBetween(r, bd); o.bedMax = mt->bedMax;
-                if (double kg = ModLoadKg(site, m, *mt, nm); kg >= 0) { o.kgKnown = true; o.kg = kg; }
+                if (double kg = ModLoadKg(m, *mt, nm); kg >= 0) { o.kgKnown = true; o.kg = kg; }
                 int who = session ? ownerOf(i, m) : myPlayer;
                 if (!driveMachines) o.whyNot = "\"drive machines\" is off in the mod's settings"; else if (!canStart) o.whyNot = "the board could not get at its engine in this game (see mods\\modloader.log)";
                 else if (who != myPlayer) o.whyNot = who < 0 ? "in multiplayer, and it cannot be told whose game runs it" : snap.host ? "another player is using it" : "the host's game runs it";
