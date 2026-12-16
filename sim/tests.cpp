@@ -2506,6 +2506,10 @@ static void TestRoll() {
         static int ci = -1; ci++; if (getenv("FLEET_ROLL") && atoi(getenv("FLEET_ROLL")) != ci) continue;
         sim::World w; w.Quarry(3, false); if (c.ground) { w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(700, Flat); w.board.SetNav(d); }
         w.Find("walker")->p = {-140, -40}; w.Find("walker")->walkTo = {-140, -40};   // (off the cut: the roller stops for people, but this test is about trucks)
+        // (and the other one off the pit road: it wandered onto it by the cut's mouth and stood a truck there for 150 s, holding the
+        // cut, so one at the far end gave way to it and then to the roller, two waits back to back: people, not the roll, held it)
+        // (the narrow cut's cases only: its mouth is on the pit road, the dump road's is not)
+        if (c.road == std::string("Narrow cut")) { w.Find("walker_2")->p = {20, 60}; w.Find("walker_2")->walkTo = {20, 60}; }
         auto& ro = w.AddRoller(c.steer == Obs::Steer::Hinge ? "compactor" : "compactor_w", {-182, -124}, -60, c.steer); (void)ro;
         rollAside = 0; w.board.SetLog([](const char* s) { if (strstr(s, "aside on")) rollAside++; if (getenv("FLEET_LOG")) printf("      %s\n", s); });
         w.Step(1.0 / 60);
