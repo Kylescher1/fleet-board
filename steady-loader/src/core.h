@@ -342,6 +342,15 @@ public:
     double curlFrac = 0.55;
     double planMs = 1.5;   // wall-clock cap on the way search per tick (the game's frame); 0: none, by places looked at only (tests)
     int lane = 0, doneTruck = -1, loadTruck = -1, bucketsIn = 0;
+    // The face goes back as it is dug (live, Dec: the dig place moved on into the face by hand, again and again, the loader
+    // driving further each bucket). Once the pile's foot has stood more than ADV_AT m on along the line at each of the last three
+    // digs, the dig place follows it along its own line, to KEEP m short of the nearest face it knows (its run-in, ENTRY m
+    // before the place, stays straight on level ground). Spilled back toward the loader (the foot under BACK_AT m each time) it
+    // comes back a little, BACK_MAX m in all. No more than ADV_ALL m on from where it was set: past that the foot goes on
+    // receding, and in the end it says there is nothing along the line (the board then finds it another face). mayAdvance: asked first (the board, which owns the place, moves it there too and
+    // answers true; false: it stays). follow false: never (tests: as it was). advanced: m it has moved on since Start
+    bool follow = true; std::function<bool(double)> mayAdvance; double advanced = 0;
+    static constexpr double ADV_AT = 3.0, KEEP = 1.0, ADV_MAX = 8.0, ADV_ALL = 8.0, BACK_AT = -1.5, BACK_MAX = 1.0;   // ADV_ALL: m on in all from where it was set (the load spot stays: further on, the trips to the truck grow and the way back from it gets tight)
 
     // the bucket is over a truck (or close to it): it may not come down here
     bool OverTruck(const In& in) const {
@@ -354,7 +363,7 @@ public:
     bool WaitsForRoom() const { return boxed > 0 && leg == THINK; }
     bool Start(const In& in) {
         if (!dig.set) { Say("Set the dig place first"); return false; }
-        st = Stats(); why.clear(); contactKnown = false; for (auto& l : lanes) l = Lane(); doneTruck = loadTruck = -1; bucketsIn = 0; emptyN = 0; nB = 0; tryN = 0; held = false; holdT = 0; stuck = 0; iv = 0; honkT = 0; more = 0; noWay = 0;
+        st = Stats(); why.clear(); contactKnown = false; footN = 0; pulled = 0; advanced = 0; for (auto& l : lanes) l = Lane(); doneTruck = loadTruck = -1; bucketsIn = 0; emptyN = 0; nB = 0; tryN = 0; held = false; holdT = 0; stuck = 0; iv = 0; honkT = 0; more = 0; noWay = 0;
         leg = THINK; thinking = false; boxed = 0; rest0 = 0; freed = 0; tried.clear(); loose[0] = loose[1] = 0; escN = 0; failedAt.clear(); keeper = WayKeeper();
         if (OverTruck(in)) { Pose s{in.org + Dir(in.h) * AXLE_Z, in.h, in.g}; line = {s.p, in.h}; dumpLift = in.lift; Go(LEAVE, "starting with the bucket over a truck"); } else
         if (in.kg > 0.5 * cfg.bucketKg) Go(BACKED(in) ? WAIT : BACK, "starting with a full bucket"); else { PickLane(); Go(TO_DIG, "start"); NewDrive(); }
@@ -480,6 +489,7 @@ public:
                     lanes[lane].kg = in.kg; lanes[lane].n = ++digN; bite = 0; if (nB > 1) Log("full after %d bites", nB); nB = 0;
                     double f = in.kg / cfg.bucketKg; if (f < 0.92) curlFrac = std::min(0.80, curlFrac + 0.04); else if (f > 1.08) curlFrac = std::max(0.35, curlFrac - 0.04);
                     Log("dig %d: %.0f kg, lane %d, foot at %+.1f m, nose %.1f deg, curls at %.0f%% next", st.digs, in.kg, lane, contact, noseMax / DEG, curlFrac * 100);
+                    FollowFace();
                     Go(BACK, "full");
                 }
             }
@@ -582,6 +592,34 @@ private:
         PickLane(); bite = 2; more = 1; return false;
     }
     int tryN = 0, gone = 0, bite = 0, digN = 0, shake = 0, tick = 0, bad = 0;
+    double feet[3] = {0, 0, 0}, pulled = 0; int footN = 0;   // the pile's foot at the last digs; m it came back toward a spill
+    // after a dig that filled the bucket: does the dig place follow the face (see ADV_AT)?
+    void FollowFace() {
+        if (!follow || !contactKnown) return;
+        feet[footN % 3] = contact; if (++footN < 3) return;
+        double lo = std::min({feet[0], feet[1], feet[2]}), hi = std::max({feet[0], feet[1], feet[2]}), near = lo;
+        for (auto& L : lanes) if (L.known && !L.poor) near = std::min(near, L.at);   // (no lane may end up with its face behind the place)
+        double by = 0;
+        if (near > ADV_AT) { by = std::min({ADV_MAX, near - KEEP, ADV_ALL - advanced}); if (by < 0.5) by = 0; }
+        else if (hi < BACK_AT && pulled < BACK_MAX - 0.05) by = std::max(hi, -(BACK_MAX - pulled));
+        if (by == 0) return;
+        footN = 0;   // (asked again only after three more digs)
+        if (!RunInLevel(by)) { Log("the pile's foot is %+.1f m along the line, but the ground %.1f m %s is not level enough to line up on: the dig place stays", by > 0 ? lo : hi, fabs(by), by > 0 ? "on" : "back"); return; }
+        if (mayAdvance && !mayAdvance(by)) return;
+        dig.p = dig.p + Dir(dig.h) * by; dig.y += dig.slope * by; contact -= by; for (auto& L : lanes) if (L.known) L.at -= by;
+        advanced += by; if (by < 0) pulled -= by;
+        if (by > 0) Log("moves the dig place %.1f m along its line to the face (the pile's foot at %+.1f m or more the last 3 digs)", by, lo);
+        else Log("moves the dig place %.1f m back along its line (spilled toward it: the pile's foot at %+.1f m or nearer the last 3 digs)", -by, hi);
+    }
+    // the run-in at the place `by` m along the line: as level as where it lines up now (or under 14 deg), and not up on the pile
+    bool RunInLevel(double by) const {
+        if (!ground) return true;
+        V2 np = dig.p + Dir(dig.h) * by; double was = LaneSteep(0), m = 0;
+        for (double a = -ENTRY; a < 0.1; a += 0.7) m = std::max(m, Steep(ground, Pose{np + Dir(dig.h) * a, dig.h, 0}));
+        if (m > std::max(14 * DEG, was + 2 * DEG)) return false;
+        double y; if (!onGrade && ground(np - Dir(dig.h) * 1.0, y) && y > dig.y + dig.slope * (by - 1.0) + 0.5) return false;   // (on grade: cut down to it a slice at a time)
+        return true;
+    }
     double T() const { return t - t0; }
     bool BACKED(const In& in) const { return Along(DigLine(0), in.org) < -cfg.backOut; }
     double LaneOff(int i) const { return i == 0 ? 0 : i == 1 ? cfg.side : -cfg.side; }

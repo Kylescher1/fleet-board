@@ -54,6 +54,8 @@ jobs:
           # a bed of ore on a bench's floor, not a pile (live, 16 Dec: 1.3 t a bite, 3 bites a bucket): it pushes on while the bucket fills
           BED=1 ./build/loader-sim
           BED=1 BEDLEN=4 ./build/loader-sim
+          # the face goes back as it is dug: the dig place follows it along its line, and a dig takes as long at the end as at first
+          RECEDE=0.3 ./build/loader-sim
           g++ -std=c++17 -O2 -Wall -Wextra -Isteady-loader/src steady-loader/test/ready.cpp -o build/loader-ready
           ./build/loader-ready
 
@@ -70,3 +72,6 @@ jobs:
 
       - name: Run smoke simulator tests (ASan + UBSan)
         run: ./build/tests smoke
+
+      - name: The dig place follows the face (ASan + UBSan)
+        run: FLEET_ONLY=digadvance ./build/tests
