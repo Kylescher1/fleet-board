@@ -92,7 +92,7 @@ static double SegDist(V2 p, V2 a, V2 b) { V2 d = b - a; double l2 = Dot(d, d), t
 // half of what the loader takes (about 5 deg), the place's own ground check good (firm, dry, room to drive in and out), behind the
 // dig face and clear of the dig line, drivable from where the place was and for the loader from its dig, no further from the dig
 // than it was (and 30 m at the most), clear of the other places and of machines standing still, not where trucks could not be
-// loaded before. Closest to the dig first (the loader's cycle), then to where the place was
+// loaded before. Closest to the dig first (the loader's cycle: 12 to 15 m from it wherever there is such a stand), then to where the place was
 bool Board::FindLevelLoad(const Job& j, const Place& lp, double k, V2& at, double& h, double& lean) const {
     if (!ground) return false;
     const double avoid = k >= 2.4 ? 10 : 4;   // the map does not show what the truck leaned (ruts, spill): well away from where that was, not a step on
@@ -112,7 +112,9 @@ bool Board::FindLevelLoad(const Job& j, const Place& lp, double k, V2& at, doubl
             if (SegDist(q, a, e) < 6 || SegDist(bed, a, e) < 6 || SegDist(tail, a, e) < 5) continue;   // and off the loader's dig line
             const double dd = Dist(bed, dig->p); if (dd < 8 || dd > maxDig) continue;
             const double pred = k * FrameLean(g, q, hq); if (pred > 0.5) continue;
-            const double cost0 = 6 * pred + 0.5 * std::max(0.0, dd - 12) + 0.15 * dq + 0.01 * std::fabs(Wrap(hq - lp.h)) / DEG;
+            // (the loader's cycle: every 10 m more to the truck is some 9 s a bucket, half a minute a truck. Up to 15 m from the dig it
+            // costs little, past that more than any lean it may still stand at or any step from where the place was)
+            const double cost0 = 6 * pred + 0.5 * std::max(0.0, dd - 12) + 1.5 * std::max(0.0, dd - 15) + 0.15 * dq + 0.01 * std::fabs(Wrap(hq - lp.h)) / DEG;
             if (cost0 >= best) continue;
             Spot s = CheckSpot(g, PlaceKind::Load, q, hq); if (s.level) continue;
             const double cost = cost0 + 0.5 * s.score; if (cost >= best) continue;

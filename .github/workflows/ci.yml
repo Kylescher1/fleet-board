@@ -6,14 +6,20 @@ on:
   pull_request:
     branches: [main, fleet-board-1.5]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The checks run as parallel jobs; "build-and-check" at the end passes only if all of them did.
 jobs:
-  build-and-check:
+  native:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install MinGW cross-compiler
-        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: native
 
       - name: Check web/index.html JavaScript syntax
         run: |
@@ -26,7 +32,7 @@ jobs:
           diff -u src/web_page.cpp /tmp/web_page_check.cpp || (echo "Run 'python3 tools/embed.py web/index.html src/web_page.cpp' to update embedded page." && exit 1)
 
       - name: Build simulator, tests, and fake_game glue
-        run: make all build/fake_game
+        run: make -j"$(nproc)" CXX="ccache g++" all build/fake_game
 
       - name: Check dashboard startup and terrain updates in Chrome
         run: |
@@ -36,6 +42,13 @@ jobs:
           trap 'kill "$sim_pid"' EXIT
           curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:18919/api/state >/dev/null
           NODE_PATH="$PWD/build/node_modules" node tools/page_test.cjs
+
+  loader:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: mkdir -p build
 
       - name: Check Steady Loader departures and return trips
         run: |
@@ -64,14 +77,46 @@ jobs:
           g++ -std=c++17 -O2 -Isteady-loader/src steady-loader/test/digger_sim.cpp -o build/digger-sim
           ./build/digger-sim
 
+  dll:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW cross-compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix
+
       - name: Cross-compile Windows fleet_board.dll (MinGW)
         run: make dll
 
-      - name: Build tests with AddressSanitizer + UBSan
-        run: make clean && CXXFLAGS="-std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter" make build/tests
+  asan:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Run smoke simulator tests (ASan + UBSan)
-        run: ./build/tests smoke
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: asan
+
+      - name: Build tests with AddressSanitizer + UBSan
+        run: make -j"$(nproc)" CXX="ccache g++" CXXFLAGS="-std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter" build/tests
+
+      - name: Run smoke simulator tests, shard ${{ matrix.shard }} of 4 (ASan + UBSan)
+        run: FLEET_TIME=1 FLEET_SHARD=${{ matrix.shard }}/4 ./build/tests smoke
 
       - name: The dig place follows the face (ASan + UBSan)
+        if: matrix.shard == 3
         run: FLEET_ONLY=digadvance ./build/tests
+
+  build-and-check:
+    if: always()
+    needs: [native, loader, dll, asan]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All checks passed
+        run: |
+          echo '${{ toJSON(needs) }}'
+          [ "${{ needs.native.result }}" = success ] && [ "${{ needs.loader.result }}" = success ] && [ "${{ needs.dll.result }}" = success ] && [ "${{ needs.asan.result }}" = success ]

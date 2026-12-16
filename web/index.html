@@ -508,6 +508,24 @@ canvas#map:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px
 .strip-only #app > :not(#haul) { display: none !important; }
 .strip-only #haul, .strip-only #haul:empty { display: flex; flex: 1; border: 0; justify-content: center; }
 .strip-only .hl-row { flex: 1 1 0; min-height: 0; }
+/* ---- operator KPIs in a job's Performance (jobKpiHtml): dumps an hour against the target, each truck's cycle, the loader's time */
+:root { --k1: #257de0; --k2: #f47230; --k3: #00b894; --k4: #f2a600; --k5: #ee7fac; --k6: #008a17; }
+:root[data-theme=dark] { --k1: #338ced; --k2: #e76624; --k3: #00a888; --k4: #d28e05; --k5: #e24d8b; --k6: #0aac23; }
+.kpi { margin: 6px 0 4px; font-size: var(--fs-s); color: var(--ink2); }
+.kpi h5 { margin: 10px 0 4px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .6px; color: var(--ink3); font-weight: 700; }
+.kpi .kr { display: grid; grid-template-columns: 88px 1fr 64px; align-items: center; gap: 6px; margin: 3px 0; }
+.kpi .kr > span:last-child { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+.kpi .kt { position: relative; height: 10px; background: var(--paper2); border-radius: 4px; }
+.kpi .kt > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 4px 4px 0; background: var(--k1); }
+.kpi .kt > i.met { background: var(--k6); }
+.kpi .kgoal { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 2px dashed var(--ink); }
+.kpi .ks { display: flex; gap: 2px; height: 10px; border-radius: 4px; overflow: hidden; background: var(--paper2); }
+.kpi .ks > i { display: block; height: 100%; min-width: 2px; }
+.kpi .kl { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 4px 0; font-size: var(--fs-xs); }
+.kpi .kl span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; background: var(--c); vertical-align: 0; }
+.kpi .kn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.kpi .kr > span.kw { grid-column: 2 / 4; text-align: left; font-size: var(--fs-xs); color: var(--ink3); margin: -1px 0 3px; }
+.kpi .khint { margin: 8px 0 2px; padding: 6px 8px; border-radius: var(--r-m); background: var(--warn-soft); color: var(--ink); border: 1px solid var(--warn-line); }
 </style>
 </head>
 <body>
@@ -3612,7 +3630,8 @@ function jobsHtml() {
         h += fold(pk, "Performance", `${j.loads} load${j.loads === 1 ? "" : "s"}${rate ? ` · ${rate < 10 ? rate.toFixed(1) : Math.round(rate)} an hour` : ""}${tp && tp.flagged ? ` · ${tp.flagged} tip${tp.flagged === 1 ? "" : "s"} to check` : ""}`);
         if (folds[pk]) {
           h += `<div class="tiles"><div><b>${j.loads}</b>load${j.loads === 1 ? "" : "s"} done</div><div title="${w ? `This page has watched the job run for ${fmtT(w.run)} and seen ${w.loads} load${w.loads === 1 ? "" : "s"}.` : ""}"><b>${rate ? (rate < 10 ? rate.toFixed(1) : Math.round(rate)) : "&ndash;"}</b>${rate ? "loads an hour" : "loads an hour, once a truck has tipped"}</div></div>`;
-          if (st) { h += `<div class="muted small" style="margin:6px 0">Moving ${st.drivePct}% · Load ${st.loadPct}% · Dump ${st.dumpPct}%${st.lanePct ? ` · One-lane ${st.lanePct}%` : ""}${st.blockedPct ? ` · Blocked ${st.blockedPct}%` : ""}</div>`; if (st.advice) h += `<div class="loaderline">${esc(st.advice)}</div>`; }
+          if (j.kpi) h += jobKpiHtml(j);
+          else if (st) { h += `<div class="muted small" style="margin:6px 0">Moving ${st.drivePct}% · Load ${st.loadPct}% · Dump ${st.dumpPct}%${st.lanePct ? ` · One-lane ${st.lanePct}%` : ""}${st.blockedPct ? ` · Blocked ${st.blockedPct}%` : ""}</div>`; if (st.advice) h += `<div class="loaderline">${esc(st.advice)}</div>`; }
           if (tp) h += `<div class="kv jtips"><span>Tips</span><span>${tp.n}${tp.flagged ? ` · <b class="bad-t">${tp.flagged} to check</b>` : ""}${tp.retries ? ` · ${tp.retries} tipped again` : ""}${tp.misses ? ` · ${tp.misses} off the mark` : ""}</span>${tp.leftKg > 150 ? `<span>Stayed in</span><span>${(tp.leftKg / 1000).toFixed(1)} t in all</span>` : ""}${tp.sideAvg != null ? `<span>Off the line</span><span>${tp.sideAvg} m on average, ${tp.sideMax} m at most · ${tp.turnAvg}° crooked on average</span>` : ""}${tp.lineups ? `<span>Line-ups</span><span>${tp.lineups}</span>` : ""}</div>`;
           h += `<div class="btns"><a class="btn sm" href="/api/stats.csv${team.token ? "?t=" + encodeURIComponent(team.token) : ""}" download="fleet_stats.csv">Times as a spreadsheet (CSV)</a></div>`;
         }
@@ -3624,6 +3643,44 @@ function jobsHtml() {
     h += `</div>`;
   }
   return h + worksHtml() + rollsHtml();
+}
+// ---- operator KPIs (board.cpp KpiJ): dumps an hour over 15 min, 60 min and since the start against the target, tonnes an hour, where
+// each truck's cycle goes, what the loader does, and what holds the job back. Shown in a job's Performance
+const KPI_TARGET = 12;
+const KPI_PH = [["Loading", "--k1"], ["Waiting near load", "--k2"], ["Hauling loaded", "--k3"], ["At the dump", "--k4"], ["Coming back", "--k5"], ["Waiting elsewhere", "--k6"]];
+const KPI_LO = [["Digging", "--k1"], ["At a truck", "--k2"], ["Waiting for a truck", "--k3"], ["Held up or stopped", "--k4"], ["Other", "--k5"]];
+const kpiMin = (s) => (s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
+function kpiStack(parts, names, tip) {   // a stacked bar of seconds, one colour a part, its share and time on hover
+  const tot = parts.reduce((a, b) => a + b, 0); if (tot < 1) return `<div class="ks"></div>`;
+  return `<div class="ks" title="${esc(tip || "")}">${parts.map((v, i) => (v / tot >= 0.005 ? `<i style="flex:${v} 0 0;background:var(${names[i][1]})" title="${esc(`${names[i][0]}: ${Math.round((100 * v) / tot)}% (${kpiMin(v)})`)}"></i>` : "")).join("")}</div>`;
+}
+const kpiLegend = (names, parts) => { const tot = parts ? parts.reduce((a, b) => a + b, 0) : 0; return `<div class="kl">${names.map(([n, c], i) => `<span style="--c:var(${c})">${n}${parts && tot ? ` ${Math.round((100 * parts[i]) / tot)}%` : ""}</span>`).join("")}</div>`; };
+function jobKpiHtml(j) {
+  const k = j.kpi; if (!k) return "";
+  const fmt = (x) => (x == null ? "&ndash;" : x < 10 ? x.toFixed(1) : String(Math.round(x)));
+  const top = Math.max(KPI_TARGET * 1.5, ...k.r.filter((x) => x != null)), at = (x) => `${Math.min(100, (100 * x) / top).toFixed(1)}%`;
+  let h = `<div class="kpi"><h5>Dumps an hour <span style="text-transform:none;font-weight:500">(target ${KPI_TARGET}, the dashed line)</span></h5>`;
+  ["Last 15 min", "Last 60 min", "Since start"].forEach((n, i) => {
+    const r = k.r[i];
+    h += `<div class="kr" title="${r == null ? "Not running long enough yet" : `${fmt(r)} dumps an hour ${i === 2 ? "since the job started" : `over the ${n.toLowerCase().slice(5)}`} (time paused not counted)`}"><span>${n}</span><span class="kt">${r != null ? `<i class="${r >= KPI_TARGET ? "met" : ""}" style="width:${at(r)}"></i>` : ""}<span class="kgoal" style="left:${at(KPI_TARGET)}"></span></span><span>${fmt(r)}${r != null && r >= KPI_TARGET ? " &#x2713;" : ""}</span></div>`;
+  });
+  if (k.tph && k.tph.some((x) => x != null)) h += `<div class="muted small" style="margin-top:4px" title="${k.est ? "Tonnes from the loader's bucket weights where the truck's body is not weighed" : "Tonnes out of the trucks' bodies, weighed"}">Tonnes an hour: ${fmt(k.tph[0])} (15 min) · ${fmt(k.tph[1])} (60 min) · ${fmt(k.tph[2])} (since start)${k.kg ? ` · ${(k.kg / 1000).toFixed(1)} t a load${k.est ? ", estimated from the buckets" : ""}` : ""}</div>`;
+  const ts = (k.trucks || []).filter((t) => t.ph.some((v) => v > 0));
+  if (ts.length) {
+    h += `<h5>Where each truck's time goes</h5>`;
+    for (const t of ts) {
+      const tot = t.ph.reduce((a, b) => a + b, 0), cyc = t.d ? tot / t.d : null;
+      h += `<div class="kr"><span class="kn" title="${esc(nice(t.n))}">${esc(nice(t.n))}</span>${kpiStack(t.ph, KPI_PH, `${nice(t.n)}: ${kpiMin(tot)} on the job, ${t.d} dump${t.d === 1 ? "" : "s"}`)}<span title="Time on the job for each dump">${cyc ? `${(cyc / 60).toFixed(1)} min` : "&ndash;"}</span>`;
+      if (t.w && t.w.length) h += `<span></span><span class="kw">waits: ${t.w.map(([n, s]) => `${esc(n)} ${kpiMin(s)}`).join(" · ")}</span>`;
+      h += `</div>`;
+    }
+    const all = KPI_PH.map((_, i) => ts.reduce((a, t) => a + t.ph[i], 0));
+    h += kpiLegend(KPI_PH, all);
+    if (k.waits && k.waits.length) h += `<div class="muted small">Top waits, all trucks: ${k.waits.map(([n, s]) => `${esc(n)} ${kpiMin(s)}`).join(" · ")}</div>`;
+  }
+  if (k.lo && k.lo.some((v) => v > 0)) h += `<h5>Loader ${esc(nice(j.loader))}</h5><div class="kr" style="grid-template-columns:1fr"><span>${kpiStack(k.lo, KPI_LO, "The loader's time while the job ran")}</span></div>` + kpiLegend(KPI_LO, k.lo);
+  if (k.hint) h += `<div class="khint"><b>Bottleneck:</b> ${esc(k.hint)}</div>`;
+  return h + `</div>`;
 }
 // ---- road works: dozers grading roads, and how worn each road is (board_works.cpp)
 const condColor = (c) => (c >= 75 ? "var(--ok)" : c >= 50 ? "var(--warn)" : "var(--bad)");

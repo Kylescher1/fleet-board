@@ -97,7 +97,7 @@ void Board::PumpNav() {
     if (fresh) InstallNet(n, g);
     for (RouteAnswer& a : got) {
         auto it = runs.find(a.name); if (it == runs.end()) continue;
-        TruckRun& r = it->second; if (r.peeking && r.peekId == a.id) { r.peeking = false; if (r.planId == a.id) TakePeek(r, a); continue; }   // a way round something ahead
+        TruckRun& r = it->second; if (r.peeking && r.peekId == a.id) { r.peeking = false; if (r.planId == a.id) { if (r.peekWay) TakeWay(r, a); else TakePeek(r, a); } continue; }   // a way round something ahead
         if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
         if (!a.ok && r.queueFor) {   // no way to the stand: not again for a while, and on to the place as before
@@ -165,14 +165,18 @@ void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostG
             if (changed) { MakeSpans(r.path, *net); for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) JoinLock(r, sp); }
             continue;
         }
-        bool good = r.path.planned && (!changed || Retag(r.path, *net, r.s));
+        bool good = r.path.planned && (!changed || Retag(r.path, *net, r.s)), tagged = good; double badS = -1;
         double L = r.path.Length();   // and the ground ahead: dug away, flooded, a tree put there?
         for (size_t i = 0; good && i + 1 < r.path.pts.size(); i++) {
             const PathPt &a = r.path.pts[i], &b = r.path.pts[i + 1]; if (a.s < r.s + 3 || a.s > L - 8 || Dist(a.p, b.p) < 0.3) continue;
             V2 d = (b.p - a.p) * (1 / Dist(a.p, b.p)); if (a.s > r.s + 70) break;   // (further on it is looked at again when it gets there)
             // a wheel rut is no reason to look for another way: only when there is no getting by on either side of it as well
-            V2 l{-d.z, d.x}; if (!a.bad && g->Mul(a.p, d, true) < 0 && g->Mul(a.p + l * 1.2, d, true) < 0 && g->Mul(a.p - l * 1.2, d, true) < 0) good = false;
+            V2 l{-d.z, d.x}; if (!a.bad && g->Mul(a.p, d, true) < 0 && g->Mul(a.p + l * 1.2, d, true) < 0 && g->Mul(a.p - l * 1.2, d, true) < 0) { good = false; badS = a.s; }
         }
+        // the ground changed well ahead of one that is on its way: the new way is worked out from a point ahead of it while it drives on,
+        // and joined on there (each "the way changed" used to stop it dead, a full one on a climb too, and set off again once the answer
+        // came). Too close, or by a one-lane road it holds or comes to (its turn there goes by the route): it stops and asks, as before
+        if (!good && tagged && !changed && badS > 0 && WayAhead(r, badS)) continue;
         if (!good) { r.ask = true; r.path = Path(); r.s = 0; r.backing = r.backingIn = false; r.legWhy = "the way changed, again to"; ReleaseLocks(r, true); continue; }
         if (changed) for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) JoinLock(r, sp);
     }
@@ -263,7 +267,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     for (auto& b : badSpots) q.avoid.push_back({b.p, r.strict ? 7.5 : b.r, -1, true});   // ground trucks got stuck on, that the map does not show (the careful way: a wider berth)
     if (r.strict) q.loaded = true;                              // stuck more than once on this leg: the careful way, as if loaded
     if (from) { r.peeking = true; r.peekId = q.id; }
-    else { r.ask = false; r.planning = true; r.peeking = false; }
+    else { r.ask = false; r.planning = true; r.peeking = false; r.peekWay = false; r.wayBadS = -1; }
     if (!worker) worker = std::make_unique<NavWorker>(ownThread);
     if (!navOut) navOut = std::make_shared<NavOut>();
     auto out = navOut; auto n = net; auto g = ground;
@@ -295,6 +299,47 @@ void Board::LookAhead(TruckRun& r, const MachineView& m) {
     AskRoute(r, m, &p, HeadingOf(d));
 }
 
+// a way from a point ahead, while it drives on, for ground that changed at badS on its route (InstallNet). False: it stops and asks
+bool Board::WayAhead(TruckRun& r, double badS) {
+    const MachineView* m = Mach(r.name);
+    if (!m || r.peeking || r.backing || r.backingIn || !r.path.turn.empty() || !r.held.empty() || std::fabs(m->o.v) < 0.5) return false;
+    const double from = r.s + std::max(8.0, std::fabs(m->o.v) * 4 + 4);
+    if (from > badS - 15) return false;
+    for (auto& sp : r.path.spans) if (sp.s1 > r.s - 15 && sp.s0 < badS + 10) return false;
+    V2 p = r.path.At(from), d = r.path.At(from + 1) - r.path.At(from - 1);
+    r.peekS = from; r.peekFor.clear(); r.wayBadS = badS;
+    AskRoute(r, *m, &p, HeadingOf(d)); r.peekWay = true;
+    return true;
+}
+// the answer to it: joined on at the point it was asked from, if the truck is still short of it. If not, or there is no way from
+// there forwards, it stops and asks from where it stands
+bool Board::TakeWay(TruckRun& r, RouteAnswer& a) {
+    r.peekWay = false; r.wayBadS = -1;
+    if (r.ask || r.planning || r.backing || r.backingIn || !(r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark) || r.path.pts.size() < 2) return false;
+    if (r.s > r.peekS - 1 || !a.ok || a.path.back > 0 || !a.path.backOut.empty() || !a.path.turn.empty()) {
+        r.ask = true; r.path = Path(); r.s = 0; r.legWhy = "the way changed, again to"; ReleaseLocks(r, true); return false;
+    }
+    Splice(r, a);
+    Log(0, "%s: the way changed ahead: a new way on from %.0f m ahead, without stopping (%.0f m)", r.name.c_str(), std::max(0.0, r.peekS - r.s), r.path.Length() - r.s);
+    return true;
+}
+// a route worked out from the point r.peekS of its route, joined on there
+void Board::Splice(TruckRun& r, const RouteAnswer& a) {
+    const Path& O = r.path;
+    size_t i0 = 0; while (i0 + 1 < O.pts.size() && O.pts[i0 + 1].s <= r.s - 4) i0++;
+    Path P; P.planned = true; P.direct = a.path.direct; P.backIn = a.path.backIn;
+    auto add = [&](PathPt t) { double s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, t.p); if (!P.pts.empty() && s - P.pts.back().s < 0.3) return; t.s = s; P.pts.push_back(t); };
+    size_t i = i0; for (; i < O.pts.size() && O.pts[i].s < r.peekS - 0.3; i++) add(O.pts[i]);
+    PathPt jn = O.pts[i ? i - 1 : 0]; jn.p = jn.q = O.At(r.peekS); jn.node = -1; add(jn);
+    double off = P.pts.back().s; size_t n0 = P.pts.size();
+    for (const PathPt& t : a.path.pts) add(t);
+    if (ground) for (size_t k = n0 ? n0 - 1 : 0; k + 1 < P.pts.size(); k++) { V2 d = P.pts[k + 1].p - P.pts[k].p; if (Len(d) > 0.3) P.pts[k].bad = ground->Mul(P.pts[k].p, d * (1 / Len(d)), true) < 0; }
+    P.sOffRoad = a.path.sOffRoad >= 0 ? a.path.sOffRoad + off : -1; MakeSpans(P, *net);
+    for (double v : a.path.viaS) P.viaS.push_back(v + off);
+    P.viaFrom = a.path.viaFrom; P.manualS = a.path.manualS >= 0 ? a.path.manualS + off : -1;
+    r.s -= O.pts[i0].s; r.path = std::move(P);
+}
+
 // the answer: taken when the truck is still short of where it starts, it keeps clear of what stands about, and it is not much longer.
 // It is joined on to the route it drives, at that point
 bool Board::TakePeek(TruckRun& r, RouteAnswer& a) {
@@ -311,19 +356,8 @@ bool Board::TakePeek(TruckRun& r, RouteAnswer& a) {
     // (round a truck that is about to set off from where it stands: only when that is no longer; it will have gone)
     auto st = runs.find(r.peekFor); const bool soon = st != runs.end() && st->second.controlling && (st->second.ask || st->second.planning || ((st->second.st == Run::ToLoad || st->second.st == Run::ToDump || st->second.st == Run::ToPark) && now - st->second.t0 < 10));
     if (now2 > left + (soon ? 5.0 : std::max(50.0, std::min(150.0, 0.4 * left)))) return no("the way round is too long");
-    size_t i0 = 0; while (i0 + 1 < O.pts.size() && O.pts[i0 + 1].s <= r.s - 4) i0++;
-    Path P; P.planned = true; P.direct = a.path.direct; P.backIn = a.path.backIn;
-    auto add = [&](PathPt t) { double s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, t.p); if (!P.pts.empty() && s - P.pts.back().s < 0.3) return; t.s = s; P.pts.push_back(t); };
-    size_t i = i0; for (; i < O.pts.size() && O.pts[i].s < r.peekS - 0.3; i++) add(O.pts[i]);
-    PathPt jn = O.pts[i ? i - 1 : 0]; jn.p = jn.q = O.At(r.peekS); jn.node = -1; add(jn);
-    double off = P.pts.back().s; size_t n0 = P.pts.size();
-    for (const PathPt& t : a.path.pts) add(t);
-    if (ground) for (size_t k = n0 ? n0 - 1 : 0; k + 1 < P.pts.size(); k++) { V2 d = P.pts[k + 1].p - P.pts[k].p; if (Len(d) > 0.3) P.pts[k].bad = ground->Mul(P.pts[k].p, d * (1 / Len(d)), true) < 0; }
-    P.sOffRoad = a.path.sOffRoad >= 0 ? a.path.sOffRoad + off : -1; MakeSpans(P, *net);
-    for (double v : a.path.viaS) P.viaS.push_back(v + off);
-    P.viaFrom = a.path.viaFrom; P.manualS = a.path.manualS >= 0 ? a.path.manualS + off : -1;
     Log(0, "%s: goes round %s, which stands in its way ahead (%+.0f m)", r.name.c_str(), r.peekFor.c_str(), now2 - left);
-    r.s -= O.pts[i0].s; r.path = std::move(P); r.peekLate = 0; r.noRound.clear(); r.peekNo.erase(r.peekFor);
+    Splice(r, a); r.peekLate = 0; r.noRound.clear(); r.peekNo.erase(r.peekFor);
     return true;
 }
 
