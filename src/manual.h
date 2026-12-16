@@ -1,0 +1,34 @@
+// Fleet Board: ways the user draws by hand (manual.cpp). A thin layer over the planner (nav.cpp): it cuts a route at the points
+// it must pass, has each piece planned as any route is, and joins the pieces and the drawn lines into one Path, so everything that
+// reads a Path (the follower, the claims of the coordination, the one-lane sections) sees them as it sees any route.
+//   entry: the last of the way into a place, drawn. The truck is routed to its first point, then drives along it as drawn:
+//          forwards, or backing (entryRev: the line is the one the back of the truck goes along) until its front stands on the mark.
+//   exit:  the first of the way out of a place, from its mark; forwards, or backing (exitRev, the back of the truck's line again).
+//   via:   points a job's leg passes through, in order, each with the way it faces there or not.
+//   exact: roads drawn as "exact line": driven on their line as drawn, no keeping right, no wandering, no moving over for ruts.
+#pragma once
+#include "nav.h"
+
+namespace fb {
+
+struct ManualAsk {
+    struct Via { V2 p; double h = 0; bool hasH = false; std::string name; };
+    std::vector<Via> via; int viaFrom = 0;                 // still to pass, in order; viaFrom: the first one's number on the leg
+    std::vector<V2> entry; bool entryRev = false; std::string place;
+    std::vector<V2> exit; bool exitRev = false; std::string exitPlace;
+    std::vector<std::vector<V2>> exact;                    // the lines of the exact roads
+    bool Any() const { return !via.empty() || entry.size() >= 2 || exit.size() >= 2 || !exact.empty(); }
+};
+
+// can a drawn line be driven? A corner of a polyline is rounded with an arc; that arc must fit between the corner's neighbours
+// (half of each stretch, all of the first and the last) with the machine's tightest turn. The ground under it: no water, cliffs,
+// trees or slopes nothing drives (groundBad, with where), and room for the body beside it (warnings only).
+struct LineCheck { bool ok = true, groundBad = false; std::string why; std::vector<std::string> warn; double minR = 1e9; };
+LineCheck CheckLine(const std::vector<V2>& pts, double radius, const CostGrid* g, bool rev, bool loaded);
+std::vector<V2> SmoothLine(const std::vector<V2>& pts, double radius);   // corners rounded (as tight as `radius` at most where there is room for that), a point every metre
+double TurnRadius(const Geometry& G, Obs::Steer s);       // the tightest a machine turns, m (the planner asks for 15% more)
+
+RouteAnswer PlanManual(const RouteAsk& q, const Net& n, const CostGrid& g);   // q.manual: as above; without it, PlanRoute
+void SnapExact(Path& p, const std::vector<std::vector<V2>>& exact);         // the stretches on exact roads back onto their line
+void ReadPlacePaths(Place& x, const Json& q);                                // a saved place's entry and exit paths (as they were saved)
+}  // namespace fb

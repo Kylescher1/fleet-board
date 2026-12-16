@@ -1,0 +1,392 @@
+// Fleet Board: ways drawn by hand (see manual.h). The planner side (PlanManual, run on the planning thread) and the board side:
+// the commands, the plan file, and what AskRoute hands the planner for a leg.
+#include "manual.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+
+namespace fb {
+namespace {
+V2 Unit(V2 d) { double l = Len(d); return l > 1e-9 ? d * (1 / l) : V2{0, 1}; }
+double Ms() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+std::vector<V2> Dedupe(const std::vector<V2>& in) { std::vector<V2> o; for (V2 p : in) if (std::isfinite(p.x) && std::isfinite(p.z) && (o.empty() || Dist(o.back(), p) > 0.3)) o.push_back(p); return o; }
+double LenOf(const std::vector<V2>& l) { double s = 0; for (size_t i = 1; i < l.size(); i++) s += Dist(l[i - 1], l[i]); return s; }
+// the corner at l[i]: how far it turns (rad, unsigned), and the straight there is either side for rounding it
+double Turn(const std::vector<V2>& l, size_t i) { V2 a = Unit(l[i] - l[i - 1]), b = Unit(l[i + 1] - l[i]); return std::acos(Cl(Dot(a, b), -1, 1)); }
+double Room(const std::vector<V2>& l, size_t i) {
+    const size_t n = l.size(); double a = Dist(l[i - 1], l[i]) * (i - 1 == 0 ? 1 : 0.5), b = Dist(l[i], l[i + 1]) * (i + 1 == n - 1 ? 1 : 0.5); return std::min(a, b);
+}
+// where p is nearest the line: metres along it, how far off it, and the way the line goes there
+double Along(const std::vector<V2>& l, V2 p, double* off, V2* dir) {
+    double best = 1e18, bs = 0, s = 0; V2 bd{0, 1};
+    for (size_t i = 0; i + 1 < l.size(); i++) {
+        double t = SegT(l[i], l[i + 1], p), L = Dist(l[i], l[i + 1]); V2 q = l[i] + (l[i + 1] - l[i]) * t; double d = Dist(p, q);
+        if (d < best) { best = d; bs = s + t * L; bd = Unit(l[i + 1] - l[i]); }
+        s += L;
+    }
+    if (off) *off = best;
+    if (dir) *dir = bd;
+    return bs;
+}
+std::vector<V2> From(const std::vector<V2>& l, double s0, V2 start) {   // the line from s0 on, starting at `start`
+    std::vector<V2> o{start}; double s = 0;
+    for (size_t i = 0; i + 1 < l.size(); i++) { s += Dist(l[i], l[i + 1]); if (s > s0 + 0.5) o.push_back(l[i + 1]); }
+    return o;
+}
+double EndH(const Path& P) { double L = P.Length(); return HeadingOf(P.At(L) - P.At(std::max(0.0, L - 3))); }
+PathPt Pt(V2 p) { PathPt t; t.p = t.q = p; return t; }
+// s along the points again, from scratch; whatever is kept by s (the ride's caps, where it leaves the roads, the waypoints) moved with it
+void Reindex(Path& P) {
+    if (P.pts.empty()) return;
+    std::vector<double> o, n; double s = 0;
+    for (size_t i = 0; i < P.pts.size(); i++) { if (i) s += Dist(P.pts[i - 1].p, P.pts[i].p); o.push_back(P.pts[i].s); n.push_back(s); P.pts[i].s = s; }
+    auto map = [&](double x) {
+        if (x <= o.front()) return x - o.front() + n.front();
+        for (size_t i = 1; i < o.size(); i++) if (x <= o[i]) { double k = o[i] > o[i - 1] ? (x - o[i - 1]) / (o[i] - o[i - 1]) : 0; return n[i - 1] + k * (n[i] - n[i - 1]); }
+        return x - o.back() + n.back();
+    };
+    for (auto& r : P.ride) r.first = map(r.first);
+    if (P.sOffRoad >= 0) P.sOffRoad = map(P.sOffRoad);
+    for (auto& v : P.viaS) v = map(v);
+    if (P.manualS >= 0) P.manualS = map(P.manualS);
+}
+}  // namespace
+
+double TurnRadius(const Geometry& G, Obs::Steer s) {
+    if (s == Obs::Steer::Tracks) return 3.0;
+    double r = s == Obs::Steer::Wheels ? G.lf / std::sin(G.gmax) : (G.lf * std::cos(G.gmax) + G.lr) / std::sin(G.gmax);
+    return Cl(r, 3.0, 17.5);
+}
+
+std::vector<V2> SmoothLine(const std::vector<V2>& in, double R) {
+    std::vector<V2> l = Dedupe(in); const size_t n = l.size(); if (n < 2) return l;
+    std::vector<double> t(n, 0), th(n, 0);
+    for (size_t i = 1; i + 1 < n; i++) { th[i] = Turn(l, i); if (th[i] > 1e-3) t[i] = std::min(R * std::tan(std::min(th[i], 2.6) / 2), Room(l, i)); }
+    std::vector<V2> o{l[0]};
+    auto straight = [&](V2 a, V2 b) { double L = Dist(a, b); int k = std::max(1, (int)std::ceil(L)); for (int j = 1; j <= k; j++) o.push_back(a + (b - a) * ((double)j / k)); };
+    V2 at = l[0];
+    for (size_t i = 0; i + 1 < n; i++) {
+        V2 a = Unit(l[i + 1] - l[i]), end = l[i + 1] - a * t[i + 1];
+        if (Dist(at, end) > 0.05) straight(at, end);
+        at = end;
+        if (i + 2 < n && t[i + 1] > 0) {   // the arc round corner i + 1: from `end`, tangent to a, to the far side
+            V2 b = Unit(l[i + 2] - l[i + 1]), nrm{a.z, -a.x}; if (Dot(nrm, b) < 0) nrm = nrm * -1;
+            double r = t[i + 1] / std::tan(th[i + 1] / 2); V2 c = end + nrm * r; int k = std::max(1, (int)std::ceil(r * th[i + 1]));
+            for (int j = 1; j <= k; j++) { double f = th[i + 1] * j / k; o.push_back(c + (end - c) * std::cos(f) + a * (r * std::sin(f))); }
+            at = o.back();
+        }
+    }
+    return o;
+}
+
+LineCheck CheckLine(const std::vector<V2>& in, double R, const CostGrid* g, bool rev, bool loaded) {
+    LineCheck c; std::vector<V2> l = Dedupe(in); char b[300];
+    if (l.size() < 2) { c.ok = false; c.why = "a path needs two points or more"; return c; }
+    for (size_t i = 1; i + 1 < l.size(); i++) {
+        double th = Turn(l, i); if (th < 1e-3) continue;
+        if (th > 120 * DEG) { snprintf(b, sizeof b, "at point %d it turns back on itself (%.0f°): no truck turns like that", (int)i + 1, th / DEG);
+            if (c.ok) c.why = b;
+            c.ok = false; continue;
+        }
+        double fit = Room(l, i) / std::tan(th / 2); c.minR = std::min(c.minR, fit);
+        if (fit < R - 0.05) {
+            snprintf(b, sizeof b, "the bend at point %d (%.0f°) is too tight: there is room for a turn of %.1f m there, the trucks need %.1f m. Move its points further apart or make the bend gentler", (int)i + 1, th / DEG, fit, R);
+            if (c.ok) c.why = b;
+            c.ok = false;
+        }
+    }
+    if (!g) return c;
+    std::vector<V2> s = SmoothLine(l, R); bool side = false; const Load ld = loaded ? Load::Full : Load::Empty;
+    for (size_t i = 0; i + 1 < s.size(); i++) {
+        V2 d = Unit(s[i + 1] - s[i]), p = s[i];
+        if (!g->In(p, 4)) { snprintf(b, sizeof b, "at %.0f, %.0f it runs off the map", p.x, p.z); c.groundBad = true; c.warn.push_back(b); break; }
+        if (g->Mul(p, d, true, ld) < 0) { snprintf(b, sizeof b, "at %.0f, %.0f nothing can drive (water, a drop, trees or too steep)", p.x, p.z); c.groundBad = true; c.warn.push_back(b); break; }
+        if (!side) for (double w : {-1.4, 1.4}) if (g->Mul(p + Left(HeadingOf(d)) * w, d, true, ld) < 0) { snprintf(b, sizeof b, "at %.0f, %.0f there is little room beside it for the truck's body", p.x, p.z); c.warn.push_back(b); side = true; break; }
+    }
+    (void)rev;
+    return c;
+}
+
+void SnapExact(Path& P, const std::vector<std::vector<V2>>& exact) {
+    if (exact.empty()) return;
+    bool any = false;
+    for (auto& t : P.pts) {
+        if (!t.road || Dist(t.p, t.q) < 1e-3) continue;
+        for (auto& l : exact) { double off = 1e9; Along(l, t.q, &off, nullptr); if (off < 0.6) { t.p = t.q; any = true; break; } }
+    }
+    if (any) Reindex(P);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the pieces of a leg, each planned as any route is, and the drawn lines, as one path
+RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
+    if (!q0.manual || !q0.manual->Any()) return PlanRoute(q0, n, g);
+    const double t0 = Ms(); const ManualAsk& M = *q0.manual; RouteAsk q = q0; q.manual = nullptr;
+    RouteAnswer A; A.name = q.name; A.id = q.id;
+    auto fail = [&](const std::string& why) { A.ok = false; A.why = why; A.ms = Ms() - t0; return A; };
+    const double Rmin = q.radius / 1.15, wb = std::max(2.5, q.wb);
+    if (M.via.empty() && M.entry.size() < 2 && M.exit.size() < 2) {   // exact roads only
+        A = PlanRoute(q, n, g); if (A.ok) { SnapExact(A.path, M.exact); MakeSpans(A.path, n); } A.ms = Ms() - t0; return A;
+    }
+    Path out; out.planned = true; out.direct = true; bool first = true; V2 cur = q.from; double curH = q.h;
+    std::vector<std::pair<size_t, size_t>> drawn;   // ranges of out.pts that are drawn lines (their speeds are set at the end)
+    auto addPts = [&](const std::vector<V2>& l) {   // a drawn line, driven forwards from where `out` ends
+        size_t i0 = out.pts.size();
+        for (V2 p : l) { if (!out.pts.empty() && Dist(out.pts.back().p, p) < 0.3) continue; PathPt t = Pt(p); t.s = out.pts.empty() ? 0 : out.pts.back().s + Dist(out.pts.back().p, p); out.pts.push_back(t); }
+        drawn.push_back({i0 ? i0 - 1 : 0, out.pts.size()});
+    };
+    // the drawn way in, as it will be driven
+    std::vector<V2> entry; const bool rev = M.entryRev;
+    if (M.entry.size() >= 2) {
+        LineCheck c = CheckLine(M.entry, Rmin * (rev ? 1.1 : 1.0), &g, rev, q.loaded);
+        if (!c.ok) return fail("its entry path: " + c.why);
+        if (c.groundBad) return fail("its entry path: " + c.warn.front());
+        entry = SmoothLine(M.entry, q.radius);
+        // already on it (forwards): the rest of it, from where it is
+        double off = 9; V2 d; double s = Along(entry, q.from, &off, &d), L = LenOf(entry);
+        if (!rev && off < 2.5 && s > 2 && L - s > 2 && std::fabs(Wrap(HeadingOf(d) - q.h)) < 35 * DEG) {
+            addPts(From(entry, s, q.from)); out.manualS = 0; out.direct = false;
+            for (auto& t : out.pts) t.v = 99;
+            MakeSpans(out, n); A.ok = true; A.path = std::move(out); A.ms = Ms() - t0; return A;
+        }
+    }
+    // the drawn way out, when it stands on it
+    if (M.exit.size() >= 2) {
+        LineCheck c = CheckLine(M.exit, Rmin * (M.exitRev ? 1.1 : 1.0), &g, M.exitRev, q.loaded);
+        if (!c.ok) return fail("the exit path of " + M.exitPlace + ": " + c.why);
+        if (c.groundBad) return fail("the exit path of " + M.exitPlace + ": " + c.warn.front());
+        std::vector<V2> L = SmoothLine(M.exit, q.radius);
+        V2 me = M.exitRev ? q.from - Dir(q.h) * wb : q.from; double off = 9; V2 d; double s = Along(L, me, &off, &d), len = LenOf(L);
+        double want = M.exitRev ? q.h + PI : q.h;
+        if (off < 3 && len - s > 2 && std::fabs(Wrap(HeadingOf(d) - want)) < 45 * DEG) {
+            std::vector<V2> rest = From(L, s, me);
+            if (!M.exitRev) { addPts(rest); cur = rest.back(); curH = HeadingOf(rest.back() - rest[rest.size() - 2]); }
+            else {
+                out.backOut = rest; out.back = LenOf(rest);
+                double h = HeadingOf(rest[rest.size() - 2] - rest.back()); cur = rest.back() + Dir(h) * wb; curH = h;
+            }
+            first = false; out.direct = false;
+        }
+    }
+    // the pieces: to each waypoint, then to the place (or to where its entry path starts)
+    struct Target { V2 p; double h = 0; bool hasH = false, via = false; std::string name; };
+    std::vector<Target> ts;
+    for (auto& v : M.via) ts.push_back({v.p, v.h, v.hasH, true, v.name});
+    Target fin{q0.to, q0.toH, q0.hasH, false, ""};
+    if (!entry.empty()) {
+        V2 e0 = entry[0], e1 = entry[std::min<size_t>(2, entry.size() - 1)];
+        if (!rev) fin = {e0, HeadingOf(e1 - e0), true, false, "the start of its entry path"};
+        else { double h = HeadingOf(e0 - e1); fin = {e0 + Dir(h) * (wb + 1), h, true, false, "the start of its entry path"}; }
+    }
+    ts.push_back(fin);
+    for (size_t k = 0; k < ts.size(); k++) {
+        const Target& t = ts[k]; const bool last = k + 1 == ts.size();
+        RouteAsk b = q; b.from = cur; b.h = curH; b.to = t.p; b.toH = t.h; b.hasH = t.hasH; b.backFirst = last && entry.empty() && q.backFirst;
+        if (!first) { b.noBackOut = true; b.mustBack = false; }
+        if (Dist(cur, t.p) < 1.5 && (!t.hasH || std::fabs(Wrap(curH - t.h)) < 15 * DEG)) { if (t.via) out.viaS.push_back(out.Length()); continue; }   // there already
+        RouteAnswer P = PlanRoute(b, n, g);
+        std::string what = t.via ? "on the way to " + t.name : t.name.empty() ? "" : "on the way to " + t.name;
+        if (!P.ok) return fail(what.empty() ? P.why : what + ": " + P.why);
+        if (!first && (P.path.back > 0 || !P.path.backOut.empty() || !P.path.turn.empty()))
+            return fail((what.empty() ? std::string("from the last point it must pass") : what) + ": it would have to back up or turn round on the way, and it cannot do that half way");
+        if ((!last || !entry.empty()) && !P.path.backIn.empty()) return fail(what + ": it cannot get there facing the way it should");
+        SnapExact(P.path, M.exact);
+        if (first) { out.back = P.path.back; out.backOut = P.path.backOut; out.turn = P.path.turn; }
+        const double off0 = out.pts.empty() ? 0 : out.pts.back().s; size_t i0 = 0;
+        if (!out.pts.empty() && !P.path.pts.empty() && Dist(out.pts.back().p, P.path.pts[0].p) < 0.5) i0 = 1;
+        for (size_t i = i0; i < P.path.pts.size(); i++) { PathPt t2 = P.path.pts[i]; t2.s = out.pts.empty() ? 0 : out.pts.back().s + Dist(out.pts.back().p, t2.p); out.pts.push_back(t2); }
+        for (auto& r : P.path.ride) out.ride.push_back({r.first + off0, r.second});
+        if (P.path.sOffRoad >= 0) out.sOffRoad = P.path.sOffRoad + off0;
+        out.direct = out.direct && P.path.direct;
+        if (last) out.backIn = P.path.backIn;
+        if (t.via) out.viaS.push_back(out.Length());
+        cur = out.pts.back().p; curH = t.hasH ? t.h : EndH(out); first = false;
+    }
+    // the drawn way in
+    if (!entry.empty()) {
+        out.manualS = out.Length();
+        if (!rev) addPts(entry);
+        else {   // backing: the back axle leads, from the stop on its first point to a wheelbase past the mark (the front then on it)
+            auto& L = out.backIn; L.clear(); V2 d0 = Dir(curH);
+            for (double s = wb + 1; s > 0.5; s -= 1) L.push_back(entry[0] + d0 * s);
+            for (V2 p : entry) L.push_back(p);
+            V2 d = Dir(q0.toH); for (double s = 1; s < wb; s += 1) L.push_back(q0.to - d * s); L.push_back(q0.to - d * wb);
+        }
+    }
+    // how fast along the drawn lines: by the bend over 5 m, as planned routes are
+    for (auto& r : drawn) for (size_t i = r.first; i < r.second && i < out.pts.size(); i++) {
+        PathPt& t = out.pts[i]; V2 a = out.At(t.s - 5), c = out.At(t.s + 5); double L = out.Length();
+        double k = t.s > 4 && t.s < L - 4 ? std::fabs(Wrap(HeadingOf(c - t.p) - HeadingOf(t.p - a))) / 5 : 0; t.v = Cl(std::sqrt(1.3 / std::max(k, 1e-3)), 2, 99);
+    }
+    if (out.pts.size() < 2) { V2 p = out.pts.empty() ? q.from : out.pts.back().p; out.pts.clear(); PathPt a = Pt(p), b = Pt(p + Dir(curH) * 0.5); b.s = 0.5; out.pts = {a, b}; }
+    out.viaFrom = M.viaFrom; MakeSpans(out, n);
+    A.ok = true; A.why.clear(); A.path = std::move(out); A.ms = Ms() - t0; return A;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the board side
+static Json PtsJ(const std::vector<V2>& l) { Json a = Json::Arr(); for (V2 p : l) { Json q = Json::Arr(); q.Push(std::round(p.x * 100) / 100); q.Push(std::round(p.z * 100) / 100); a.Push(q); } return a; }
+static std::vector<V2> PtsFrom(const Json& a) {
+    std::vector<V2> l; for (size_t i = 0; i < a.Size() && l.size() < 200; i++) { V2 p{a[i][(size_t)0].Num(), a[i][(size_t)1].Num()}; if (std::isfinite(p.x) && std::isfinite(p.z) && (l.empty() || Dist(l.back(), p) > 0.3)) l.push_back(p); }
+    return l;
+}
+void ReadPlacePaths(Place& x, const Json& q) { x.entry = PtsFrom(q["entry"]); x.exit = PtsFrom(q["exit"]); x.entryRev = q["entryRev"].Bool(); x.exitRev = q["exitRev"].Bool(); if (x.entry.size() < 2) x.entry.clear(); if (x.exit.size() < 2) x.exit.clear(); }
+static double HaulerR() { return TurnRadius(GeometryOf(Kind::Hauler), Obs::Steer::Hinge); }
+static std::vector<V2> Moved(const std::vector<V2>& l, V2 o, double oh, V2 p, double h) {   // a line kept with its place as that is moved and turned
+    std::vector<V2> r; double a = h - oh, c = std::cos(a), s = std::sin(a);
+    for (V2 q : l) { V2 d = q - o; V2 e{d.x * c + d.z * s, -d.x * s + d.z * c}; r.push_back(p + e); }   // (turning by a about the old place: Dir(oh) goes to Dir(h))
+    return r;
+}
+
+std::string Board::ManualPlaceRead(Place& pl, const Json& c, V2 oldP, double oldH, std::vector<std::string>& warn) {
+    const bool moved = Dist(oldP, pl.p) > 1e-6 || std::fabs(Wrap(oldH - pl.h)) > 1e-9;
+    if (moved && !c.Has("entry") && !pl.entry.empty()) pl.entry = Moved(pl.entry, oldP, oldH, pl.p, pl.h);
+    if (moved && !c.Has("exit") && !pl.exit.empty()) pl.exit = Moved(pl.exit, oldP, oldH, pl.p, pl.h);
+    if (c.Has("entryRev")) pl.entryRev = c["entryRev"].Bool();
+    if (c.Has("exitRev")) pl.exitRev = c["exitRev"].Bool();
+    const double R = HaulerR(); char b[200];
+    if (c.Has("entry")) {
+        std::vector<V2> l = c["entry"].t == Json::ARR ? PtsFrom(c["entry"]) : std::vector<V2>();
+        if (l.size() == 1) return "an entry path needs two points or more";
+        if (l.size() >= 2) {
+            if (Dist(l.back(), pl.p) > 8) { snprintf(b, sizeof b, "an entry path ends on its place's mark: this one ends %.0f m from it", Dist(l.back(), pl.p)); return b; }
+            l.back() = pl.p; if (l.size() >= 2 && Dist(l[l.size() - 2], pl.p) < 0.5) l.erase(l.end() - 2);
+            if (l.size() < 2) return "an entry path needs two points or more";
+        }
+        if (l.size() >= 2) { LineCheck k = CheckLine(l, R * (pl.entryRev ? 1.1 : 1.0), nullptr, pl.entryRev, false); if (!k.ok) return "entry path: " + k.why; }
+        pl.entry = l;
+        if (l.size() >= 2) {   // the place faces the way its path comes in (backing: away from it), so the truck stands straight on the mark
+            double h = pl.entryRev ? HeadingOf(l[l.size() - 2] - l.back()) : HeadingOf(l.back() - l[l.size() - 2]);
+            if (std::fabs(Wrap(h - pl.h)) > 1 * DEG) { pl.exit = pl.exit.empty() || c.Has("exit") ? pl.exit : Moved(pl.exit, pl.p, pl.h, pl.p, h); pl.h = Wrap(h); }
+        }
+    }
+    if (c.Has("exit")) {
+        std::vector<V2> l = c["exit"].t == Json::ARR ? PtsFrom(c["exit"]) : std::vector<V2>();
+        if (l.size() == 1) return "an exit path needs two points or more";
+        if (l.size() >= 2) {
+            if (Dist(l.front(), pl.p) > 8) { snprintf(b, sizeof b, "an exit path starts on its place's mark: this one starts %.0f m from it", Dist(l.front(), pl.p)); return b; }
+            l.front() = pl.p; if (l.size() >= 2 && Dist(l[1], pl.p) < 0.5) l.erase(l.begin() + 1);
+            if (l.size() < 2) return "an exit path needs two points or more";
+            LineCheck k = CheckLine(l, R * (pl.exitRev ? 1.1 : 1.0), nullptr, pl.exitRev, false); if (!k.ok) return "exit path: " + k.why;
+        }
+        pl.exit = l;
+    }
+    // what is worth saying, the ground included
+    if (pl.entry.size() >= 2) {
+        LineCheck k = CheckLine(pl.entry, R * (pl.entryRev ? 1.1 : 1.0), ground.get(), pl.entryRev, false); for (auto& w : k.warn) warn.push_back("entry path: " + w);
+        double last = Dist(pl.entry.back(), pl.entry[pl.entry.size() - 2]); if (last < 8) { snprintf(b, sizeof b, "entry path: its last stretch is %.0f m: with less than 8 m straight before the mark the truck may stand crooked", last); warn.push_back(b); }
+    }
+    if (pl.exit.size() >= 2) {
+        LineCheck k = CheckLine(pl.exit, R * (pl.exitRev ? 1.1 : 1.0), ground.get(), pl.exitRev, false); for (auto& w : k.warn) warn.push_back("exit path: " + w);
+        double h = HeadingOf(pl.exit[1] - pl.exit[0]), want = pl.exitRev ? pl.h + PI : pl.h;
+        if (std::fabs(Wrap(h - want)) > 30 * DEG) warn.push_back(std::string("exit path: it starts ") + (pl.exitRev ? "backing" : "forwards") + " at an angle to the way trucks stand there: they cannot follow its first metres");
+    }
+    return "";
+}
+void Board::ManualPlaceJ(const Place& p, Json& o) const {
+    if (p.entry.size() >= 2) { o.Set("entry", PtsJ(p.entry)); o.Set("entryRev", p.entryRev); }
+    if (p.exit.size() >= 2) { o.Set("exit", PtsJ(p.exit)); o.Set("exitRev", p.exitRev); }
+}
+void Board::ManualPlaceState(const Place& p, Json& o) const {
+    if (p.entry.size() < 2 && p.exit.size() < 2) return;
+    const double R = HaulerR(); Json w = Json::Arr();
+    if (p.entry.size() >= 2) { LineCheck k = CheckLine(p.entry, R * (p.entryRev ? 1.1 : 1.0), ground.get(), p.entryRev, false); if (!k.ok) w.Push("entry path: " + k.why); for (auto& x : k.warn) w.Push("entry path: " + x); }
+    if (p.exit.size() >= 2) { LineCheck k = CheckLine(p.exit, R * (p.exitRev ? 1.1 : 1.0), ground.get(), p.exitRev, false); if (!k.ok) w.Push("exit path: " + k.why); for (auto& x : k.warn) w.Push("exit path: " + x); }
+    o.Set("pathWarn", w);
+}
+void Board::ManualJobJ(const Job& j, Json& o) const {
+    auto ids = [](const std::vector<int>& v) { Json a = Json::Arr(); for (int i : v) a.Push(i); return a; };
+    if (!j.viaLoad.empty()) o.Set("viaLoad", ids(j.viaLoad));
+    if (!j.viaDump.empty()) o.Set("viaDump", ids(j.viaDump));
+}
+void Board::ManualJobFrom(Job& j, const Json& q) const {
+    for (auto [k, v] : {std::make_pair("viaLoad", &j.viaLoad), std::make_pair("viaDump", &j.viaDump)}) { v->clear(); for (size_t i = 0; i < q[k].Size() && v->size() < 16; i++) if (int id = (int)q[k][i].Num(); id > 0) v->push_back(id); }
+}
+std::string Board::ManualJobRead(Job& j, const Json& c) {
+    for (auto [k, v] : {std::make_pair("viaLoad", &j.viaLoad), std::make_pair("viaDump", &j.viaDump)}) {
+        if (!c.Has(k)) continue;
+        std::vector<int> ids;
+        for (size_t i = 0; i < c[k].Size(); i++) {
+            int id = (int)c[k][i].Num(); bool known = false; for (auto& w : ways) if (w.id == id) known = true;
+            if (!known) return std::string(k) + ": no waypoint " + std::to_string(id);
+            if (ids.size() >= 16) return "16 waypoints a leg at most";
+            ids.push_back(id);
+        }
+        *v = ids;
+    }
+    return "";
+}
+Json Board::WaysJ() const {
+    Json a = Json::Arr();
+    for (auto& w : ways) { Json x = Json::Obj(); x.Set("id", w.id); x.Set("name", w.name); x.Set("x", w.p.x); x.Set("z", w.p.z); x.Set("h", w.hasH ? Json(Wrap(w.h) / DEG) : Json()); a.Push(x); }
+    return a;
+}
+void Board::ManualToPlan(Json& plan) const { if (!ways.empty()) plan.Set("waypoints", WaysJ()); }
+void Board::ManualFromPlan(const Json& plan) {
+    ways.clear();
+    for (size_t i = 0; i < plan["waypoints"].Size(); i++) {
+        const Json& q = plan["waypoints"][i]; Waypoint w; w.id = (int)q["id"].Num(); w.p = {q["x"].Num(), q["z"].Num()};
+        if (w.id <= 0 || !std::isfinite(w.p.x) || !std::isfinite(w.p.z)) continue;
+        w.name = q["name"].Str("W").substr(0, 40); w.hasH = q["h"].t == Json::NUM && std::isfinite(q["h"].Num()); w.h = w.hasH ? Wrap(q["h"].Num() * DEG) : 0;
+        ways.push_back(w); nextId = std::max(nextId, w.id + 1);
+    }
+    for (auto& j : jobs) for (auto* v : {&j.viaLoad, &j.viaDump}) v->erase(std::remove_if(v->begin(), v->end(), [&](int id) { for (auto& w : ways) if (w.id == id) return false; return true; }), v->end());
+}
+
+static Json MOk() { Json o = Json::Obj(); o.Set("ok", true); return o; }
+static Json MErr(const std::string& e) { Json o = Json::Obj(); o.Set("ok", false); o.Set("error", e); return o; }
+Json Board::ManualCommand(const std::string& op, const Json& c) {
+    if (op == "way.set") {
+        Waypoint* w = nullptr; for (auto& x : ways) if (c.Has("id") && x.id == (int)c["id"].Num()) w = &x;
+        if (!w && c.Has("id")) return MErr("no such waypoint");
+        if (!w) {
+            V2 p{c["x"].Num(), c["z"].Num()}; if (!c.Has("x") || !c.Has("z") || !std::isfinite(p.x) || !std::isfinite(p.z)) return MErr("x and z are needed");
+            Waypoint n; n.id = nextId++; n.p = p;
+            for (int k = 1;; k++) { std::string s = "W" + std::to_string(k); bool used = false; for (auto& x : ways) if (x.name == s) used = true; if (!used) { n.name = s; break; } }
+            ways.push_back(n); w = &ways.back();
+        } else if (c.Has("x") && c.Has("z")) { V2 p{c["x"].Num(), c["z"].Num()}; if (std::isfinite(p.x) && std::isfinite(p.z)) w->p = p; }
+        if (c.Has("h")) { w->hasH = c["h"].t == Json::NUM && std::isfinite(c["h"].Num()); w->h = w->hasH ? Wrap(c["h"].Num() * DEG) : 0; }
+        if (c.Has("name") && !c["name"].Str().empty()) w->name = c["name"].Str().substr(0, 40);
+        Json o = MOk(); o.Set("id", w->id); return o;
+    }
+    if (op == "way.del") {
+        int id = (int)c["id"].Num(); size_t n = ways.size();
+        ways.erase(std::remove_if(ways.begin(), ways.end(), [&](const Waypoint& w) { return w.id == id; }), ways.end());
+        if (n == ways.size()) return MErr("no such waypoint");
+        for (auto& j : jobs) for (auto* v : {&j.viaLoad, &j.viaDump}) v->erase(std::remove(v->begin(), v->end(), id), v->end());
+        return MOk();
+    }
+    if (op == "path.check") {   // a line being drawn: can it be driven? (rev: backing along it)
+        std::vector<V2> l = PtsFrom(c["pts"]); const bool rev = c["rev"].Bool(); LineCheck k = CheckLine(l, HaulerR() * (rev ? 1.1 : 1.0), ground.get(), rev, false);
+        Json o = MOk(); o.Set("good", k.ok && !k.groundBad); o.Set("why", k.why); Json w = Json::Arr(); for (auto& x : k.warn) w.Push(x); o.Set("warnings", w);
+        o.Set("radius", HaulerR() * (rev ? 1.1 : 1.0)); if (k.minR < 1e8) o.Set("minRadius", k.minR); return o;
+    }
+    return MErr("unknown op '" + op + "'");
+}
+
+std::shared_ptr<const ManualAsk> Board::ManualFor(const TruckRun& r, const MachineView& m, RouteAsk& q) const {
+    auto M = std::make_shared<ManualAsk>();
+    for (auto& rd : roads) if (rd.exact && rd.pts.size() >= 2) M->exact.push_back(rd.pts);
+    const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
+    if (j) {
+        const std::vector<int>* v = r.st == Run::ToLoad ? &j->viaLoad : r.st == Run::ToDump ? &j->viaDump : nullptr;
+        if (v) for (size_t k = (size_t)std::max(0, r.viaDone); k < v->size(); k++) for (auto& w : ways) if (w.id == (*v)[k]) M->via.push_back({w.p, w.h, w.hasH, w.name});
+        M->viaFrom = r.viaDone;
+    }
+    if (const Place* pl = r.goal > 0 ? FindPlace(r.goal) : nullptr; pl && pl->kind != PlaceKind::FillSite && pl->entry.size() >= 2) {
+        M->entry = pl->entry; M->entryRev = pl->entryRev; M->place = pl->name;
+        q.to = pl->p; q.toH = pl->h; q.hasH = true; q.backFirst = false;   // (the drawn way in, not the planner's: no staging of its own)
+    }
+    for (auto& pl : places) {   // a place it stands at, or on whose way out it is (PlanManual looks at which way it faces)
+        if (pl.id == r.goal || pl.exit.size() < 2) continue;
+        double off = 9; Along(pl.exit, m.o.p, &off, nullptr); double off2 = 9; Along(pl.exit, m.o.p - Dir(m.o.h) * q.wb, &off2, nullptr);
+        if (std::min(off, off2) < 4) { M->exit = pl.exit; M->exitRev = pl.exitRev; M->exitPlace = pl.name; break; }
+    }
+    if (!M->Any()) return nullptr;
+    return M;
+}
+void Board::ViaPassed(TruckRun& r) const {
+    for (size_t k = 0; k < r.path.viaS.size(); k++) if (r.s >= r.path.viaS[k] - 3) r.viaDone = std::max(r.viaDone, r.path.viaFrom + (int)k + 1);
+}
+}  // namespace fb
