@@ -199,6 +199,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
     for (auto it = badSpots.begin(); it != badSpots.end();) if (now > it->until || it->t > now + 1) { Log(0, "the bad ground at %.0f, %.0f (%s) is no longer avoided: its time is up", it->p.x, it->p.z, it->what.c_str()); it = badSpots.erase(it); } else ++it;
     SiteTick();   // an ore site: on to its next dig point when this one is dug
     DigFailTick();   // the loader found nothing to dig: its dig place to the nearest face (board_site.cpp)
+    LoadLevelTick();   // the ground under a load place's stand changed for the worse: it moves to level ground before a truck comes (board_level.cpp)
     OreTick();    // ore first: a job's dig place onto ore close by, and what it digs for the card (board_site.cpp)
     DiggerTick();   // an excavator just set up: its job's places fitted to its reach, and the job that waited for it starts (board_digger.cpp)
 
@@ -853,13 +854,13 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             else if (t > (drop ? 3.5 : 3.0) && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; }
         } else if (r.upAt >= 0) {
             if (empty) done = now - r.kgFellAt > 1.5;
-            else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : 4)) {
-                if (r.jerks < 1) { r.jerks++; r.jerkAt = now; r.iv = 0; } else done = true;
+            else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : 8)) {   // (not weighed: longer up, a heavy load of ore slides slowly)
+                if (r.jerks < (kg ? 1 : 2)) { r.jerks++; r.jerkAt = now; r.iv = 0; } else done = true;
             }
         }
         if (done || T > cap) {
-            if (kg && !empty && r.tipRaises < 3 && r.tipRaises > 0 && now - r.tipT0 < 3 * cap) {   // still in it: down a little, and up again
-                Log(1, "%s: %s still in the body: down a little and up again (%d of 2)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises);
+            if (((kg && !empty && r.tipRaises < 3) || (!kg && r.tipRaises < 2)) && r.tipRaises > 0 && now - r.tipT0 < 3 * cap) {   // (not weighed: it cannot tell what stuck, so always a second raise)   // still in it: down a little, and up again
+                if (kg) Log(1, "%s: %s still in the body: down a little and up again (%d of 2)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises); else Log(0, "%s: not weighed: down a little and up again, for what sticks", r.name.c_str());
                 r.tipPh = 2; r.t0 = now; c.tip = -1; return;
             }
             r.st = Run::Lowering; r.t0 = now; r.upAt = -1; c.tip = -1;
@@ -1724,6 +1725,7 @@ std::string Board::LoaderStatus(const Job& j) const {
     else if (s == "full, waiting for a truck") s += WaitsFor(j);
     if (const Place* lp = FindPlace(j.load)) if (auto L = levelAt.find(lp->id); L != levelAt.end() && L->second.gaveUp && Dist(L->second.at, lp->p) < 0.05)
         s += ". " + lp->name + " stands on a slope: the trucks cannot stand level enough there to be loaded, move the load place to flatter ground";
+    if (const Place* lp = FindPlace(j.load); lp && !j.loadMoved.empty() && now - j.loadMovedAt < 90 && now >= j.loadMovedAt) s += ". " + lp->name + " " + j.loadMoved;   // (board_level.cpp MoveLoadLevel)
     return s;
 }
 // Full and waiting for a truck: what the board knows of the trucks, so the card does not only say "waiting" while one stands at
@@ -1787,8 +1789,8 @@ void Board::CheckPlaces() {
     for (auto& p : places) {
         if (p.kind == PlaceKind::FillSite) continue;   // (its spots are looked at as trucks are sent to them)
         const Job* j = p.kind == PlaceKind::Load ? DigOfLoad(jobs, p.id) : nullptr; const Place* dig = j ? FindPlace(j->dig) : nullptr; V2 dp = dig ? dig->p : V2{}; double dh = dig ? dig->h : 0;
-        Checked& c = checks[p.id]; if (c.on == ground.get() && Dist(c.p, p.p) < 0.01 && c.h == p.h && Dist(c.dig, dp) < 0.01 && c.digH == dh) continue;
-        c.on = ground.get(); c.p = p.p; c.h = p.h; c.dig = dp; c.digH = dh; Spot s = CheckSpot(*ground, p.kind, p.p, p.h);
+        Checked& c = checks[p.id]; const int lv = p.kind == PlaceKind::Load ? levelVer : 0; if (c.on == ground.get() && Dist(c.p, p.p) < 0.01 && c.h == p.h && Dist(c.dig, dp) < 0.01 && c.digH == dh && c.lv == lv) continue;
+        c.on = ground.get(); c.p = p.p; c.h = p.h; c.dig = dp; c.digH = dh; c.lv = lv; Spot s = CheckSpot(*ground, p.kind, p.p, p.h); StandNotes(p, s.level, s.notes);   // (a load place: where the trucks really stand, board_level.cpp)
         c.j = Json::Obj(); c.j.Set("level", s.level); Json n = Json::Arr(); for (auto& t : s.notes) n.Push(t); c.j.Set("notes", n);
         V2 at; double h; if (s.level && Better(p, at, h)) { Json b = Json::Obj(); b.Set("x", at.x); b.Set("z", at.z); b.Set("h", DegOut(h)); c.j.Set("better", b); }
         return;
