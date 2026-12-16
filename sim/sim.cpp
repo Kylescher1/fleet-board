@@ -21,7 +21,7 @@ Snapshot World::Snap() const {
     for (auto& x : m) {
         Obs o; o.name = x.name; o.kind = x.kind; o.p = x.p; o.y = x.y; o.headingKnown = true; o.h = x.hf; o.g = x.g;
         o.vKnown = true; o.v = x.v;
-        o.drivable = x.kind == Kind::Hauler || x.kind == Kind::Loader || x.canDrive; if (!o.drivable) o.whyNot = "the simulator does not drive this kind";
+        o.drivable = x.kind == Kind::Hauler || x.kind == Kind::Loader || x.canDrive; if (!o.drivable) o.whyNot = "the simulator does not drive this kind"; o.digWhyNot = x.digWhyNot;
         o.steer = x.steer; o.geomKnown = x.geomKnown; if (x.geomKnown) { o.lf = x.geom.lf; o.lr = x.geom.lr; o.maxSteer = x.geom.gmax; o.len = x.geom.len; }
         o.bedKnown = x.kind == Kind::Hauler; o.bedDeg = x.bed; if (o.bedKnown) o.axleBack = 5.68;
         o.kgKnown = (x.kind == Kind::Hauler && !x.kgHidden) || x.kind == Kind::Loader; o.kg = o.kgKnown ? x.kg : 0;
@@ -167,6 +167,22 @@ void World::Step(double dt) {
     // the stand-in loader (Steady Loader's side of fleet_link.h)
     for (auto& L : loaders) {
         SimM* lm = Find(L.name); if (!lm) continue;
+        if (L.digger) {   // the excavator's setup, as digger_glue.inl runs it
+            FleetDiggerSetup q{}; const bool got = board.DiggerGet(L.name.c_str(), &q) == 1;
+            auto put = [&](int st, const char* note) { FleetDiggerSetup s{}; s.version = FLEET_LINK_VERSION; s.state = st; snprintf(s.kind, sizeof s.kind, "excavator/9"); snprintf(s.note, sizeof s.note, "%s", note);
+                for (int k = 0; k < 4; k++) { s.input[k] = st == FLEET_DIGGER_DONE ? k + 2 : -1; s.sign[k] = k & 1 ? -1 : 1; s.rate[k] = st == FLEET_DIGGER_DONE ? 0.5 + 0.1 * k : 0; }
+                if (st == FLEET_DIGGER_DONE) { s.bucket_open = 0.7; s.bucket_curl = -1.9; s.reach_min = L.reachMin; s.reach_max = L.reachMax; s.tail = 1.8; }
+                board.DiggerPut(L.name.c_str(), &s); };
+            bool clear = seated != L.name; for (auto& x : m) if (x.kind == Kind::Person && Dist(x.p, lm->p) <= 15) clear = false;
+            if (L.setupT >= 0) {
+                if (!got || (q.state != FLEET_DIGGER_ASKED && q.state != FLEET_DIGGER_RUNNING)) L.setupT = -1;   // the board no longer asks: it lets go, and says nothing
+                else if (!clear) { L.setupT = -1; put(FLEET_DIGGER_FAILED, "stopped: somebody came near"); }
+                else if (t - L.setupT > L.setupSeconds) { L.setupT = -1; if (L.setupFails) put(FLEET_DIGGER_FAILED, "no control moved the swing (9 tried)"); else put(FLEET_DIGGER_DONE, "reach 2.8 to 5.5 m"); }
+            } else if (got && q.state == FLEET_DIGGER_ASKED) {
+                if (clear) { L.setupT = t; L.setupBegun++; put(FLEET_DIGGER_RUNNING, "moving each control a little: stand clear"); }
+                else if (std::fmod(t, 0.5) < 1.0 / 60) put(FLEET_DIGGER_ASKED, "waits: everybody must stand clear of its reach (15 m or more)");
+            }
+        }
         FleetLoaderOrder o; FleetLoaderReport r{}; r.version = FLEET_LINK_VERSION;
         int have = board.LoaderOrder(L.name.c_str(), &o);
         L.goingTo = lm->p;

@@ -56,6 +56,22 @@ Sending only drives the machine there: it doesn't load or tip.
 2. **Dump spot** (U): press where a hauler's front should stop to tip, and drag the way it drives in. The load goes out behind it.
 3. **Jobs** tab: add trucks (or right-click a hauler on the map), then press **Start**.
 
+### An excavator loads the trucks
+
+A mod excavator (built from parts, such as the DRM EX-55 or the Long Reach Excavator) can be a job's loader, as a wheel loader can. Steady Loader works it: it digs in front of where it stands (it never drives), lifts, swings to the truck at the load spot beside it and empties the bucket over the middle of the body.
+
+1. Right-click the excavator (or select it) and press **Load trucks with it**. The board makes a job with the dig place in front of it and a load spot beside it, the truck's front pointing away from the dig. (Or choose it in any job's **Setup → Loader**, or use **Dig here** with it.)
+2. Add a **Dump spot** and trucks, as for any job.
+3. Press **Set up, then start**. The first time, the board sets the excavator up before the job starts. Steady Loader moves each control a little to learn which one moves the boom, the stick, the bucket and the swing, and how far the arm reaches. This takes about a minute. The job card shows how far it has got, then the job starts by itself. The board moves the dig place and the load spot into the arm's reach if they are outside it.
+   - The excavator must stand on flat ground (the board refuses a slope over 12°).
+   - Nobody may sit in it. The setup does not begin while anyone stands within 15 m, and stops if someone comes closer. The card names who is too close.
+   - **Don't start** (or **Cancel the setup**, Stop, or STOP ALL) takes the setup back. Steady Loader lets go of the levers, and the job stays stopped.
+   - If the setup fails, the card says why, and **Try the setup again** (or Start) runs it again. A setup that doesn't begin within 10 minutes is given up.
+   - **Set up this excavator now** on the job card runs the setup without starting the job.
+4. The setup is kept for that excavator with the plan. Later starts begin at once. The controls lab still has **Set it up again** and **Forget it**.
+
+The pickers list every excavator on the site. One that can't load says why, for example the game's own excavator: Steady Loader can't read its arm. Nothing of this has been tried in the game yet: see `steady-loader/README.md`.
+
 ### Dig out an ore site
 
 Instead of one dig point, give the loader a whole area to dig out.

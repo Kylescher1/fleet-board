@@ -1,23 +1,113 @@
 // Fleet Board: excavators as a job's loader. Steady Loader works them (its digger.h): it digs at the job's dig place, swings to the
-// truck at the load place and empties the bucket over its body. Which control works which joint is found by a setup run that the
-// controls lab asks for; the board keeps what it found (fleet_link.h FleetDiggerSetup) with its plan, and starts a job whose loader is
-// an excavator only once that is done.
+// truck at the load place and empties the bucket over its body. Which control works which joint is found by a setup run (about a
+// minute: it moves each control a little). The board asks for that run itself when a job with a new excavator is started (and starts
+// the job once it is done), or when the job card's Set up button is pressed; the controls lab can still ask for it. It keeps what was
+// found (fleet_link.h FleetDiggerSetup) with its plan, per machine, and starts a job whose loader is an excavator only once that is done.
 #include "nav.h"
 #include <cstring>
 
 namespace fb {
+
+static const char* const SETUP_CLEAR = "get out of it and stand 15 m clear";
+constexpr double SETUP_SLOPE = 0.21;     // its setup measures the arm's reach as it stands: on more of a slope than this (12 degrees) it is not asked for
+constexpr double SETUP_PATIENCE = 600;   // s an asked-for setup may wait to begin (somebody near, Steady Loader not there) before it is given up
 
 bool Board::IsDigger(const std::string& n) const {
     if (n.empty()) return false;
     if (const MachineView* m = Mach(n)) if (m->o.kind == Kind::Excavator) return true;
     return diggerCals.count(n) > 0;
 }
+std::string Board::DiggerCannot(const std::string& n) const {
+    const MachineView* m = Mach(n); if (!m || !IsDigger(n)) return "";
+    if (!m->o.digWhyNot.empty()) return m->o.digWhyNot;
+    if (m->o.remote) return "another player's game runs it, and only that game could work it";
+    return "";
+}
+// asked, and not begun: what the board itself sees holding it (Steady Loader says only that somebody is near); "" when nothing
+std::string Board::DiggerWaits(const std::string& n) const {
+    auto it = diggerCals.find(n); if (it == diggerCals.end() || it->second.s.state != FLEET_DIGGER_ASKED) return "";
+    const MachineView* m = Mach(n); std::string who; double nearest = 1e9;
+    if (m) for (auto& kv : mach) if (kv.second.o.kind == Kind::Person && now - kv.second.seen < 2) if (double r = Dist(kv.second.o.p, m->o.p); r < 15 && r < nearest) { nearest = r; who = kv.first; }
+    if (seated == n) return "waits: you are in it. Get out and walk 15 m away";
+    char b[200]; if (!who.empty()) { snprintf(b, sizeof b, "waits: %s is %.0f m from it; everybody must stand 15 m clear", who.c_str(), nearest); return b; }
+    if (it->second.askT >= 0 && now - it->second.askT > 5 && it->second.putT < it->second.askT) return "waiting for Steady Loader to begin: is the Steady Loader mod installed and on?";
+    return "";
+}
 std::string Board::DiggerNotReady(const std::string& n) const {
     if (!IsDigger(n)) return "";
-    auto it = diggerCals.find(n);
-    if (it == diggerCals.end() || it->second.s.state != FLEET_DIGGER_DONE)
-        return n + " is an excavator that has not been set up yet: open its Controls lab and press Set up the excavator (it moves each control a little to learn which does what), then start the job";
+    if (std::string w = DiggerCannot(n); !w.empty()) return n + " cannot be a loader: " + w;
+    auto it = diggerCals.find(n); const int st = it == diggerCals.end() ? FLEET_DIGGER_NONE : it->second.s.state;
+    std::string note = it == diggerCals.end() ? std::string() : std::string(it->second.s.note);
+    if (std::string w = DiggerWaits(n); !w.empty()) note = w;
+    if (st == FLEET_DIGGER_DONE) return "";
+    if (st == FLEET_DIGGER_ASKED) return "setting up " + n + ": " + (note.empty() ? std::string(SETUP_CLEAR) : note);
+    if (st == FLEET_DIGGER_RUNNING) return "setting up " + n + ": " + (note.empty() ? std::string("stand clear") : note);
+    if (st == FLEET_DIGGER_FAILED) return n + "'s setup failed: " + (note.empty() ? std::string("no reason given") : note) + ". Press Start (or Set up) to try again";
+    return n + " is an excavator that is not set up yet: Start sets it up first (about a minute: " + SETUP_CLEAR + ")";
+}
+// ask for its setup run (the job card's Set up, Start with it not set up, the controls lab). Steady Loader begins it only with nobody in
+// it and nobody within 15 m; the board refuses at once what it can see itself
+std::string Board::DiggerAsk(const std::string& n) {
+    if (!host) return "only the host's game can run a setup";
+    if (!IsDigger(n)) return n + " is not an excavator the board knows";
+    if (std::string w = DiggerCannot(n); !w.empty()) return n + " cannot be set up: " + w;
+    const MachineView* m = Mach(n); if (!m) return n + " is not on this site";
+    if (seated == n) return "get out of " + n + " first: its setup moves the arm, and never with anyone in it";
+    if (ground && ground->In(m->o.p, 2)) {
+        const int i = ground->At(m->o.p); const double s = std::hypot(ground->gx[i], ground->gz[i]);
+        if (s > SETUP_SLOPE) { char b[220]; snprintf(b, sizeof b, "%s stands on a slope of about %.0f degrees: drive it onto flat ground (under 12 degrees) first, since its setup measures the arm's reach as it stands", n.c_str(), std::atan(s) / DEG); return b; }
+    }
+    DiggerCal& d = diggerCals[n];
+    if (d.s.state == FLEET_DIGGER_ASKED || d.s.state == FLEET_DIGGER_RUNNING) return "";   // (asked already)
+    d.s = FleetDiggerSetup(); d.s.version = FLEET_LINK_VERSION; d.s.state = FLEET_DIGGER_ASKED; snprintf(d.s.note, sizeof d.s.note, "%s; it then moves each control a little", SETUP_CLEAR); d.askT = now; d.runT = -1; d.fresh = false;
+    Log(1, "%s: excavator setup asked for (%s)", n.c_str(), SETUP_CLEAR);
     return "";
+}
+// a job that waited for its excavator's setup no longer does (stopped, deleted, another loader): the ask is taken back. A setup
+// already running stops (Steady Loader lets go of the levers once the board no longer asks for it)
+void Board::DiggerWithdraw(Job& j, const char* why) {
+    if (!j.startAfterSetup) return;
+    j.startAfterSetup = false;
+    auto it = diggerCals.find(j.loader); if (it == diggerCals.end()) return;
+    FleetDiggerSetup& s = it->second.s;
+    if (s.state == FLEET_DIGGER_ASKED || s.state == FLEET_DIGGER_RUNNING) {
+        Log(1, "%s: excavator setup %s: %s", j.loader.c_str(), s.state == FLEET_DIGGER_RUNNING ? "stopped part way" : "no longer asked for", why);
+        s.state = FLEET_DIGGER_NONE; snprintf(s.note, sizeof s.note, "not set up (%s)", why);
+    }
+}
+// each tick: an excavator's setup that has just been done fits its job's dig and load places to the reach it found, and a job that
+// waited for it starts; one that failed, or waited too long to begin, is given up with the reason on the job card
+void Board::DiggerTick() {
+    for (auto& kv : diggerCals) {
+        DiggerCal& d = kv.second;
+        if (d.s.state == FLEET_DIGGER_ASKED && d.askT >= 0 && now - d.askT > SETUP_PATIENCE) {
+            d.s.state = FLEET_DIGGER_FAILED; snprintf(d.s.note, sizeof d.s.note, "it did not begin within %.0f minutes: was somebody within 15 m, or in it, or is Steady Loader not on?", SETUP_PATIENCE / 60);
+            Log(2, "%s: excavator setup given up: %s", kv.first.c_str(), d.s.note);
+        }
+        if (!d.fresh) continue;
+        d.fresh = false; Job* j = JobOfLoader(kv.first); if (!j || j->site) continue;   // (an ore site's dig place moves by itself)
+        const MachineView* m = Mach(kv.first); Place* dig = FindPlace(j->dig); Place* lp = FindPlace(j->load); if (!m || !dig) continue;
+        V2 p = dig->p; DiggerSnapDig(kv.first, p); dig->p = p;
+        double lo = d.s.reach_min, hi = d.s.reach_max - 0.3;
+        if (lp) { V2 bed = lp->p - Dir(lp->h) * 4.8; double r = Len(bed - m->o.p);
+            if (r < lo || r > hi) { V2 o = lp->p; double oh = lp->h; DiggerLoadSpot(kv.first, dig->p, *lp); PlacePathsMoved(*lp, o, oh); dirty = true;
+                Log(1, "%s moved beside %s: a truck's body there was %.1f m from it, and it reaches %.1f to %.1f m", lp->name.c_str(), kv.first.c_str(), r, lo, hi); } }
+        dirty = true;
+    }
+    for (auto& j : jobs) {
+        if (!j.startAfterSetup) continue;
+        auto it = diggerCals.find(j.loader); const int st = j.loader.empty() || it == diggerCals.end() ? FLEET_DIGGER_NONE : it->second.s.state;
+        if (st == FLEET_DIGGER_ASKED || st == FLEET_DIGGER_RUNNING) continue;
+        j.startAfterSetup = false;
+        if (st == FLEET_DIGGER_DONE) {
+            Json c = Json::Obj(); c.Set("op", "job.start"); c.Set("id", j.id); const std::string name = j.name, l = j.loader;
+            Json r = CommandLocked(c);   // (may add to jobs: j is not used after this)
+            if (r["ok"].Bool()) { Log(1, "%s is set up: %s starts", l.c_str(), name.c_str()); dirty = true; }
+            else Log(2, "%s is set up, but %s did not start: %s", l.c_str(), name.c_str(), r["error"].Str().c_str());
+            break;   // (the next one next tick)
+        }
+        if (st == FLEET_DIGGER_FAILED) Log(2, "%s did not start: %s's setup failed: %s", j.name.c_str(), j.loader.c_str(), it->second.s.note);
+    }
 }
 int Board::DiggerGet(const char* machine, FleetDiggerSetup* out) {
     if (!machine || !out) return 0;
@@ -28,9 +118,13 @@ int Board::DiggerGet(const char* machine, FleetDiggerSetup* out) {
 void Board::DiggerPut(const char* machine, const FleetDiggerSetup* in) {
     if (!machine || !in || in->version != FLEET_LINK_VERSION) return;
     std::lock_guard<std::mutex> l(mu);
-    DiggerCal& c = diggerCals[machine]; int was = c.s.state; std::string wasNote = c.s.note;
+    auto at = diggerCals.find(machine); const int was = at == diggerCals.end() ? FLEET_DIGGER_NONE : at->second.s.state;
+    const bool asked = was == FLEET_DIGGER_ASKED || was == FLEET_DIGGER_RUNNING;
+    if (!asked && in->state != FLEET_DIGGER_DONE) return;   // the ask was taken back meanwhile (job stopped, STOP): its news is old
+    DiggerCal& c = diggerCals[machine]; std::string wasNote = c.s.note;
+    if (in->state == FLEET_DIGGER_RUNNING && was != FLEET_DIGGER_RUNNING) c.runT = now;
     c.s = *in; c.s.kind[sizeof c.s.kind - 1] = 0; c.s.note[sizeof c.s.note - 1] = 0; c.putT = now;
-    if (in->state == FLEET_DIGGER_DONE) { Log(1, "%s: excavator set up: %s", machine, c.s.note); dirty = true; }
+    if (in->state == FLEET_DIGGER_DONE) { Log(1, "%s: excavator set up: %s", machine, c.s.note); dirty = true; c.fresh = true; }
     else if (in->state == FLEET_DIGGER_FAILED && was != FLEET_DIGGER_FAILED) Log(2, "%s: excavator setup failed: %s", machine, c.s.note);
     else if (in->state != was || wasNote != c.s.note) Log(0, "%s: excavator setup: %s", machine, c.s.note);
     if (const Job* j = JobOfLoader(machine)) loaders[machine].orderVersion++, (void)j;
@@ -38,30 +132,38 @@ void Board::DiggerPut(const char* machine, const FleetDiggerSetup* in) {
 Json Board::DiggerJ(const std::string& n) const {
     Json o = Json::Obj(); auto it = diggerCals.find(n);
     static const char* st[] = {"none", "asked", "running", "done", "failed"};
+    if (std::string w = DiggerCannot(n); !w.empty()) o.Set("cannot", w);   // never a loader: the page says why
+    for (const Job& j : jobs) if (j.loader == n && j.startAfterSetup) o.Set("thenStart", j.name);   // Start was pressed: its job starts once it is set up
     if (it == diggerCals.end()) { o.Set("state", "none"); return o; }
     const FleetDiggerSetup& s = it->second.s; o.Set("state", st[s.state >= 0 && s.state <= 4 ? s.state : 0]); o.Set("note", std::string(s.note)); o.Set("kind", std::string(s.kind));
+    if (s.state == FLEET_DIGGER_RUNNING && it->second.runT >= 0) o.Set("for", std::floor(now - it->second.runT));
+    if (s.state == FLEET_DIGGER_ASKED && it->second.askT >= 0) o.Set("for", std::floor(now - it->second.askT));
     if (s.state == FLEET_DIGGER_DONE) {
         Json j = Json::Arr(); static const char* nm[] = {"swing", "boom", "stick", "bucket"};
         for (int k = 0; k < 4; k++) { Json x = Json::Obj(); x.Set("joint", nm[k]); x.Set("input", s.input[k]); x.Set("sign", s.sign[k]); x.Set("degS", std::round(s.rate[k] / DEG)); j.Push(x); }
         o.Set("joints", j); o.Set("reachMin", s.reach_min); o.Set("reachMax", s.reach_max); o.Set("tail", s.tail);
         double lo, hi; if (DiggerBand(n, lo, hi)) { o.Set("digFrom", lo); o.Set("digTo", hi); }
     }
-    // asked, and Steady Loader has not answered for a while: say so
-    if (s.state == FLEET_DIGGER_ASKED && it->second.askT >= 0 && now - it->second.askT > 5 && it->second.putT < it->second.askT) o.Set("note", std::string("waiting for Steady Loader to start it: is the Steady Loader mod installed and on, and is nobody in the excavator?"));
+    if (s.state == FLEET_DIGGER_ASKED) if (std::string w = DiggerWaits(n); !w.empty()) o.Set("note", w);
     return o;
 }
 Json Board::DiggerCommand(const std::string& op, const Json& c) {
     auto Err = [](const std::string& e) { Json o = Json::Obj(); o.Set("ok", false); o.Set("error", e); return o; };
     std::string n = c["name"].Str(); if (n.empty()) return Err("which excavator?");
-    if (op == "digger.setup") {   // the controls lab: run the setup (Steady Loader does it when nobody is in it or near it)
-        if (!host) return Err("only the host's game can run a setup");
+    if (op == "digger.setup") {   // the job card's Set up, the controls lab: run the setup (Steady Loader does it when nobody is in it or near it)
         if (const Job* j = JobOfLoader(n); j && j->active && !j->paused) return Err("pause or stop " + j->name + " first");
-        if (!IsDigger(n)) return Err(n + " is not an excavator the board knows");
-        DiggerCal& d = diggerCals[n]; d.s = FleetDiggerSetup(); d.s.version = FLEET_LINK_VERSION; d.s.state = FLEET_DIGGER_ASKED; snprintf(d.s.note, sizeof d.s.note, "asked: get out and stand 15 m clear; Steady Loader then moves each control a little"); d.askT = now;
-        Log(1, "%s: excavator setup asked for", n.c_str()); Json o = Json::Obj(); o.Set("ok", true); return o;
+        if (std::string w = DiggerAsk(n); !w.empty()) return Err(w);
+        Json o = Json::Obj(); o.Set("ok", true); return o;
+    }
+    if (op == "digger.cancel") {   // the setup asked for (or running) is not wanted after all; a job waiting for it does not start
+        auto it = diggerCals.find(n); bool live = it != diggerCals.end() && (it->second.s.state == FLEET_DIGGER_ASKED || it->second.s.state == FLEET_DIGGER_RUNNING);
+        if (Job* j = JobOfLoader(n); j && j->startAfterSetup) DiggerWithdraw(*j, "cancelled");
+        else if (live) { Log(1, "%s: excavator setup cancelled", n.c_str()); it->second.s.state = FLEET_DIGGER_NONE; snprintf(it->second.s.note, sizeof it->second.s.note, "not set up (cancelled)"); }
+        Json o = Json::Obj(); o.Set("ok", true); return o;
     }
     if (op == "digger.forget") {
         if (const Job* j = JobOfLoader(n); j && j->active && !j->paused) return Err("pause or stop " + j->name + " first");
+        if (Job* j = JobOfLoader(n)) DiggerWithdraw(*j, "its setup was forgotten");
         diggerCals.erase(n); Log(1, "%s: excavator setup forgotten", n.c_str()); Json o = Json::Obj(); o.Set("ok", true); return o;
     }
     return Err("unknown op '" + op + "'");
