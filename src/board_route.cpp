@@ -101,6 +101,12 @@ void Board::PumpNav() {
             if (a.why != r.lastFail) Log(2, "%s: cannot get to %s: %s", r.name.c_str(), to.c_str(), a.why.c_str());
             r.lastFail = a.why; r.resume = r.st; r.st = Run::Blocked; r.t0 = now; r.why = "cannot get to " + to + ": " + a.why; continue;
         }
+        // a way round something that holds it up is not taken when it is far longer than the way it has, nor than twice the straight
+        // way there: it waits instead, and looks again later (a jam once sent a truck 372 m round to a place 43 m off)
+        if (r.legWhy.rfind("round ", 0) == 0 && r.path.pts.size() >= 2 && !a.path.pts.empty()) {
+            const double left = r.path.Length() - r.s, straight = Dist(a.path.pts.front().p, a.path.pts.back().p), len = a.path.Length();
+            if (len > std::max(60.0, std::min(left + 80, 2 * straight + 40))) { Log(1, "%s: keeps to its way and waits: the way %s is %.0f m, too long", r.name.c_str(), r.legWhy.substr(0, r.legWhy.size() - 4).c_str(), len); r.dodgeAt = now + 30; r.legWhy = "again to"; continue; }
+        }
         for (auto& sp : a.path.spans) if ((sp.s0 < 3 || (sp.s0 < 40 && [&] { double side = 99, at = a.path.Project(a.path.pts.front().p, sp.s0, sp.s1, &side); return at > sp.s0 + 1 && std::fabs(side) < 5; }())) && !r.held.count(sp.sec)) { SecLock& k = locks[sp.sec]; if (k.users.empty()) k.entry = sp.entry; k.users.insert(r.name); r.held.insert(sp.sec); r.exits[sp.sec] = EndOf(a.path, sp); }   // it stands in this one
         r.lastFail.clear(); r.path = std::move(a.path); r.s = 0; r.lastMoveT = now; r.iv = 0; r.backing = r.path.back > 0; r.backingIn = false; r.backS = 0; if (r.path.turn.empty()) r.turnSince = -1;
         if (ground) for (size_t i = 0; i + 1 < r.path.pts.size(); i++) { V2 d = r.path.pts[i + 1].p - r.path.pts[i].p; if (Len(d) > 0.3) r.path.pts[i].bad = ground->Mul(r.path.pts[i].p, d * (1 / Len(d)), true) < 0; }
@@ -191,7 +197,7 @@ std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
         // there (Coordinate's claims) waiting for something else than this truck's own place. Routes through those met them nose to nose)
         auto it = runs.find(kv.first);
         const bool dwells = it != runs.end() && it->second.controlling && it->second.goal != r.goal && (it->second.st == Run::Loading || it->second.st == Run::Tipping || it->second.st == Run::Lowering
-            || ((it->second.st == Run::ToLoad || it->second.st == Run::ToDump || it->second.st == Run::ToPark) && std::fabs(o.o.v) < 0.3 && o.stillSince >= 0 && now - o.stillSince >= 3 && !claims.count(kv.first)));
+            || ((it->second.st == Run::ToLoad || it->second.st == Run::ToDump || it->second.st == Run::ToPark) && std::fabs(o.o.v) < 0.3 && o.stillSince >= 0 && now - o.stillSince >= 3 && !claims.count(kv.first)));   // (looking ahead, not one that has just been given a new leg: it sets off)
         if (it != runs.end() && it->second.controlling && !dwells && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first
             && !(!ahead && IsSpot(r.goal) && SiteOf(it->second.goal) == SiteOf(r.goal) && (it->second.st == Run::Tipping || it->second.st == Run::Lowering))) continue;   // it moves off by itself (not one that tips at the same fill site: round it)
         // one at the place this one goes to, or held up on its way into it: its turn comes first, and this one's only when it has gone
@@ -278,7 +284,9 @@ bool Board::TakePeek(TruckRun& r, RouteAnswer& a) {
     if (!a.ok || a.path.back > 0 || !a.path.backOut.empty()) return no(a.ok ? "only by backing" : a.why.c_str());
     for (const Stand& st : Standing(r, true)) for (auto& t : a.path.pts) { if (t.s > 200) break; for (V2 b : st.pts) if (Dist(t.p, b) < st.hard - 0.8) return no("no room beside it"); }
     const Path& O = r.path; double left = O.Length() - r.s, now2 = r.peekS - r.s + a.path.Length();
-    if (now2 > left + std::max(50.0, std::min(150.0, 0.4 * left))) return no("the way round is too long");
+    // (round a truck that is about to set off from where it stands: only when that is no longer; it will have gone)
+    auto st = runs.find(r.peekFor); const bool soon = st != runs.end() && st->second.controlling && (st->second.ask || st->second.planning);
+    if (now2 > left + (soon ? 5.0 : std::max(50.0, std::min(150.0, 0.4 * left)))) return no("the way round is too long");
     size_t i0 = 0; while (i0 + 1 < O.pts.size() && O.pts[i0 + 1].s <= r.s - 4) i0++;
     Path P; P.planned = true; P.direct = a.path.direct; P.backIn = a.path.backIn;
     auto add = [&](PathPt t) { double s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, t.p); if (!P.pts.empty() && s - P.pts.back().s < 0.3) return; t.s = s; P.pts.push_back(t); };
@@ -722,8 +730,8 @@ void Board::Coordinate() {
     // where `r` can stand, before index i0 of its claim, with its body clear of B's points j0..j1 (and a little either side)
     auto holdAt = [&](const TruckRun& r, const Claim& A, size_t i0, const Claim& B, const Meet& M) {
         if (A.s[i0] < 0) return -1.0;   // it meets them turning or backing: it cannot stop for them there
-        const size_t ja = M.j0 > 3 ? M.j0 - 3 : 0, jb = std::min(B.p.size() - 1, M.j1 + 3);
-        auto clear = [&](V2 p) { for (size_t j = ja; j <= jb; j++) if (Dist(p, B.p[j]) < 4.6) return false; return true; };
+        // (clear of all of the first's way, not only where they meet: it must not stand in it anywhere)
+        (void)M; auto clear = [&](V2 p) { if (p.x < B.x0 - 5 || p.x > B.x1 + 5 || p.z < B.z0 - 5 || p.z > B.z1 + 5) return true; for (size_t j = 0; j < B.p.size(); j++) if (Dist(p, B.p[j]) < 4.6) return false; return true; };
         for (double s = A.s[i0] - 1; s >= r.s - 0.01; s -= 1) {
             V2 a = r.path.At(s), b = r.path.At(s - 4), c = r.path.At(s - 8);
             if (clear(a) && clear(b) && clear(c)) return s;
@@ -750,16 +758,18 @@ void Board::Coordinate() {
         }
         f.seen = now;
         // the other stops clear of the first's way; if it cannot (it is in its way already), it goes first instead
+        bool held = false;
         for (int pass = 0; pass < 2; pass++) {
             const bool aFirst = f.who == a; TruckRun& lo = aFirst ? rb : ra; const Claim& LC = aFirst ? B : A; const Claim& HC = aFirst ? A : B; const Meet& LM = aFirst ? ba : ab;
             const double h = holdAt(lo, LC, LM.i0, HC, LM);
             if (h >= 0) {
                 if (fresh) Log(0, "%s lets %s go first where their ways cross (%s)", lo.name.c_str(), f.who.c_str(), f.why.c_str());
                 auto& H = holdsNow[lo.name]; if (H.second.empty() || h < H.first) { H = {h, f.who}; edge[lo.name] = f.who; }
-                break;
+                held = true; break;
             }
             if (pass == 0) { f.who = aFirst ? b : a; f.why = "the other is in its way already"; }
         }
+        if (!held) firstOf.erase(key);   // neither can stand clear of the other's way: no say here (they are nose to nose: StepTruck's rules)
     }
     // a ring of waits: the oldest leg in it goes first
     for (auto& kv : edge) {

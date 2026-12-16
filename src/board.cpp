@@ -1073,7 +1073,11 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             bool inLine = driven && now - r.blockedSince < 60 && ((sameWay && o->second.yielding) || r.yielding || (bm && standsBefore(r, m, o->second, *bm)));
             if (waitsForMine) both = false;
             bool queue = inLine || (driven && !both && (o->second.goal == r.goal || std::fabs(Wrap(bm ? bm->o.h - m.o.h : 0)) < 60 * DEG));
-            if (bm && std::fabs(bm->o.v) < 0.1 && !queue && (!both || r.name > r.blockedBy || now - r.blockedSince > 30)) {
+            // one the board drives that has a plan on from where it stands (Coordinate's claim) moves off by itself: it is waited for,
+            // not gone round (two that went round each other in turn sent each other on ever longer ways). And of two that meet, only
+            // the one that gives way goes round, never the one that goes first
+            const bool willMove = driven && claims.count(r.blockedBy) && o->second.blockedBy != r.name && now - r.blockedSince < 45, mine = driven && GoesFirst(r.name, r.blockedBy);
+            if (bm && std::fabs(bm->o.v) < 0.1 && !queue && !willMove && !mine && (!both || r.name > r.blockedBy || now - r.blockedSince > 30)) {
                 r.dodgeAt = now + 30;
                 if (!ground) { if (SideStep(r, m, *bm)) return; }
                 else { r.ask = true; r.legWhy = "round " + r.blockedBy + ", to"; c.brake = 1; return; }
@@ -1102,7 +1106,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if (!r.blockedBy.empty()) { r.blocker = r.blockedBy; r.blockerT = now; }
         bool legit = !r.waitingFor.empty() && r.waitingFor.rfind("waiting: ", 0) != 0;
         if (r.headT < 0 || legit || Dist(m.o.p, r.headP) > 5) { r.headP = m.o.p; r.headT = now; }
-        if (!r.blocker.empty() && now - r.blockerT < 10 && now - r.headT > (r.name > r.blocker ? 45 : 60) && now > r.dodgeAt) {
+        if (!r.blocker.empty() && now - r.blockerT < 10 && now - r.headT > (r.name > r.blocker ? 45 : 60) && now > r.dodgeAt && !GoesFirst(r.name, r.blocker)) {
             const MachineView* bm = Mach(r.blocker); r.headT = now; r.dodgeAt = now + 30;
             Log(1, "%s: no headway behind %s for %.0f s: goes round it", r.name.c_str(), r.blocker.c_str(), r.name > r.blocker ? 45.0 : 60.0);
             if (!ground) { if (bm && SideStep(r, m, *bm)) return; }

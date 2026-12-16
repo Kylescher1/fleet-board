@@ -135,6 +135,11 @@ std::vector<Scene> Scenes() {
         NavData d; d.grid = Ground({}, {-250, -250}, {250, 250}); w.board.SetNav(d);
         auto a = Row(w, 2, 3, {-20, -45}, 90, {-13, 0}); auto b = Row(w, 5, 3, {80, -45}, -90, {13, 0}); w.Step(1.0 / 60);
         int dump = AddDump(w, {30, -140}, 180); StartJob(w, "large_loader_2", {0, 0}, 0, dump, a); StartJob(w, "large_loader_5", {60, 0}, 0, dump, b); }});
+    // 4b. two jobs whose hauls cross at right angles on open ground, three trucks each: a crossroads with no rules but the board's
+    s.push_back({"cross", "2 jobs, 3 trucks each, hauls crossing at right angles", [](sim::World& w) {
+        NavData d; d.grid = Ground({}, {-250, -300}, {250, 200}); w.board.SetNav(d);
+        auto a = Row(w, 2, 3, {-30, 10}, 180, {-13, 0}); auto b = Row(w, 5, 3, {130, -60}, -90, {0, -13}); w.Step(1.0 / 60);
+        StartJob(w, "large_loader_2", {0, 40}, 0, AddDump(w, {0, -210}, 180), a); StartJob(w, "large_loader_5", {150, -100}, 90, AddDump(w, {-120, -100}, -90), b); }});
     // 5. a one-lane spur right up to a small load pad (as at the owner's Load 1), three trucks: one turns round to leave in several
     // goes while the others come in
     s.push_back({"spur3", "3 trucks, a one-lane spur into a tight load pad", [](sim::World& w) {
