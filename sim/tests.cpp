@@ -3711,12 +3711,13 @@ static void TestManualPaths() {
         if (exact) CHECK(worstPath < 0.05 && worstTrack < 0.5, "an exact road is driven on its line");
         else CHECK(worstPath > 0.3, "(a plain road's line does wander: the test sees it)");
     }
-    {   // a line too tight for this truck: the route is refused, saying why (the place's check is for a hauler; this one turns wider)
+    {   // a line too tight for this truck (the place's check is for a hauler; this one turns wider): its own way in, saying why
         sim::World w; auto& x = w.Add("hauler_2", {-60, -60}, 0); x.geomKnown = true; x.geom = Geometry{3.0, 4.5, 30 * DEG, 13}; MWorld(w);
         int id = (int)Cmd(w.board, R"({"op":"place.set","kind":"park","x":0,"z":40,"h":0,"entry":[[-10,30],[0,30],[0,40]]})")["id"].Num(); char c[200];
         snprintf(c, sizeof c, R"({"op":"machine.goto","name":"hauler_2","place":%d})", id); Cmd(w.board, c);
-        Run e = Drive(w, "hauler_2", 30); std::string why = w.board.Runs().at("hauler_2").why; printf("    %s\n", why.c_str());
-        CHECK(e == Run::Blocked && why.find("entry path") != std::string::npos && why.find("too tight") != std::string::npos, "refused with the reason: %s", why.c_str());
+        double ms = -1; Run e = Drive(w, "hauler_2", 240, [&] { ms = std::max(ms, w.board.Runs().at("hauler_2").path.manualS); }); std::string why = w.board.Runs().at("hauler_2").why;
+        CHECK(e == Run::Parked && ms < 0, "it gets there its own way (%s: %s)", RunName(e), why.c_str());
+        CHECK(mlog.find("hauler_2: the drawn way in to Park 1 is too tight for it") != std::string::npos, "saying why: %s", mlog.c_str());
     }
 }
 
