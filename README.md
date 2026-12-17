@@ -364,6 +364,8 @@ Without the board, Steady Loader runs as before.
 
 **Without Steady Loader, nothing drives the loader.** The job says that Steady Loader isn't answering. The haulers still drive: each one stops at the load spot and waits. Load it yourself, then press **Loaded, go tip** on its card or its chip in the job. It drives to the dump spot, tips and comes back.
 
+**Honk to send it off.** Sitting in the machine you load with (an excavator, the wheel loader, a mod's shovel: anything but a hauler), honk its horn or press **H** once the truck is loaded. The job truck waiting at the load place nearest you, within 40 m, goes to tip, just as **Loaded, go tip** does. One truck a honk; honks within 3 s of the last are ignored. The log says *honk: hauler_2 loaded, goes to tip* (or *honk: no truck waiting near you*) and the page shows it. The horn is read from a mod's machine whose controls include one named horn; the game's own machines go by the key only. The key is the mod's **honk key** setting (`none` turns the key off); *Honk sends the truck off* in the board's settings (under *When you get in*) turns the whole thing off.
+
 **Loaded, go tip** and **Send** are two different things: the first carries on with the job, the second takes the truck off the job and drives it wherever you point.
 
 ## What has been checked, and what has not
