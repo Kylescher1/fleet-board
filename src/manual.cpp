@@ -286,7 +286,7 @@ static RouteAnswer PlanManualLeg(const RouteAsk& q0, const Net& n, const CostGri
 RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
     if (!q0.manual || !q0.manual->Any()) return PlanRoute(q0, n, g);
     RouteAnswer A = PlanManualLeg(q0, n, g);
-    if (!A.ok && !q0.manual->tight.empty() && A.why.rfind(q0.manual->tight, 0) != 0) A.why = q0.manual->tight + "; and its own way: " + A.why;
+    if (!A.ok && !q0.manual->tight.empty()) A.why += " (and " + q0.manual->tight + ")";   // (after the planner's: its reason is read from the front)
     return A;
 }
 
@@ -371,6 +371,7 @@ void Board::ManualPlaceJ(const Place& p, Json& o) const {
 static bool TooTight(const std::vector<V2>& l, bool rev, double rmin, LineCheck& c) {
     c = CheckLine(l, rmin * (rev ? 1.1 : 1.0), nullptr, rev, false); return !c.ok && !c.back && c.tightPt > 0;
 }
+bool OwnWayIn(const Place& p, const Obs& o) { LineCheck c; return p.entry.size() >= 2 && TooTight(p.entry, p.entryRev, PlanRadius(o) / 1.15, c); }
 void Board::ManualPlaceState(const Place& p, Json& o) const {
     if (p.entry.size() < 2 && p.exit.size() < 2) return;
     const double R = HaulerR(); Json w = Json::Arr();

@@ -806,7 +806,7 @@ bool Board::LineUp(TruckRun& r, const MachineView& m, const std::string& to, boo
 // tipping again for what is stuck in its body (LoadedNow leaves that out), which is the loop #28 took away.
 bool Board::TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const {
     plant = false; if (!GoalOf(r, gp)) return false;
-    if (gp.kind == PlaceKind::Dump) { std::string into; Place e = gp; TipEdge(m, e, &into); plant = !into.empty(); if (gp.entry.size() < 2) gp = e; }   // (a drawn way in ends where the user put the mark)
+    if (gp.kind == PlaceKind::Dump) { std::string into; Place e = gp; TipEdge(m, e, &into); plant = !into.empty(); if (gp.entry.size() < 2 || OwnWayIn(gp, m.o)) gp = e; }   // (a drawn way in ends where the user put the mark; one too tight for it: its own way, as AskRoute planned it)
     if (plant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) gp.p = gp.p + Dir(gp.h) * it->second;   // where its tail met the hopper
     return true;
 }

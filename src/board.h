@@ -816,6 +816,7 @@ struct Geometry { double lf, lr, gmax, len; };
 Geometry GeometryOf(Kind k);
 Geometry GeometryOf(const Obs& o);
 double PlanRadius(const Obs& o);   // the turn the planner plans a machine's routes with, m (15% over the tightest it makes; board_route.cpp)
+bool OwnWayIn(const Place& p, const Obs& o);   // its drawn way in too tight for this machine: it comes the planner's way (manual.cpp)
 // how a truck whose front stands at p, facing h, leans by the map (its rear frame, where Steady Loader measures it): sin of its lean
 // sideways and of its nose up; and against what Steady Loader takes (ready.h: 0.17 and 0.2), the worse of the two (1: at the limit)
 void StandLean(const CostGrid& g, V2 p, double h, double& roll, double& pitch);
