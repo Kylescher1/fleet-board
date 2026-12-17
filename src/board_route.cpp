@@ -734,7 +734,17 @@ bool Board::TryChain(TruckRun& r, size_t idx) {
     r.noRoom = false;
     // One that waits for a road this truck stands on cannot go before this one is off it: it has no say in where this one goes next,
     // however long it has waited. (It was kept the road ahead, empty, while this one stood at the end of the road it wanted too.)
-    auto waitsForUs = [&](const std::string& w) { for (int s : r.held) if (auto k = locks.find(s); k != locks.end() && k->second.waiting.count(w)) return true; return false; };
+    // Nor one whose wait is for this truck some other way: its turn at a place this one has, or is leaving (loaded there and sent
+    // on), or it stands because this one is in its way. Given the road first, it would wait for this one, and this one for it
+    // (NE-ORE, 16 Dec 19:40: the truck loaded by hand at Load 2 and sent on gave way on the long stretch to one that had waited
+    // longer, its turn at Load 2, and nothing moved till one was stopped by hand)
+    auto waitsForUs = [&](const std::string& w) {
+        for (int s : r.held) if (auto k = locks.find(s); k != locks.end() && k->second.waiting.count(w)) return true;
+        auto it = runs.find(w); if (it == runs.end()) return false; const TruckRun& t = it->second;
+        if (t.goal && !t.holdsGoal && (t.goal == r.leaving || (r.holdsGoal && t.goal == r.goal))) return true;
+        if (auto g = goalLock.find(t.goal); t.goal && !t.holdsGoal && g != goalLock.end() && g->second == r.name) return true;
+        return t.blockedBy == r.name || (t.heldBy == r.name && now - t.heldAt < 5);
+    };
     // Those on the road who will not come near the stretch of it this one drives: gone past it, away from it (a truck that set off
     // beside the road, behind one that went by, and first drove a few metres back to turn round, waited for it to leave the whole
     // section, 450 m). This one may go on with them; and then nobody more comes in till all are off (entry -3: mixed)
