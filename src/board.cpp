@@ -1988,6 +1988,7 @@ Json Board::SettingsJ() const {
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
     o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("lineSide", set.lineSide); o.Set("lineDeg", set.lineDeg); o.Set("driveWhileSeated", set.driveWhileSeated); o.Set("oreFirst", set.oreFirst);
+    o.Set("honkSend", set.honkSend);
     o.Set("gradeSpeed", set.gradeSpeed); o.Set("bladeSeconds", set.bladeSeconds); o.Set("bladeWidth", set.bladeWidth); o.Set("gradeEveryTrips", set.gradeEveryTrips); o.Set("feedBelow", set.feedBelow);
     o.Set("vibInput", set.vibInput); o.Set("vibValue", set.vibValue); o.Set("rollYield", set.rollYield);
     Json rl = Json::Arr(); for (auto& n : set.rollers) rl.Push(n); o.Set("rollers", rl);
@@ -2003,6 +2004,7 @@ void Board::ReadSettings(const Json& j) {
     num("bladeRate", set.bladeRate, 0.05, 2); if (j.Has("bladeOk") && j["bladeOk"].t == Json::NUM) set.bladeOk = (int)Cl(j["bladeOk"].n, -1, 0xE0);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
     if (j.Has("oreFirst")) set.oreFirst = j["oreFirst"].Bool();
+    if (j.Has("honkSend")) set.honkSend = j["honkSend"].Bool();
     if (j.Has("vibInput") && j["vibInput"].t == Json::NUM) { int k = (int)std::lround(j["vibInput"].n); set.vibInput = k < 0 || k > 56 || k == 0 || k == 1 || k == 4 || k == 5 || k == 12 || k == 13 ? -1 : k; }   // never drive, steer, brake, park or the tracks
     num("vibValue", set.vibValue, -1, 1); num("rollYield", set.rollYield, 10, 600);
     if (j.Has("rollers") && j["rollers"].t == Json::ARR) { set.rollers.clear(); for (size_t i = 0; i < j["rollers"].Size() && i < 32; i++) if (!j["rollers"][i].Str().empty()) set.rollers.push_back(j["rollers"][i].Str().substr(0, 60)); }
@@ -2043,7 +2045,8 @@ std::string Board::State(bool full) {
     {   // the state is put together under the lock; written out as text once the game's tick may run again
     std::lock_guard<std::mutex> l(mu); const double cpu0 = ThreadCpuMs(), lw0 = WallMs();
     Revise();
-    o.Set("t", now); o.Set("host", host); o.Set("seated", seated); o.Set("logSeq", logSeq); o.Set("planSeq", planSeq);   // planSeq: the plan changed, ask for it in full
+    o.Set("t", now); o.Set("host", host); o.Set("seated", seated); o.Set("logSeq", logSeq); o.Set("planSeq", planSeq);
+    if (honkN) { Json hk = Json::Obj(); hk.Set("n", honkN); hk.Set("t", honkT); hk.Set("text", honkText); o.Set("honk", hk); }   // planSeq: the plan changed, ask for it in full
     Json ms = Json::Arr();
     for (auto& kv : mach) {
         const MachineView& m = kv.second; Json x = Json::Obj();
@@ -2329,6 +2332,29 @@ void Board::Tell(const Json& c, const Json& r, const std::string& oldName) {
     else if (op == "machine.goto" || op == "truck.park") { const Place* p = FindPlace((int)c["place"].Num()); say("sent " + c["name"].Str() + " to " + (p ? p->name : c["label"].Str().empty() ? std::string("a point on the map") : c["label"].Str())); }
     else if (op == "settings.set") say("changed the driving settings");
     else if (op == "machine.test") say("tested " + c["name"].Str() + ": " + c["what"].Str());
+}
+
+// a honk from the seat of the machine that loads (game.cpp): the job truck standing at its load place nearest the player goes to tip
+std::string Board::HonkSend(const std::string& who, V2 pos) {
+    std::lock_guard<std::mutex> l(mu);
+    if (!set.honkSend || !host || who.empty()) return "";
+    const MachineView* me = Mach(who); if (me && me->o.kind == Kind::Hauler) return "";   // a hauler's own horn is only a horn
+    if (now - honkT < 3) return "";   // one truck a honk: the same honk held, or honked again at once, is not another
+    honkT = now;
+    TruckRun* best = nullptr; double bestD = 40;
+    for (auto& kv : runs) {
+        TruckRun& r = kv.second; if (r.st != Run::Loading || r.sendNow || !r.job) continue;
+        const MachineView* m = Mach(kv.first); const Job* j = FindJob(r.job); const Place* lp = j ? FindPlace(j->load) : nullptr; if (!m || !lp) continue;
+        if (Dist(m->o.p, lp->p) > 30) continue;   // standing at its load place, not on its way
+        double d = Dist(m->o.p, pos); if (d < bestD) bestD = d, best = &r;
+    }
+    if (!best) {
+        if (!honkNone) { honkNone = true; honkText = "no truck waiting near you"; honkN++; Log(0, "honk: no truck waiting near you"); }   // said once, until a truck is sent again
+        return "";
+    }
+    best->sendNow = true; honkNone = false; honkText = best->name + " loaded, goes to tip"; honkN++;
+    Log(0, "honk: %s loaded, goes to tip", best->name.c_str());
+    return best->name;
 }
 
 void Board::JobChanged(Job& j) {

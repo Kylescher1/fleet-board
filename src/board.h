@@ -224,6 +224,7 @@ struct Settings {
     double lineDeg = 3;              // deg: and so with its back half more crooked than this against the mark
     double wander = 0.6;             // m: each trip's line up to this much to the side of the last, where there is room, so wheels do not all run in the same ruts (0: off)
     bool driveWhileSeated = false;   // false: a machine you sit in is yours, the board leaves it alone
+    bool honkSend = true;            // you sit in a machine that is not a hauler and honk (its horn, or the mod's "honk key"): the job truck waiting at the load place nearest you goes to tip
     bool oreFirst = true;            // dig ore rather than dirt where the ground's material is known (board_site.cpp): ore sites pass over
                                      // points with no ore on top, a job's dig place moves onto ore close by, a grade is not cut below the ore
     // road works (board_works.cpp)
@@ -474,6 +475,10 @@ public:
     void Note(int level, const std::string& text, const std::string& who = "");   // a line in the log from outside the board (someone joined)
     bool Dirty() { std::lock_guard<std::mutex> l(mu); bool d = dirty; dirty = false; return d; }
     bool DriveWhileSeated() { std::lock_guard<std::mutex> l(mu); return set.driveWhileSeated; }
+    // the player honked, seated in `seated` at `pos`: the job truck waiting at a load place nearest (40 m) goes to tip, as "Loaded, go tip".
+    // Returns the truck sent ("" none). One a honk; honks within 3 s of the last are ignored. Off when honkSend is off or seated in a hauler
+    std::string HonkSend(const std::string& seated, V2 pos);
+    bool HonkOn() { std::lock_guard<std::mutex> l(mu); return set.honkSend; }
     bool IsDirty() { std::lock_guard<std::mutex> l(mu); return dirty; }
     void MarkDirty() { std::lock_guard<std::mutex> l(mu); dirty = true; }
     // ---- Steady Loader (fleet_link.h), any thread
@@ -521,6 +526,7 @@ private:
     std::mutex partsMu; std::shared_ptr<const RoadConds> condTextOf; bool condTextHooked = false; std::string condText;
     std::shared_ptr<const Net> linksTextOf; std::string linksText;
     double now = 0; bool host = true; std::string seated;
+    double honkT = -100; int honkN = 0; bool honkNone = false; std::string honkText;   // the last honk that was taken: when, how many so far, what it did (the page shows it)
     std::map<std::string, MachineView> mach;
     std::vector<Place> places; std::vector<Road> roads; std::vector<Job> jobs; Settings set; std::vector<RollJob> rolls;
     std::map<std::string, TruckRun> runs; std::map<std::string, LoaderRun> loaders;

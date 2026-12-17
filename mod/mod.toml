@@ -22,6 +22,11 @@ default = "Ctrl+End"
 help = "Stops every job and brakes every machine the board drives, as the STOP ALL button does."
 
 [[setting]]
+name = "honk key"
+default = "H"
+help = "Sitting in the machine you load with (not a hauler), press it (or the machine's own horn) to send off the job truck you just loaded, as Loaded, go tip does. none: off."
+
+[[setting]]
 name = "port"
 default = "8787"
 help = "The board's address is http://127.0.0.1:<port>/. Change it if another program uses 8787."

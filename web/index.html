@@ -691,6 +691,8 @@ let polling = false, lastPollAt = 0;
 // the tips this page has seen, newest first: who, where (the dump of its job), how it went. And the trucks that drove off
 // from a dump still loaded: an alert, once for each tip
 const tipLog = [], tipSeen = new Map(), leftAlerted = new Set();
+let honkSeen = null;   // a honk from the seat (the game's Board::HonkSend): shown once, as it comes; those from before the page opened are not
+function noteHonk() { const n = S.honk ? S.honk.n : 0; if (honkSeen !== null && n > honkSeen && S.honk) toast(`Honk: ${S.honk.text.replace(/^\S+/, (w) => nice(w))}`, !/goes to tip/.test(S.honk.text), { key: "honk", ok: /goes to tip/.test(S.honk.text) }); honkSeen = n; }
 function noteTips() {
   for (const m of S.machines || []) {
     const k = m.run && m.run.tip; if (!k) continue;
@@ -729,7 +731,7 @@ async function poll() {
     for (const k of prev.keys()) if (!liveNames.has(k)) prev.delete(k);
     for (const k of mGlide.keys()) if (!liveNames.has(k)) mGlide.delete(k);
     if (drag && /^(move|turn|roadpt)$/.test(drag.kind)) { delete j.places; delete j.roads; }   // being dragged right now: ours is newer
-    Object.assign(S, j); noteTips();
+    Object.assign(S, j); noteTips(); noteHonk();
     if (full) fullAt = now;
     if (!connected) { connected = true; everConnected = true; setConn(); }
     lastOk = now;
@@ -4067,7 +4069,7 @@ function settingsHtml() {
       h += grp(title, title, off ? `${off} changed` : rows.map((q) => q[1]).slice(0, 2).join(", ").toLowerCase() + (rows.length > 2 ? "…" : ""), b + `</div>`);
     }
     if (s.oreFirst != null) h += grp("ore", "Digging", s.oreFirst ? "ore first" : "where it is told", `<div class="set-g"><div class="set-r"><div class="set-l"><label for="set-ore">Dig ore first</label><input type="checkbox" id="set-ore" data-set="oreFirst" ${s.oreFirst ? "checked" : ""}></div><p>Where the map knows the ground's material: an ore site passes over the points with no ore on top and is done with a point once its ore is gone; a job's card says where the nearest ore within 25 m lies when its dig place is on dirt (the dig place is not moved: move it there yourself); and a grade is not cut below the bottom of the ore. The job card says what its dig place digs. <span class="rng">Normally on.</span></p></div></div>`);
-    h += grp("seat", "When you get in", s.driveWhileSeated ? "the board keeps driving" : "the machine is yours", `<div class="set-g"><div class="set-r"><div class="set-l"><label for="set-seat">The board keeps driving it</label><input type="checkbox" id="set-seat" data-set="driveWhileSeated" ${s.driveWhileSeated ? "checked" : ""}></div><p>Off: a machine you sit in is yours, and the board waits until you get out. On: the board goes on driving it with you in it. <span class="rng">Normally off.</span></p></div></div>`);
+    h += grp("seat", "When you get in", s.driveWhileSeated ? "the board keeps driving" : "the machine is yours", `<div class="set-g"><div class="set-r"><div class="set-l"><label for="set-seat">The board keeps driving it</label><input type="checkbox" id="set-seat" data-set="driveWhileSeated" ${s.driveWhileSeated ? "checked" : ""}></div><p>Off: a machine you sit in is yours, and the board waits until you get out. On: the board goes on driving it with you in it. <span class="rng">Normally off.</span></p></div>${s.honkSend != null ? `<div class="set-r"><div class="set-l"><label for="set-honk">Honk sends the truck off</label><input type="checkbox" id="set-honk" data-set="honkSend" ${s.honkSend ? "checked" : ""}></div><p>Loading by hand: sitting in the machine you load with (not a hauler), honk its horn or press H (the mod's <b>honk key</b> setting) and the job truck waiting at the load place nearest you, within 40 m, goes to tip, as <b>Loaded, go tip</b> does. One truck a honk. <span class="rng">Normally on.</span></p></div>` : ""}</div>`);
     h += `<div class="btns" id="setReset" data-k="reset">${settingResetHtml()}</div>`;
   }
   h += grp("look", "Map and look, in this browser", `${themePick() === "auto" ? "theme as the computer" : themePick() + " theme"}${ui.labels ? "" : " · no names"}`, `<div class="set-g"><div class="set-r"><div class="set-l"><label for="set-labels">Names on the map</label><input type="checkbox" id="set-labels" data-labels="1" ${ui.labels ? "checked" : ""}></div></div>

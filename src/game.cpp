@@ -194,6 +194,22 @@ double ModLoadKg(uintptr_t m, const ModTruck& t, const std::string& nm) {
     if (!k.believed) { k.believed = true; ml->Log(MOD, "%s: body load read as %.0f kg via the game's own figure for its body (container %d): it changes (%.0f to %.0f kg seen), so the board weighs this truck from now on", nm.c_str(), (double)kg, num, k.gate.lo, k.gate.hi); }
     return std::max(0.0f, kg);
 }
+// the horn of a mod's machine (mods' class of machines, mod_truck.inl): its control named so in its file, k in the row's inputs
+// (MOD_INPUTS + 4 k). The player's hand on it shows there as on any other control. -1: it has none (or not of that class)
+struct Horn { uintptr_t spec = 0; int k = -1; bool heard = false; };
+std::map<uintptr_t, Horn> horns;   // by machine
+int HornInput(uintptr_t m, const std::string& nm) {
+    if (!exeBase) exeBase = (uintptr_t)GetModuleHandleA(nullptr);
+    uintptr_t vt = 0, spec = 0; if (!build->dataVtable() || !Rd(m, vt) || vt != exeBase + build->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return -1;
+    Horn& h = horns[m]; if (h.spec == spec) return h.k;
+    h = Horn{}; h.spec = spec; uintptr_t con = 0; int nc = ListAt(spec + 0x7F0, 0xB0, con, 64);
+    for (int k = 0; k < nc && MOD_INPUTS / 4 + k < 57; k++) if (TextAt(con + 0xB0 * k).find("horn") != std::string::npos) { h.k = k; break; }
+    if (h.k >= 0) ml->Log(MOD, "%s: its horn is its input %d: honk from its seat to send off the truck you loaded", nm.c_str(), h.k);
+    else ml->Log(MOD, "%s: no control named horn found (%d controls): the honk key sends off the truck you loaded", nm.c_str(), nc);
+    return h.k;
+}
+bool hornWas = false;   // the seat's horn down at the last tick
+
 std::map<uintptr_t, ModDigger> modDiggers;   // mods' machines that are excavators (mod_digger.inl): Steady Loader works them for a job
 bool DiggerAt(uintptr_t m) {
     if (!exeBase) exeBase = (uintptr_t)GetModuleHandleA(nullptr);
@@ -403,6 +419,7 @@ void OnTick(uintptr_t site) {
     }
 
     snap.m.reserve(n + 1);
+    V2 seatAt; bool seatKnown = false, seatHorn = false;   // the machine you sit in: where, and its horn down now
     std::map<std::string, Seen> byName;
     for (size_t i = 0; i < n; i++) {
         uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
@@ -488,6 +505,9 @@ void OnTick(uintptr_t site) {
         // another player's game runs it: its place here is what came over the network, so the board allows for lag, freezes and jumps
         if (session) { int who = ownerOf(i, m); o.remote = who >= 0 && who != myPlayer; }
         if (i < nctl) { o.nctl = (int)(CTL_STRIDE / 4); ReadRaw(cb + CTL_STRIDE * i, o.ctl, sizeof o.ctl); }   // the whole row (57 inputs)
+        if ((int)i == seat) { seatAt = o.p; seatKnown = true;
+            if (i < nctl) if (int k = HornInput(m, nm); k >= 0) { seatHorn = o.ctl[MOD_INPUTS / 4 + k] > 0.5f; Horn& h = horns[m];
+                if (seatHorn && !h.heard) { h.heard = true; ml->Log(MOD, "%s: its horn heard (input %d)", nm.c_str(), k); } } }
         if (sp && !strcmp(sp->name, "dozer")) { o.bladeCtl = bladeOffset >= 0; o.bladeInput = bladeOffset; }
         // Only build the write-back table for machines we still own this frame.
         // A pending stop or lab input can outlive a multiplayer ownership change.
@@ -509,6 +529,11 @@ void OnTick(uintptr_t site) {
     if (lost && !saidLost) { saidLost = true; ml->Log(MOD, "cannot tell where you stand: the board keeps its machines braked"); }
 
     std::vector<Controls> out = board->Tick(snap);
+    {   // a honk from the seat of the machine you load with: the truck you loaded goes to tip (Board::HonkSend). The key is asked every
+        // tick, so a press made on foot is not kept for later
+        bool key = ml->KeyPressed(MOD, "honk key"), horn = seatHorn && !hornWas; hornWas = seatHorn;
+        if ((key || horn) && seatKnown && !snap.seated.empty() && board->HonkOn()) board->HonkSend(snap.seated, seatAt);
+    }
     if (!snap.host || !driveMachines) return;
     const bool allowSeated = board->DriveWhileSeated();
     for (Controls c : out) {
