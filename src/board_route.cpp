@@ -248,13 +248,19 @@ std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
     return out;
 }
 
+double PlanRadius(const Obs& o) {
+    const Geometry G = GeometryOf(o); double r;
+    if (o.steer == Obs::Steer::Tracks) r = 3.5;
+    else if (o.steer == Obs::Steer::Wheels) r = 1.15 * G.lf / std::sin(G.gmax);
+    else r = 1.15 * (G.lf * std::cos(G.gmax) + G.lr) / std::sin(G.gmax);
+    return Cl(r, 3.5, 20);
+}
+
 void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double fromH) {
     Place gp; if (!GoalOf(r, gp) || !ground || !net) return;
     Geometry G = GeometryOf(m.o); RouteAsk q; q.name = r.name; q.id = ++r.planId; q.from = from ? *from : m.o.p; q.h = from ? fromH : m.o.h; q.to = gp.p; q.toH = gp.h; q.hasH = r.goal != -1 || r.dest.hasH;
-    if (m.o.steer == Obs::Steer::Tracks) { q.radius = 3.5; q.canBack = false; }
-    else if (m.o.steer == Obs::Steer::Wheels) q.radius = 1.15 * G.lf / std::sin(G.gmax);
-    else q.radius = 1.15 * (G.lf * std::cos(G.gmax) + G.lr) / std::sin(G.gmax);
-    q.radius = Cl(q.radius, 3.5, 20); q.wb = m.o.steer == Obs::Steer::Wheels ? G.lf : G.lf + G.lr; q.laneOffset = set.laneOffset; q.wander = WanderOf(r.name, r.trips); q.wanderMax = set.wander; q.loaded = m.o.kind == Kind::Hauler && (r.loaded || r.st == Run::ToDump || (m.o.kgKnown && m.o.kg > 4000)); const Job* j = FindJob(r.job);
+    q.radius = PlanRadius(m.o); if (m.o.steer == Obs::Steer::Tracks) q.canBack = false;
+    q.wb = m.o.steer == Obs::Steer::Wheels ? G.lf : G.lf + G.lr; q.laneOffset = set.laneOffset; q.wander = WanderOf(r.name, r.trips); q.wanderMax = set.wander; q.loaded = m.o.kind == Kind::Hauler && (r.loaded || r.st == Run::ToDump || (m.o.kgKnown && m.o.kg > 4000)); const Job* j = FindJob(r.job);
     if (m.o.steer == Obs::Steer::Hinge) q.lr = std::min(G.lr, q.wb - 0.5);   // (for turning in tight places: how its back half swings in)
     if (r.st == Run::ToLoad && gp.kind == PlaceKind::Load) { V2 sp; double sh; if (StandFor(gp, sp, sh)) { q.to = sp; q.toH = sh; } }   // a load place on a slope: to a flatter stand by it (board_level.cpp)
     if (r.queueFor && r.queueFor == r.goal) { V2 qp; double qh; if (QueueStand(r, &qp, &qh)) { q.to = qp; q.toH = qh; } else r.queueFor = 0; }   // to wait its turn off the way

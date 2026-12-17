@@ -539,6 +539,7 @@ private:
     // road graph (rebuilt when roads change)
     struct SecLock { int entry = -1; std::set<std::string> users; struct Wait { int entry; double since, asked; }; std::map<std::string, Wait> waiting; double lastEnter = -1; };
     std::set<std::string> hintSaid;   // passing places proposed in the log already
+    std::set<std::string> tightSaid;  // a drawn way in or out too tight for a truck, said in the log already (truck, place, the numbers)
     std::shared_ptr<const Net> net; bool graphDirty = true;   // graphDirty: the roads changed, the net is out of date
     // the ground and the grade-stick roads (SetNav). With them, nets and routes are made on the worker's thread
     struct StakedRoad { std::string key, name; int id = 0; std::vector<V2> pts; std::vector<double> grade; };
@@ -757,7 +758,7 @@ private:
     void ManualPlaceJ(const Place& p, Json& o) const; void ManualPlaceState(const Place& p, Json& o) const;
     void ManualJobJ(const Job& j, Json& o) const; void ManualJobFrom(Job& j, const Json& q) const;
     void ManualToPlan(Json& plan) const; void ManualFromPlan(const Json& plan); Json WaysJ() const;
-    std::shared_ptr<const ManualAsk> ManualFor(const TruckRun& r, const MachineView& m, RouteAsk& q) const;   // what AskRoute hands the planner for this leg
+    std::shared_ptr<const ManualAsk> ManualFor(const TruckRun& r, const MachineView& m, RouteAsk& q);   // what AskRoute hands the planner for this leg
     void ViaPassed(TruckRun& r) const;                            // the leg's waypoints it has driven past
     static void PlacePathsMoved(Place& pl, V2 oldP, double oldH); // a place moved and turned some other way than place.set: its drawn ways go with it
     // fill sites (board_fill.cpp). A truck bound for one goes to one of its spots: the goal SPOT0 + site * 1024 + spot
@@ -814,6 +815,7 @@ private:
 struct Geometry { double lf, lr, gmax, len; };
 Geometry GeometryOf(Kind k);
 Geometry GeometryOf(const Obs& o);
+double PlanRadius(const Obs& o);   // the turn the planner plans a machine's routes with, m (15% over the tightest it makes; board_route.cpp)
 // how a truck whose front stands at p, facing h, leans by the map (its rear frame, where Steady Loader measures it): sin of its lean
 // sideways and of its nose up; and against what Steady Loader takes (ready.h: 0.17 and 0.2), the worse of the two (1: at the limit)
 void StandLean(const CostGrid& g, V2 p, double h, double& roll, double& pitch);

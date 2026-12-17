@@ -22,14 +22,17 @@ struct ManualAsk {
     std::vector<V2> exit; bool exitRev = false; std::string exitPlace;
     std::vector<std::vector<V2>> exact;                    // the lines of the exact roads
     std::string badEntry;                                  // the entry path cannot be used: why (the route is refused)
+    std::string tight;                                     // a drawn way in or out too tight for this truck, left to the planner: why (said when the planner's way fails too)
     std::vector<V2> route; bool routeTwo = false; std::string routeName; V2 routeFrom{NAN, NAN};
-    bool Any() const { return !via.empty() || entry.size() >= 2 || exit.size() >= 2 || !exact.empty() || !badEntry.empty() || route.size() >= 2; }
+    bool Any() const { return !via.empty() || entry.size() >= 2 || exit.size() >= 2 || !exact.empty() || !badEntry.empty() || !tight.empty() || route.size() >= 2; }
 };
 
 // can a drawn line be driven? A corner of a polyline is rounded with an arc; that arc must fit between the corner's neighbours
 // (half of each stretch, all of the first and the last) with the machine's tightest turn. The ground under it: no water, cliffs,
 // trees or slopes nothing drives (groundBad, with where), and room for the body beside it (warnings only).
-struct LineCheck { bool ok = true, groundBad = false; std::string why; std::vector<std::string> warn; double minR = 1e9; };
+// back: it turns back on itself somewhere (no truck can drive it); tightPt, tightFit: the first bend too tight for `radius` (its point
+// number, from 1, and the turn there is room for)
+struct LineCheck { bool ok = true, groundBad = false, back = false; std::string why; std::vector<std::string> warn; double minR = 1e9; int tightPt = 0; double tightFit = 0; };
 LineCheck CheckLine(const std::vector<V2>& pts, double radius, const CostGrid* g, bool rev, bool loaded);
 std::vector<V2> SmoothLine(const std::vector<V2>& pts, double radius);   // corners rounded (as tight as `radius` at most where there is room for that), a point every metre
 double TurnRadius(const Geometry& G, Obs::Steer s);       // the tightest a machine turns, m (the planner asks for 15% more)

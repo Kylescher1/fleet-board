@@ -99,12 +99,13 @@ LineCheck CheckLine(const std::vector<V2>& in, double R, const CostGrid* g, bool
         double th = Turn(l, i); if (th < 1e-3) continue;
         if (th > 120 * DEG) { snprintf(b, sizeof b, "at point %d it turns back on itself (%.0f deg): no truck turns like that", (int)i + 1, th / DEG);
             if (c.ok) c.why = b;
-            c.ok = false; continue;
+            c.ok = false; c.back = true; continue;
         }
         double fit = Room(l, i) / std::tan(th / 2); c.minR = std::min(c.minR, fit);
         if (fit < R - 0.05) {
             snprintf(b, sizeof b, "the bend at point %d (%.0f deg) is too tight: there is room for a turn of %.1f m there, the trucks need %.1f m. Move its points further apart or make the bend gentler", (int)i + 1, th / DEG, fit, R);
             if (c.ok) c.why = b;
+            if (!c.tightPt) { c.tightPt = (int)i + 1; c.tightFit = fit; }
             c.ok = false;
         }
     }
@@ -273,14 +274,20 @@ static RouteAnswer PlanManualOnce(const RouteAsk& q0, const Net& n, const CostGr
 
 // a job's drawn route that cannot be driven this time (the ground under it, a truck stuck on it, no way onto it or on from it): the
 // planner's own way instead, and a line in the log saying why
-RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
-    if (!q0.manual || !q0.manual->Any()) return PlanRoute(q0, n, g);
+static RouteAnswer PlanManualLeg(const RouteAsk& q0, const Net& n, const CostGrid& g) {
     if (q0.manual->route.size() < 2) return PlanManualOnce(q0, n, g);
     RouteAnswer A = PlanManualOnce(q0, n, g); if (A.ok) return A;
     auto M = std::make_shared<ManualAsk>(*q0.manual); M->route.clear(); RouteAsk q = q0; q.manual = M;
-    RouteAnswer B = PlanManual(q, n, g); B.ms += A.ms;
+    RouteAnswer B = PlanManualLeg(q, n, g); B.ms += A.ms;
     B.note = "leaves the drawn route of " + q0.manual->routeName + " to the planner this time: " + A.why;
     return B;
+}
+// A drawn way in or out too tight for this truck was left out (Board::ManualFor): when its own way fails too, both are said
+RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
+    if (!q0.manual || !q0.manual->Any()) return PlanRoute(q0, n, g);
+    RouteAnswer A = PlanManualLeg(q0, n, g);
+    if (!A.ok && !q0.manual->tight.empty() && A.why.rfind(q0.manual->tight, 0) != 0) A.why = q0.manual->tight + "; and its own way: " + A.why;
+    return A;
 }
 
 std::vector<V2> RouteLine(const std::vector<V2>& drawn, double R) {
@@ -359,11 +366,31 @@ void Board::ManualPlaceJ(const Place& p, Json& o) const {
     if (p.entry.size() >= 2) { o.Set("entry", PtsJ(p.entry)); o.Set("entryRev", p.entryRev); }
     if (p.exit.size() >= 2) { o.Set("exit", PtsJ(p.exit)); o.Set("exitRev", p.exitRev); }
 }
+// a drawn way too tight for a truck that turns no tighter than rmin (backing: 10% more), though it can be driven by tighter ones: such a
+// truck goes its own way instead (ManualFor), and the place's card says so
+static bool TooTight(const std::vector<V2>& l, bool rev, double rmin, LineCheck& c) {
+    c = CheckLine(l, rmin * (rev ? 1.1 : 1.0), nullptr, rev, false); return !c.ok && !c.back && c.tightPt > 0;
+}
 void Board::ManualPlaceState(const Place& p, Json& o) const {
     if (p.entry.size() < 2 && p.exit.size() < 2) return;
     const double R = HaulerR(); Json w = Json::Arr();
     if (p.entry.size() >= 2) { LineCheck k = CheckLine(p.entry, R * (p.entryRev ? 1.1 : 1.0), ground.get(), p.entryRev, false); if (!k.ok) w.Push("entry path: " + k.why); for (auto& x : k.warn) w.Push("entry path: " + x); }
     if (p.exit.size() >= 2) { LineCheck k = CheckLine(p.exit, R * (p.exitRev ? 1.1 : 1.0), ground.get(), p.exitRev, false); if (!k.ok) w.Push("exit path: " + k.why); for (auto& x : k.warn) w.Push("exit path: " + x); }
+    // the trucks on a job that uses it, each with its own turn: one that cannot follow a drawn way goes its own way there
+    for (auto& kv : runs) {
+        const TruckRun& r = kv.second; const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
+        if (r.goal != p.id && !(j && (j->load == p.id || j->dump == p.id))) continue;
+        auto m = mach.find(kv.first); if (m == mach.end()) continue;
+        const double rmin = PlanRadius(m->second.o) / 1.15; char b[300]; LineCheck c;
+        if (p.entry.size() >= 2 && TooTight(p.entry, p.entryRev, rmin, c)) {
+            snprintf(b, sizeof b, "entry path: the way in is too tight for %s (%.1f m, needs %.1f m): it comes its own way in. Move point %d out or delete it", kv.first.c_str(), c.tightFit, rmin * (p.entryRev ? 1.1 : 1.0), c.tightPt);
+            w.Push(b);
+        }
+        if (p.exit.size() >= 2 && TooTight(p.exit, p.exitRev, rmin, c)) {
+            snprintf(b, sizeof b, "exit path: the way out is too tight for %s (%.1f m, needs %.1f m): it leaves its own way. Move point %d out or delete it", kv.first.c_str(), c.tightFit, rmin * (p.exitRev ? 1.1 : 1.0), c.tightPt);
+            w.Push(b);
+        }
+    }
     o.Set("pathWarn", w);
 }
 void Board::ManualJobJ(const Job& j, Json& o) const {
@@ -500,8 +527,14 @@ Json Board::ManualCommand(const std::string& op, const Json& c) {
     return MErr("unknown op '" + op + "'");
 }
 
-std::shared_ptr<const ManualAsk> Board::ManualFor(const TruckRun& r, const MachineView& m, RouteAsk& q) const {
-    auto M = std::make_shared<ManualAsk>();
+std::shared_ptr<const ManualAsk> Board::ManualFor(const TruckRun& r, const MachineView& m, RouteAsk& q) {
+    auto M = std::make_shared<ManualAsk>(); const double rmin = q.radius / 1.15; char b[300];   // (its tightest turn, as PlanManual has it)
+    auto tight = [&](const Place& pl, bool in, const LineCheck& c, double need) {   // too tight for this truck: its own way, said once
+        snprintf(b, sizeof b, "the drawn way %s %s is too tight for it (%.1f m, needs %.1f m)", in ? "in to" : "out of", pl.name.c_str(), c.tightFit, need);
+        const std::string why = b; if (M->tight.empty()) M->tight = why;
+        snprintf(b, sizeof b, "%s|%d|%d|%.1f|%.1f", r.name.c_str(), pl.id, in ? 1 : 0, c.tightFit, need);
+        if (tightSaid.insert(b).second) Log(1, "%s: %s: comes its own way", r.name.c_str(), why.c_str());
+    };
     for (auto& rd : roads) if (rd.exact && rd.pts.size() >= 2) M->exact.push_back(rd.pts);
     for (auto& x : jobs) if (!x.route.twoLane) for (const std::vector<V2>* l : {&x.route.toDump, &x.route.toLoad}) if (l->size() >= 2) M->exact.push_back(RouteLine(*l, HaulerR() * 1.15));
     const Job* j = nullptr; for (auto& x : jobs) if (x.id == r.job) j = &x;
@@ -517,16 +550,21 @@ std::shared_ptr<const ManualAsk> Board::ManualFor(const TruckRun& r, const Machi
             if (const Place* from = FindPlace(r.st == Run::ToDump ? j->load : j->dump)) M->routeFrom = from->p;
         }
     }
+    LineCheck c;
     if (const Place* pl = r.goal > 0 ? FindPlace(r.goal) : nullptr; pl && pl->kind != PlaceKind::FillSite && pl->entry.size() >= 2) {
-        M->entry = pl->entry;
-        if (Dist(pl->entry.back(), pl->p) > 0.5) { M->entry.clear(); M->badEntry = "its entry path no longer ends on its mark (the place was moved): draw it again"; }
-        M->entryRev = pl->entryRev; M->place = pl->name;
-        q.to = pl->p; q.toH = pl->h; q.hasH = true; q.backFirst = false;   // (the drawn way in, not the planner's: no staging of its own)
+        if (Dist(pl->entry.back(), pl->p) > 0.5) M->badEntry = "its entry path no longer ends on its mark (the place was moved): draw it again";
+        else if (TooTight(pl->entry, pl->entryRev, rmin, c)) tight(*pl, true, c, rmin * (pl->entryRev ? 1.1 : 1.0));   // (the planner's way in, as with none drawn)
+        else {
+            M->entry = pl->entry; M->entryRev = pl->entryRev; M->place = pl->name;
+            q.to = pl->p; q.toH = pl->h; q.hasH = true; q.backFirst = false;   // (the drawn way in, not the planner's: no staging of its own)
+        }
     }
     for (auto& pl : places) {   // a place it stands at, or on whose way out it is (PlanManual looks at which way it faces)
         if (pl.id == r.goal || pl.exit.size() < 2) continue;
         double off = 9; Along(pl.exit, m.o.p, &off, nullptr); double off2 = 9; Along(pl.exit, m.o.p - Dir(m.o.h) * q.wb, &off2, nullptr);
-        if (std::min(off, off2) < 4) { M->exit = pl.exit; M->exitRev = pl.exitRev; M->exitPlace = pl.name; break; }
+        if (std::min(off, off2) >= 4) continue;
+        if (TooTight(pl.exit, pl.exitRev, rmin, c)) { tight(pl, false, c, rmin * (pl.exitRev ? 1.1 : 1.0)); continue; }   // (the planner's way out)
+        M->exit = pl.exit; M->exitRev = pl.exitRev; M->exitPlace = pl.name; break;
     }
     if (!M->Any()) return nullptr;
     return M;
