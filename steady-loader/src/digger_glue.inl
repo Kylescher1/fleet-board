@@ -16,6 +16,7 @@ struct DigUnit {
     std::string name, kind; uintptr_t m = 0; int idx = -1; bool mine = true;
     ModDigger md; dig::Setup setup; dig::Digger core; BoardLink link;
     bool ordered = false, active = false, go = false, failed = false, setupOn = false, calOk = false, writing = false;
+    bool keepFail = false; int keepT = 0;   // keepFail: stopped because its dig place is in a keep-out zone (over once it is not)
     std::vector<int> used;                         // the controls it writes
     int sayT = 0, pollT = 0, brake = -1; unsigned ver = 0; std::string problem, calKind, setupSaid;
     std::map<std::string, int> ids;
@@ -168,6 +169,14 @@ void TickDigger(DigUnit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool
             if (Dist(k.p, in.c) < 40) in.trucks.push_back(k); }
         in.people = sc.people;
         Grid g; double y; if (u.ordered && ReadGrid(site, g) && GroundAt(g, {o.dig_x, o.dig_z}, y)) { in.groundOk = true; in.groundY = y; }
+    }
+    // it never drives, so a keep-out zone matters only where it digs: looked at once a second, working or not. A zone drawn over
+    // its dig place stops it where it is; moved, switched off or deleted again, it goes on by itself
+    if (u.ordered && ++u.keepT % 60 == 1) {
+        std::string keepIn; unsigned seq = 0; u.link.KeepOuts(seq, [&](const char* n, const float* x, const float* z, int c) { std::vector<V2> p; for (int i = 0; i < c; i++) p.push_back(V2{x[i], z[i]}); if (keepIn.empty() && InPoly(p, V2{o.dig_x, o.dig_z})) keepIn = n; });
+        const std::string why = keepIn.empty() ? "" : "its dig place is in keep-out zone " + keepIn + " on the board's map: move the dig place or the zone";
+        if (!why.empty() && (!u.failed || u.keepFail) && why != u.problem) { if (u.go) { u.core.Stop("a keep-out zone"); u.go = false; } u.failed = u.keepFail = true; u.problem = why; ml->Log(MOD, "%s: stops: %s", u.name.c_str(), why.c_str()); }
+        else if (why.empty() && u.keepFail) { if (u.failed) ml->Log(MOD, "%s: its dig place is clear of keep-out zones now: goes on", u.name.c_str()); u.failed = u.keepFail = false; u.problem.clear(); }
     }
     bool want = active && u.calOk && ok && !seated && !lost && u.mine && canStart && !u.failed;
     if (want && !u.go) {

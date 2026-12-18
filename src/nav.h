@@ -16,14 +16,29 @@ struct CostGrid {
     int w = 0, h = 0; double step = 1, x0 = 0, z0 = 0;
     std::vector<float> y, gx, gz, water, treeD, ledgeD;   // slope over 4 m; metres to the nearest tree and ledge (8 at most)
     std::vector<float> bog, rough;                        // 0..1: standing in water, or low ground right beside it; bumps and steps of the ground in m, over 2 m
+    // keep-out zones the user drew (board_keepout.cpp): per sample 0, or 1 + the zone it is in or within KEEP_MARGIN of. Nothing
+    // drives there: Mul says -1 (keep false: as if there were none, to tell "a zone is in the way" from "no way at all")
+    std::vector<uint8_t> keep; std::vector<std::string> keepNames;
+    std::vector<float> keepDepth;                         // per sample in a zone: m it must drive (over ground it can) to ground outside every zone; FLT_MAX: no way out
+    double KeepDepth(V2 p) const { return keep.empty() || !In(p, 0) || !keep[At(p)] ? 0.0 : (double)keepDepth[At(p)]; }
+    unsigned serial = 0;                                  // which survey it was made from (a copy with other zones: the same)
+    int KeepAt(V2 p) const { return keep.empty() || !In(p, 0) ? 0 : keep[At(p)]; }
+    std::string KeepName(int k) const { return k > 0 && (size_t)k <= keepNames.size() ? keepNames[k - 1] : std::string("a keep-out zone"); }
     bool In(V2 p, double margin) const { return p.x > x0 + margin && p.z > z0 + margin && p.x < x0 + (w - 1) * step - margin && p.z < z0 + (h - 1) * step - margin; }
     int At(V2 p) const { return (int)std::lround((p.z - z0) / step) * w + (int)std::lround((p.x - x0) / step); }
     double Y(V2 p) const { return In(p, 0) ? y[At(p)] : 0; }
     // how dear a metre is here going along `dir` (a unit vector): 1 on a good road, 3 and more off the roads, < 0: not at all
-    double Mul(V2 p, V2 dir, bool road, Load load = Load::Any) const;   // `dir` is the way it drives: up is dearer than down, and all of it dearer with a load on
+    double Mul(V2 p, V2 dir, bool road, Load load = Load::Any, bool keepOut = true) const;   // `dir` is the way it drives: up is dearer than down, and all of it dearer with a load on
     bool Line(V2 a, V2 b, bool road, double* cost = nullptr, Load load = Load::Any) const;   // the straight stretch from a to b can be driven
 };
 std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& g);
+// keep-out zones on the ground (polygons, plan view; their names for the reasons given): each one and `margin` m round it
+constexpr double KEEP_MARGIN = 4.5;   // m: half a hauler's width (1.5), a metre clear of the zone, and two for how far it strays off its line and the back half's swing on a bend (measured: up to 2.8 m nearer than its line)
+constexpr double KEEP_TURN = 14;    // m: how far beyond its shortest way out a machine standing in a zone may drive in it, to turn out of it (a hauler's circle is about 9 m)
+constexpr double KEEP_CLEAR = KEEP_MARGIN - 1.0;   // m: a route under way whose line comes closer than this to a zone is planned again (the same test everywhere: KeepOutOnLine)
+void StampKeepOut(CostGrid& g, const std::vector<std::vector<V2>>& zones, const std::vector<std::string>& names, double margin = KEEP_MARGIN);
+bool InPoly(const std::vector<V2>& poly, V2 p);            // p inside the polygon (even-odd)
+double PolyDist(const std::vector<V2>& poly, V2 p);        // m from p to the polygon's outline (0 inside it)
 
 // ---- the ride: what the ground under a wheel does to a truck going over it (potholes, ruts, bumps, sharp changes of grade)
 // How sharply the ground bends under a wheel at p going along u (a unit vector), in 1/m: over a tyre's length (a pothole's

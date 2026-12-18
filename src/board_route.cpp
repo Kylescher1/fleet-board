@@ -138,8 +138,11 @@ void Board::PumpNav() {
     if (!navOut) navOut = std::make_shared<NavOut>();
     auto out = navOut; auto grid = navGrid; auto oldNet = ground ? net : nullptr; auto old = ground; bool newGrid = gridDirty || !ground, newRoads = graphDirty; int id = ++netId;
     graphDirty = gridDirty = false; netBusy = true;
+    const bool newKeep = keepDirty; keepDirty = false; std::vector<std::vector<V2>> kz; std::vector<std::string> kn;   // keep-out zones (board_keepout.cpp): stamped on the ground
+    for (auto& k : keepOuts) if (k.on && k.pts.size() >= 3) { kz.push_back(k.pts); kn.push_back(k.name); }
     worker->Post([=]() mutable {
-        auto t0 = std::chrono::steady_clock::now(); std::shared_ptr<const CostGrid> g = old; if (newGrid) g = MakeCostGrid(*grid);
+        auto t0 = std::chrono::steady_clock::now(); std::shared_ptr<const CostGrid> g = old;
+        if (newGrid || (newKeep && old)) { auto c = newGrid ? MakeCostGrid(*grid) : std::make_shared<CostGrid>(*old); if (c) StampKeepOut(*c, kz, kn); g = c; }
         std::shared_ptr<const Net> n = oldNet; if (newRoads || !n || !g || !NetStillGood(*n, *g)) n = BuildNet(in, g.get(), marks);
         std::lock_guard<std::mutex> l(out->mu); out->fresh = true; out->grid = g; out->net = n; out->netId = id; out->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     });
@@ -149,7 +152,7 @@ void Board::PumpNav() {
 // a new net, or new ground under the same one. Trucks on their way keep going where their route is still good
 void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g) {
     if (g && ground && g != ground) ForgetChanged(*ground, *g);
-    if (g != ground) groundGen++;
+    if (g != ground && !(g && ground && g->serial == ground->serial)) groundGen++;   // (only the keep-out zones changed: the same ground)
     bool changed = n != net; net = n; ground = g;
     if (changed) condDirty = true;   // (roads of "auto" lanes may have been found one or two lanes)
     if (changed) { for (auto& kv : runs) kv.second.held.clear(), kv.second.exits.clear(); locks.clear(); }   // sections have other numbers now
@@ -174,6 +177,10 @@ void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostG
             V2 d = (b.p - a.p) * (1 / Dist(a.p, b.p)); if (a.s > r.s + 70) break;   // (further on it is looked at again when it gets there)
             // a wheel rut is no reason to look for another way: only when there is no getting by on either side of it as well
             V2 l{-d.z, d.x}; if (!a.bad && g->Mul(a.p, d, true) < 0 && g->Mul(a.p + l * 1.2, d, true) < 0 && g->Mul(a.p - l * 1.2, d, true) < 0) { good = false; badS = a.s; }
+        }
+        if (good && !keepOuts.empty() && !KeepOutAt(r.path.At(r.s), KEEP_MARGIN)) {   // a keep-out zone anywhere on the rest of it (the same test as when a zone is drawn; not while it drives out of one)
+            std::vector<V2> ahead; for (double s = r.s + 3; s < L; s += 1) ahead.push_back(r.path.At(s));
+            if (KeepOutOnLine(ahead, KEEP_CLEAR)) { good = false; badS = -1; }
         }
         // the ground changed well ahead of one that is on its way: the new way is worked out from a point ahead of it while it drives on,
         // and joined on there (each "the way changed" used to stop it dead, a full one on a climb too, and set off again once the answer
@@ -343,7 +350,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
 // to it), between some metres ahead and 80 m: a way round it is asked for from a point a little ahead, and it drives on meanwhile.
 // Not near the route's end (it goes there whatever stands about), and not by a one-lane road (that has rules of its own)
 void Board::LookAhead(TruckRun& r, const MachineView& m) {
-    if (!ground || !net || !r.path.planned || r.backing || r.backingIn || r.ask || r.planning || r.peeking || now < r.peekAt || !r.held.empty()) return;
+    if (!ground || !net || graphDirty || gridDirty || netBusy || !r.path.planned || r.backing || r.backingIn || r.ask || r.planning || r.peeking || now < r.peekAt || !r.held.empty()) return;
     r.peekAt = now + 0.5; const double L = r.path.Length(); if (L - r.s < 30) return;
     if (r.path.manualS >= 0 && r.s + 100 > r.path.manualS) return;   // nor round anything on or near a drawn way, nor past a waypoint (manual.cpp)
     for (double v : r.path.viaS) if (v > r.s - 5 && v < r.s + 100) return;
@@ -366,7 +373,7 @@ void Board::LookAhead(TruckRun& r, const MachineView& m) {
 // a way from a point ahead, while it drives on, for ground that changed at badS on its route (InstallNet). False: it stops and asks
 bool Board::WayAhead(TruckRun& r, double badS) {
     const MachineView* m = Mach(r.name);
-    if (!m || r.peeking || r.backing || r.backingIn || !r.path.turn.empty() || !r.held.empty() || std::fabs(m->o.v) < 0.5) return false;
+    if (!m || graphDirty || gridDirty || netBusy || r.peeking || r.backing || r.backingIn || !r.path.turn.empty() || !r.held.empty() || std::fabs(m->o.v) < 0.5) return false;
     const double from = r.s + std::max(8.0, std::fabs(m->o.v) * 4 + 4);
     if (from > badS - 15) return false;
     for (auto& sp : r.path.spans) if (sp.s1 > r.s - 15 && sp.s0 < badS + 10) return false;

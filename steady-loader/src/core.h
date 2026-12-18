@@ -159,6 +159,65 @@ inline End Predict(Pose s, const Line& l, const Slip& k, const std::vector<Box>&
 inline End Predict(Pose s, const Line& l, const Slip& k, const std::vector<BoxFast>& obs, double needStraight, double ds = 0.15, double m = 0) {
     return PredictImpl(s, l, k, obs, needStraight, ds, m);
 }
+// ---- keep-out zones (the board's map): a polygon as boxes, none of them outside it. Along its outline boxes lined up with each
+// edge, just inside it; the inside filled with one long box per band, so a zone is a filled area (a machine that gets past the
+// outline, or stands at it, finds no room inside). A big zone stays a few dozen boxes. near/far: only those within far m of near
+inline bool InPoly(const std::vector<V2>& poly, V2 p) {
+    bool in = false; for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) { const V2 &a = poly[i], &b = poly[j]; if ((a.z > p.z) != (b.z > p.z) && p.x < (b.x - a.x) * (p.z - a.z) / (b.z - a.z) + a.x) in = !in; }
+    return poly.size() >= 3 && in;
+}
+inline std::vector<Box> KeepBoxes(const std::vector<V2>& poly, V2 near, double far, double cell = 4) {
+    std::vector<Box> out; if (poly.size() < 3) return out; const double thick = cell + 0.5;
+    // along each edge: boxes up to `cell` m long lying just inside it, `thick` m deep, lined up with it (none of it outside)
+    for (size_t i = 0; i < poly.size(); i++) {
+        const V2 a = poly[i], b = poly[(i + 1) % poly.size()]; const double L = Dist(a, b); if (L < 0.05) continue;
+        const V2 u = (b - a) * (1 / L); V2 nrm{-u.z, u.x}; if (!InPoly(poly, (a + b) * 0.5 + nrm * 0.05)) nrm = nrm * -1.0;
+        const int n = std::max(1, (int)ceil(L / cell)); const double h = atan2(u.x, u.z);
+        for (int k = 0; k < n; k++) {
+            const V2 c = a + u * (L * (k + 0.5) / n) + nrm * (thick / 2 - 0.1);   // (0.1 m over the line: the line itself is covered)
+            if (Dist(c, near) - thick <= far) out.push_back({c, h, thick / 2, L / n / 2 + 0.3});
+        }
+    }
+    // the inside: per band `cell` m deep, one box for each run along x that is inside at both its top and its bottom (what lies
+    // between such a run and a slanting edge is under that edge's boxes)
+    auto runs = [&](double z) { std::vector<double> xs;
+        for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) { const V2 &p = poly[i], &q = poly[j]; if ((p.z > z) != (q.z > z)) xs.push_back(p.x + (q.x - p.x) * (z - p.z) / (q.z - p.z)); }
+        std::sort(xs.begin(), xs.end()); return xs; };
+    double z0 = poly[0].z, z1 = z0; for (auto& p : poly) { z0 = std::min(z0, p.z); z1 = std::max(z1, p.z); }
+    for (double zl = z0; zl < z1; zl += cell) {
+        const double zh = std::min(z1, zl + cell); const std::vector<double> lo = runs(zl + 1e-6), hi = runs(zh - 1e-6);
+        for (size_t i = 0; i + 1 < lo.size(); i += 2) for (size_t j = 0; j + 1 < hi.size(); j += 2) {
+            const double x0 = std::max(lo[i], hi[j]), x1 = std::min(lo[i + 1], hi[j + 1]); if (x1 - x0 < 0.5) continue;
+            const V2 c{(x0 + x1) / 2, (zl + zh) / 2}; const double hx = (x1 - x0) / 2;
+            if (Dist(c, near) - hx <= far) out.push_back({c, 0, hx, (zh - zl) / 2 + 0.05});
+        }
+    }
+    return out;
+}
+// a keep box the machine stands on, or right by, made smaller until it is clear of it: it may stay or back away, never get further
+// in. False: it stands well inside it (in the zone: game.cpp stops it before that)
+constexpr double KEEP_TURN_ROOM = 1.5;   // m: a keep box it stands by is made this much smaller still, so it can steer away (the halves swing)
+inline bool KeepShrunk(const Footprint& fp, Box& b, double m = 0.45, double turn = 0) {
+    if (fp.ClearBox(BoxFast(b), m)) return true;
+    for (double q = 0.25; q < std::max(b.hx, b.hz); q += 0.25) {   // (turn: room more, for the halves' swing as it steers away)
+        Box t = b; t.hx = b.hx - q; t.hz = b.hz - q; if (t.hx < 0.3 || t.hz < 0.3) return false;
+        if (fp.ClearBox(BoxFast(t), m + turn)) { b = t; return true; }
+    }
+    return false;
+}
+// the keep boxes a way search from s is to keep out of: those within far m, the ones it stands by made smaller (KeepShrunk). A long
+// row of the inside it stands on is cut into cells first, so only the few under it are let go of (game.cpp stops a loader that
+// stands in a zone; this keeps a way search from such a place from finding a way deeper in)
+template <class B> void KeepFor(const std::vector<Box>& keep, const Pose& s, double far, double m, std::vector<B>& out, double turn = KEEP_TURN_ROOM) {
+    const Footprint fp = Footprint::From(s, false);
+    for (Box b : keep) {
+        if (Dist(b.c, s.p) - std::max(b.hx, b.hz) >= far) continue;
+        Box t = b; if (KeepShrunk(fp, t, m, turn)) { out.push_back(B(t)); continue; }
+        if (b.hx <= b.hz + 0.01) continue;
+        const double len = 2 * b.hx - 1; const int n = (int)ceil(len / 4); const double w = len / n;
+        for (int i = 0; i < n; i++) { Box c = b; c.c = b.c + Left(b.h) * (-len / 2 + w * (i + 0.5)); c.hx = w / 2 + 0.5; if (KeepShrunk(fp, c, m, turn)) out.push_back(B(c)); }
+    }
+}
 // ---- the real ground. y at a place, or false where it is not known
 using Ground = std::function<bool(V2, double&)>;
 // how the machine would stand there: its pitch and roll, from the ground under its tyres
@@ -286,6 +345,9 @@ struct In {
     // load place): it does not stand on that while it waits. And a truck that stands still because the loader is in its way: how
     // long it has, and where it is to go from there. All empty: it waits where it backed out to, as it always did
     std::vector<V2> way; double wayHalf = 1.5; std::string waiter; double waited = 0; std::vector<V2> waiterWay;
+    // keep-out zones drawn on the board's map (FleetBoardKeepOuts): filled with boxes (KeepBoxes), never driven into.
+    // Kept apart from `others` (machines: those may move on, and a box it already stands on is let go of the same way)
+    std::vector<Box> keep;
 };
 struct Out { double drive = 0, steer = 0, lift = 0, tilt = 0, brake = 0; bool honk = false; };
 struct Site { bool set = false; V2 p; double h = 0, y = 0, slope = 0; double slopeA() const { return atan(slope); } };
@@ -743,6 +805,7 @@ private:
         for (auto& k : in.trucks) { add(k.front); add(k.rear); }
         Footprint fp = Footprint::From(s, false);
         for (auto& b : in.others) if (Dist2(b.c, s.p) < 35.0 * 35.0 && fp.ClearBox(BoxFast(b), 0)) v.push_back(b);
+        KeepFor(in.keep, s, 35, 0.45, v);   // keep-out zones (one it stands by: smaller, so it gets no further in)
         return v;
     }
     void NewDrive() { lastFwd = false; leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; escN = 0; failedAt.clear(); }
@@ -811,6 +874,7 @@ private:
         for (auto& k : in.trucks) { scratchFast.emplace_back(k.front); scratchFast.emplace_back(k.rear); }
         Footprint fp = Footprint::From(s, false);
         for (auto& b : in.others) { BoxFast bf(b); if (fp.ClearBox(bf, 0)) scratchFast.push_back(bf); }
+        KeepFor(in.keep, s, 20, 0.15, scratchFast, 0);
         auto tail = [&](const Pose& q, double m) { Pose r = Lead(q, -1); V2 f = Dir(r.h), l = Left(r.h), c = r.p - f * 1.82; for (auto& b : scratchFast) for (double x : {-1.46, 0.0, 1.46}) if (b.InsidePt(c + l * x, m)) return false; return true; };
         heapStop = false; if (!tail(s, 0.1)) return false; Pose q = s; double v = fabs(in.v), go = 0.5 + 0.15 * v + v * v / 5; for (double d = 0; d < go; d += 0.1) { Move(q, -0.1, std::max(0.6, v), want, slip); if (!tail(q, 0.1)) return false; }
         if (HeapBehind(ground, q, &backRef)) { heapStop = true; if (!heapSaid) { heapSaid = true; Log("a heap of dirt behind it: stops backing there"); } return false; }

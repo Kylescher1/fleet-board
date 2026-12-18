@@ -152,6 +152,9 @@ struct Unit {
     bool ordered = false, go = false; int offT = 0;                      // the board has a job for it; it is at work
     double ox = 0, oz = 0, oh = 0, gy = 0, gs = 0; bool hasGy = false, onGrade = false;           // the dig place as ordered
     std::string problem; int sayT = 0, rescans = 0;
+    bool keepFail = false;   // it stopped for a keep-out zone: goes on by itself once the zone is moved, switched off or deleted
+    bool coreFail = false;   // it gave up on its own (no way found, ...): tried again when the keep-out zones change
+    unsigned keepSeq = 0; int keepT = 0; std::vector<std::vector<V2>> keepPolys; std::vector<std::string> keepNames; std::vector<Box> keepBoxes;   // keep-out zones on the board's map (FleetBoardKeepOuts)
     std::string vetoKey, veto; int vetoN = 0;      // full and waiting, while the truck the board says is ready is not taken: why (for the board)
     std::string taken; V2 takenAt;                 // the truck it has taken, and where that stood then (ready.h: how far it has moved since)
     V2 leftAt; double leftH = 0; bool parked = false, holdRoll = false, lastMine = true; int still = 0;
@@ -380,6 +383,28 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         for (auto& t : sc.others) add(t, 2.2);
         for (auto& t : sc.loaders) add(t, 3.0);
     }
+    // keep-out zones on the board's map, read again once a second: boxes along their outlines near it (core.h KeepBoxes), never driven over
+    if (ok && ++u.keepT % 60 == 1) {   // (the boxes within 60 m: it drives a few metres in a second)
+        u.keepPolys.clear(); u.keepNames.clear(); u.keepBoxes.clear(); const unsigned seq0 = u.keepSeq;
+        u.link.KeepOuts(u.keepSeq, [&](const char* n, const float* x, const float* z, int c) { std::vector<V2> p; for (int i = 0; i < c; i++) p.push_back(V2{x[i], z[i]}); u.keepPolys.push_back(p); u.keepNames.push_back(n); });
+        for (auto& p : u.keepPolys) for (auto& b : KeepBoxes(p, in.org, 60)) u.keepBoxes.push_back(b);
+        // given up (no way round a zone, say) and the zones changed since (moved, switched off, deleted): it tries again
+        if (!u.failed) u.coreFail = false;
+        if (u.keepSeq != seq0 && u.failed && u.coreFail && !u.stopped) { ml->Log(MOD, "%s: the keep-out zones changed: tries again", u.name.c_str()); u.failed = u.coreFail = false; u.problem.clear(); }
+        // standing in one (drawn over it while it works, say), or its dig place in one: it stops where it is, and says so. Once
+        // the zone is moved, switched off or deleted (or it was driven out), it goes on by itself
+        std::string why; const V2 body[3] = {in.org, in.rearP, (in.org + in.rearP) * 0.5};
+        for (size_t i = 0; i < u.keepPolys.size() && why.empty(); i++) for (const V2& q : body) if (InPoly(u.keepPolys[i], q)) { why = "it stands in keep-out zone " + u.keepNames[i] + " on the board's map: drive it out of the zone, or move or switch off the zone"; break; }
+        if (why.empty() && u.ordered) for (size_t i = 0; i < u.keepPolys.size() && why.empty(); i++) if (InPoly(u.keepPolys[i], V2{o.dig_x, o.dig_z})) why = "its dig place is in keep-out zone " + u.keepNames[i] + " on the board's map: move the dig place or the zone";
+        if (!why.empty() && !seated && (u.ordered || u.own) && !u.stopped && (!u.failed || u.keepFail) && why != u.problem) {
+            if (u.go) Halt(u, "a keep-out zone");
+            u.failed = u.keepFail = true; u.problem = why; ml->Log(MOD, "%s: stops: %s", u.name.c_str(), why.c_str());
+        } else if (why.empty() && u.keepFail) {
+            if (u.failed) ml->Log(MOD, "%s: clear of keep-out zones now: goes on", u.name.c_str());
+            u.failed = u.keepFail = false; u.problem.clear();
+        }
+    }
+    if (ok) in.keep = u.keepBoxes;
 
     // ---- may it work now?
     bool want = (u.own && !u.waitOut) || active;
@@ -389,7 +414,9 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
     if (other) want = false;
     bool checking = want && !u.proven; if (checking) want = false; else if (!u.proven) { u.step = u.stepT = u.way = 0; u.waitsClear = false; }
     if (want && !u.go) {
-        if (u.ordered && !u.core.dig.set && !SetDig(u, site)) { u.failed = true; ml->Log(MOD, "%s: %s", u.name.c_str(), u.problem.c_str()); want = false; }
+        std::string keepIn; if (u.ordered) for (size_t i = 0; i < u.keepPolys.size() && keepIn.empty(); i++) if (InPoly(u.keepPolys[i], V2{o.dig_x, o.dig_z})) keepIn = u.keepNames[i];
+        if (!keepIn.empty()) { u.failed = u.keepFail = true; u.problem = "its dig place is in keep-out zone " + keepIn + " on the board's map: move the dig place or the zone"; ml->Log(MOD, "%s: %s", u.name.c_str(), u.problem.c_str()); want = false; }
+        else if (u.ordered && !u.core.dig.set && !SetDig(u, site)) { u.failed = true; ml->Log(MOD, "%s: %s", u.name.c_str(), u.problem.c_str()); want = false; }
         else if (u.core.state != OFF && hypot(in.org.x - u.leftAt.x, in.org.z - u.leftAt.z) < 0.3 && fabs(Wrap(in.h - u.leftH)) < 0.05) ml->Log(MOD, "%s: goes on (%s)", u.name.c_str(), Name(u.core.state));
         else want = u.core.Start(in);
     }
@@ -437,7 +464,7 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         if (u.core.state == OFF) {
             u.go = false;
             if (u.ordered && u.core.why == "no material found along the dig line" && u.rescans++ < 3) u.core.dig.set = false;   // the pile's foot has moved: look for it again
-            else { u.failed = true; u.own = false; u.problem = u.core.why; }
+            else { u.failed = u.coreFail = true; u.own = false; u.problem = u.core.why; }
         } else if (u.core.state == WAIT) u.rescans = 0;
     } else if (!seated && !other && mine && !u.parked && (u.core.state != OFF || u.writing)) {
         // told to wait, stopped or lost: brake until it stands with the bucket carried

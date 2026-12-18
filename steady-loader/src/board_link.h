@@ -61,6 +61,19 @@ public:
         if (way_(loader, out) != 1 || out->version < 1) return false;
         out->count = std::max(0, std::min(out->count, FLEET_WAY_PTS)); out->waiter_count = std::max(0, std::min(out->waiter_count, FLEET_WAY_PTS)); out->waiter[sizeof out->waiter - 1] = 0; return true;
     }
+    // keep-out zones drawn on the board's map (fleet_link.h FleetKeepOut): each(name, x, z, count) for every zone that is on.
+    // Read again about once a second (and at once when asked with fresh); `seq` changes when they do. False with a board too old
+    // to have them (or none there): then there are none
+    template <class F> bool KeepOuts(unsigned& seq, F each) {
+        seq = 0; if (!Find() || !ko_) return false;
+        for (int i = 0; i < FLEET_KEEPOUT_MAX; i++) {
+            FleetKeepOut k; std::memset(&k, 0, sizeof k); k.size = sizeof k; if (ko_(i, &k) != 1 || k.version < 1) break;
+            const int n = k.count < 0 ? 0 : k.count > FLEET_KEEPOUT_PTS ? FLEET_KEEPOUT_PTS : k.count; k.name[sizeof k.name - 1] = 0; seq = k.seq;
+            bool fine = n >= 3; for (int j = 0; j < n; j++) fine = fine && std::isfinite(k.x[j]) && std::isfinite(k.z[j]);
+            if (fine) each(k.name, k.x, k.z, n);
+        }
+        return true;
+    }
     // true once each time the job changed (a new dig place, other trucks...): re-read the order then
     bool Changed(const FleetLoaderOrder& o) {
         Slot* s = SlotFor(name_);
@@ -115,6 +128,7 @@ private:
         get_ = (FleetBoardGetPlanFn)(void*)GetProcAddress(h, "FleetBoardGetPlan");
         way_ = (FleetBoardLoadWayFn)(void*)GetProcAddress(h, "FleetBoardLoadWay");       // newer still: the way in, and who waits
         adv_ = (FleetBoardDigAdvanceFn)(void*)GetProcAddress(h, "FleetBoardDigAdvance"); // newer still: the dig place follows the face
+        ko_ = (FleetBoardKeepOutsFn)(void*)GetProcAddress(h, "FleetBoardKeepOuts");       // newer still: keep-out zones
         return order_ && report_;
     }
     struct Slot { char name[48] = {}; unsigned lastVersion = 0; bool seen = false; };
@@ -124,6 +138,6 @@ private:
         std::snprintf(slots_[0].name, sizeof slots_[0].name, "%s", loader); slots_[0].seen = false; return &slots_[0];
     }
     FleetBoardLoaderOrderFn order_ = nullptr; FleetBoardLoaderReportFn report_ = nullptr; FleetBoardDigGradeFn grade_ = nullptr; FleetBoardDiggerGetFn dget_ = nullptr; FleetBoardDiggerPutFn dput_ = nullptr;
-    FleetBoardPutPlanFn put_ = nullptr; FleetBoardGetPlanFn get_ = nullptr; FleetBoardLoadWayFn way_ = nullptr; FleetBoardDigAdvanceFn adv_ = nullptr;
+    FleetBoardPutPlanFn put_ = nullptr; FleetBoardGetPlanFn get_ = nullptr; FleetBoardLoadWayFn way_ = nullptr; FleetBoardDigAdvanceFn adv_ = nullptr; FleetBoardKeepOutsFn ko_ = nullptr;
     char name_[48] = {}; unsigned tries_ = 0; Slot slots_[4];
 };

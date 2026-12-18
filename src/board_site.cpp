@@ -364,6 +364,7 @@ int Board::DigAdvance(const char* loader, double by, double* x, double* z) {
     DigHome(*j, *dig); char b[200]; std::string no;
     if (!(Dist(dig->p, j->advAt) < 0.1)) j->advFrom = dig->p;   // put or moved there some other way: it follows the face from there
     if (ground && CheckSpot(*ground, PlaceKind::Dig, to, dig->h).level >= 2) no = "the ground there is poor";
+    else if (const KeepOut* k = KeepOutAt(to, 4)) no = "that is in keep-out zone " + k->name;
     else if (lp && Dist(to, lp->p) > Dist(dig->p, lp->p) && Dist(to, lp->p) > Dist(j->advFrom, lp->p) + 8) { snprintf(b, sizeof b, "that is more than 8 m further from %s than where it was put (move the load spot along)", lp->name.c_str()); no = b; }
     else if (set.oreFirst && oreGrid) { OreLook now = DigOre(*dig), there = OreIn(to, dig->h, 0, 8, 2); if (now.known && now.onTop >= 0.35 && there.known && there.frac < 0.35) no = "the ore ends there"; }
     if (!no.empty()) {

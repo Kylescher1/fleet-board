@@ -139,6 +139,25 @@ typedef struct FleetLoadWay {
 } FleetLoadWay;
 typedef int (*FleetBoardLoadWayFn)(const char* loader, FleetLoadWay* out);
 
+/* Keep-out zones the user drew on the board's map: no machine goes there, the loader and the excavator included. Newer builds only:
+ * looked up like the plans, and a side without it does without (an old loader never asks; an old board has no such export).
+ *   FleetBoardKeepOuts(i, &zone)  1 and fills `zone` with the i-th (0, 1...) zone that is switched on, 0: there is no i-th.
+ * The caller sets out->size to its own sizeof(FleetKeepOut); the board writes no more than that, and sets version. `seq` goes up
+ * whenever any zone changes (all of them: re-read them then). A zone with more corners than FLEET_KEEPOUT_PTS comes as the box
+ * round it (corners: 4), so what is sent always covers the zone. */
+#define FLEET_KEEPOUT_VERSION 1
+#define FLEET_KEEPOUT_PTS 64
+#define FLEET_KEEPOUT_MAX 200   /* zones on a board at most: i runs 0 .. FLEET_KEEPOUT_MAX-1 */
+typedef struct FleetKeepOut {
+    int size;                /* sizeof(FleetKeepOut) as the caller built it */
+    int version;             /* FLEET_KEEPOUT_VERSION */
+    unsigned seq;            /* the zones' version: the same while none changes */
+    int id;                  /* the zone's number on the board */
+    char name[48];
+    int count; float x[FLEET_KEEPOUT_PTS], z[FLEET_KEEPOUT_PTS];   /* its corners, plan view, in order round it */
+} FleetKeepOut;
+typedef int (*FleetBoardKeepOutsFn)(int i, FleetKeepOut* out);
+
 #ifdef __cplusplus
 }
 #endif

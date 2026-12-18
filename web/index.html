@@ -158,7 +158,7 @@ canvas#ground { position: absolute; inset: 0; width: 100%; height: 100%; display
 .k { width: 16px; height: 11px; border-radius: 3px; flex: none; border: 1px solid var(--edge); } .k-relief { background: linear-gradient(135deg,#efe3c0,#8d7a63); } .k-contours { background: repeating-linear-gradient(0deg,#f3ead4 0 2px,#8a5c32 2px 3px); } .k-trees { background: #4d7547; } .k-water { background: #5c9dbf; }
 .k-ore { background: linear-gradient(90deg,#b8401c 50%,#1f5fc4 50%); } .k-built, .rd { background: #f6d27a; border-color: #4a2c10; } .rd { width: 16px; height: 9px; border-radius: 3px; flex: none; border: 1px solid #4a2c10; display: inline-block; position: relative; } .rd.two { height: 12px; } .rd.two::after { content: ""; position: absolute; left: 2px; right: 2px; top: 4.5px; border-top: 1px dashed #4a2c10; } .rd.exact::after { content: ""; position: absolute; left: 2px; right: 2px; top: 3px; border-top: 1.5px solid #4a2c10; } .k-sell { background: #1d7a46; }
 .lb3 { display: inline-block; font-size: 11px; font-weight: 600; line-height: 15px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--rule2); color: var(--ink2); background: var(--surface); white-space: nowrap; } .lb3.exact { border-color: var(--accent-line); color: var(--accent); } .lb3.two { border-style: dashed; }
-.btn.sm.on3 { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); } .k-machines { background: #9aa0a6; } .k-grid { background: var(--surface); }
+.btn.sm.on3 { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); } .k-keepout { background: repeating-linear-gradient(135deg,#c62828 0 2px,#f6d6d6 2px 5px); } .k-machines { background: #9aa0a6; } .k-grid { background: var(--surface); }
 .ores { border-top: 1px solid var(--rule); margin-top: 6px; padding-top: 6px; } .ores span { display: flex; align-items: center; gap: 7px; padding: 2px 0; } .ores i { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--edge); }
 .ramp { height: 8px; border-radius: 4px; margin-top: 8px; background: linear-gradient(90deg,#99b98b,#b8cc99,#dadcaa,#ead7a4,#debc8a,#c8a27c,#e8e0d6); } .rampt { display: flex; justify-content: space-between; color: var(--ink3); font-size: var(--fs-xs); margin-top: 3px; font-variant-numeric: tabular-nums; }
 #north { position: absolute; left: 14px; top: 14px; width: 38px; height: 38px; border-radius: 50%; background: var(--float); border: 1px solid var(--rule); box-shadow: var(--shadow); pointer-events: none; } #banner.show ~ #north, #banner.show ~ #layers { top: 70px; }
@@ -551,6 +551,7 @@ canvas#map:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px
       </div>
       <button class="tool" data-tool="road" title="Draw a road: click along it, double-click to finish (R)"><span class="ic" aria-hidden="true">&#x301C;</span><span class="lbl">Road</span> <kbd>R</kbd></button>
       <button class="tool" data-tool="way" title="A waypoint: a point a job's trucks must pass, set in the job. Drag to set the way they face there (W)"><span class="sw dia" style="background:#c2306f"></span><span class="lbl">Waypoint</span> <kbd>W</kbd></button>
+      <button class="tool" data-tool="keepout" title="A keep-out zone: no machine the board drives goes in. Click its corners and double-click, or drag a box (K)"><span class="sw" style="background:#c62828"></span><span class="lbl">Keep out</span> <kbd>K</kbd></button>
     </div>
     <button class="tbtn" id="toolsBtn" aria-expanded="false" aria-controls="tools" title="Tools">Tools</button>
     <div id="topright">
@@ -780,7 +781,7 @@ async function adoptRoad(id) {
 
 // ======================================================================================================== API
 // an edit says which version of the thing it was made on: if someone else changed it since, the board refuses it (Board::Stale)
-const VER_OF = { "place.toplant": "places", "place.set": "places", "place.del": "places", "place.better": "places", "place.lineup": "places", "road.set": "roads", "road.del": "roads", "job.set": "jobs", "job.del": "jobs" };
+const VER_OF = { "place.toplant": "places", "place.set": "places", "place.del": "places", "place.better": "places", "place.lineup": "places", "road.set": "roads", "road.del": "roads", "job.set": "jobs", "job.del": "jobs", "keepout.set": "keepOuts", "keepout.del": "keepOuts" };
 const verItem = (op, id) => VER_OF[op] && id != null ? (S[VER_OF[op]] || []).find((x) => x.id === id) : null;
 async function api(op, data = {}) {
   const it = verItem(op, data.id);
@@ -1222,7 +1223,7 @@ function glidePose(a, now) {
 // ======================================================================================================== the ground
 // Heights, top material and water come from the game in tiles (survey.cpp). The relief, contours, water and trees are
 // drawn by the graphics card on the canvas under the map, and only when the view or the ground changed.
-const layers = Object.assign({ relief: true, contours: true, trees: true, water: true, ore: true, built: true, sell: true, machines: true, plans: true, routes: true, grid: false, slope: false }, JSON.parse(localStorage.fbLayers || "{}"));
+const layers = Object.assign({ relief: true, contours: true, trees: true, water: true, ore: true, built: true, sell: true, keepout: true, machines: true, plans: true, routes: true, grid: false, slope: false }, JSON.parse(localStorage.fbLayers || "{}"));
 const ORE = { rusty_ore: ["Ironstone", "#b8401c"], rusty_ore_2: ["Ironstone", "#b8401c"], blue_ore_2: ["Azurite", "#1f5fc4"], quartz: ["Quartz", "#f4eefc"], quartz_gravel: ["Quartz", "#f4eefc"] };
 const ORE_COLOR = { Ironstone: "#b8401c", Azurite: "#1f5fc4", Quartz: "#f4eefc" }, ORE_INK = { Ironstone: "#7c2206", Azurite: "#0d3b8c", Quartz: "#4b3f66" };
 const MAT_TINT = { rock: ["#9b9891", .62], gravel: ["#a9a59c", .6], asphalt: ["#5d5c5c", .92], concrete: ["#c3c1ba", .9], roadmix: ["#a08f78", .75], sand: ["#ecd9a0", .8], ice: ["#d5ecf7", .9], snow: ["#f7f9fb", .9], dirt: ["#b98d63", .42] };
@@ -1696,7 +1697,7 @@ function drawSurface() {
   }
 }
 // the layers card
-const LAYERS = [["relief", "Relief"], ["contours", "Contours"], ["slope", "Steep ground"], ["trees", "Trees"], ["water", "Water"], ["ore", "Ore on the surface"], ["built", "Roads"], ["surface", "Road surface"], ["sell", "Sell site"], ["machines", "Other machines"], ["plans", "Plans and who waits"], ["routes", "Job routes"], ["grid", "Grid"]];
+const LAYERS = [["relief", "Relief"], ["contours", "Contours"], ["slope", "Steep ground"], ["trees", "Trees"], ["water", "Water"], ["ore", "Ore on the surface"], ["built", "Roads"], ["surface", "Road surface"], ["sell", "Sell site"], ["keepout", "Keep-out zones"], ["machines", "Other machines"], ["plans", "Plans and who waits"], ["routes", "Job routes"], ["grid", "Grid"]];
 let legendHtml = "";
 // what the colours and marks mean: machines, places, the marks over a machine, and the lines between them
 function legendKey() {
@@ -1770,7 +1771,7 @@ function draw() {
     }
   }
   labelBoxes = []; mapLabels = []; machineBoxes = [];
-  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); drawSurface(); drawRolls(); drawSites(); if (ui.trails) drawTrails(); drawPlaces(); manualDraw(); drawBadSpots(); drawPaths(); drawLinks(); drawSell(); drawMachines(); drawDraft(); oreLabels();
+  drawGround(); if (layers.grid || !ground.ok) drawGrid(); drawContourLabels(); drawRoads(); drawSurface(); drawRolls(); drawSites(); drawKeepOuts(); if (ui.trails) drawTrails(); drawPlaces(); manualDraw(); drawBadSpots(); drawPaths(); drawLinks(); drawSell(); drawMachines(); drawDraft(); oreLabels();
   placeNames();   // names last, so none is hidden under a machine
   updateScale();
 }
@@ -2237,6 +2238,7 @@ function drawDraft() {
     }
   }
   if (ui.tool === "fill") tip = fillDraft() || tip;
+  if (ui.tool === "keepout") tip = koDraft() || tip;
   draftTip(tip, left);
 }
 let lastScaleS = -1;
@@ -2285,6 +2287,7 @@ function hitTest(px, py) {
     const [sx, sy] = toS(p.x, p.z), [dx, dy] = dirS(p.h), L = handleLen();
     if (Math.hypot(px - sx - dx * L, py - sy - dy * L) < 10) return { type: "place", id: p.id, part: "turn" };
   }
+  { const c = koHit(px, py, true); if (c) return c; }   // the selected keep-out zone's corners
   const b = sellBox;
   if (b && layers.sell && px > b.x && px < b.x + b.w && py > b.y && py < b.y + b.h) return { type: "machine", id: b.id };
   let best = null, bd = 16;
@@ -2312,6 +2315,7 @@ function hitTest(px, py) {
     const w = roadW(r) / 2 + 4;
     for (let i = 0; i + 1 < r.pts.length; i++) if (segDistPx(px, py, r.pts[i], r.pts[i + 1]) < w) return { type: "road", id: r.id, part: "line" };
   }
+  { const k = koHit(px, py, false); if (k) return k; }   // a keep-out zone: anywhere inside it
   for (const s of S.sites || []) if (inPoly(s.pts, toW(px, py))) return { type: "site", id: s.id };   // an ore site: anywhere inside it, last of all
   return null;
 }
@@ -2342,6 +2346,7 @@ cv.addEventListener("pointerdown", (e) => {
   if (ui.split != null && ui.tool === "select") { splitRoad(ui.split, w, true); return; }
   if (ui.tool === "site") { sitePress(w, e, px, py); return; }
   if (ui.tool === "fill") { fillPress(w, px, py, e.detail >= 2); return; }
+  if (ui.tool === "keepout") { koPress(w, px, py, e.detail >= 2); return; }
   if (ui.tool === "mpath") { mpPress(w, e.detail >= 2); return; }
   if (ui.tool === "jroute") { jrPress(w, e.detail >= 2); return; }
   if (ui.tool === "way") { drag = { kind: "mp-new", w0: w, px, py, h: null }; markDirty(); return; }
@@ -2354,6 +2359,7 @@ cv.addEventListener("pointerdown", (e) => {
   const hit = hitTest(px, py);
   if (hit && (hit.type === "place" || (hit.type === "road" && hit.part === "pt")) && !iManage()) { select(hit); drag = { kind: "pan", px, py, cx: view.cx, cz: view.cz, moved: false }; return; }   // a watcher looks, and moves only the map
   if (hit && hit.type === "place") { select(hit); const p = placeById(hit.id); drag = { kind: hit.part === "turn" ? "turn" : "move", id: p.id, px, py, ox: p.x, oz: p.z, w0: w, moved: false }; return; }
+  if (hit && hit.type === "keepout" && hit.part === "pt" && iManage()) { drag = { kind: "kopt", id: hit.id, i: hit.i, moved: false }; return; }
   if (hit && hit.type === "road" && hit.part === "pt") { drag = { kind: "roadpt", id: hit.id, i: hit.i, moved: false }; return; }
   if (hit) { select(hit); }
   else { if (!e.shiftKey) select(null); }
@@ -2369,6 +2375,8 @@ cv.addEventListener("pointermove", (e) => {
     if (drag.kind === "new") { if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.turned = true; if (drag.turned) drag.h = headingFrom(mouse.w[0] - drag.w0[0], mouse.w[1] - drag.w0[1]); markDirty(); return; }
     if (drag.kind === "siterect") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.moved = true; markDirty(); return; }
     if (drag.kind.startsWith("mp-")) { manualMove(drag, e); return; }
+    if (drag.kind === "kobox") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 8) drag.moved = true; markDirty(); return; }
+    if (drag.kind === "kopt") { koMovePt(drag); return; }
     if (drag.kind === "fillbox") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 8) drag.moved = true; markDirty(); return; }
     const p = placeById(drag.id);
     if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; markDirty(); return; }
@@ -2389,6 +2397,8 @@ cv.addEventListener("pointerup", async (e) => {
   if (d.kind.startsWith("mp-")) { await manualUp(d); return; }
   if (d.kind === "new" && ui.tool === "send") { const r = await sendTo(ui.sendWho, { x: d.w0[0], z: d.w0[1], ...(d.turned ? { h: d.h } : {}) }); if (r.ok) setTool("select"); return; }
   if (d.kind === "new") { await createPlace(ui.tool, d.w0, d.h); return; }
+  if (d.kind === "kobox") { if (!d.moved) { ui.koPts.push([d.w0[0], d.w0[1]]); setHint(); return; } const [a, b] = [d.w0, d.w1]; await koCreate([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]); return; }
+  if (d.kind === "kopt") { await koDropPt(d); return; }
   if (d.kind === "fillbox") { if (!d.moved) { ui.fillPts.push([d.w0[0], d.w0[1]]); setHint(); return; } const [a, b] = [d.w0, d.w1]; await createFill([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]); return; }
   if (d.kind === "move" && d.moved) { const p = placeById(d.id); await api("place.set", { id: d.id, x: p.x, z: p.z }); return; }
   if (d.kind === "turn" && d.moved) { const p = placeById(d.id); await api("place.set", { id: d.id, h: p.h }); return; }
@@ -2397,7 +2407,7 @@ cv.addEventListener("pointerup", async (e) => {
 cv.addEventListener("pointerleave", () => { hideGroundTip(); $("coords").textContent = ""; if ($("rampAt")) $("rampAt").style.display = "none"; $("tip").style.display = "none"; if (ui.hover || ui.tool !== "select") markDirty(); ui.hover = null; mouse.over = false; });
 cv.addEventListener("wheel", (e) => { e.preventDefault(); const r = cv.getBoundingClientRect(); const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1), k = Math.exp(-Math.max(-400, Math.min(400, dy)) * (e.ctrlKey ? .01 : .0015)); hideGroundTip(); zoomAt(e.clientX - r.left, e.clientY - r.top, k, 150); }, { passive: false });
 cv.addEventListener("dblclick", (e) => { if (ui.tool === "mpath" || ui.tool === "jroute") return;   // (its second press finishes it)
-  if (ui.tool === "road") finishRoad(); if (ui.tool === "site") finishSite(); if (ui.tool === "fill") finishFill(); });
+  if (ui.tool === "road") finishRoad(); if (ui.tool === "site") finishSite(); if (ui.tool === "fill") finishFill(); if (ui.tool === "keepout") koFinish(); });
 let spaceDown = false, spaceUsed = false, spaceAt = 0;
 // the machines in the order the Fleet list has them, for [ and ] and the arrow keys on the map
 const machineOrder = () => { const { of } = fleetSort(); return [...of.need, ...of.work, ...of.idle, ...of.rest]; };
@@ -2437,6 +2447,9 @@ document.addEventListener("keydown", (e) => {
   if (k === "escape") { if (ui.tool === "road" && ui.roadPts.length) { ui.roadPts = []; setHint(); markDirty(); return; } if (ui.pick) { cancelPick(); return; } const idle = ui.tool === "select" && $("menu").style.display !== "block" && !$("modal").classList.contains("show"); hideMenu(); closeModal(); setTool("select"); if (idle && ui.sel) select(null); return; }
   if (k === "enter" && ui.tool === "road") { finishRoad(); return; }
   if (k === "enter" && ui.tool === "fill") { finishFill(); markDirty(); return; }
+  if (k === "enter" && ui.tool === "keepout") { koFinish(); markDirty(); return; }
+  if (k === "backspace" && ui.tool === "keepout" && ui.koPts.length) { ui.koPts.pop(); setHint(); markDirty(); e.preventDefault(); return; }
+  if (k === "k") { setTool("keepout"); return; }
   if (k === "enter" && ui.tool === "site") { finishSite(); markDirty(); return; }
   if (k === "backspace" && ui.tool === "site" && ui.sitePts.length) { ui.sitePts.pop(); setHint(); e.preventDefault(); markDirty(); return; }
   if (k === "backspace" && ui.tool === "road" && ui.roadPts.length) { ui.roadPts.pop(); setHint(); markDirty(); e.preventDefault(); return; }
@@ -2515,6 +2528,8 @@ function showTip(hit, px, py) {
     html = `<b>${esc(p.name)}</b> · ${p.kind === "fill" ? "fill site" : p.kind + " place"}<br>${p.kind === "fill" && p.fill ? `${p.fill.tipped} of ${(p.spots || []).length} spots tipped${p.fill.full ? " · full" : ""}<br>` : ""}${hit.part === "turn" ? "drag to turn it" : "drag to move it"}`;
     const users = S.jobs.filter((j) => j.dig === p.id || j.load === p.id || j.dump === p.id).map((j) => j.name);
     if (users.length) html += "<br>used by " + esc(users.join(", "));
+  } else if (hit.type === "keepout") {
+    const k = koById(hit.id); if (!k) return; html = `<b>${esc(k.name)}</b> · keep-out zone${k.on === false ? " (off)" : ""}<br>${Math.round(polyArea(k.pts)).toLocaleString()} m²${hit.part === "pt" ? "<br>drag the corner to move it" : ""}`;
   } else if (hit.type === "site") {
     const s = siteById(hit.id); if (!s) return; html = siteTip(s);
   } else if (hit.type === "road") {
@@ -2540,6 +2555,7 @@ function setTool(t) {
   if (t !== "select") ui.split = null;
   if (t !== "site") ui.sitePts = [];
   if (t !== "fill") ui.fillPts = [];
+  if (t !== "keepout") ui.koPts = [];
   if (t !== "mpath") ui.mp = null;
   if (t !== "jroute") ui.jr = null;
   ui.tool = t;
@@ -2576,6 +2592,7 @@ function setHint(extra) {
     s = stepHint((ui.tool === "dig" ? `${esc(nice(ui.digLoader))} digs here` : KIND3[ui.tool]) + forJob, STEPS3[ui.tool], held ? 1 : 0, ui.tool === "dump" ? "The load goes out behind it." : "") + hintButtons([...(more ? [["loader", "Other loader"]] : []), ["cancel", "Cancel", "Esc"]]);
   }
   else if (ui.tool === "fill") s = fillHint(forJob);
+  else if (ui.tool === "keepout") s = koHint();
   else if (ui.tool === "send") { const m = machine(ui.sendWho), j = m && jobOfTruck(m.name); s = m ? `Send <b>${esc(nice(m.name))}</b>: click where it should go, or press and drag to set the way it faces.${j ? ` This takes it off ${esc(j.name)}.` : ""} <a href="#" id="chgSend" style="color:#ffd479">other machine</a> · Esc to cancel` : "Pick the machine to send"; }
   else if (ui.tool === "road") {
     const n = ui.roadPts.length, lane = ["lane", ui.oneLane ? "One lane" : "Two lanes", "O"];
@@ -2732,6 +2749,7 @@ async function createFill(pts) {
 function fillCard(p) {
   const users = jobsAt(p), free = S.jobs.filter((j) => !users.includes(j)), f = p.fill || {}, n = (p.spots || []).length, nx = f.next >= 0 ? f.next + 1 : 0;
   let h = `<div class="card p3" data-key3="p${p.id}"><h4>${MARK3("fill")}<input value="${esc(p.name)}" data-pname="${p.id}" maxlength="40" aria-label="name of this fill site" title="Click to rename it"></h4>`;
+  h += koWarn("place", p.id);
   h += `<div class="muted">Trucks back up to one spot after another and tip there, the far side first${S.groundKnown ? " and the lowest ground first" : ""}. <b style="color:${FILL_COL[2]}">Green</b>: the next one; <b style="color:${FILL_COL[1]}">brown</b>: it has its load.</div><div class="kv">`;
   h += `<span>Used by</span><span class="fx">${users.map((j) => `<a href="#" data-gojob="${j.id}">${esc(j.name)}</a>`).join(", ") || "<span class='muted'>no job</span>"}${!users.length && free.length ? `<select data-use3="1" aria-label="Use it in a job"><option value="0">use it in…</option>${free.map((j) => `<option value="${j.id}">${esc(j.name)}${j.dump && placeById(j.dump) ? ` (instead of ${esc(placeById(j.dump).name)})` : ""}</option>`).join("")}</select>` : ""}</span>`;
   h += `<span>Spots</span><span>${f.tipped ?? 0} of ${n} tipped · ${f.loads ?? 0} load${f.loads === 1 ? "" : "s"}${nx ? ` · next: ${nx}` : ""}${(f.busy || []).length ? ` · ${f.busy.map((b) => `${esc(nice(b.truck))} at ${b.i + 1}`).join(", ")}` : ""}</span>`;
@@ -2743,12 +2761,135 @@ function fillCard(p) {
   h += `<div class="muted">Drag it on the map to move it, drag its round handle to turn the way trucks face. Changing the area or the spacing lays the spots again (what was tipped stays tipped).</div><div class="btns"><button class="btn sm" data-center="1">Show on the map</button><button class="btn sm" data-freset="${p.id}">Start over</button><button class="btn danger sm" data-del="1">Delete</button></div></div>`;
   return h;
 }
+// ---- keep-out zones: areas no machine the board drives (nor Steady Loader's loader) goes into. Drawn like a fill site: drag a
+// box or click the corners, double-click or Enter to finish, Esc to cancel. Its card: name, on/off, its corners dragged on the map
+const KO_COL = "#c62828";
+ui.koPts = [];
+const keepOuts = () => S.keepOuts || [];
+const koById = (id) => keepOuts().find((k) => k.id === id);
+const koShown = (k) => layers.keepout !== false || ui.tool === "keepout" || (ui.sel && ui.sel.type === "keepout" && ui.sel.id === k.id);
+let koPat = null;
+function koPattern() {   // red diagonal hatching, the same on screen whatever the zoom
+  if (koPat) return koPat; const c = document.createElement("canvas"); c.width = c.height = 10; const g = c.getContext("2d");
+  g.strokeStyle = KO_COL; g.lineWidth = 1.6; g.beginPath(); for (const o of [-10, 0, 10]) { g.moveTo(o, 10); g.lineTo(o + 10, 0); } g.stroke();
+  return (koPat = cx.createPattern(c, "repeat"));
+}
+function koMid(a) { let x = 0, z = 0; for (const q of a) { x += q[0]; z += q[1]; } return [x / a.length, z / a.length]; }
+function drawKeepOuts() {
+  for (const k of keepOuts()) {
+    const a = k.pts || []; if (a.length < 3 || !koShown(k)) continue;
+    const sel = ui.sel && ui.sel.type === "keepout" && ui.sel.id === k.id, hov = ui.hover && ui.hover.type === "keepout" && ui.hover.id === k.id, on = k.on !== false;
+    pathLine(a); cx.closePath(); cx.fillStyle = KO_COL + (on ? (sel ? "30" : "1c") : "0c"); cx.fill();
+    cx.save(); cx.globalAlpha = on ? (sel || hov ? .75 : .5) : .2; cx.fillStyle = koPattern(); cx.fill(); cx.restore();
+    cx.lineJoin = "round"; cx.strokeStyle = "rgba(255,252,243,.85)"; cx.lineWidth = sel ? 5 : 3.5; if (!on) cx.setLineDash([7, 6]); cx.stroke();
+    cx.strokeStyle = sel ? "#2f6fb3" : on ? KO_COL : KO_COL + "99"; cx.lineWidth = sel ? 2.4 : 1.8; cx.stroke(); cx.setLineDash([]);
+    if (sel && iManage()) a.forEach(([x, z]) => { const [sx, sy] = toS(x, z); cx.fillStyle = "#fff"; cx.strokeStyle = KO_COL; cx.lineWidth = 2; cx.beginPath(); cx.arc(sx, sy, 5, 0, 7); cx.fill(); cx.stroke(); });
+    const [mx, mz] = koMid(a), [sx, sy] = toS(mx, mz);
+    mapLabels.push({ k: "ko" + k.id, t: k.name + (on ? "" : " · off"), s: k.name, brief: view.s < .6 && !sel && !hov, box: [sx, sy, 6, 6], pr: sel ? 1 : hov ? 3 : 4, force: sel || hov, chip: sel ? SEL_CHIP : { bg: "rgba(255,253,247,.94)", fg: "#8e1c1c", line: KO_COL } });
+  }
+}
+function koHit(px, py, corners) {   // corners: only the selected zone's points; else anywhere inside a zone
+  if (corners) { const k = ui.sel && ui.sel.type === "keepout" && koById(ui.sel.id); if (k) for (let i = 0; i < k.pts.length; i++) { const [sx, sy] = toS(...k.pts[i]); if (Math.hypot(px - sx, py - sy) < 9) return { type: "keepout", id: k.id, part: "pt", i }; } return null; }
+  const w = toW(px, py); for (const k of keepOuts()) if (koShown(k) && (k.pts || []).length > 2 && inPoly(k.pts, w)) return { type: "keepout", id: k.id, part: "body" };
+  return null;
+}
+function koDraft() {   // the zone being drawn: its corners so far, or the box being dragged
+  const box = drag && drag.kind === "kobox" && drag.moved, w = mouse.w && mouse.over ? mouse.w : null;
+  const pts = box ? [drag.w0, [drag.w1[0], drag.w0[1]], drag.w1, [drag.w0[0], drag.w1[1]]] : [...ui.koPts, ...(w && ui.koPts.length ? [w] : [])];
+  if (pts.length < 2) return "";
+  pathLine(pts); if (pts.length > 2) { cx.closePath(); cx.fillStyle = KO_COL + "26"; cx.fill(); cx.save(); cx.globalAlpha = .5; cx.fillStyle = koPattern(); cx.fill(); cx.restore(); }
+  cx.lineJoin = "round"; cx.strokeStyle = "#fff"; cx.lineWidth = 4.5; cx.stroke(); cx.strokeStyle = KO_COL; cx.lineWidth = 2.2; cx.setLineDash([8, 5]); cx.stroke(); cx.setLineDash([]);
+  if (!box) ui.koPts.forEach(([x, z], i) => { const [a, b] = toS(x, z); cx.fillStyle = i ? "#fff" : KO_COL; cx.strokeStyle = i ? KO_COL : "#fff"; cx.lineWidth = 2; cx.beginPath(); cx.arc(a, b, i ? 4.5 : 6.5, 0, 7); cx.fill(); cx.stroke(); });
+  const A = pts.length > 2 ? polyArea(pts) : 0, shut = !box && ui.koPts.length > 2 && w && (() => { const [a, b] = toS(...ui.koPts[0]); return Math.hypot(mouse.x - a, mouse.y - b) < 10; })();
+  return A ? `<b>${Math.round(A).toLocaleString()} m²</b> kept out${shut ? "<br>click to close it" : !box && ui.koPts.length > 2 ? "<br>double-click or Enter to finish" : ""}` : "";
+}
+function koHint() {
+  const n = ui.koPts.length;
+  return stepHint(`Keep-out zone${n ? ` · ${n} corner${n > 1 ? "s" : ""}` : ""}`, ["Drag a box, or click a corner", "click the other corners", "double-click the last one"], n ? 1 : 0, n ? "" : "No machine the board drives goes in: trucks, rollers, graders, dozers and Steady Loader's loader.")
+    + hintButtons(n ? [["kfinish", "Finish", "Enter", "pri", n < 3], ["cancel", "Cancel", "Esc"]] : [["cancel", "Cancel", "Esc"]]);
+}
+Object.assign(HINT3, { kfinish: () => koFinish() });
+function koPress(w, px, py, dbl) {
+  const n = ui.koPts.length; if (dbl) { koFinish(); return; }
+  if (n > 2) { const [a, b] = toS(...ui.koPts[0]); if (Math.hypot(px - a, py - b) < 10) { koFinish(); return; } }   // back on the first corner: closed
+  const last = ui.koPts[n - 1]; if (last && Math.hypot(w[0] - last[0], w[1] - last[1]) < nearLast()) { if (n > 2) koFinish(); return; }
+  if (!n) { drag = { kind: "kobox", w0: w, w1: w, px, py, moved: false }; return; }
+  ui.koPts.push([w[0], w[1]]); setHint();
+}
+function koFinish() {
+  if (!ui.koPts.length) return;   // (the second click of a double click has finished it already)
+  if (ui.koPts.length < 3) { toast("A keep-out zone needs three corners or more, or drag a box"); return; }
+  const pts = ui.koPts; ui.koPts = []; setHint(); koCreate(pts);
+}
+async function koCreate(pts, name) {
+  const r = await api("keepout.set", { pts: pts.map((q) => [q[0], q[1]]), ...(name ? { name } : {}) });
+  if (!r.ok) { if (ui.tool === "keepout" && pts.length > 2 && !ui.koPts.length) { ui.koPts = pts; setHint(); } return; }   // nothing is lost: try again
+  offerUndo(`Keep-out zone marked: ${Math.round(polyArea(pts)).toLocaleString()} m²`, async () => { await api("keepout.del", { id: r.id }); if (ui.sel && ui.sel.type === "keepout" && ui.sel.id === r.id) select(null); });
+  select({ type: "keepout", id: r.id }); setTool("select"); setTab("places");
+}
+function koSquare(w, half = 10) { koCreate([[w[0] - half, w[1] - half], [w[0] + half, w[1] - half], [w[0] + half, w[1] + half], [w[0] - half, w[1] + half]]); }
+async function deleteKeepOut(id) {
+  const k = koById(id); if (!k) return;
+  const keep = { name: k.name, on: k.on !== false, pts: k.pts.map((q) => [q[0], q[1]]) };
+  if (!(await api("keepout.del", { id }))?.ok) return;
+  if (ui.sel && ui.sel.type === "keepout" && ui.sel.id === id) select(null);
+  offerUndo(`${k.name} deleted`, async () => { const r = await api("keepout.set", keep); if (r.ok) { select({ type: "keepout", id: r.id }); toast(`${k.name} is back`); } });
+}
+// a warning on a place's or a road's card: it lies in a keep-out zone
+function koWarn(kind, id) {
+  const zs = keepOuts().filter((k) => k.on !== false && (k[kind === "place" ? "places" : "roads"] || []).includes(id)); if (!zs.length) return "";
+  const names = zs.map((k) => esc(k.name)).join(", ");
+  return `<div class="need" data-k="kow"><b>&#x26A0; ${kind === "place" ? "In or right by" : "Crosses or runs right by"} keep-out zone ${names}</b>${kind === "place" ? `No truck gets to a place in a zone or within ${S.keepMargin || 4.5} m of it: move it further off, or turn the zone off.` : "That stretch is not driven: trucks find another way, or none."}</div>`;
+}
+function koRow(k) {
+  const warn = (k.places || []).length + (k.roads || []).length;
+  return `<div class="row p3" tabindex="0" data-ko="${k.id}" title="Show it on the map"><span class="dot" style="background:${KO_COL}"></span><div class="grow"><div class="nm">${esc(k.name)}</div><div class="sub">${k.on === false ? "off" : "on: kept out"}${warn ? ` · <span class="pil wait">${warn} in it</span>` : ""}</div></div><div class="right">${Math.round(polyArea(k.pts || [])).toLocaleString()} m²</div></div>`;
+}
+function koCard(k) {
+  const on = k.on !== false, mine = iManage();
+  let h = `<div class="card p3" data-key3="ko${k.id}"><h4><span class="dot" style="background:${KO_COL}"></span><input value="${esc(k.name)}" data-koname="${k.id}" maxlength="40" aria-label="name of this keep-out zone" title="Click to rename it" ${mine ? "" : "disabled"}></h4>`;
+  const mg = S.keepMargin || 4.5;
+  h += `<div class="muted">No machine the board drives goes in here: trucks plan round it, rollers, graders and dozers do not work in it, Steady Loader's loader keeps out of it. Trucks also keep ${mg} m away from its edge (room for their body and a metre more), so a place or a road within ${mg} m of it cannot be used while it is on: those are listed below.</div><div class="kv">`;
+  h += `<span>Kept out</span><span class="field"><label><input type="checkbox" data-koon="${k.id}" ${on ? "checked" : ""} ${mine ? "" : "disabled"}> ${on ? "on" : "off: machines may go in"}</label></span>`;
+  h += `<span>Area</span><span>${Math.round(polyArea(k.pts || [])).toLocaleString()} m² · ${(k.pts || []).length} corners</span></div>`;
+  const ps = (k.places || []).map(placeById).filter(Boolean), rs = (k.roads || []).map(roadById).filter(Boolean);
+  if (on && !ps.length && !rs.length) h += `<div class="muted">No place or road is in it or within ${mg} m of it.</div>`;
+  for (const p of ps) h += `<div class="need"><b>${esc(p.name)} is in this zone or within ${mg} m of it</b>${on ? "Trucks cannot get to it while the zone is on." : "The zone is off: nothing is kept out."}</div>`;
+  for (const r of rs) h += `<div class="need"><b>${esc(r.label)} crosses this zone or runs within ${mg} m of it</b>${on ? "That stretch is not used: trucks find another way." : "The zone is off: nothing is kept out."}</div>`;
+  h += `<div class="muted">${mine ? "Drag its corners on the map to reshape it; right-click a corner to take it away, an edge to add one." : ""}</div><div class="btns"><button class="btn sm" data-koshow="${k.id}">Show on the map</button>${mine ? `<button class="btn danger sm" data-del="1">Delete</button>` : ""}</div></div>`;
+  return h;
+}
+function koShow(k) {
+  const xs = k.pts.map((q) => q[0]), zs = k.pts.map((q) => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+  centerOn((x0 + x1) / 2, (z0 + z1) / 2); view.s = Math.max(.15, Math.min(Math.max(view.s, 2.5), 6, W * .55 / Math.max(10, x1 - x0), H * .65 / Math.max(10, z1 - z0)));
+}
+function bindKeepOuts(P) {
+  P.querySelectorAll("[data-ko]").forEach((el) => (el.onclick = () => { const k = koById(+el.dataset.ko); if (!k) return; select({ type: "keepout", id: k.id }); koShow(k); }));
+  P.querySelectorAll("[data-koshow]").forEach((el) => (el.onclick = () => { const k = koById(+el.dataset.koshow); if (k) koShow(k); }));
+  P.querySelectorAll("[data-koname]").forEach((el) => (el.onchange = () => el.value.trim() && api("keepout.set", { id: +el.dataset.koname, name: el.value.trim() })));
+  P.querySelectorAll("[data-koon]").forEach((el) => (el.onchange = () => api("keepout.set", { id: +el.dataset.koon, on: el.checked })));
+}
+// its corners: dragged (drag kind "kopt"), and from the right-click menu taken away or added on an edge
+function koMovePt(d) { const k = koById(d.id); if (k) { d.moved = true; k.pts[d.i] = [mouse.w[0], mouse.w[1]]; markDirty(); } }
+async function koDropPt(d) { const k = koById(d.id); if (k && d.moved) await api("keepout.set", { id: k.id, pts: k.pts }); }
+function koMenuItems(k, w, px, py) {
+  const items = [{ head: k.name }], c = koHit(px, py, true), mine = iManage();
+  items.push({ text: "Open it", fn: () => select({ type: "keepout", id: k.id }) });
+  if (mine) items.push({ text: k.on === false ? "Turn it on" : "Turn it off", fn: () => api("keepout.set", { id: k.id, on: k.on === false }) });
+  if (mine && c && c.id === k.id && k.pts.length > 3) items.push({ text: "Take this corner away", fn: () => api("keepout.set", { id: k.id, pts: k.pts.filter((_, i) => i !== c.i) }) });
+  else if (mine && ui.sel && ui.sel.type === "keepout" && ui.sel.id === k.id) {   // a corner on the nearest edge
+    let bi = 0, bd = 1e9; for (let i = 0; i < k.pts.length; i++) { const d = segDistPx(px, py, k.pts[i], k.pts[(i + 1) % k.pts.length]); if (d < bd) { bd = d; bi = i; } }
+    if (bd < 14) items.push({ text: "Add a corner here", fn: () => { const p = k.pts.slice(); p.splice(bi + 1, 0, [w[0], w[1]]); api("keepout.set", { id: k.id, pts: p }); } });
+  }
+  if (mine) items.push({ text: "Delete", fn: () => deleteKeepOut(k.id) });
+  return items;
+}
 function select(hit) {   // its card opens in the Inspector, under whichever list is open; the list marks it, and brings its row into sight
   const was = inspKey(); ui.sel = hit ? { type: hit.type, id: hit.id } : null;
   if (ui.split != null && !(hit && hit.type === "road" && hit.id === ui.split)) { ui.split = null; setHint(); }   // splitting is of the road that is open
   if (hit && hit.type === "machine" && was !== inspKey()) ui.lab = null;
   renderSide(true); markDirty();
-  const row = hit && $("pane").querySelector(hit.type === "machine" ? `[data-m="${CSS.escape(hit.id)}"]` : hit.type === "place" ? `[data-p="${hit.id}"]` : hit.type === "road" ? `[data-r="${hit.id}"]` : `[data-s="${hit.id}"]`);
+  const row = hit && $("pane").querySelector(hit.type === "machine" ? `[data-m="${CSS.escape(hit.id)}"]` : hit.type === "place" ? `[data-p="${hit.id}"]` : hit.type === "road" ? `[data-r="${hit.id}"]` : hit.type === "keepout" ? `[data-ko="${hit.id}"]` : `[data-s="${hit.id}"]`);
   if (row) row.scrollIntoView({ block: "nearest" });
 }
 function centerOn(x, z) { glideTo(x, z, view.s < 1.5 ? 2.5 : view.s); }
@@ -2760,6 +2901,7 @@ async function deleteItem(s) {
   if (!s) return;
   const gone = () => { if (ui.sel && ui.sel.type === s.type && ui.sel.id === s.id) select(null); };
   if (s.type === "site") { await deleteSite(s.id); return; }
+  if (s.type === "keepout") { await deleteKeepOut(s.id); return; }
   if (s.type === "place") {
     const p = placeById(s.id); if (!p) return;
     const links = []; for (const j of S.jobs) for (const f of ["dig", "load", "dump"]) if (j[f] === p.id) links.push({ id: j.id, name: j.name, f, ran: j.active });
@@ -3016,12 +3158,14 @@ function openMapMenu(x, y, w) {
     items.push({ text: "Delete", fn: () => deleteItem(hit) });
     openMenu(x, y, items); return;
   }
+  if (hit && hit.type === "keepout" && koById(hit.id)) { const cr = cv.getBoundingClientRect(); openMenu(x, y, koMenuItems(koById(hit.id), w, x - cr.left, y - cr.top)); return; }
   items.push({ head: `x ${w[0].toFixed(0)}  z ${w[1].toFixed(0)}` }); sendItem("here", here, w); if (items.length > 1) items.push("-");
   for (const l of loaders) items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.dig}"></span>${esc(nice(l.name))} digs here`, fn: () => { ui.digLoader = l.name; ui.tool = "dig"; createPlace("dig", w, headingFrom(w[0] - l.x, w[1] - l.z)).then(() => setTool("select")); } });
   items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.load}"></span>Load spot here`, fn: () => createPlace("load", w, defaultHeading(w)) });
   items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.dump}"></span>Dump spot here`, fn: () => createPlace("dump", w, defaultHeading(w)) });
   items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.fill}"></span>Fill site from here…`, fn: () => { setTool("fill"); ui.fillPts = [[w[0], w[1]]]; setHint(); } });
   items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.park}"></span>Park place here`, fn: () => createPlace("park", w, defaultHeading(w)) });
+  if (iManage()) items.push({ html: `<span class="dot" style="background:${KO_COL}"></span>Keep-out zone here<span class="r">20 m</span>`, fn: () => koSquare(w) });
   items.push("-", { text: "Start a road here", fn: () => roadFrom(w) }, { html: `<span class="dot" style="background:${MP.way}"></span>Waypoint here<span class="r">W</span>`, fn: () => api("way.set", { x: w[0], z: w[1] }) });
   openMenu(x, y, items);
 }
@@ -3152,6 +3296,7 @@ function inspHtml() {
   else if (s.type === "place") { const p = placeById(s.id); h = p ? placeCard(p) : ""; }
   else if (s.type === "road") { const r = roadById(s.id); h = r ? roadCard(r) : ""; }
   else if (s.type === "site") { const x = siteById(s.id); h = x ? siteCard(x) : ""; }
+  else if (s.type === "keepout") { const k = koById(s.id); h = k ? koCard(k) : ""; }
   return h && `<button class="insp-x" data-fclose="1" data-k="x" title="Close (Esc)" aria-label="Close">&times;</button>` + h;
 }
 // the strip: needs you, working, ready (each a filter of the Fleet list), and how the tipping goes
@@ -4003,6 +4148,7 @@ function placesHtml() {
   };
   for (const [k, title] of GROUPS3) group(k, title, S.places.filter((p) => p.kind === k).sort(byLabel((p) => p.name)), "place", placeRow3, placeCard);
   group("sites", "Ore sites", [...(S.sites || [])].sort(byLabel((s) => s.name)), "site", siteRow3, siteCard);
+  group("keepout", "Keep-out zones", [...keepOuts()].sort(byLabel((k) => k.name)), "keepout", koRow, koCard);
   group("drawn", "Roads on the board", roads.filter((r) => !isStaked(r)), "road", roadRow3, roadCard, "None yet. Draw one (R), record one by driving it (right-click a machine), or copy a staked one to edit it.");
   group("staked", "Roads staked in the game", roads.filter(isStaked), "road", roadRow3, roadCard, "None yet. Stake one in the game with grade sticks.");
   h += manualWaysHtml();
@@ -4051,6 +4197,7 @@ function placeCard(p) {
   if (p.kind === "fill") return fillCard(p);
   const users = jobsAt(p), free = p.kind === "park" ? [] : S.jobs.filter((j) => !users.includes(j));
   let h = `<div class="card p3" data-key3="p${p.id}"><h4>${MARK3(p.kind)}<input value="${esc(p.name)}" data-pname="${p.id}" maxlength="40" aria-label="name of this place" title="Click to rename it"></h4>`;
+  h += koWarn("place", p.id);
   h += `<div class="muted">${{ dig: "The loader digs here, facing the pile.", load: "Trucks stand here to be loaded.", dump: "Trucks tip here: the load goes out behind.", park: "A place to park machines." }[p.kind]}</div><div class="kv">`;
   if (p.kind !== "park") h += `<span>Used by</span><span class="fx">${users.map((j) => `<a href="#" data-gojob="${j.id}">${esc(j.name)}</a>`).join(", ") || "<span class='muted'>no job</span>"}${!users.length && free.length ? `<select data-use3="1" aria-label="Use it in a job"><option value="0">use it in…</option>${free.map((j) => `<option value="${j.id}">${esc(j.name)}${j[p.kind] && placeById(j[p.kind]) ? ` (instead of ${esc(placeById(j[p.kind]).name)})` : ""}</option>`).join("")}</select>` : ""}</span>`;
   h += `<span>Facing</span><span class="fx"><input type="number" step="5" value="${p.h.toFixed(0)}" data-ph="${p.id}" style="width:62px" aria-label="facing, degrees">° <span class="muted">${facing(p.h)}</span><button class="btn sm" data-turn3="180" title="It faces the wrong way: turn it round">Turn round</button></span>`;
@@ -4152,6 +4299,7 @@ const flashEl = (el) => { el.classList.remove("flash"); void el.offsetWidth; el.
 function roadCard(r) {
   const staked = isStaked(r), bad = Math.round(r.bad || 0);
   let h = `<div class="card p3" data-key3="r${r.id}"><h4><span class="rd ${r.exact ? "exact" : r.oneLane === false ? "two" : ""}"></span>${r.old ? esc(r.label) : `<input value="${esc(r.label)}" data-rname="${r.id}" maxlength="40" aria-label="road name" title="Click to rename it">`}</h4><div class="kv">`;
+  h = h.replace(/<div class="kv">$/, koWarn("road", r.id) + '<div class="kv">');   // in a keep-out zone: says so
   if (!r.old) h += `<span>Lanes</span><span class="field"><label><input type="radio" name="lanes" data-lanes="1" ${r.oneLane ? "checked" : ""}> one</label>&nbsp; <label><input type="radio" name="lanes" data-lanes="2" ${r.oneLane ? "" : "checked"}> two</label></span>`;
   h += `<span>Length</span><span>${Math.round(runLen(r.pts))} m</span>`;
   if (!r.old) h += `<span>Kind</span><span>${roadBadge(r)}</span>`;
@@ -4332,6 +4480,7 @@ function bindIn(P) {
   P.querySelectorAll("[data-pname]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pname, name: el.value })));
   P.querySelectorAll("[data-ph]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.ph, h: +el.value })));
   bindPlaces3(P); bindSites(P);
+  bindKeepOuts(P);   // keep-out zones' cards
   P.querySelectorAll("[data-better]").forEach((el) => (el.onclick = async () => { const p = placeById(+el.dataset.better), old = { id: p.id, x: p.x, z: p.z, h: p.h }, r = await api("place.better", { id: p.id }); if (r.ok) offerUndo(`${p.name} stands better now`, () => api("place.set", old)); }));
   P.querySelectorAll("[data-toplant]").forEach((el) => (el.onclick = async () => { const p = placeById(+el.dataset.pid), old = { id: p.id, x: p.x, z: p.z, h: p.h }, r = await api("place.toplant", { plant: el.dataset.toplant, id: p.id }); if (r.ok) offerUndo(`${p.name} moved to the tip spot at ${isSell({ name: r.plant }) ? "the sell site" : nice(r.plant)}`, () => api("place.set", old)); }));
   P.querySelectorAll("[data-lineup]").forEach((el) => (el.onclick = async () => { const p = placeById(+el.dataset.lineup), old = { id: p.id, x: p.x, z: p.z, h: p.h }, r = await api("place.lineup", { id: p.id }); if (r.ok) offerUndo(`${p.name} lined up with ${r.plant} (${Math.abs(r.moved).toFixed(2)} m)`, () => api("place.set", old)); }));

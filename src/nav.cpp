@@ -1,5 +1,6 @@
 #include "nav.h"
 #include <unordered_map>
+#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <numeric>
@@ -18,7 +19,7 @@ V2 Unit(V2 d) { double l = Len(d); return l > 1e-9 ? d * (1 / l) : V2{0, 1}; }
 std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& n) {
     if (n.w < 16 || n.h < 16 || !(n.step > 0) || n.y.size() != (size_t)n.w * n.h) return nullptr;
     auto c = std::make_shared<CostGrid>(); CostGrid& g = *c; size_t N = n.y.size();
-    g.w = n.w; g.h = n.h; g.step = n.step; g.x0 = n.x0; g.z0 = n.z0; g.y = n.y; g.water = n.water; g.water.resize(N, 0);
+    static std::atomic<unsigned> made{0}; g.serial = ++made; g.w = n.w; g.h = n.h; g.step = n.step; g.x0 = n.x0; g.z0 = n.z0; g.y = n.y; g.water = n.water; g.water.resize(N, 0);
     g.gx.assign(N, 0); g.gz.assign(N, 0); g.treeD.assign(N, 8); g.ledgeD.assign(N, 8);
     int r = std::max(1, (int)std::lround(2 / n.step)), w = n.w, h = n.h, e = std::max(1, (int)std::lround(1 / n.step));
     auto Y = [&](int x, int z) { return n.y[(size_t)z * w + x]; };
@@ -66,6 +67,47 @@ std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& n) {
     }
     return c;
 }
+// ---- keep-out zones
+bool InPoly(const std::vector<V2>& poly, V2 p) {
+    bool in = false; for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) { const V2 &a = poly[i], &b = poly[j]; if ((a.z > p.z) != (b.z > p.z) && p.x < (b.x - a.x) * (p.z - a.z) / (b.z - a.z) + a.x) in = !in; }
+    return poly.size() >= 3 && in;
+}
+double PolyDist(const std::vector<V2>& poly, V2 p) {
+    if (InPoly(poly, p)) return 0; double d = 1e18;
+    for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) d = std::min(d, Dist(p, poly[j] + (poly[i] - poly[j]) * SegT(poly[j], poly[i], p)));
+    return d;
+}
+void StampKeepOut(CostGrid& g, const std::vector<std::vector<V2>>& zones, const std::vector<std::string>& names, double margin) {
+    g.keep.clear(); g.keepNames.clear(); if (zones.empty() || g.w <= 0 || g.h <= 0) return;
+    g.keep.assign((size_t)g.w * g.h, 0); g.keepNames = names; g.keepNames.resize(zones.size());
+    for (size_t k = 0; k < zones.size() && k < 255; k++) {
+        const auto& z = zones[k]; if (z.size() < 3) continue; Box b; for (V2 q : z) b.Add(q);
+        int x0 = std::max(0, (int)std::floor((b.x0 - margin - g.x0) / g.step)), x1 = std::min(g.w - 1, (int)std::ceil((b.x1 + margin - g.x0) / g.step));
+        int z0 = std::max(0, (int)std::floor((b.z0 - margin - g.z0) / g.step)), z1 = std::min(g.h - 1, (int)std::ceil((b.z1 + margin - g.z0) / g.step));
+        for (int zi = z0; zi <= z1; zi++) for (int xi = x0; xi <= x1; xi++) {
+            uint8_t& c = g.keep[(size_t)zi * g.w + xi]; if (c) continue;
+            if (PolyDist(z, {g.x0 + xi * g.step, g.z0 + zi * g.step}) <= margin) c = (uint8_t)(k + 1);
+        }
+    }
+    // how deep each sample in a zone is: the shortest drive from it (over ground a machine can drive, zones or not) to ground
+    // outside every zone that it can drive. Zones that overlap or touch are one zone here; one against a wall is left round it
+    const size_t N = (size_t)g.w * g.h; g.keepDepth.assign(N, FLT_MAX);
+    auto ok = [&](size_t i, V2 d) { return g.Mul({g.x0 + (double)(i % g.w) * g.step, g.z0 + (double)(i / g.w) * g.step}, d, true, Load::Any, false) >= 0; };
+    using Q = std::pair<float, size_t>; std::priority_queue<Q, std::vector<Q>, std::greater<Q>> q;
+    static const int DX[8] = {1, -1, 0, 0, 1, 1, -1, -1}, DZ[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+    for (size_t i = 0; i < N; i++) if (g.keep[i]) {
+        const int x = (int)(i % g.w), z = (int)(i / g.w);
+        for (int m = 0; m < 8; m++) { int nx = x + DX[m], nz = z + DZ[m]; if (nx < 0 || nz < 0 || nx >= g.w || nz >= g.h) continue; size_t j = (size_t)nz * g.w + nx;
+            if (!g.keep[j] && ok(j, {(double)DX[m], (double)DZ[m]}) && ok(i, {(double)DX[m], (double)DZ[m]})) { float d = (float)(g.step * (m > 3 ? 1.41421 : 1)); if (d < g.keepDepth[i]) { g.keepDepth[i] = d; } } }
+        if (g.keepDepth[i] < FLT_MAX) q.push({g.keepDepth[i], i});
+    }
+    while (!q.empty()) {
+        auto [c, i] = q.top(); q.pop(); if (c > g.keepDepth[i]) continue; const int x = (int)(i % g.w), z = (int)(i / g.w);
+        for (int m = 0; m < 8; m++) { int nx = x + DX[m], nz = z + DZ[m]; if (nx < 0 || nz < 0 || nx >= g.w || nz >= g.h) continue; size_t j = (size_t)nz * g.w + nx;
+            if (!g.keep[j]) continue; const float d = c + (float)(g.step * (m > 3 ? 1.41421 : 1)); if (d >= g.keepDepth[j] || !ok(j, {(double)-DX[m], (double)-DZ[m]})) continue;
+            g.keepDepth[j] = d; q.push({d, j}); }
+    }
+}
 // what a slope costs. The limits (what is refused) are the same empty and loaded: a way that is there stays there, it is
 // only taken last. Up: slow and it may spin; down: brakes; across: it leans, with a full body most of all.
 static double SlopeCost(double up, double cross, bool loaded) {
@@ -73,9 +115,9 @@ static double SlopeCost(double up, double cross, bool loaded) {
     if (loaded) return 5 * over(up, 0.04) + 30 * over(up, 0.18) + 1.5 * over(dn, 0.08) + 15 * over(dn, 0.2) + 4 * over(cross, 0.05) + 30 * over(cross, 0.14);
     return 2.5 * over(up, 0.06) + 12 * over(up, 0.25) + 1 * over(dn, 0.1) + 8 * over(dn, 0.25) + 2 * over(cross, 0.07) + 15 * over(cross, 0.2);
 }
-double CostGrid::Mul(V2 p, V2 d, bool road, Load load) const {
+double CostGrid::Mul(V2 p, V2 d, bool road, Load load, bool keepOut) const {
     if (!In(p, 4)) return -1;
-    int i = At(p); double gX = gx[i], gZ = gz[i], up = gX * d.x + gZ * d.z, along = std::fabs(up), cross = std::fabs(gX * d.z - gZ * d.x);
+    int i = At(p); if (keepOut && !keep.empty() && keep[i]) return -1; double gX = gx[i], gZ = gz[i], up = gX * d.x + gZ * d.z, along = std::fabs(up), cross = std::fabs(gX * d.z - gZ * d.x);
     double tr = treeD[i], le = ledgeD[i], wa = water[i], ro = std::max(0.0, rough[i] - 0.06); bool loaded = load == Load::Full;
     if (road) {   // someone built it: a little more is allowed, and trees may stand closer
         if (along > 0.55 || cross > 0.42 || tr < 1.9 || le < 1.0 || wa > 0.7) return -1;
@@ -122,16 +164,32 @@ struct Soft { V2 p; double r; };          // round the start and the end a machi
 struct Field {
     const CostGrid& g; const std::vector<uint8_t>* road = nullptr; const std::vector<uint8_t>* extra = nullptr; std::vector<Soft> soft; bool hard = false;
     Load load = Load::Any; bool rev = false;     // rev: the cost from everywhere TO the start, so it is driven the other way
+    bool noKeep = false;                         // as if there were no keep-out zones (only to say why there is no way)
+    mutable double depth0 = -1; mutable int keep0 = 0;   // the start's depth in the keep-out zones (CostGrid::keepDepth) and the zone, once looked up
     int k, w, h; double cell; std::vector<float> d; std::vector<int> prev, src;
     explicit Field(const CostGrid& c) : g(c) { k = std::max(1, (int)std::lround(2 / c.step)); w = (c.w - 1) / k; h = (c.h - 1) / k; cell = k * c.step; }
     V2 P(int i) const { return {g.x0 + (i % w) * cell, g.z0 + (i / w) * cell}; }
     int I(V2 p) const { return std::clamp((int)std::lround((p.z - g.z0) / cell), 0, h - 1) * w + std::clamp((int)std::lround((p.x - g.x0) / cell), 0, w - 1); }
     double Mul(V2 p, V2 dir) const {
+        // a keep-out zone: never, and no soft start or end lets it in. Only a machine that stands in one already drives out of it,
+        // the shortest way (it costs 8 times as much there)
+        if (!noKeep && !g.keep.empty() && g.In(p, 4)) if (g.keep[g.At(p)]) {
+            if (depth0 < 0) { depth0 = soft.empty() ? 0 : g.KeepDepth(soft[0].p); keep0 = soft.empty() ? 0 : g.KeepAt(soft[0].p); }
+            // only out of it: never deeper in than it stands (and a little, while it turns), and near where it stands: in the zone it
+            // stands in as far as its way out is long and a turn on a truck's circle (KEEP_TURN) more, so it can steer out of one
+            // drawn right beside it; in any other zone no further than its way out is long (never across one, or back in elsewhere)
+            const double dp = g.keepDepth[g.At(p)], reach = depth0 + (g.keep[g.At(p)] == keep0 ? KEEP_TURN : 3.0);
+            if (depth0 <= 0 || dp >= FLT_MAX || dp > depth0 + 1.5 || Dist(p, soft[0].p) > reach) return -1;
+            double m = MulIn(p, dir, false); return m < 0 ? -1 : m * 20;
+        }
+        return MulIn(p, dir, !noKeep);
+    }
+    double MulIn(V2 p, V2 dir, bool keepOut) const {
         if (rev) dir = dir * -1;
         if (!g.In(p, 4)) return -1;
         bool rd = road && !road->empty() && (*road)[g.At(p)];
-        double m = g.Mul(p, dir, rd, load); if (rd && m > 0) m *= 1.4;   // (so a route joins the road itself rather than run along it)
-        if (m < 0 && !rd && g.treeD[g.At(p)] > 2.4) { m = g.Mul(p, dir, true, load); if (m > 0) { int i = g.At(p); m *= OFF * (4 + 25 * std::max(0.0, std::fabs(g.gx[i] * dir.x + g.gz[i] * dir.z) - 0.35)); } }   // a steep spot, as a road may have: only if there is no better way
+        double m = g.Mul(p, dir, rd, load, keepOut); if (rd && m > 0) m *= 1.4;   // (so a route joins the road itself rather than run along it)
+        if (m < 0 && !rd && g.treeD[g.At(p)] > 2.4) { m = g.Mul(p, dir, true, load, keepOut); if (m > 0) { int i = g.At(p); m *= OFF * (4 + 25 * std::max(0.0, std::fabs(g.gx[i] * dir.x + g.gz[i] * dir.z) - 0.35)); } }   // a steep spot, as a road may have: only if there is no better way
         if (m < 0) {
             int i = g.At(p); bool wall = std::hypot(g.gx[i], g.gz[i]) > 0.6;   // (but never up or down a wall or a cliff close by: only off its foot)
             for (const Soft& s : soft) if (Dist(p, s.p) < s.r && g.treeD[i] > 1.6 && g.water[i] < 1.0 && !wall) m = OFF * 5;
@@ -1057,6 +1115,13 @@ static RouteAnswer PlanBackOut(const RouteAsk& q, const Net& n, const CostGrid& 
     }
     if (got.ok) A = std::move(got); A.ms = NowMs() - t0; return A;
 }
+// a keep-out zone within r m of p
+static bool KeepNear(const CostGrid& g, V2 p, double r) {
+    if (g.keep.empty()) return false; int R = (int)std::ceil(r / g.step), cx = (int)std::lround((p.x - g.x0) / g.step), cz = (int)std::lround((p.z - g.z0) / g.step);
+    for (int z = std::max(0, cz - R); z <= std::min(g.h - 1, cz + R); z++) for (int x = std::max(0, cx - R); x <= std::min(g.w - 1, cx + R); x++)
+        if (g.keep[(size_t)z * g.w + x] && std::hypot((x - cx) * g.step, (z - cz) * g.step) <= r) return true;
+    return false;
+}
 // The whole machine in plan, for turning in tight places: nose, front axle, hinge, and the back half (swung in on a curve) to the tail
 namespace {
 struct Body {
@@ -1070,7 +1135,7 @@ struct Body {
         if (lr <= 0) { o[3] = p + d * (0.5 * wb); o[4] = p + d * wb; o[5] = p + d * (wb + 2.4); } }
     double Room(V2 b) const {   // how far from anything it must not touch: a ledge (a wall's foot or top, a drop), a tree, deep water, a machine
         if (!g.In(b, 4)) return 0.0; int i = g.At(b); double r = std::min<double>(g.ledgeD[i], g.treeD[i] - 0.4);
-        if (g.water[i] > 0.6 || (f && f->extra && (*f->extra)[f->I(b)] > 200)) r = 0; return r; }
+        if (g.water[i] > 0.6 || (f && f->extra && (*f->extra)[f->I(b)] > 200) || (!g.keep.empty() && g.keep[i])) r = 0; return r; }
     // the first `upTo` metres of a planned way, driven forwards from where it stands (a straight back first included), with `need` round the body
     bool Clear(const RouteAsk& q, const Path& p, double upTo, double need) const {
         V2 o[N]; Pts(q.from, q.h, 0, o); double start[N]; for (int j = 0; j < N; j++) start[j] = Room(o[j]);
@@ -1171,7 +1236,23 @@ double WanderOf(const std::string& truck, int trip) {   // the golden ratio's st
     uint32_t h = 2166136261u; for (unsigned char c : truck) h = (h ^ c) * 16777619u;
     double x = (h % 1000) / 1000.0 + trip * 0.6180339887498949; return 2 * (x - std::floor(x)) - 1;
 }
+static RouteAnswer PlanRouteIn(const RouteAsk& q, const Net& n, const CostGrid& g);
+// no way there, and keep-out zones on the map: is it them? Then the reason names the zone
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& n, const CostGrid& g) {
+    if (!g.keep.empty() && g.In(q.from, 5) && g.In(q.to, 5)) {   // a place in a zone, or standing in one with no way out: no route at all
+        RouteAnswer A; A.name = q.name; A.id = q.id; const int at = g.KeepAt(q.to), from = g.KeepAt(q.from);
+        if (from && g.KeepDepth(q.from) >= FLT_MAX) { A.why = "it stands in keep-out zone " + g.KeepName(from) + " and there is no way out of it it could drive: drive it out by hand, or move or switch off the zone"; return A; }
+        if (at) { A.why = "that place is in keep-out zone " + g.KeepName(at) + " (or right by it): move the place or the zone, or switch the zone off"; return A; }
+    }
+    RouteAnswer A = PlanRouteIn(q, n, g);
+    if (A.ok || g.keep.empty() || !g.In(q.from, 5) || !g.In(q.to, 5)) return A;
+    Field f(g); f.road = &n.onRoad; f.load = q.loaded ? Load::Full : Load::Empty; f.soft = {{q.from, 7}, {q.to, 5}};
+    Field with(f); with.Run({q.from}, DBL_MAX, with.I(q.to)); if (with.d[with.I(q.to)] < FLT_MAX) return A;   // (there is a way round them: something else stops it)
+    Field free(f); free.noKeep = true; free.Run({q.from}, DBL_MAX, free.I(q.to)); if (free.d[free.I(q.to)] >= FLT_MAX) return A;
+    int k = 0; for (int i = free.I(q.to); i >= 0 && !k; i = free.prev[i]) k = g.KeepAt(free.P(i));   // the zone the way would go through
+    A.why = "keep-out zone " + g.KeepName(k) + " blocks every way there"; return A;
+}
+static RouteAnswer PlanRouteIn(const RouteAsk& q, const Net& n, const CostGrid& g) {
     double t0 = NowMs(); RouteAnswer A = PlanOnce(q, n, g);
     if (!q.canBack) {   // tracks: no room for even its tight loop, so it turns on the spot first, as little as it can (the follower pivots it)
         if (!A.ok && q.radius <= 3.6) {
@@ -1183,6 +1264,7 @@ RouteAnswer PlanRoute(const RouteAsk& q, const Net& n, const CostGrid& g) {
                 if (!g.In(p, tail + 1)) return false;
                 int i = g.At(p);
                 if (g.ledgeD[i] < tail + 1 || g.treeD[i] < tail + 1) return false;
+                if (KeepNear(g, p, tail + 1)) return false;   // (its tail would swing over a keep-out zone)
                 for (const auto& a : q.avoid)
                     if (a.Hard() > 0 && Dist(a.first, p) < tail + a.Hard()) return false;
                 return true;
