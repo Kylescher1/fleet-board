@@ -704,10 +704,16 @@ function roadJoints(only) {
   return out;
 }
 // the roads that r could be joined with: [{other, end: which end of r, p}]
-function roadMeets(r) { return roadJoints(r).map((j) => (j.a === r ? { other: j.b, end: j.ae, p: j.p } : { other: j.a, end: j.be, p: j.p })).filter((m) => canEditRoad(m.other)); }
+// two roads that meet at both ends are joined at the nearer pair: that one alone is offered
+function roadMeets(r) {
+  const by = new Map();
+  for (const j of roadJoints(r)) { const m = j.a === r ? { other: j.b, end: j.ae, p: j.p, d: j.d } : { other: j.a, end: j.be, p: j.p, d: j.d }; if (canEditRoad(m.other) && (!by.has(m.other.id) || by.get(m.other.id).d > m.d)) by.set(m.other.id, m); }
+  return [...by.values()];
+}
 const roadSets = (r) => ({ oneLane: r.oneLane !== false, exact: !!r.exact });
 // the board has told the page about road id (so what the page knows is as new as the change that made it)
-async function untilRoad(id) { for (let i = 0; i < 25 && !S.roads.some((r) => r.id === id); i++) { needFull = true; await poll(); await new Promise((ok) => setTimeout(ok, 120)); } }
+async function untilRoads(done) { for (let i = 0; i < 25 && !done(); i++) { needFull = true; await poll(); await new Promise((ok) => setTimeout(ok, 120)); } return done(); }
+const untilRoad = (id) => untilRoads(() => S.roads.some((r) => r.id === id));
 function startSplit(id) { if (ui.tool !== "select") setTool("select"); ui.split = id; setHint(); markDirty(); renderSide(true); }
 function endSplit() { if (ui.split == null) return; ui.split = null; setHint(); markDirty(); renderSide(true); }
 async function splitRoad(id, w, loose) {
@@ -722,16 +728,24 @@ async function splitRoad(id, w, loose) {
 }
 async function joinRoads(id, m) {
   const a = roadById(id), b = m.other; if (!canEditRoad(a) || !canEditRoad(b)) return;
-  const aName = a.name || a.label, bName = b.name || b.label, aSet = roadSets(a), bSet = roadSets(b), at = [m.p[0], m.p[1]], aFar = m.end ? a.pts[0] : a.pts[a.pts.length - 1];
-  const q = await api("road.join", { id, id2: b.id }); if (!q.ok) return;
+  const aName = a.name || a.label, bName = b.name || b.label, aSet = roadSets(a), bSet = roadSets(b), bId = b.id, near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  const aPts = a.pts.map((p) => [p[0], p[1]]), bPts = b.pts.map((p) => [p[0], p[1]]), ends = (pts) => [pts[0], pts[pts.length - 1]];
+  const q = await api("road.join", { id, id2: bId }); if (!q.ok) return;
   const kept = q.id ?? id; select({ type: "road", id: kept });
+  // where the board joined them, read from the road it made: which of the two comes first in it, and the last point of that one
+  await untilRoads(() => !S.roads.some((r) => r.id === bId));
+  const made = S.roads.find((r) => r.id === kept), fits = made && made.pts.length >= aPts.length + bPts.length - 1 && !S.roads.some((r) => r.id === bId);
+  const d0 = (pts) => Math.min(...ends(pts).map((e) => near(e, made.pts[0]))), aFirst = fits ? d0(aPts) <= d0(bPts) : m.end === 1;
+  const at = fits ? made.pts[(aFirst ? aPts : bPts).length - 1].slice(0, 2) : [m.p[0], m.p[1]];
   offerUndo(`${bName} joined onto ${aName}: one road now, with ${aName}'s lanes`, async () => {
-    // split it again at the old joint. The first part keeps the id, whichever road that was: the names and lanes go back by where the parts lie
-    const s = await api("road.split", { id: kept, x: at[0], z: at[1] }); if (!s.ok) return;
-    await untilRoad(s.id2);
-    const p1 = roadById(kept), p2 = roadById(s.id2), swap = p1 && p2 && roadNear(p2, aFar).d < roadNear(p1, aFar).d;
-    if (swap) { await api("road.set", { id: kept, name: bName, ...bSet }); await api("road.set", { id: s.id2, name: aName, ...aSet }); }
-    else await api("road.set", { id: s.id2, name: bName, ...bSet });
+    // the first part keeps the id. Names are given in an order in which none is ever taken twice
+    let s;
+    if (aFirst) { s = await api("road.split", { id: kept, x: at[0], z: at[1], name: bName }); if (!s.ok) return; await untilRoad(s.id2); if (bSet.oneLane !== aSet.oneLane || bSet.exact !== aSet.exact) await api("road.set", { id: s.id2, ...bSet }); }
+    else {
+      if (!(await api("road.set", { id: kept, name: bName, ...bSet })).ok) return;
+      s = await api("road.split", { id: kept, x: at[0], z: at[1], name: aName }); if (!s.ok) { api("road.set", { id: kept, name: aName, ...aSet }); return; }
+      await untilRoad(s.id2); if (bSet.oneLane !== aSet.oneLane || bSet.exact !== aSet.exact) await api("road.set", { id: s.id2, ...aSet });
+    }
     toast(`${aName} and ${bName} are two roads again`);
   });
 }
@@ -753,7 +767,15 @@ async function adoptRoad(id) {
   const label = r.label, q = await api("road.set", { pts: r.pts.map((p) => [p[0], p[1]]), name: r.name || r.label, oneLane: r.oneLane !== false, from: r.key });
   if (!q.ok) return;
   select({ type: "road", id: q.id });
-  offerUndo(`${label} copied to the board: reshape it, split it and name its parts here`, async () => { if ((await api("road.del", { id: q.id })).ok) { select({ type: "road", id }); toast(`${label} is the staked road again`); } });
+  const key = String(r.key);
+  offerUndo(`${label} copied to the board: reshape it, split it and name its parts here`, async () => {
+    // the copy may have been split since: every part of it goes, and the staked road shows again
+    const parts = S.roads.filter((x) => !isStaked(x) && x.from != null && String(x.from) === key); let n = 0;
+    for (const x of parts.length ? parts : [{ id: q.id }]) if ((await api("road.del", { id: x.id })).ok) n++;
+    if (!n) return;
+    const back = await untilRoads(() => allRoads().some((x) => x.id === id));
+    select(back ? { type: "road", id } : null); toast(`${label} is the staked road again${n > 1 ? `: its ${n} parts on the board are gone` : ""}`);
+  });
 }
 
 // ======================================================================================================== API
