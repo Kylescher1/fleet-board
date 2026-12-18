@@ -152,7 +152,7 @@ void Board::PumpNav() {
 // a new net, or new ground under the same one. Trucks on their way keep going where their route is still good
 void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g) {
     if (g && ground && g != ground) ForgetChanged(*ground, *g);
-    if (g != ground && !(g && ground && g->src && g->src == ground->src)) groundGen++;   // (only the keep-out zones changed: the same ground)
+    if (g != ground && !(g && ground && g->serial == ground->serial)) groundGen++;   // (only the keep-out zones changed: the same ground)
     bool changed = n != net; net = n; ground = g;
     if (changed) condDirty = true;   // (roads of "auto" lanes may have been found one or two lanes)
     if (changed) { for (auto& kv : runs) kv.second.held.clear(), kv.second.exits.clear(); locks.clear(); }   // sections have other numbers now

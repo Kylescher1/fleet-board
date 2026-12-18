@@ -412,6 +412,9 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
         r.path = Path(); r.ask = true; r.lastMoveT = now; r.lastMoveP = m.o.p; r.iv = 0; r.why = "finding the way to " + gp.name; return;
     }
     r.path = Route(m.o.p, m.o.h, gp);
+    if (!keepOuts.empty()) { std::vector<V2> line; for (auto& q : r.path.pts) line.push_back(q.p); if (const KeepOut* z = KeepOutOnLine(line, 1.5)) {   // (no surveyed ground: no way round it to be had)
+        r.path = Path(); r.resume = st; r.st = Run::Blocked; r.t0 = now; r.why = "cannot get to " + gp.name + ": its way crosses keep-out zone " + z->name + " (the ground is not surveyed yet, so no way round it is known)";
+        if (r.lastFail != r.why) Log(2, "%s: %s", r.name.c_str(), r.why.c_str()); r.lastFail = r.why; return; } }
     r.lastMoveT = now; r.lastMoveP = m.o.p; r.iv = 0; r.why = why;
     Log(0, "%s: %s %s (%.0f m%s)", r.name.c_str(), why, gp.name.c_str(), r.path.Length(), r.path.direct ? ", straight across" : " by road");
 }

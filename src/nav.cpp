@@ -1,5 +1,6 @@
 #include "nav.h"
 #include <unordered_map>
+#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <numeric>
@@ -18,7 +19,7 @@ V2 Unit(V2 d) { double l = Len(d); return l > 1e-9 ? d * (1 / l) : V2{0, 1}; }
 std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& n) {
     if (n.w < 16 || n.h < 16 || !(n.step > 0) || n.y.size() != (size_t)n.w * n.h) return nullptr;
     auto c = std::make_shared<CostGrid>(); CostGrid& g = *c; size_t N = n.y.size();
-    g.src = &n; g.w = n.w; g.h = n.h; g.step = n.step; g.x0 = n.x0; g.z0 = n.z0; g.y = n.y; g.water = n.water; g.water.resize(N, 0);
+    static std::atomic<unsigned> made{0}; g.serial = ++made; g.w = n.w; g.h = n.h; g.step = n.step; g.x0 = n.x0; g.z0 = n.z0; g.y = n.y; g.water = n.water; g.water.resize(N, 0);
     g.gx.assign(N, 0); g.gz.assign(N, 0); g.treeD.assign(N, 8); g.ledgeD.assign(N, 8);
     int r = std::max(1, (int)std::lround(2 / n.step)), w = n.w, h = n.h, e = std::max(1, (int)std::lround(1 / n.step));
     auto Y = [&](int x, int z) { return n.y[(size_t)z * w + x]; };
@@ -145,7 +146,17 @@ struct Soft { V2 p; double r; };          // round the start and the end a machi
 struct Field {
     const CostGrid& g; const std::vector<uint8_t>* road = nullptr; const std::vector<uint8_t>* extra = nullptr; std::vector<Soft> soft; bool hard = false;
     Load load = Load::Any; bool rev = false;
-    bool noKeep = false;                         // as if there were no keep-out zones (only to say why there is no way)     // rev: the cost from everywhere TO the start, so it is driven the other way
+    bool noKeep = false;                         // as if there were no keep-out zones (only to say why there is no way)
+    mutable double escR = -1;                    // standing in a keep-out zone: how far from where it stands it may drive in it (EscapeR)
+    // how far it is from the start to ground outside the zone it stands in, and 4 m more: no further than that inside it
+    double EscapeR(int kz) const {
+        const V2 o = soft[0].p; const int cx = (int)std::lround((o.x - g.x0) / g.step), cz = (int)std::lround((o.z - g.z0) / g.step), most = (int)std::ceil(400 / g.step);
+        for (int r = 1; r <= most; r++) for (int z = cz - r; z <= cz + r; z++) for (int x = cx - r; x <= cx + r; x += (z == cz - r || z == cz + r) ? 1 : 2 * r) {
+            if (x < 0 || z < 0 || x >= g.w || z >= g.h) continue;
+            if (g.keep[(size_t)z * g.w + x] != kz) return r * g.step * 1.42 + 4;
+        }
+        return 0;
+    }     // rev: the cost from everywhere TO the start, so it is driven the other way
     int k, w, h; double cell; std::vector<float> d; std::vector<int> prev, src;
     explicit Field(const CostGrid& c) : g(c) { k = std::max(1, (int)std::lround(2 / c.step)); w = (c.w - 1) / k; h = (c.h - 1) / k; cell = k * c.step; }
     V2 P(int i) const { return {g.x0 + (i % w) * cell, g.z0 + (i / w) * cell}; }
@@ -155,6 +166,7 @@ struct Field {
         // the shortest way (it costs 8 times as much there)
         if (!noKeep && !g.keep.empty() && g.In(p, 4)) if (int kz = g.keep[g.At(p)]) {
             if (soft.empty() || g.KeepAt(soft[0].p) != kz) return -1;
+            if (escR < 0) escR = EscapeR(kz); if (Dist(p, soft[0].p) > escR) return -1;   // (only out of it: never through it)
             double m = MulIn(p, dir, false); return m < 0 ? -1 : m * 8;
         }
         return MulIn(p, dir, !noKeep);

@@ -146,7 +146,7 @@ typedef int (*FleetBoardLoadWayFn)(const char* loader, FleetLoadWay* out);
  * whenever any zone changes (all of them: re-read them then). A zone with more corners than FLEET_KEEPOUT_PTS comes as the box
  * round it (corners: 4), so what is sent always covers the zone. */
 #define FLEET_KEEPOUT_VERSION 1
-#define FLEET_KEEPOUT_PTS 32
+#define FLEET_KEEPOUT_PTS 64
 typedef struct FleetKeepOut {
     int size;                /* sizeof(FleetKeepOut) as the caller built it */
     int version;             /* FLEET_KEEPOUT_VERSION */

@@ -19,7 +19,7 @@ struct CostGrid {
     // keep-out zones the user drew (board_keepout.cpp): per sample 0, or 1 + the zone it is in or within KEEP_MARGIN of. Nothing
     // drives there: Mul says -1 (keep false: as if there were none, to tell "a zone is in the way" from "no way at all")
     std::vector<uint8_t> keep; std::vector<std::string> keepNames;
-    const void* src = nullptr;                            // the survey it was made from (a copy with other zones: the same)
+    unsigned serial = 0;                                  // which survey it was made from (a copy with other zones: the same)
     int KeepAt(V2 p) const { return keep.empty() || !In(p, 0) ? 0 : keep[At(p)]; }
     std::string KeepName(int k) const { return k > 0 && (size_t)k <= keepNames.size() ? keepNames[k - 1] : std::string("a keep-out zone"); }
     bool In(V2 p, double margin) const { return p.x > x0 + margin && p.z > z0 + margin && p.x < x0 + (w - 1) * step - margin && p.z < z0 + (h - 1) * step - margin; }

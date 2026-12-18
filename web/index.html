@@ -4138,7 +4138,8 @@ function openRoadWork(w) { if (w.road && roadById(w.road)) { const r = roadById(
 const flashEl = (el) => { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); };
 function roadCard(r) {
   const staked = isStaked(r), bad = Math.round(r.bad || 0);
-  let h = `<div class="card p3" data-key3="r${r.id}"><h4><span class="rd ${r.oneLane === false ? "two" : ""}"></span>${r.old ? esc(r.label) : `<input value="${esc(r.label)}" data-rname="${r.id}" maxlength="40" aria-label="road name" title="Click to rename it">`}</h4>${koWarn("road", r.id)}<div class="kv">`;
+  let h = `<div class="card p3" data-key3="r${r.id}"><h4><span class="rd ${r.oneLane === false ? "two" : ""}"></span>${r.old ? esc(r.label) : `<input value="${esc(r.label)}" data-rname="${r.id}" maxlength="40" aria-label="road name" title="Click to rename it">`}</h4><div class="kv">`;
+  h = h.replace(/<div class="kv">$/, koWarn("road", r.id) + '<div class="kv">');   // in a keep-out zone: says so
   if (!r.old) h += `<span>Lanes</span><span class="field"><label><input type="radio" name="lanes" data-lanes="1" ${r.oneLane ? "checked" : ""}> one</label>&nbsp; <label><input type="radio" name="lanes" data-lanes="2" ${r.oneLane ? "" : "checked"}> two</label></span>`;
   h += `<span>Length</span><span>${Math.round(runLen(r.pts))} m</span></div>`;
   if (r.old) h += `<div class="note">The mod in the game is older than this page and only shows this road. Restart the game, and trucks will follow it.</div>`;
@@ -4306,7 +4307,8 @@ function bindIn(P) {
   });
   P.querySelectorAll("[data-pname]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pname, name: el.value })));
   P.querySelectorAll("[data-ph]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.ph, h: +el.value })));
-  bindPlaces3(P); bindSites(P); bindKeepOuts(P);
+  bindPlaces3(P); bindSites(P);
+  bindKeepOuts(P);   // keep-out zones' cards
   P.querySelectorAll("[data-better]").forEach((el) => (el.onclick = async () => { const p = placeById(+el.dataset.better), old = { id: p.id, x: p.x, z: p.z, h: p.h }, r = await api("place.better", { id: p.id }); if (r.ok) offerUndo(`${p.name} stands better now`, () => api("place.set", old)); }));
   P.querySelectorAll("[data-toplant]").forEach((el) => (el.onclick = async () => { const p = placeById(+el.dataset.pid), old = { id: p.id, x: p.x, z: p.z, h: p.h }, r = await api("place.toplant", { plant: el.dataset.toplant, id: p.id }); if (r.ok) offerUndo(`${p.name} moved to the tip spot at ${isSell({ name: r.plant }) ? "the sell site" : nice(r.plant)}`, () => api("place.set", old)); }));
   P.querySelectorAll("[data-lineup]").forEach((el) => (el.onclick = async () => { const p = placeById(+el.dataset.lineup), old = { id: p.id, x: p.x, z: p.z, h: p.h }, r = await api("place.lineup", { id: p.id }); if (r.ok) offerUndo(`${p.name} lined up with ${r.plant} (${Math.abs(r.moved).toFixed(2)} m)`, () => api("place.set", old)); }));

@@ -4290,8 +4290,8 @@ static void TestKeepOut() {
         std::string plan = b.PlanJson(); Board b2; CHECK(b2.LoadPlan(plan, &e), "%s", e.c_str()); auto ks = b2.KeepOutList();
         CHECK(ks.size() == 2 && ks[0].id == a && ks[0].name == "North pit" && !ks[0].on && ks[0].pts.size() == 4 && ks[1].on && ks[1].pts.size() == 40, "zones survive save and load (%d)", (int)ks.size());
         int nid = (int)Cmd(b2, R"({"op":"place.set","kind":"park","x":0,"z":90,"h":0})")["id"].Num(); CHECK(nid > c2, "new ids after the zones' (%d)", nid);
-        FleetKeepOut k; std::memset(&k, 0, sizeof k); k.size = sizeof k; CHECK(b2.KeepOuts(0, &k) == 1 && k.id == c2 && k.count == 4 && k.seq > 0 && k.version == FLEET_KEEPOUT_VERSION, "the link: only zones that are on, a 40-corner one as its box (%d corners)", k.count);
-        float bx0 = 1e9, bx1 = -1e9; for (int i = 0; i < k.count; i++) bx0 = std::min(bx0, k.x[i]), bx1 = std::max(bx1, k.x[i]); CHECK(bx0 <= 80.01f && bx1 >= 119.99f, "the box covers it");
+        FleetKeepOut k; std::memset(&k, 0, sizeof k); k.size = sizeof k; CHECK(b2.KeepOuts(0, &k) == 1 && k.id == c2 && k.count == 40 && k.seq > 0 && k.version == FLEET_KEEPOUT_VERSION, "the link: only zones that are on, all 40 corners (%d)", k.count);
+        CHECK(std::fabs(k.x[0] - 120) < 0.01f && std::fabs(k.z[0]) < 0.01f && std::string(k.name) == "Keep out 1", "its corners and name");
         CHECK(b2.KeepOuts(1, &k) == 0, "no second zone that is on");
         FleetKeepOut small; std::memset(&small, 0x5a, sizeof small); small.size = (int)offsetof(FleetKeepOut, count); CHECK(b2.KeepOuts(0, &small) == 1 && small.id == c2 && *(unsigned char*)&small.count == 0x5a, "a smaller (older) struct: nothing written past its size");
         Board b3; CHECK(b3.LoadPlan(R"({"fleetBoardPlan":1,"nextId":3,"places":[],"roads":[],"jobs":[]})", &e) && b3.KeepOutList().empty(), "an old plan loads, no zones");
@@ -4306,6 +4306,32 @@ static void TestKeepOut() {
         V2 m{pts[pts.Size() / 2][(size_t)0].Num(), pts[pts.Size() / 2][(size_t)1].Num()}; Cmd(w.board, boxJ({m + V2{-6, -6}, m + V2{6, -6}, m + V2{6, 6}, m + V2{-6, 6}}).c_str());
         for (int i = 0; i < 120; i++) w.Step(1.0 / 60);
         Json rl = StateOf(w.board)["rolls"][(size_t)0]; printf("    roll job: %s\n", rl["why"].Str().c_str()); CHECK(!rl["active"].Bool() && rl["why"].Str().find("keep-out zone") != std::string::npos, "the roll job stops for the zone");
+    }
+    {   // 6. standing right by a zone (in its margin) with the only way on through it: out of the zone's edge, never across it
+        auto walls = [](double X, double Z) { bool in = std::fabs(X) < 30 && std::fabs(Z) < 30, ring = in && (std::fabs(X) > 24 || std::fabs(Z) > 24), gap = Z < -20 && std::fabs(X) < 6; return ring && !gap ? 7.0 : 0.0; };
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, -41}, 0); NavData d; d.grid = Land(260, walls); w.board.SetNav(d); w.Step(1.0 / 60);
+        const std::vector<V2> gate{{-12, -40}, {12, -40}, {12, -18}, {-12, -18}}; Cmd(w.board, boxJ(gate, R"(,"name":"Gate")").c_str());
+        Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":0})"); auto* x = w.Find("hauler_2"); double deepest = 0;
+        Run e = Drive(w, "hauler_2", 40, [&] { if (InPoly(gate, x->p)) deepest = std::max(deepest, x->p.z + 40); }); std::string why = w.board.Runs().at("hauler_2").why;
+        printf("    standing by the zone, the way on through it: %s\n", why.c_str()); CHECK(e == Run::Blocked && why.find("keep-out zone Gate") != std::string::npos && deepest < 1, "it does not cross it (%.1f m in)", deepest);
+    }
+    {   // 7. a two-lane road 3 m from a zone's edge, driven both ways: the lane offset and the wander keep the body out of it
+        sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {-100, 0}, 90); auto* x = w.Find("hauler_2"); NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
+        Cmd(w.board, R"({"op":"road.set","name":"By the zone","oneLane":false,"pts":[[-110,0],[-40,0],[0,0],[40,0],[110,0]]})");
+        for (const std::vector<V2>& z : {std::vector<V2>{{-30, 3}, {30, 3}, {30, 30}, {-30, 30}}, std::vector<V2>{{-30, -3}, {30, -3}, {30, -30}, {-30, -30}}}) {
+            Cmd(w.board, R"({"op":"plan.clear"})"); Cmd(w.board, R"({"op":"road.set","name":"By the zone","oneLane":false,"pts":[[-110,0],[-40,0],[0,0],[40,0],[110,0]]})"); Cmd(w.board, boxJ(z).c_str()); w.Step(1.0 / 60);
+            for (int leg = 0; leg < 2; leg++) {
+                Cmd(w.board, leg ? R"({"op":"machine.goto","name":"hauler_2","x":-100,"z":0})" : R"({"op":"machine.goto","name":"hauler_2","x":100,"z":0})"); double near = 1e9;
+                Run e = Drive(w, "hauler_2", 200, [&] { near = std::min(near, clearOf(x, z)); });
+                printf("    along a road 3 m from a zone, %s: %s, the body %.1f m clear of it\n", leg ? "back" : "there", RunName(e), near); CHECK(e == Run::Parked && near > 0, "never in the zone (%.2f)", near);
+            }
+        }
+    }
+    {   // 8. no surveyed ground (routes by the roads only): a zone over the only road to the dump: it waits, naming the zone, and never enters it
+        sim::World w; w.Quarry(1, true); auto* x = w.Find("hauler_2"); const std::vector<V2> cut{{-150, -105}, {-130, -105}, {-130, -80}, {-150, -80}};
+        CHECK(Cmd(w.board, boxJ(cut, R"(,"name":"Cut works")").c_str())["ok"].Bool(), "drawn"); double near = 1e9; std::string why;
+        for (int i = 0; i < 60 * 300 && why.find("keep-out zone") == std::string::npos; i++) { w.Step(1.0 / 60); near = std::min(near, clearOf(x, cut)); why = w.board.Runs().at("hauler_2").why; }
+        printf("    no ground: %s; %.0f m clear of the zone; %d loads tipped\n", why.c_str(), near, w.board.Runs().at("hauler_2").loads); CHECK(why.find("keep-out zone Cut works") != std::string::npos && near > 0 && w.board.Runs().at("hauler_2").loads == 0, "waits, naming the zone");
     }
 }
 

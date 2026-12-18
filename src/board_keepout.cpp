@@ -54,12 +54,13 @@ void Board::KeepOutsChanged() {
         TruckRun& r = kv.second;
         if (r.planning || r.peeking) { r.planning = r.peeking = false; r.peekWay = false; if (r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark) r.ask = true; }   // (an answer from the old ground is not taken)
         if (!(r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark)) { if (r.st == Run::Blocked && !r.stuckBlocked) r.t0 = std::min(r.t0, now - 29.5); continue; }   // (stopped for want of a way: tries again at once)
-        if (!r.path.planned || r.path.pts.size() < 2) continue;
+        if (r.path.pts.size() < 2) continue;
         std::vector<V2> ahead; const double L = r.path.Length();
         for (double s = std::max(0.0, r.s + 2); s <= L; s += 1) ahead.push_back(r.path.At(s));
         ahead.push_back(r.path.pts.back().p);
         if (const KeepOut* z = KeepOutOnLine(ahead, 1.5)) {
-            ReleaseLocks(r, true); r.ask = true; r.path = Path(); r.s = 0; r.backing = r.backingIn = false; r.legWhy = "round keep-out zone " + z->name + ", again to";
+            ReleaseLocks(r, true); r.path = Path(); r.s = 0; r.backing = r.backingIn = false; r.legWhy = "round keep-out zone " + z->name + ", again to";
+            if (ground || navGrid) r.ask = true; else { r.resume = r.st; r.st = Run::Blocked; r.t0 = now - 29.5; r.why = "its way crosses keep-out zone " + z->name; }   // (no ground: StartLeg looks at the roads again)
             Log(1, "%s: its way crosses keep-out zone %s: a new one", r.name.c_str(), z->name.c_str());
         }
     }
@@ -81,7 +82,7 @@ void Board::KeepOutWorks() {
         else { std::vector<V2> pts; if (RoadLine(j.road, pts)) z = KeepOutOnLine(pts, j.width / 2 + (j.clear ? j.side : 0) + 1.5); }
         if (!z) continue;
         std::string w = why(z); j.active = false; Log(1, "%s %s", j.name.c_str(), w.c_str());
-        for (auto& kv : grades) if (kv.second.job == j.id && kv.second.st != Grade::Idle) StopGrade(kv.second, w.c_str());
+        for (auto& kv : grades) if (kv.second.job == j.id) { if (kv.second.st != Grade::Idle) StopGrade(kv.second, w.c_str()); if (j.upkeep) kv.second.why = "everything stopped"; }   // (upkeep: not started again by itself until the user does)
     }
     for (auto& g : regrades) if (g.active) {
         std::vector<V2> line = g.line; double half = (g.W > 0 ? g.W : 8) / 2 + 1.5;
