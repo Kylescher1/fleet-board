@@ -316,7 +316,7 @@ std::vector<std::vector<V2>> Board::RoadLines() {
     return o;
 }
 void Board::PumpCond() {
-    if (condOut) { std::lock_guard<std::mutex> l(condOut->mu); if (condOut->fresh) { condOut->fresh = false; conds = condOut->cond; condBusy = false; } }
+    if (condOut) { std::lock_guard<std::mutex> l(condOut->mu); if (condOut->fresh) { condOut->fresh = false; if (condOut->cond && condOut->cond->ver > condSkip) conds = condOut->cond; condBusy = false; } }
     if (!condDirty || condBusy || !navGrid) return;
     if (graphDirty || gridDirty || netBusy) return;    // a new net is on its way: it says which "auto" roads are one lane
     if (conds && now < condAt + 2 && now >= condAt) return;
@@ -335,7 +335,7 @@ void Board::PumpCond() {
         auto c = SurveyRoads(in, *grid, fine.get()); c->ver = ver;
         std::lock_guard<std::mutex> l(out->mu); out->cond = c; out->fresh = true;
     });
-    if (!ownThread) { std::lock_guard<std::mutex> l(condOut->mu); if (condOut->fresh) { condOut->fresh = false; conds = condOut->cond; condBusy = false; } }
+    if (!ownThread) { std::lock_guard<std::mutex> l(condOut->mu); if (condOut->fresh) { condOut->fresh = false; if (condOut->cond && condOut->cond->ver > condSkip) conds = condOut->cond; condBusy = false; } }
 }
 Json CondJOf(const RoadConds& c, bool hooked) {
     Json o = Json::Obj(), a = Json::Arr(); o.Set("ver", c.ver); o.Set("ms", std::round(c.ms * 10) / 10);

@@ -1985,7 +1985,7 @@ std::string Board::FreeRoadName() const {
     for (int n = 1;; n++) { std::string s = "Road " + std::to_string(n); bool used = false; for (auto& r : roads) if (r.name == s) used = true; for (auto& r : staked) if (r.name == s) used = true; if (!used) return s; }
 }
 Json Board::RoadJ(const Road& r) const {
-    Json o = Json::Obj(); o.Set("id", r.id); o.Set("name", r.name); o.Set("oneLane", r.oneLane); if (r.exact) o.Set("exact", true);
+    Json o = Json::Obj(); o.Set("id", r.id); o.Set("name", r.name); o.Set("oneLane", r.oneLane); if (r.exact) o.Set("exact", true); if (!r.from.empty()) o.Set("from", r.from);
     Json pts = Json::Arr(); for (auto& p : r.pts) { Json q = Json::Arr(); q.Push(p.x); q.Push(p.z); pts.Push(q); }
     o.Set("pts", pts); return o;
 }
@@ -2199,7 +2199,7 @@ std::string Board::State(bool full) {
         };
         for (auto& r : staked) {
             auto p = prefs.find(r.key); Road q; q.id = r.id; q.name = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; q.pts = r.pts; int lanes = p == prefs.end() ? 0 : p->second.lanes; q.oneLane = lanes != 2;
-            Json x = RoadJ(q); x.Set("src", "game"); x.Set("lanes", lanes == 0 ? "auto" : lanes == 1 ? "one" : "two"); add(x);
+            Json x = RoadJ(q); x.Set("src", "game"); x.Set("key", r.key); x.Set("lanes", lanes == 0 ? "auto" : lanes == 1 ? "one" : "two"); add(x);
         }
         for (auto& r : roads) { Json x = RoadJ(r); x.Set("src", "board"); x.Set("lanes", r.oneLane ? "one" : "two"); add(x); }
         linksOf = net; o.Set("links", Json()); o.Set("groundKnown", ground != nullptr);   // (links, roadCond: filled in below)
@@ -2341,6 +2341,8 @@ void Board::Tell(const Json& c, const Json& r, const std::string& oldName) {
         else say("changed " + name);
     }
     else if (op == "place.del" || op == "road.del" || op == "job.del") say("deleted " + name);
+    else if (op == "road.split") say("split " + name + " in two");
+    else if (op == "road.join") say("joined a road onto " + name);
     else if (op == "place.better") say("moved " + name + " to better ground");
     else if (op == "place.lineup") say("lined " + name + " up with " + r["plant"].Str());
     else if (op == "truck.send") say("sent " + c["name"].Str() + " on");
@@ -2398,6 +2400,125 @@ void Board::JobChanged(Job& j) {
 
 static Json Err(const std::string& e) { Json o = Json::Obj(); o.Set("ok", false); o.Set("error", e); return o; }
 static Json Ok() { Json o = Json::Obj(); o.Set("ok", true); return o; }
+
+// ---- editing the board's roads: names, cutting one in two, joining two
+static std::string CapUtf8(std::string t, size_t n) {   // at most n bytes, not cutting a character in two
+    if (t.size() <= n) return t;
+    size_t k = n; while (k > 0 && ((unsigned char)t[k] & 0xC0) == 0x80) k--;
+    t.resize(k); while (!t.empty() && t.back() == ' ') t.pop_back(); return t;
+}
+bool Board::RoadName(const std::string& want, int self, std::string& out, std::string& err) const {
+    const char* ws = " \t\r\n"; size_t a = want.find_first_not_of(ws), b = want.find_last_not_of(ws);
+    if (a == std::string::npos) { err = "a road needs a name"; return false; }
+    std::string s = CapUtf8(want.substr(a, b - a + 1), 40);
+    auto taken = [&](const std::string& n) {
+        for (auto& r : roads) if (r.id != self && r.name == n) return true;
+        for (auto& r : staked) { if (r.id == self) continue; auto p = prefs.find(r.key); if ((p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name) == n) return true; }
+        return false;
+    };
+    out = s;
+    for (int k = 2; taken(out); k++) { std::string suf = " (" + std::to_string(k) + ")"; out = CapUtf8(s, 40 - suf.size()) + suf; }
+    return true;
+}
+void Board::RoadWorksStop(int id, const char* why) {
+    for (auto& rj : rolls) if (rj.road == id && rj.active) EndRoll(rj, why);
+    for (auto& g : regrades) if (g.road == id && g.active) StopRegrade(g, why);
+    for (auto& j : gradeJobs) if (j.road == id && j.active && !j.feed) {
+        j.active = false; Log(1, "%s: %s", j.name.c_str(), why);
+        for (auto& kv : grades) if (kv.second.job == j.id) StopGrade(kv.second, why);
+    }
+}
+void Board::ForgetConds(int a, int b) {
+    if (conds) { auto c = std::make_shared<RoadConds>(*conds); c->roads.erase(std::remove_if(c->roads.begin(), c->roads.end(), [&](const RoadCondition& r) { return r.id == a || r.id == b; }), c->roads.end()); conds = c; }
+    condSkip = condVer; condAt = -1e9; condDirty = true;
+}
+static double PolyLenOf(const std::vector<V2>& p) { double s = 0; for (size_t i = 1; i < p.size(); i++) s += Dist(p[i - 1], p[i]); return s; }
+Json Board::RoadEdit(const std::string& op, const Json& c) {
+    auto find = [&](int id) -> Road* { for (auto& r : roads) if (r.id == id) return &r; return nullptr; };
+    auto game = [&](int id) { for (auto& r : staked) if (r.id == id) return true; return false; };
+    const int id = (int)c["id"].Num();
+    if (game(id)) return Err("this road was built in the game: copy it onto the board first, then edit the copy");
+    Road* rd = find(id); if (!rd) return Err("no such road");
+    char b[200];
+    if (op == "road.split") {
+        V2 p{c["x"].Num(), c["z"].Num()}; if (!c.Has("x") || !c.Has("z") || !std::isfinite(p.x) || !std::isfinite(p.z)) return Err("where to split it: x and z");
+        const std::vector<V2>& P = rd->pts; if (P.size() < 2) return Err("the road has no line to split");
+        std::vector<double> cum{0}; for (size_t i = 1; i < P.size(); i++) cum.push_back(cum.back() + Dist(P[i - 1], P[i]));
+        const double L = cum.back(); double best = 1e18, S = 0; size_t seg = 0; V2 q;
+        for (size_t i = 0; i + 1 < P.size(); i++) { double t = SegT(P[i], P[i + 1], p); V2 x = P[i] + (P[i + 1] - P[i]) * t; double d = Dist(p, x); if (d < best) { best = d; seg = i; q = x; S = cum[i] + Dist(P[i], x); } }
+        if (best > 6) { snprintf(b, sizeof b, "that is %.1f m from the road's line: split it on the line (6 m off at most)", best); return Err(b); }
+        if (S < 3 || L - S < 3) { snprintf(b, sizeof b, "too near the road's end (%.1f m): each part must be 3 m long or more", std::min(S, L - S)); return Err(b); }
+        std::vector<V2> a(P.begin(), P.begin() + seg + 1), rest;   // the cut: a point of the road within 0.5 m, else a new one; both parts have it
+        if (Dist(q, P[seg]) < 0.5) { rest.assign(P.begin() + seg, P.end()); S = cum[seg]; }
+        else if (Dist(q, P[seg + 1]) < 0.5) { a.push_back(P[seg + 1]); rest.assign(P.begin() + seg + 1, P.end()); S = cum[seg + 1]; }
+        else { a.push_back(q); rest.push_back(q); rest.insert(rest.end(), P.begin() + seg + 1, P.end()); }
+        std::string nm; if (c.Has("name")) { std::string e; if (!RoadName(c["name"].Str(), 0, nm, e)) return Err(e); } else nm = FreeRoadName();
+        RoadWorksStop(id, "its road was split in two: start it again");
+        Road r2 = *rd; r2.id = nextId++; r2.name = nm; r2.pts = std::move(rest); rd->pts = std::move(a);   // (the second part is on the same game road, if any: `from` too)
+        const int id2 = r2.id; const size_t at = rd - roads.data() + 1; roads.insert(roads.begin() + at, std::move(r2));
+        // what refers to the road by its id: the part its stretch is on; one across the cut keeps its longer part
+        auto stretch = [&](int& road, double& s0, double& s1, const std::string& what) {
+            if (road != id) return;
+            const double e = s1 < 0 ? L : s1;
+            if (e <= S + 0.5) { if (s1 > S) s1 = -1; return; }
+            if (s0 >= S - 0.5) { road = id2; s0 = std::max(0.0, s0 - S); s1 = s1 < 0 ? -1 : s1 - S; return; }
+            if (S - s0 >= e - S) s1 = -1; else { road = id2; s0 = 0; s1 = s1 < 0 ? -1 : s1 - S; }
+            Log(1, "%s: its stretch was across where the road was split: now on %s only", what.c_str(), find(road)->name.c_str());
+        };
+        for (auto& rj : rolls) stretch(rj.road, rj.from, rj.to, rj.name);
+        for (auto& g : regrades) stretch(g.road, g.s0, g.s1, g.name);
+        if (auto it = wear.find(id); it != wear.end()) {   // the traffic over it, shared out by length; what lies on it is read again
+            RoadWear w = it->second; w.roughOf = nullptr; w.treesOf = nullptr; w.shape = 0; w.wetAt.clear(); w.wet = 0; w.trees = 0;
+            RoadWear w2 = w; w.metres *= S / L; w2.metres *= (L - S) / L; it->second = w; wear[id2] = w2;
+        }
+        ForgetConds(id, id2); RoadsChanged();
+        Json o = Ok(); o.Set("id", id); o.Set("id2", id2); return o;
+    }
+    // road.join
+    const int id2 = (int)c["id2"].Num();
+    if (id2 == id) return Err("a road cannot be joined to itself");
+    if (game(id2)) return Err("the other road was built in the game: copy it onto the board first, then join the copy");
+    Road* r2 = find(id2); if (!r2) return Err("no such road to join (id2)");
+    if (rd->pts.size() < 2 || r2->pts.size() < 2) return Err("a road has no line to join");
+    const std::vector<V2> A = rd->pts, B = r2->pts; const double LA = PolyLenOf(A), LB = PolyLenOf(B);
+    const double dEE = Dist(A.back(), B.back()), dES = Dist(A.back(), B.front()), dSE = Dist(A.front(), B.back()), dSS = Dist(A.front(), B.front());
+    const double gapAll = std::min({dES, dEE, dSE, dSS});
+    if (gapAll > 4) { snprintf(b, sizeof b, "their ends are %.1f m apart at the nearest: two roads are joined where their ends meet (4 m or less)", gapAll); return Err(b); }
+    const bool after = std::min(dES, dEE) <= std::min(dSE, dSS);       // id2 goes on after id's end (else before its start)
+    const bool rev = after ? dEE < dES : dSS < dSE;                     // id2's points the other way round
+    std::vector<V2> Bo = B; if (rev) std::reverse(Bo.begin(), Bo.end());
+    double gap = after ? Dist(A.back(), Bo.front()) : Dist(Bo.back(), A.front());
+    std::vector<V2> J;
+    if (after) { J = A; J.insert(J.end(), Bo.begin() + (gap <= 0.5 ? 1 : 0), Bo.end()); }
+    else { J = Bo; if (gap <= 0.5) J.pop_back(); J.insert(J.end(), A.begin(), A.end()); }
+    if (gap <= 0.5) gap = 0;
+    const double offA = after ? 0 : LB + gap, offB = after ? LA + gap : 0;
+    RoadWorksStop(id, "its road was joined to another: start it again"); RoadWorksStop(id2, "its road was joined to another: start it again");
+    rd->pts = std::move(J);
+    // what refers to either road: the same stretch of the one road now
+    for (auto& rj : rolls) {
+        if (rj.road == id) { rj.from += offA; rj.to = (rj.to < 0 ? LA : rj.to) + offA; }
+        else if (rj.road == id2) { double s0 = rj.from, s1 = rj.to < 0 ? LB : rj.to; if (rev) { double t = LB - s1; s1 = LB - s0; s0 = t; } rj.road = id; rj.from = offB + s0; rj.to = offB + s1; }
+    }
+    for (auto& g : regrades) {
+        if (g.road == id) { g.s0 += offA; g.s1 = (g.s1 < 0 ? LA : g.s1) + offA; }
+        else if (g.road == id2) { double s0 = g.s0, s1 = g.s1 < 0 ? LB : g.s1; if (rev) { double t = LB - s1; s1 = LB - s0; s0 = t; } g.road = id; g.s0 = offB + s0; g.s1 = offB + s1; }
+    }
+    for (auto& j : gradeJobs) if (j.road == id2) j.road = id;
+    {   // the traffic over both, added up; what lies on it is read again
+        auto ia = wear.find(id), ib = wear.find(id2);
+        if (ib != wear.end()) {
+            RoadWear w = ia != wear.end() ? ia->second : RoadWear(); const RoadWear& o = ib->second;
+            w.metres += o.metres; w.jobs = std::max(w.jobs, o.jobs); w.graded = w.graded < 0 || o.graded < 0 ? -1 : std::min(w.graded, o.graded);
+            if (o.slowN) { w.slow = (w.slow * w.slowN + o.slow * o.slowN) / (w.slowN + o.slowN); w.slowN += o.slowN; }
+            wear[id] = w; wear.erase(id2);
+        }
+        if (auto it = wear.find(id); it != wear.end()) { RoadWear& w = it->second; w.roughOf = nullptr; w.treesOf = nullptr; w.shape = 0; w.wetAt.clear(); w.wet = 0; w.trees = 0; }
+    }
+    roads.erase(std::remove_if(roads.begin(), roads.end(), [&](const Road& r) { return r.id == id2; }), roads.end());
+    ForgetConds(id, id2); RoadsChanged();
+    Json o = Ok(); o.Set("id", id); return o;
+}
 
 Json Board::CommandLocked(const Json& c) {
     std::string op = c["op"].Str();
@@ -2509,22 +2630,27 @@ Json Board::CommandLocked(const Json& c) {
         if (!g) return Err("no such road");
         if (c.Has("pts")) return Err("this road is staked out in the game: move its grade sticks there");
         RoadPref& p = prefs[g->key];
-        if (c.Has("name") && !c["name"].Str().empty()) p.name = c["name"].Str().substr(0, 40);
+        if (c.Has("name")) { std::string nm, e; if (!RoadName(c["name"].Str(), g->id, nm, e)) return Err(e); p.name = nm; }
         if (c.Has("oneLane")) { int was = p.lanes; p.lanes = c["oneLane"].t == Json::NUL ? 0 : c["oneLane"].Bool() ? 1 : 2; if (p.lanes != was) RoadsChanged(); }
         Json o = Ok(); o.Set("id", g->id); return o;
     }
+    if (op == "road.split" || op == "road.join") return RoadEdit(op, c);
     if (op == "road.set") {
         Road* rd = nullptr; for (auto& r : roads) if (c.Has("id") && r.id == (int)c["id"].Num()) rd = &r;
-        if (!rd) { roads.push_back(Road{nextId++, "", {}, true}); rd = &roads.back(); rd->name = FreeRoadName(); }
+        if (!rd && c.Has("id") && (int)c["id"].Num() > 0) return Err("no such road");
+        // all of it is looked at before anything changes: a refused edit leaves the road as it was
+        std::vector<V2> pts;
         if (c.Has("pts")) {
-            std::vector<V2> pts;
             for (size_t i = 0; i < c["pts"].Size(); i++) { const Json& q = c["pts"][i]; V2 p{q[(size_t)0].Num(), q[(size_t)1].Num()}; if (std::isfinite(p.x) && std::isfinite(p.z) && (pts.empty() || Dist(pts.back(), p) > 0.5)) pts.push_back(p); }
-            if (pts.size() < 2) { if (rd->pts.empty()) roads.pop_back(); return Err("a road needs two points or more"); }
-            rd->pts = pts;
-        }
+            if (pts.size() < 2) return Err(rd ? "a road needs two points or more: to take it away, delete the road" : "a road needs two points or more");
+        } else if (!rd) return Err("a new road needs its points (pts), two or more");
+        std::string nm; if (c.Has("name")) { std::string e; if (!RoadName(c["name"].Str(), rd ? rd->id : 0, nm, e)) return Err(e); }
+        if (!rd) { roads.push_back(Road{nextId++, "", {}, true}); rd = &roads.back(); rd->name = FreeRoadName(); }
+        if (!pts.empty()) rd->pts = pts;
         if (c.Has("oneLane")) rd->oneLane = c["oneLane"].Bool();
         if (c.Has("exact")) rd->exact = c["exact"].Bool();
-        if (c.Has("name") && !c["name"].Str().empty()) rd->name = c["name"].Str().substr(0, 40);
+        if (c.Has("from")) rd->from = c["from"].Str().substr(0, 200);
+        if (!nm.empty()) rd->name = nm;
         RoadsChanged();
         Json o = Ok(); o.Set("id", rd->id); return o;
     }
@@ -2797,7 +2923,7 @@ Json Board::CommandLocked(const Json& c) {
             }
             for (size_t i = 0; i < p["roads"].Size(); i++) {
                 const Json& q = p["roads"][i]; Road x; x.id = (int)q["id"].Num(); if (x.id <= 0) continue;
-                x.name = q["name"].Str().substr(0, 40); x.oneLane = q["oneLane"].Bool(true); x.exact = q["exact"].Bool();
+                x.name = q["name"].Str().substr(0, 40); x.oneLane = q["oneLane"].Bool(true); x.exact = q["exact"].Bool(); x.from = q["from"].Str().substr(0, 200);
                 for (size_t k = 0; k < q["pts"].Size(); k++) {
                     double px = q["pts"][k][(size_t)0].Num(), pz = q["pts"][k][(size_t)1].Num();
                     if (std::isfinite(px) && std::isfinite(pz)) x.pts.push_back({px, pz});
