@@ -3294,7 +3294,7 @@ static void TestSureTip() {
         sim::World w; TipJob(w, true); w.Find("hauler_2")->kgHidden = true;
         TipRound r = TipOnce(w, 10000);
         printf("    not weighed: tipped %s, %.2f m off, moved %.2f m with the body up, %.1f s at the tip\n", r.tipped ? "yes" : "no", r.eUp, r.maxAhead, r.secs);
-        CHECK(r.tipped && r.raises == 2, "tipped: raised a second time for what sticks, no more (%d)", r.raises);
+        CHECK(r.tipped && r.raises == 1, "tipped: up at once and held right up, so not raised again (%d)", r.raises);
         CHECK(r.bedMoving < 6.5, "never drives with the body up: %.1f deg at most while moving", r.bedMoving);
         CHECK(r.maxAhead < 0.3, "the tail stays over the hopper: %.2f m", r.maxAhead);
         Json t = StateOf(w.board)["machines"]; Json tip; for (size_t i = 0; i < t.Size(); i++) if (t[i]["name"].Str() == "hauler_2") tip = t[i]["run"]["tip"];

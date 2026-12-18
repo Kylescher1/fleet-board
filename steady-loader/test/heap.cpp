@@ -20,8 +20,16 @@ int main() {
     // Every reverse move of the way it finds keeps its tail off the heap
     Planner pl; pl.ground = heap; Slip k; std::vector<Line> ls{Line{{0, -22}, 0}}; Room rm;
     pl.Start(s, ls, k, {}, rm, 2.0, 0); while (pl.Busy()) pl.Work(2000);
-    int revOnHeap = 0, rev = 0; for (auto& st : pl.path) if (st.dir < 0) { rev++; if (HeapBehindFn(heap, st.s)) revOnHeap++; }
+    int revOnHeap = 0, rev = 0; for (auto& st : pl.path) if (st.dir < 0) { rev++; if (HeapBehindFn(heap, st.s, &s)) revOnHeap++; }
     CHECK(pl.found, "a way found (%zu steps, %d of them backing)", pl.path.size(), rev);
     CHECK(revOnHeap == 0, "none of its backing steps puts its tail on the heap (%d did)", revOnHeap);
+    // a broad heap (12 m across, 0.7 m high) straight behind: once the rear axle is up on it, its own plane tilts with it; against
+    // where it began the heap is still seen
+    auto broad = [](V2 p, double& y) { y = p.z < -5 ? std::min(0.7, 0.35 * (-5 - p.z)) : 0; return true; };
+    Pose up{{0, -2.6}, 0, 0}; CHECK(HeapBehindFn(broad, up, &s), "climbing a broad heap backwards: still a heap against where it began");
+    // boxed in, a truck close ahead and a heap behind: it still finds a way (over the heap, there is no other), not stuck for ever
+    Planner p2; p2.ground = heap; std::vector<Box> wall{Box{{0, 5.5}, 0, 8, 1}};
+    p2.Start(s, ls, k, wall, rm, 2.0, 0); while (p2.Busy()) p2.Work(2000);
+    CHECK(p2.found, "boxed in with a heap behind: a way found all the same");
     printf("%d failed\n", fails); return fails ? 1 : 0;
 }

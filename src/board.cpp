@@ -804,7 +804,7 @@ bool Board::LineUp(TruckRun& r, const MachineView& m, const std::string& to, boo
 // not. After: a load that is weighed and has not come out is raised again and again till the body is empty (live 18 Dec: trucks left
 // the dump with most of the load still in), as long as each raise still gets some out; it gives up only after TIP_STALE raises in a
 // row that get nothing out, TIP_RAISES raises or TIP_ALL s, and then goes on all the same and says so on its card. One not weighed
-// gets a second raise. It never goes round tipping again for what is stuck in its body (LoadedNow leaves that out), the loop #28 took away.
+// gets a second raise when its body says it may not have emptied. It never goes round tipping again for what is stuck in its body (LoadedNow leaves that out), the loop #28 took away.
 static constexpr int TIP_SHAKES = 3, TIP_RAISES = 8, TIP_STALE = 2; static constexpr double TIP_ALL = 300;
 bool Board::TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const {
     plant = false; if (!GoalOf(r, gp)) return false;
@@ -868,7 +868,7 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             if (!back) { ts = plant ? 0.8 : 1.5; tt = 1e9; }
             if (std::fabs(e) <= tol && (std::fabs(side) > ts + 0.02 || std::fabs(r.poseTurn) > tt + 0.5 * DEG)) { r.tipMisses++; Log(1, "%s: %.2f m to the side of the mark at %s, %.1f deg crooked: tips there", r.name.c_str(), std::fabs(side), gp.name.c_str(), std::fabs(r.poseTurn) / DEG); }
         }
-        r.tipPh = 1; r.t0 = now; r.tipP0 = m.o.p; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; T = 0;
+        r.tipPh = 1; r.t0 = now; r.tipP0 = m.o.p; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; T = 0; r.tipKgRaise = m.o.kg;
         // (and up at once)
     }
     if (r.st == Run::Tipping && r.tipPh == 1) {
@@ -876,7 +876,7 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
         // heap against the tailgate, is shaken loose once a raise: into a hopper or over an edge the body is dropped a little and raised
         // again (a pull ahead would take the tail off the hopper); on the flat a short pull ahead, no more than 1.2 m from where it tipped
         bool up = m.o.bedKnown ? m.o.bedDeg >= (m.o.bedMax > 20 ? std::min(set.tipDeg, m.o.bedMax - 3) : set.tipDeg) : T > set.tipSeconds;
-        if (up && r.upAt < 0) { r.upAt = now; r.tipRaises++; r.kgFellAt = std::max(r.kgFellAt, now); r.riseS = T; if (r.tipKgRaise < 0) r.tipKgRaise = m.o.kg; }
+        if (up && r.upAt < 0) { r.upAt = now; r.tipRaises++; r.kgFellAt = std::max(r.kgFellAt, now); r.riseS = T; }
         if (kg && m.o.kg < r.kgLow - 60) { r.kgLow = m.o.kg; r.kgFellAt = now; }
         c.tip = 1; const bool empty = kg && m.o.kg < emptyAt, drop = r.intoPlant || r.onEdge; bool done = false;
         if (r.jerkAt >= 0) {
@@ -898,8 +898,8 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             const char* why = !m.o.bedKnown ? "its body angle is not known" : r.riseS > set.tipSeconds ? "its body was slow to go up" : !full ? "its body did not go right up" : nullptr;
             // weighed: raised again and again till it is empty, as long as each raise still gets some out (TIP_STALE raises in a row
             // that get nothing out: it is stuck for good, or the weight is wrong) and TIP_RAISES at most. Not weighed: always a second raise
-            if (kg && r.upAt >= 0) { r.tipStale = r.tipKgRaise - m.o.kg < 150 ? r.tipStale + 1 : 0; r.tipKgRaise = m.o.kg; }
-            const bool again = kg ? !empty && r.tipRaises < TIP_RAISES && r.tipStale < TIP_STALE : r.tipRaises < 2;
+            if (kg) { r.tipStale = r.tipKgRaise - m.o.kg < 150 ? r.tipStale + 1 : 0; if (r.upAt < 0) r.tipRaises++; }   // (one that never got right up counts as a raise)
+            const bool again = kg ? !empty && r.tipRaises < TIP_RAISES && r.tipStale < TIP_STALE : why && r.tipRaises < 2;
             if (again && r.tipRaises > 0 && now - r.tipT0 < std::max(3 * cap, TIP_ALL)) {   // still in it: down a little, and up again
                 if (kg) Log(1, "%s: %s still in the body: down a little and up again (raise %d)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises + 1); else Log(0, "%s: not weighed%s%s: down a little and up again, for what sticks", r.name.c_str(), why ? ", and " : "", why ? why : "");
                 r.tipPh = 2; r.t0 = now; c.tip = -1; return;
@@ -911,7 +911,7 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     }
     if (r.st == Run::Tipping && r.tipPh == 2) {   // a retry: the body part way down, then up again
         c.tip = -1; r.why = "tipping: down a little to tip again";
-        if (m.o.bedKnown ? m.o.bedDeg < 22 || T > set.tipSeconds : T > 0.4 * set.tipSeconds) { r.tipPh = 1; r.t0 = now; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgLow = m.o.kg; r.kgFellAt = now; }
+        if (m.o.bedKnown ? m.o.bedDeg < 22 || T > set.tipSeconds : T > 0.4 * set.tipSeconds) { r.tipPh = 1; r.t0 = now; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgLow = m.o.kg; r.kgFellAt = now; r.tipP0 = m.o.p; r.tipKgRaise = m.o.kg; }
         return;
     }
     // down, and never off with it up
@@ -1708,6 +1708,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         if ((r.loaded || r.sendNow || byKg) && j && !j->loader.empty() && Pouring(j->loader, r.name) && (r.pourSince < 0 || now - r.pourSince < 15)) {
             if (r.pourSince < 0) { r.pourSince = now; } r.why = "loading: the last bucket is going in"; return; }
         r.pourSince = -1;
+        if (j && !j->loader.empty() && r.bucketsIn > 0 && r.bucketsIn >= want && !Pouring(j->loader, r.name)) r.loaded = true;   // (the number lowered to what it has had: loaded)
         if (r.loaded || r.sendNow || byKg) {
             r.loaded = true; r.sendNow = false;
             if (j) StartLeg(r, m, Run::ToDump, j->dump, "loaded, to");
