@@ -38,6 +38,15 @@ With Python 3, run `python3 tools/game_perf.py dirttown.log` on a local copy of 
 
 ## Use
 
+### The side panel
+
+- **Fleet, Jobs, Places & Roads** (1, 2, 3) are its lists. The card of what you select opens under the list, and its buttons stay at the card's bottom edge while the card scrolls.
+- **Find** (/): type part of a name. Fleet finds a machine, its kind or its job. Places & Roads finds a place or a road. Esc empties the field. Fleet shows the field by itself above 8 machines, Places & Roads above 8 places and roads.
+- **Up and down arrows** walk the rows of the list, and Enter opens one. From the find field, the down arrow goes into the list.
+- **Fleet:** machines that need you come first, then the ones working, with what each does or waits for. A machine that is only ready takes one line.
+- **Jobs:** under the jobs, **Road works** and **Rolling roads** are folded to one line each until there is a job of that kind. Click the line to open it.
+- **Settings** (4) has its own find field (/): type a word, such as *lane* or *tip*, and only the settings with it stay.
+
 ### Send a machine somewhere
 
 Select a machine, then do one of these:
@@ -126,7 +135,7 @@ Each place can be dragged to move it, and turned by its round handle (Shift snap
 
 ### Grade a road with a dozer
 
-In the **Jobs** tab, under **Road works**:
+In the **Jobs** tab, under **Road works** (click the line to open it):
 
 1. Press **+ Grading job**, pick the dozer and the road (a road drawn on the board, or one staked out in the game), and set how wide a strip to grade.
 2. Press **Grade**. The dozer lifts its blade and drives to the road. Then it grades it in passes side by side: blade down going along, blade up between passes, turning on the spot at each end.
