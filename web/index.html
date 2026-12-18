@@ -156,7 +156,9 @@ canvas#ground { position: absolute; inset: 0; width: 100%; height: 100%; display
 #layerList { padding: 2px 12px 10px; } #layerList label { display: flex; align-items: center; gap: 7px; padding: 3px 0; cursor: pointer; } #layerList input { margin: 0; accent-color: var(--ink); }
 #layerList em { margin-left: auto; font-style: normal; color: var(--ink3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .k { width: 16px; height: 11px; border-radius: 3px; flex: none; border: 1px solid var(--edge); } .k-relief { background: linear-gradient(135deg,#efe3c0,#8d7a63); } .k-contours { background: repeating-linear-gradient(0deg,#f3ead4 0 2px,#8a5c32 2px 3px); } .k-trees { background: #4d7547; } .k-water { background: #5c9dbf; }
-.k-ore { background: linear-gradient(90deg,#b8401c 50%,#1f5fc4 50%); } .k-built, .rd { background: #f6d27a; border-color: #4a2c10; } .rd { width: 16px; height: 9px; border-radius: 3px; flex: none; border: 1px solid #4a2c10; display: inline-block; position: relative; } .rd.two { height: 12px; } .rd.two::after { content: ""; position: absolute; left: 2px; right: 2px; top: 4.5px; border-top: 1px dashed #4a2c10; } .k-sell { background: #1d7a46; } .k-machines { background: #9aa0a6; } .k-grid { background: var(--surface); }
+.k-ore { background: linear-gradient(90deg,#b8401c 50%,#1f5fc4 50%); } .k-built, .rd { background: #f6d27a; border-color: #4a2c10; } .rd { width: 16px; height: 9px; border-radius: 3px; flex: none; border: 1px solid #4a2c10; display: inline-block; position: relative; } .rd.two { height: 12px; } .rd.two::after { content: ""; position: absolute; left: 2px; right: 2px; top: 4.5px; border-top: 1px dashed #4a2c10; } .rd.exact::after { content: ""; position: absolute; left: 2px; right: 2px; top: 3px; border-top: 1.5px solid #4a2c10; } .k-sell { background: #1d7a46; }
+.lb3 { display: inline-block; font-size: 11px; font-weight: 600; line-height: 15px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--rule2); color: var(--ink2); background: var(--surface); white-space: nowrap; } .lb3.exact { border-color: var(--accent-line); color: var(--accent); } .lb3.two { border-style: dashed; }
+.btn.sm.on3 { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); } .k-machines { background: #9aa0a6; } .k-grid { background: var(--surface); }
 .ores { border-top: 1px solid var(--rule); margin-top: 6px; padding-top: 6px; } .ores span { display: flex; align-items: center; gap: 7px; padding: 2px 0; } .ores i { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--edge); }
 .ramp { height: 8px; border-radius: 4px; margin-top: 8px; background: linear-gradient(90deg,#99b98b,#b8cc99,#dadcaa,#ead7a4,#debc8a,#c8a27c,#e8e0d6); } .rampt { display: flex; justify-content: space-between; color: var(--ink3); font-size: var(--fs-xs); margin-top: 3px; font-variant-numeric: tabular-nums; }
 #north { position: absolute; left: 14px; top: 14px; width: 38px; height: 38px; border-radius: 50%; background: var(--float); border: 1px solid var(--rule); box-shadow: var(--shadow); pointer-events: none; } #banner.show ~ #north, #banner.show ~ #layers { top: 70px; }
@@ -611,7 +613,7 @@ let trails = {};
 let connected = false, lastOk = 0, fullAt = 0, needFull = true, everConnected = false;
 const ui = {
   tab: "fleet", tool: "select", sel: null,   // sel: {type:'machine'|'place'|'road', id}
-  oneLane: true, roadPts: [], fillPts: [], pick: null,     // pick: {job, field} — the next place made or clicked goes into that job
+  oneLane: true, roadPts: [], split: null, fillPts: [], pick: null,     // pick: {job, field} — the next place made or clicked goes into that job
   sendWho: null,                              // the machine the Send tool sends
   digLoader: null, follow: false, trails: localStorage.fbTrails !== "0", flip: localStorage.fbFlip === "1",
   labels: localStorage.fbLabels !== "0", lab: null, hover: null, logOpen: false,
@@ -662,13 +664,96 @@ let roadList = [], roadsOf = null, builtOf = null;
 const isStaked = (r) => r.src === "game" || r.id < 0;
 function allRoads() {
   if (roadsOf === S.roads && builtOf === ground.built) return roadList;
-  roadsOf = S.roads; builtOf = ground.built; roadList = [...S.roads];
-  if (!roadList.some(isStaked)) for (const r of ground.built) r.runs.forEach((run, i) => { if (run.length > 1) roadList.push({ id: -(r.area * 100 + i + 1), src: "game", old: true, name: `Road ${r.area + 1}`, oneLane: true, pts: run.map((p) => [p[0], p[1]]) }); });
+  roadsOf = S.roads; builtOf = ground.built;
+  const copied = new Set(S.roads.filter((r) => !isStaked(r) && r.from != null).map((r) => String(r.from)));   // a game road copied to the board: the copy stands for it
+  roadList = S.roads.filter((r) => !(isStaked(r) && r.key != null && copied.has(String(r.key))));
+  if (!S.roads.some(isStaked)) for (const r of ground.built) r.runs.forEach((run, i) => { if (run.length > 1) roadList.push({ id: -(r.area * 100 + i + 1), src: "game", old: true, name: `Road ${r.area + 1}`, oneLane: true, pts: run.map((p) => [p[0], p[1]]) }); });
   // no two roads show the same name: a later one gets the next free number
   const used = new Set(); let n = 1;
   for (const r of roadList) { if (r.name && !used.has(r.name)) { r.label = r.name; used.add(r.name); } else r.label = null; }
   for (const r of roadList) if (!r.label) { while (used.has("Road " + n)) n++; r.label = "Road " + n; used.add(r.label); }
   return roadList;
+}
+
+// ---- editing roads: each has a designation (one lane, two lanes, exact line) and comes from somewhere
+const canEditRoad = (r) => !!r && !r.old && !isStaked(r);
+const roadKind = (r) => (r.exact ? "exact" : r.oneLane === false ? "two" : "one");
+const ROAD_KIND = { one: "one lane", two: "two lanes", exact: "exact line" };
+const roadSrc = (r) => (r.old ? "shown only" : isStaked(r) ? "staked in the game" : r.from != null ? "copied from the game" : "drawn here");
+const roadBadge = (r) => `<span class="lb3 ${roadKind(r)}">${ROAD_KIND[roadKind(r)]}</span>`;
+const JOIN_M = 4, SPLIT_END_M = 3;   // the board's own limits: ends this close meet; no split this close to an end
+// the point of a road's line nearest to w: {p, d: how far off, at: metres from its start, i: the stretch it is on}
+function roadNear(r, w) {
+  let out = { p: r.pts[0], d: 1e18, at: 0, i: 0 }, run = 0;
+  for (let i = 0; i + 1 < r.pts.length; i++) { const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz) || 1e-9, t = Math.max(0, Math.min(1, ((w[0] - ax) * dx + (w[1] - az) * dz) / (L * L))), p = [ax + dx * t, az + dz * t], d = Math.hypot(p[0] - w[0], p[1] - w[1]); if (d < out.d) out = { p, d, at: run + t * L, i }; run += L; }
+  return out;
+}
+// the point s metres along a line, and the way the line runs there
+function roadPt(pts, s) {
+  let run = 0;
+  for (let i = 0; i + 1 < pts.length; i++) { const a = pts[i], b = pts[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (s <= run + L || i + 2 === pts.length) { const t = L ? Math.max(0, Math.min(1, (s - run) / L)) : 0; return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; } run += L; }
+  return pts[0];
+}
+// where two roads meet end to end: [{a, ae, b, be, p, d}] (ae, be: 0 the start, 1 the end)
+function roadJoints(only) {
+  const all = allRoads().filter((r) => r.pts.length > 1), out = [], end = (r, e) => (e ? r.pts[r.pts.length - 1] : r.pts[0]);
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+    const a = all[i], b = all[j]; if (only && a !== only && b !== only) continue;
+    for (const ae of [0, 1]) for (const be of [0, 1]) { const p = end(a, ae), q = end(b, be), d = Math.hypot(p[0] - q[0], p[1] - q[1]); if (d <= JOIN_M) out.push({ a, ae, b, be, p: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], d }); }
+  }
+  return out;
+}
+// the roads that r could be joined with: [{other, end: which end of r, p}]
+function roadMeets(r) { return roadJoints(r).map((j) => (j.a === r ? { other: j.b, end: j.ae, p: j.p } : { other: j.a, end: j.be, p: j.p })).filter((m) => canEditRoad(m.other)); }
+const roadSets = (r) => ({ oneLane: r.oneLane !== false, exact: !!r.exact });
+// the board has told the page about road id (so what the page knows is as new as the change that made it)
+async function untilRoad(id) { for (let i = 0; i < 25 && !S.roads.some((r) => r.id === id); i++) { needFull = true; await poll(); await new Promise((ok) => setTimeout(ok, 120)); } }
+function startSplit(id) { if (ui.tool !== "select") setTool("select"); ui.split = id; setHint(); markDirty(); renderSide(true); }
+function endSplit() { if (ui.split == null) return; ui.split = null; setHint(); markDirty(); renderSide(true); }
+async function splitRoad(id, w, loose) {
+  const r = roadById(id); if (!canEditRoad(r)) { endSplit(); return; }
+  const n = roadNear(r, w), L = runLen(r.pts);
+  if (n.d > (loose ? Math.max(6, 16 / view.s) : 1e9)) { toast("Click on the road itself, where it should break"); return; }
+  if (n.at < SPLIT_END_M || L - n.at < SPLIT_END_M) { toast("That is too near the end of the road: split it further along"); return; }
+  const label = r.label, q = await api("road.split", { id, x: n.p[0], z: n.p[1] });
+  if (!q.ok) return;
+  ui.split = null; select({ type: "road", id: q.id2 }); setHint();
+  offerUndo(`${label} split at ${Math.round(n.at)} m: the new part is open, give it its own name and lanes`, async () => { const j = await api("road.join", { id, id2: q.id2 }); if (j.ok) { select({ type: "road", id }); toast(`${label} is one road again`); } });
+}
+async function joinRoads(id, m) {
+  const a = roadById(id), b = m.other; if (!canEditRoad(a) || !canEditRoad(b)) return;
+  const aName = a.name || a.label, bName = b.name || b.label, aSet = roadSets(a), bSet = roadSets(b), at = [m.p[0], m.p[1]], aFar = m.end ? a.pts[0] : a.pts[a.pts.length - 1];
+  const q = await api("road.join", { id, id2: b.id }); if (!q.ok) return;
+  const kept = q.id ?? id; select({ type: "road", id: kept });
+  offerUndo(`${bName} joined onto ${aName}: one road now, with ${aName}'s lanes`, async () => {
+    // split it again at the old joint. The first part keeps the id, whichever road that was: the names and lanes go back by where the parts lie
+    const s = await api("road.split", { id: kept, x: at[0], z: at[1] }); if (!s.ok) return;
+    await untilRoad(s.id2);
+    const p1 = roadById(kept), p2 = roadById(s.id2), swap = p1 && p2 && roadNear(p2, aFar).d < roadNear(p1, aFar).d;
+    if (swap) { await api("road.set", { id: kept, name: bName, ...bSet }); await api("road.set", { id: s.id2, name: aName, ...aSet }); }
+    else await api("road.set", { id: s.id2, name: bName, ...bSet });
+    toast(`${aName} and ${bName} are two roads again`);
+  });
+}
+async function delRoadPoint(id, i) {
+  const r = roadById(id); if (!canEditRoad(r) || r.pts.length < 3) return;
+  const old = r.pts.map((q) => [q[0], q[1]]), q = await api("road.set", { id, pts: old.filter((_, k) => k !== i) });
+  if (q.ok) offerUndo(`Point ${i + 1} of ${r.label} deleted`, () => api("road.set", { id, pts: old }));
+}
+async function addRoadPoint2(id, w) {
+  const r = roadById(id); if (!canEditRoad(r)) return;
+  const n = roadNear(r, w), old = r.pts.map((q) => [q[0], q[1]]), pts = old.slice(); pts.splice(n.i + 1, 0, [n.p[0], n.p[1]]);
+  const q = await api("road.set", { id, pts });
+  if (q.ok) { select({ type: "road", id }); offerUndo("Point added: drag it to bend the road", () => api("road.set", { id, pts: old })); }
+}
+// a road staked in the game, copied to the board: the copy can be reshaped, split and joined, and stands for the staked one
+async function adoptRoad(id) {
+  const r = roadById(id); if (!r || !isStaked(r)) return;
+  if (r.old || r.key == null) { toast("The mod in the game is older than this page: restart the game to get the new one", true); return; }
+  const label = r.label, q = await api("road.set", { pts: r.pts.map((p) => [p[0], p[1]]), name: r.name || r.label, oneLane: r.oneLane !== false, from: r.key });
+  if (!q.ok) return;
+  select({ type: "road", id: q.id });
+  offerUndo(`${label} copied to the board: reshape it, split it and name its parts here`, async () => { if ((await api("road.del", { id: q.id })).ok) { select({ type: "road", id }); toast(`${label} is the staked road again`); } });
 }
 
 // ======================================================================================================== API
@@ -1399,8 +1484,12 @@ function drawRoads() {
   each((r, link) => { smoothLine(r.pts); cx.strokeStyle = link ? `rgba(252,232,178,${(see * .8).toFixed(2)})` : `rgba(246,210,122,${see.toFixed(2)})`; cx.lineWidth = roadW(r); cx.stroke(); });
   // two lanes: a thin broken line down the middle
   cx.setLineDash([7, 7]); cx.lineCap = "butt"; cx.lineWidth = Math.max(1, Math.min(2, view.s * .4)); cx.strokeStyle = "rgba(74,44,16,.6)";
-  for (const r of all) if (r.oneLane === false) { smoothLine(r.pts); cx.stroke(); }
-  cx.setLineDash([]); cx.lineCap = "round";
+  for (const r of all) if (r.oneLane === false && !r.exact) { smoothLine(r.pts); cx.stroke(); }
+  cx.setLineDash([]);
+  // an exact line: one unbroken line down the middle, the line that is driven
+  cx.lineWidth = Math.max(1.2, Math.min(2.4, view.s * .5)); cx.strokeStyle = "rgba(74,44,16,.8)";
+  for (const r of all) if (r.exact) { pathLine(r.pts); cx.stroke(); }
+  cx.lineCap = "round";
   // a one-lane stretch trucks hold or wait for: tinted
   // a one-lane stretch a truck holds: in that truck's colour (Plans and who waits); one trucks wait for: lightly tinted
   const taken = new Map(), waiting = new Set(), f = planFocus(); for (const s of S.sections) { if (s.users.length) taken.set(s.sec, s.users[0]); if (s.waiting.length) waiting.add(s.sec); }
@@ -1411,10 +1500,12 @@ function drawRoads() {
     const who = is[0] === "t" && machine(is.slice(1)), col = who && layers.plans ? hueOf(who) : "#e8702a", a = is === "w" ? "4d" : f && who && who !== f ? "40" : "8c";
     pathLine(r.pts.slice(i, j + 1)); cx.lineCap = "butt"; cx.strokeStyle = is === "w" ? "#c98a12" + a : col + a; cx.lineWidth = roadW(r); cx.stroke(); cx.lineCap = "round";
   }
+  drawRoadBreaks();
   for (const r of all) {
     const sel = isOn(ui.sel, r);
     if (sel) for (const p of r.pts) { const [a, b] = toS(p[0], p[1]); cx.fillStyle = "#fff"; cx.strokeStyle = isStaked(r) ? "#4a2c10" : "#2f6fb3"; cx.lineWidth = isStaked(r) ? 1.3 : 2; cx.beginPath(); cx.arc(a, b, isStaked(r) ? 3 : 5.5, 0, 7); cx.fill(); cx.stroke(); }
     const L = runLen(r.pts), hov = isOn(ui.hover, r); if (!ui.labels && !sel && !hov || L * view.s < 60 && !sel && !hov) continue;
+    if (!sel && !hov) { roadName(r, L); continue; }   // its name lies along it; the one in hand gets the full label
     const d = roadW(r) / 2 + 4, at = []; for (const [x, y] of alongRoad(r.pts, L)) at.push([x, y + d], [x, y - d - 13]);   // it may stand at a few places along the road
     mapLabels.push({ k: "r" + r.id, t: `${r.label} · ${Math.round(L)} m`, s: r.label, brief: view.s < .6 && !sel && !hov, at, c: sel ? "#1f5a99" : "#4a2c0c", b: 1, pr: sel ? 1 : hov ? 3 : 8 });
   }
@@ -1432,6 +1523,28 @@ function drawRolls() {
     cx.lineCap = "round";
     const mid = j.bays[Math.floor(j.bays.length / 2)], at = mid && mid.pts[Math.floor(mid.pts.length / 2)];
     if (at && (ui.labels || j.active)) { const [x, y] = toS(at[0], at[1]); mapLabels.push({ k: "roll" + j.id, t: `${j.name}: ${j.need ? Math.round(100 * j.got / j.need) : 0}% rolled`, s: j.name, at: [[x, y - 14]], c: "#4a3f9a", b: 1, pr: 4 }); }
+  }
+}
+// a road's name, written along it where it fits
+function roadName(r, L) {
+  const font = "700 11px system-ui", tw = textW(font, r.label), len = L * view.s; if (tw + 18 > len) return;
+  const n = len > 900 ? 2 : 1;   // a long road says it twice
+  for (let k = 0; k < n; k++) {
+    const mid = L * (n === 1 ? .5 : k ? .75 : .25), h = tw / 2 / view.s, [ax, ay] = toS(...roadPt(r.pts, mid - h)), [bx, by] = toS(...roadPt(r.pts, mid + h)), [mx, my] = toS(...roadPt(r.pts, mid));
+    if (mx < -tw || my < -tw || mx > W + tw || my > H + tw || Math.hypot(bx - ax, by - ay) < tw * .8) continue;   // off the screen, or a bend too tight to read it on
+    let ang = Math.atan2(by - ay, bx - ax); if (Math.cos(ang) < 0) ang += Math.PI;
+    cx.save(); cx.translate(mx, my); cx.rotate(ang); cx.font = font; cx.textAlign = "center"; cx.textBaseline = "middle"; cx.lineJoin = "round";
+    cx.strokeStyle = "rgba(255,246,214,.92)"; cx.lineWidth = 3.5; cx.strokeText(r.label, 0, .5); cx.fillStyle = "#4a2c0c"; cx.fillText(r.label, 0, .5); cx.restore();
+  }
+}
+// a break: where one road ends and the next begins, a bar across the road
+function drawRoadBreaks() {
+  if (view.s < .45) return;
+  for (const j of roadJoints()) {
+    const r = j.a, n = r.pts.length, e = j.ae ? r.pts[n - 1] : r.pts[0], f = j.ae ? r.pts[n - 2] : r.pts[1], [sx, sy] = toS(...j.p), [ex, ey] = toS(...e), [fx, fy] = toS(...f);
+    const l = Math.hypot(fx - ex, fy - ey) || 1, nx = -(fy - ey) / l, ny = (fx - ex) / l, h = Math.max(roadW(j.a), roadW(j.b)) / 2 + 4;
+    cx.lineCap = "round"; cx.beginPath(); cx.moveTo(sx - nx * h, sy - ny * h); cx.lineTo(sx + nx * h, sy + ny * h);
+    cx.strokeStyle = "#4a2c10"; cx.lineWidth = 5; cx.stroke(); cx.strokeStyle = "#fff"; cx.lineWidth = 2.2; cx.stroke();
   }
 }
 function alongRoad(pts, L) {   // points on the screen at a half, a third, two thirds... of a road's length
@@ -2085,6 +2198,14 @@ function drawDraft() {
     for (let i = 0; i + 1 < pts.length; i++) { const a = pts[i], b = pts[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, at = (s) => [a[0] + (b[0] - a[0]) * s / L, a[1] + (b[1] - a[1]) * s / L]; for (const [s, e] of stretchLook(a, b).bad) { pathLine([at(s), at(e)]); cx.stroke(); } }
     ui.roadPts.forEach(([x, z], i) => { const [a, b] = toS(x, z), last = i === ui.roadPts.length - 1; cx.fillStyle = last ? "#2f6fb3" : "#fff"; cx.strokeStyle = last ? "#fff" : "#2f6fb3"; cx.lineWidth = 2; cx.beginPath(); cx.arc(a, b, last ? 6 : 4.5, 0, 7); cx.fill(); cx.stroke(); });
   }
+  if (ui.split != null && mouse.w && mouse.over) {   // splitting: the break, where the click would put it
+    const r = roadById(ui.split), n = r && roadNear(r, mouse.w), L = r ? runLen(r.pts) : 0;
+    if (n && n.d <= Math.max(6, 16 / view.s)) {
+      const ok = n.at >= SPLIT_END_M && L - n.at >= SPLIT_END_M, [sx, sy] = toS(...n.p), [ax, ay] = toS(...r.pts[n.i]), [bx, by] = toS(...r.pts[n.i + 1]), l = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / l, ny = (bx - ax) / l, h = roadW(r) / 2 + 9;
+      cx.lineCap = "round"; cx.beginPath(); cx.moveTo(sx - nx * h, sy - ny * h); cx.lineTo(sx + nx * h, sy + ny * h); cx.strokeStyle = "#fff"; cx.lineWidth = 7; cx.stroke(); cx.strokeStyle = ok ? "#2f6fb3" : "#b3402f"; cx.lineWidth = 3; cx.stroke();
+      tip = ok ? `<b>Split here</b> ${Math.round(n.at)} m · ${Math.round(L - n.at)} m` : "Too near the end to split";
+    }
+  }
   const pull = drag && drag.kind === "roadpt" ? drag.id : null;
   if ((ui.tool === "road" || pull != null) && mouse.w && mouse.over) {
     const sp = snapPoint(mouse.w, pull), all = runLen(ui.roadPts), n = ui.roadPts.length; if (sp.snapped) { const [a, b] = toS(...sp); cx.strokeStyle = "#fff"; cx.lineWidth = 5; cx.beginPath(); cx.arc(a, b, 10, 0, 7); cx.stroke(); cx.strokeStyle = "#2f6fb3"; cx.lineWidth = 2.5; cx.stroke(); }
@@ -2203,6 +2324,7 @@ cv.addEventListener("pointerdown", (e) => {
   if (e.button === 1 || spaceDown) { if (spaceDown) spaceUsed = true; drag = { kind: "pan", px, py, cx: view.cx, cz: view.cz }; return; }
   if (ui.pick && pickPress(px, py)) return;
   if (ui.tool === "road") { addRoadPoint(w, e.detail >= 2); return; }
+  if (ui.split != null && ui.tool === "select") { splitRoad(ui.split, w, true); return; }
   if (ui.tool === "site") { sitePress(w, e, px, py); return; }
   if (ui.tool === "fill") { fillPress(w, px, py, e.detail >= 2); return; }
   if (ui.tool === "mpath") { mpPress(w, e.detail >= 2); return; }
@@ -2226,6 +2348,7 @@ cv.addEventListener("pointermove", (e) => {
   const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
   mouse.x = px; mouse.y = py; mouse.w = toW(px, py); mouse.over = true;
   showCoords(mouse.w);
+  if (ui.split != null) markDirty();
   if (drag) {
     if (drag.kind === "pan") { if (Math.hypot(px - drag.px, py - drag.py) > 3) { drag.moved = true; ui.follow = false; $("bFollow").classList.remove("on"); } view.cx = drag.cx - MX() * (px - drag.px) / view.s; view.cz = drag.cz - (py - drag.py) / view.s; cv.className = "grabbing"; markDirty(); return; }
     if (drag.kind === "new") { if (Math.hypot(px - drag.px, py - drag.py) > 6) drag.turned = true; if (drag.turned) drag.h = headingFrom(mouse.w[0] - drag.w0[0], mouse.w[1] - drag.w0[1]); markDirty(); return; }
@@ -2381,7 +2504,7 @@ function showTip(hit, px, py) {
     const s = siteById(hit.id); if (!s) return; html = siteTip(s);
   } else if (hit.type === "road") {
     const r = roadById(hit.id); if (!r) return;
-    html = `<b>${esc(r.label)}</b> · ${Math.round(runLen(r.pts))} m<br>${r.oneLane ? "one lane: one way at a time" : "two lanes"}${roadSlope(r, px, py)}${hit.part === "pt" ? "<br>drag the point to move it" : ""}`;
+    html = `<b>${esc(r.label)}</b> · ${Math.round(runLen(r.pts))} m<br>${r.oneLane ? "one lane: one way at a time" : "two lanes"}${roadSlope(r, px, py)}${hit.part === "pt" ? "<br>drag the point to move it" + (canEditRoad(r) ? ", right-click to delete it" : "") : ""}`;
   }
   tip.innerHTML = html; tip.style.display = "block";
   putTip(px, py);
@@ -2399,6 +2522,7 @@ function setTool(t) {
   }
   if (t !== "road" && ui.roadPts.length > 1) { const pts = ui.roadPts; offerUndo("The road you were drawing is put away", () => { setTool("road"); ui.roadPts = pts; setHint(); }); }
   if (t !== "road") ui.roadPts = [];
+  if (t !== "select") ui.split = null;
   if (t !== "site") ui.sitePts = [];
   if (t !== "fill") ui.fillPts = [];
   if (t !== "mpath") ui.mp = null;
@@ -2423,7 +2547,7 @@ function stepHint(title, steps, at, note) {
 }
 function hintButtons(list) { return `<div class="hb3">${list.map(([id, text, key, cls, off]) => `<button data-h3="${id}" class="${cls || ""}" ${off ? "disabled" : ""}>${text}${key ? ` <kbd>${key}</kbd>` : ""}</button>`).join("")}</div>`; }
 const HINT3 = {   // what the buttons in the hint do
-  cancel: () => setTool("select"), finish: () => finishRoad(), ffinish: () => finishFill(), fback: () => { ui.fillPts.pop(); setHint(); markDirty(); }, back: () => { ui.roadPts.pop(); setHint(); markDirty(); }, lane: () => { ui.oneLane = !ui.oneLane; setHint(); markDirty(); },
+  cancel: () => setTool("select"), splitoff: () => endSplit(), finish: () => finishRoad(), ffinish: () => finishFill(), fback: () => { ui.fillPts.pop(); setHint(); markDirty(); }, back: () => { ui.roadPts.pop(); setHint(); markDirty(); }, lane: () => { ui.oneLane = !ui.oneLane; setHint(); markDirty(); },
   loader: (e) => { const r = e.currentTarget.getBoundingClientRect(); pickLoaderThen(r.left, r.bottom + 4, () => {}); },
 };
 function setHint(extra) {
@@ -2444,6 +2568,7 @@ function setHint(extra) {
       + hintButtons(n ? [["finish", "Finish", "Enter", "pri", n < 2], ["back", "Undo point", "Esc"], lane] : [lane, ["cancel", "Done", "Esc"]]);
   }
   else if (ui.tool === "site") s = siteHint();
+  else if (ui.tool === "select" && ui.split != null && roadById(ui.split)) s = stepHint(`Split ${esc(roadById(ui.split).label)}`, ["Click on the road where it should break"], 0, "Each part then has its own name and lanes.") + hintButtons([["splitoff", "Cancel", "Esc"]]);
   else if (ui.tool === "mpath" || ui.tool === "way") s = manualHint();
   else if (ui.tool === "jroute") s = jrHint();
   if (extra) s = extra;
@@ -2458,6 +2583,7 @@ document.addEventListener("keydown", (e) => {   // before the other keys: Esc ba
   if (esc && ($("menu").style.display === "block" || $("modal").classList.contains("show"))) { hideMenu(); closeModal(); }
   else if (esc && drag && drag.kind !== "pan") { drag = null; needFull = true; setHint(); poll(); }   // let go of it where it was
   else if (pts) HINT3.back();
+  else if (esc && ui.split != null) endSplit();
   else if (esc && ui.tool === "site" && ui.sitePts.length) HINT3.sback();
   else if (fpts) { ui.fillPts.pop(); setHint(); markDirty(); }
   else if (esc && ui.pick && ui.tool !== "select") setTool("select");
@@ -2604,6 +2730,7 @@ function fillCard(p) {
 }
 function select(hit) {   // its card opens in the Inspector, under whichever list is open; the list marks it, and brings its row into sight
   const was = inspKey(); ui.sel = hit ? { type: hit.type, id: hit.id } : null;
+  if (ui.split != null && !(hit && hit.type === "road" && hit.id === ui.split)) { ui.split = null; setHint(); }   // splitting is of the road that is open
   if (hit && hit.type === "machine" && was !== inspKey()) ui.lab = null;
   renderSide(true); markDirty();
   const row = hit && $("pane").querySelector(hit.type === "machine" ? `[data-m="${CSS.escape(hit.id)}"]` : hit.type === "place" ? `[data-p="${hit.id}"]` : hit.type === "road" ? `[data-r="${hit.id}"]` : `[data-s="${hit.id}"]`);
@@ -2632,7 +2759,7 @@ async function deleteItem(s) {
     });
   } else if (s.type === "road") {
     const r = roadById(s.id); if (!r) return; if (isStaked(r)) { toast(STAKED); return; }
-    const keep = { name: r.name, oneLane: r.oneLane, exact: !!r.exact, pts: r.pts.map((q) => [q[0], q[1]]) }, label = r.label;
+    const keep = { name: r.name, oneLane: r.oneLane, exact: !!r.exact, pts: r.pts.map((q) => [q[0], q[1]]), ...(r.from != null ? { from: r.from } : {}) }, label = r.label;
     if (!(await api("road.del", { id: r.id })).ok) return;
     gone(); offerUndo(`${label} deleted`, async () => { const q = await api("road.set", keep); if (q.ok) { select({ type: "road", id: q.id }); toast(`${label} is back`); } });
   }
@@ -2859,6 +2986,7 @@ function openMapMenu(x, y, w) {
     items.push("-", { text: "Open it", fn: () => select(hit) });
     if (!r.old) items.push({ text: r.oneLane ? "Make it two lanes" : "Make it one lane", fn: () => api("road.set", { id: r.id, oneLane: !r.oneLane }) });
     if (!r.old && !isStaked(r)) items.push(manualRoadItem(r));
+    items.push(...roadEditItems(r, w, hit));
     items.push({ text: "Start a road here", fn: () => roadFrom(w) });
     if (!r.old && fleetMine()) {   // road work: opens the road's card at its form, set to that work
       const at = Math.round(roadAt(r, w)), rw = (mode, more) => () => { Object.assign(rwOf(r), { mode }, more || {}); select(hit); requestAnimationFrame(() => { const f = $("insp").querySelector(".rw"); if (f) f.scrollIntoView({ block: "nearest" }); }); };
@@ -2881,6 +3009,21 @@ function openMapMenu(x, y, w) {
   items.push({ html: `<span class="dot" style="background:${PLACE_COLOR.park}"></span>Park place here`, fn: () => createPlace("park", w, defaultHeading(w)) });
   items.push("-", { text: "Start a road here", fn: () => roadFrom(w) }, { html: `<span class="dot" style="background:${MP.way}"></span>Waypoint here<span class="r">W</span>`, fn: () => api("way.set", { x: w[0], z: w[1] }) });
   openMenu(x, y, items);
+}
+// what the menu of a road offers for editing it, at the spot that was clicked
+function roadEditItems(r, w, hit) {
+  if (r.old) return [];
+  if (isStaked(r)) return ["-", { text: "Make editable (copy to the board)", fn: () => adoptRoad(r.id) }, "-"];
+  const items = ["-", { head: "Edit the road" }], n = roadNear(r, w), L = runLen(r.pts), [sx, sy] = toS(w[0], w[1]);
+  let pt = hit && hit.part === "pt" ? hit.i : -1, bd = 10;
+  if (pt < 0) r.pts.forEach((q, i) => { const [a, b] = toS(q[0], q[1]), d = Math.hypot(a - sx, b - sy); if (d < bd) { bd = d; pt = i; } });
+  if (pt >= 0) items.push(r.pts.length > 2 ? { text: `Delete this point (${pt + 1} of ${r.pts.length})`, fn: () => delRoadPoint(r.id, pt) } : { no: "A road keeps its two points" });
+  else items.push({ text: "Add a point here", fn: () => addRoadPoint2(r.id, w) });
+  if (n.at < SPLIT_END_M || L - n.at < SPLIT_END_M) items.push({ no: "Too near its end to split here" });
+  else items.push({ text: `Split here: ${Math.round(n.at)} m and ${Math.round(L - n.at)} m`, fn: () => splitRoad(r.id, w) });
+  for (const m of roadMeets(r)) items.push({ text: `Join with ${m.other.label} at its ${m.end ? "end" : "start"}`, fn: () => joinRoads(r.id, m) });
+  items.push("-");
+  return items;
 }
 function roadFrom(w) { setTool("road"); ui.roadPts = [snapPoint(w)]; setHint(); }
 // what can be done with a machine. id: what the card's buttons carry (data-act), so a button finds its action whatever it says.
@@ -3845,7 +3988,7 @@ function placesHtml() {
   };
   for (const [k, title] of GROUPS3) group(k, title, S.places.filter((p) => p.kind === k).sort(byLabel((p) => p.name)), "place", placeRow3, placeCard);
   group("sites", "Ore sites", [...(S.sites || [])].sort(byLabel((s) => s.name)), "site", siteRow3, siteCard);
-  group("drawn", "Roads drawn here", roads.filter((r) => !isStaked(r)), "road", roadRow3, roadCard, "None yet. Draw one (R), or record one by driving it (right-click a machine).");
+  group("drawn", "Roads on the board", roads.filter((r) => !isStaked(r)), "road", roadRow3, roadCard, "None yet. Draw one (R), record one by driving it (right-click a machine), or copy a staked one to edit it.");
   group("staked", "Roads staked in the game", roads.filter(isStaked), "road", roadRow3, roadCard, "None yet. Stake one in the game with grade sticks.");
   h += manualWaysHtml();
   if (roads.length) h += `<div class="muted" style="padding:8px 4px 0">Trucks find their own way along these, and across gaps between them (the lighter stretches on the map). To close a gap your own way, draw a road (R) across it.</div>`;
@@ -3858,7 +4001,7 @@ function placeRow3(p) {
 }
 function roadRow3(r) {
   const bad = Math.round(r.bad || 0);
-  return `<div class="row p3" tabindex="0" data-r="${r.id}" title="Show it on the map"><span class="rd ${r.oneLane === false ? "two" : ""}"></span><div class="grow"><div class="nm">${esc(r.label)}</div><div class="sub">${r.old ? "shown only" : r.oneLane ? "one lane" : "two lanes"}${bad > 1 ? ` · <span class="pil wait">${bad} m can't be driven</span>` : ""}</div></div>${r.old ? "" : `<button class="btn sm qs" data-ren3="r${r.id}" aria-label="Rename ${esc(r.label)}">Rename</button>`}<div class="right">${Math.round(runLen(r.pts))} m</div></div>`;
+  return `<div class="row p3" tabindex="0" data-r="${r.id}" title="Show it on the map"><span class="rd ${r.exact ? "exact" : r.oneLane === false ? "two" : ""}"></span><div class="grow"><div class="nm">${esc(r.label)}</div><div class="sub">${r.old ? "shown only" : `${roadBadge(r)} ${roadSrc(r)}`}${bad > 1 ? ` · <span class="pil wait">${bad} m can't be driven</span>` : ""}</div></div>${r.old ? "" : `<button class="btn sm qs" data-ren3="r${r.id}" aria-label="Rename ${esc(r.label)}">Rename</button>`}<div class="right">${Math.round(runLen(r.pts))} m</div></div>`;
 }
 // the whole of a road on the screen, beside the cards on the map
 function showRoad(r) {
@@ -3993,17 +4136,29 @@ function openRoadWork(w) { if (w.road && roadById(w.road)) { const r = roadById(
 const flashEl = (el) => { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); };
 function roadCard(r) {
   const staked = isStaked(r), bad = Math.round(r.bad || 0);
-  let h = `<div class="card p3" data-key3="r${r.id}"><h4><span class="rd ${r.oneLane === false ? "two" : ""}"></span>${r.old ? esc(r.label) : `<input value="${esc(r.label)}" data-rname="${r.id}" maxlength="40" aria-label="road name" title="Click to rename it">`}</h4><div class="kv">`;
+  let h = `<div class="card p3" data-key3="r${r.id}"><h4><span class="rd ${r.exact ? "exact" : r.oneLane === false ? "two" : ""}"></span>${r.old ? esc(r.label) : `<input value="${esc(r.label)}" data-rname="${r.id}" maxlength="40" aria-label="road name" title="Click to rename it">`}</h4><div class="kv">`;
   if (!r.old) h += `<span>Lanes</span><span class="field"><label><input type="radio" name="lanes" data-lanes="1" ${r.oneLane ? "checked" : ""}> one</label>&nbsp; <label><input type="radio" name="lanes" data-lanes="2" ${r.oneLane ? "" : "checked"}> two</label></span>`;
-  h += `<span>Length</span><span>${Math.round(runLen(r.pts))} m</span></div>`;
+  h += `<span>Length</span><span>${Math.round(runLen(r.pts))} m</span>`;
+  if (!r.old) h += `<span>Kind</span><span>${roadBadge(r)}</span>`;
+  h += `<span>From</span><span>${roadSrc(r)}</span></div>`;
   if (r.old) h += `<div class="note">The mod in the game is older than this page and only shows this road. Restart the game, and trucks will follow it.</div>`;
   else h += `<div class="muted">${r.oneLane ? "One lane: trucks going one way take turns with those coming the other way, and wait " + (S.settings.holdDist || 12) + " m before it." : "Two lanes: trucks keep right and pass each other."}</div>`;
   h += manualRoadHtml(r);
   if (bad > 1) h += `<div class="need"><b>${bad} m of it can't be driven</b>It is too steep there, under water, or a tree or a drop is too close.</div>`;
   if (r.bayHint) { const b = r.bayHint; h += `<div class="need"><b>${b.len} m of one lane with nowhere to pass</b>Only one truck at a time can be on it, so it sets how many loads an hour the haul can make. A passing place beside ${Math.round(b.roadX)}, ${Math.round(b.roadZ)} would cut it into ${b.a} m and ${b.b} m: 30 m of level ground 4.5 m to one side of the road (a grading job makes it). ${r.lanes !== "auto" ? "This road's lanes are set by hand, so mark the place when it is made, or now if two trucks can pass there as it is." : "The board finds it by itself once the ground is there; if two trucks can pass there as it is, mark it."}<div class="btns"><button class="btn sm" data-bayshow="1">Show</button> <button class="btn sm" data-baymark="1">Mark a passing place there</button></div></div>`; }
-  h += `<div class="muted" style="margin-top:6px">${staked ? STAKED + "." : "Drag its points to reshape it. Drop a point on another road, anywhere along it, to join them."}</div>`;
+  h += roadEditHtml(r);
+  h += `<div class="muted" style="margin-top:6px">${staked ? STAKED + (r.old ? "." : ", or copy it to the board to reshape, split and join it here.") : "Drag its points to reshape it. Right-click the road to add a point, delete one, or split it there. Drop a point on another road, anywhere along it, to make them meet."}</div>`;
   h += `<div class="btns"><button class="btn sm" data-showr3="1">Show on the map</button>${staked ? "" : `<button class="btn danger sm" data-del="1">Delete</button>`}</div>`;
   return h + roadWorkHtml(r) + `</div>`;
+}
+// the card's own buttons for editing a road: split it, join it with one it meets, or copy a staked one to the board
+function roadEditHtml(r) {
+  if (r.old) return "";
+  if (isStaked(r)) return `<div class="btns" style="margin-top:6px"><button class="btn sm" data-radopt="${r.id}" title="Makes a copy on the board that you can reshape, split, join and set to an exact line. The copy stands for the staked road.">Make editable (copy to the board)</button></div>`;
+  const on = ui.split === r.id, meets = roadMeets(r);
+  let h = `<div class="btns" style="margin-top:6px"><button class="btn sm ${on ? "on3" : ""}" data-rsplit="${r.id}" aria-pressed="${on}" title="Break it into two roads, each with its own name and lanes">${on ? "Splitting: click the road…" : "Split…"}</button>`;
+  for (const m of meets) h += `<button class="btn sm" data-rjoin="${m.other.id}" title="They meet end to end: make them one road, with this one's name and lanes">Join with ${esc(m.other.label)}</button>`;
+  return h + `</div>`;
 }
 // the mod's own numbers (board.h, struct Settings; the ranges are those of Board::ReadSettings): [key, name, unit, step, from, to, normally, what it does]
 const SETTING_GROUPS = [
@@ -4169,10 +4324,13 @@ function bindIn(P) {
   P.querySelectorAll("[data-pongrade]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pongrade, onGrade: el.checked })));
   P.querySelectorAll("[data-pslope]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pslope, gradeSlope: +el.value || 0 })));
   P.querySelectorAll("[data-pgrade]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pgrade, grade: el.value === "" ? null : +el.value })));
-  P.querySelectorAll("[data-rname]").forEach((el) => (el.onchange = () => api("road.set", { id: +el.dataset.rname, name: el.value })));
+  P.querySelectorAll("[data-rname]").forEach((el) => (el.onchange = () => { const r = roadById(+el.dataset.rname), name = el.value.trim().slice(0, 40); if (!name) { el.value = r ? r.label : ""; toast("A road needs a name"); return; } if (r && name === r.label) { el.value = name; return; } api("road.set", { id: +el.dataset.rname, name }); }));
   { const rb = ui.sel && ui.sel.type === "road" ? allRoads().find((q) => q.id === ui.sel.id) : null, b = rb && rb.bayHint;   // a passing place proposed for this road
     P.querySelectorAll("[data-bayshow]").forEach((el) => (el.onclick = () => b && centerOn(b.x, b.z)));
     P.querySelectorAll("[data-baymark]").forEach((el) => (el.onclick = () => b && api("way.set", { x: b.roadX, z: b.roadZ, bay: true, name: "Passing place" }).then((q) => q.ok && toast("Passing place marked: two lanes for 36 m there", false, { ok: true })))); }
+  P.querySelectorAll("[data-rsplit]").forEach((el) => (el.onclick = () => { const id = +el.dataset.rsplit; ui.split === id ? endSplit() : startSplit(id); }));
+  P.querySelectorAll("[data-rjoin]").forEach((el) => (el.onclick = () => { const r = roadById(ui.sel.id), m = r && roadMeets(r).find((q) => q.other.id === +el.dataset.rjoin); if (m) joinRoads(r.id, m); }));
+  P.querySelectorAll("[data-radopt]").forEach((el) => (el.onclick = () => adoptRoad(+el.dataset.radopt)));
   P.querySelectorAll("[data-lanes]").forEach((el) => (el.onchange = () => api("road.set", { id: ui.sel.id, oneLane: el.dataset.lanes === "1" })));
   P.querySelectorAll("[data-del]").forEach((el) => (el.onclick = deleteSelected));
   P.querySelectorAll("[data-center]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); centerOn(p.x, p.z); }));
