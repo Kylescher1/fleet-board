@@ -1104,7 +1104,7 @@ bool Board::PullForward(TruckRun& r, const MachineView& m, const std::string& to
         V2 e = o.o.p - m.o.p; double a = Dot(e, d), w = std::fabs(Dot(o.o.p - rear, Left(gp.h)));
         if (a > -1 && a < s + 4 && w < 3.8) { if (blocked) *blocked = true; return false; }
     }
-    Path P; P.direct = true;
+    Path P; P.direct = true; P.planned = true;   // (checked over the ground above: new ground does not throw it away for a new route, which with a drawn way in went back out the whole drawn line, live 18 Dec)
     for (V2 q : fw) { PathPt t; t.p = q; t.s = P.pts.empty() ? 0 : P.pts.back().s + Dist(P.pts.back().p, q); P.pts.push_back(t); }
     for (double b = s; b > 0.01; b -= 1.5) { P.backIn.push_back(rear + d * b); } P.backIn.push_back(rear);
     if (r.st == Run::Tipping) { r.st = Run::ToDump; r.tipT0 = -1; }
