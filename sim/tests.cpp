@@ -3498,8 +3498,8 @@ static void TestStuckAtTip() {
 
 // lining up on a feeder (LineUp): backed in off the mark's line or crooked, it pulls forward along the line and backs in again until its
 // tail is within 0.2 m of the line and its back half within 3 deg (three times at most); no room ahead: it tips where it stands, counted
-struct LineRound { bool tipped = false; double side = 99, turn = 99, straight = 0; int lineups = -1, misses = -1; Json tip, jobTips; };
-static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}, std::vector<std::pair<double, double>> knocks = {{1.0, 15}}) {
+struct LineRound { bool tipped = false; double side = 99, turn = 99, straight = 0, farOut = 0; int lineups = -1, misses = -1; Json tip, jobTips; };
+static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}, std::vector<std::pair<double, double>> knocks = {{1.0, 15}}, bool drawn = false) {
     // knocked (m to the side, deg round its rear axle) as it comes onto the mark, once each time it backs in. mode 0: so; 1: the same with
     // a machine parked on the mark's line ahead of it (no room to pull forward); 2: nothing done to it (how straight it comes in by itself)
     LineRound out; sim::World w; w.board.PlanOnOwnThread(false); static sim::World* lw; lw = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* s) { printf("      [%.0f] %s\n", lw->t, s); });
@@ -3508,13 +3508,15 @@ static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}, std
     auto* x = w.Find("hauler_2"); if (geom.lf > 0) { x->geomKnown = true; x->geom = geom; }
     int load = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":0,"z":110,"h":180})")["id"].Num();
     int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":0,"z":60,"h":0})")["id"].Num();
-    char b[200]; snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump); int job = (int)Cmd(w.board, b)["id"].Num();
+    char b[200];
+    if (drawn) { snprintf(b, sizeof b, R"({"op":"place.set","id":%d,"entry":[[0,116],[0,60]],"entryRev":true})", dump); Cmd(w.board, b); }   // a drawn way in: backing 56 m along the mark's line (live: Dump 1 at the feeder)
+    snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump); int job = (int)Cmd(w.board, b)["id"].Num();
     snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", job); Cmd(w.board, b);
     if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; })) return out;
     x->kg = 10000; for (int k = 0; k < 60; k++) w.Step(1.0 / 60); Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
     const Geometry G = x->G(); const V2 mark{0, 60};
     auto pose = [&](double& side, double& turn) { V2 rear = x->p - Dir(x->hf) * G.lf - Dir(x->HR()) * G.lr, tail = rear - Dir(x->HR()) * 2.2; side = Dot(tail - mark, Left(0)); turn = Wrap(x->HR()) / DEG; };
-    size_t knocked = 0; bool armed = true, seen = false;
+    size_t knocked = 0; bool armed = true, seen = false, reground = false;
     std::function<void()> each = [&] {
         const TruckRun& r = w.board.Runs().at("hauler_2");
         if (r.backingIn && !seen) {   // the straight its planned way in ends with, along the mark's heading (front axle's points and the rear axle's)
@@ -3523,6 +3525,8 @@ static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}, std
             out.straight = len;
         }
         if (!r.backingIn) armed = true;
+        if (knocked > 0) out.farOut = std::max(out.farOut, Dist(x->p, mark));   // after it first came onto the mark: how far it goes from it to line up
+        if (drawn && knocked > 0 && !reground && !r.backingIn && r.path.direct) { reground = true; NavData d2; d2.grid = Land(300, Flat); w.board.SetNav(d2); }   // new ground while it pulls forward (live: the loader digs all the time)
         if (mode < 2 && armed && knocked < knocks.size() && r.backingIn && Dist(x->p, mark) < 2.5) {
             double turn = knocks[knocked].second * DEG, aside = knocks[knocked].first; knocked++; armed = false; V2 rear = x->p - Dir(x->hf) * G.lf - Dir(x->HR()) * G.lr;
             x->hf = Wrap(x->hf + turn); x->p = rear + Dir(x->HR()) * G.lr + Dir(x->hf) * G.lf + V2{aside, 0}; x->v = 0;   // round its rear axle, and to the side
@@ -3574,6 +3578,12 @@ static void TestLineUp() {
         sim::World* none = nullptr; (void)none; LineRound r = LineUpRound(1);
         printf("    knocked, a machine parked on its line ahead: %.2f m off, %.1f deg, %d line-ups, %d misses\n", r.side, r.turn, r.lineups, r.misses);
         CHECK(r.tipped && r.lineups == 0 && r.misses >= 1, "no room to pull forward: tips where it stands, counted as a miss (%d line-ups, %d misses)", r.lineups, r.misses);
+    }
+    {   // with a drawn way in (live 18 Dec: trucks backed in, drove all the way out to the start of the drawn line, backed in again)
+        LineRound r = LineUpRound(0, Geometry{0, 0, 0, 0}, {{1.0, 15}}, true);
+        printf("    with a drawn way in, knocked: %.2f m off, %.1f deg, after %d line-ups, %.0f m out from the mark at most\n", r.side, r.turn, r.lineups, r.farOut);
+        CHECK(r.tipped && r.lineups >= 1 && r.lineups <= 3, "lined up again (%d)", r.lineups);
+        CHECK(r.farOut < 30, "pulled forward along its line, not back out the whole drawn way: %.0f m from the mark at most", r.farOut);
     }
     {   // "Line up with feeder": the dump place's line through the feeder's anchor, its heading kept
         sim::World w; w.Add("feeder", {1.3, 110}, 0); w.Step(1.0 / 60);
