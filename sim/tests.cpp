@@ -4384,7 +4384,9 @@ static void TestKeepOut() {
     const std::vector<V2> box{{-18, -10}, {18, -10}, {18, 10}, {-18, 10}};
     auto boxJ = [](const std::vector<V2>& z, const char* extra = "") { std::string s = R"({"op":"keepout.set","pts":[)"; char b[64]; for (size_t i = 0; i < z.size(); i++) { snprintf(b, sizeof b, "%s[%.1f,%.1f]", i ? "," : "", z[i].x, z[i].z); s += b; } return s + "]" + extra + "}"; };
     // the body's corners: the front axle's middle, the rear axle's, each 1.3 m to the side
-    auto clearOf = [](sim::SimM* x, const std::vector<V2>& z) { V2 rear = x->p - Dir(x->hf) * 1.9 - Dir(x->HR()) * 3.0; double d = 1e9; for (V2 c : {x->p, rear}) for (double s : {-1.3, 1.3}) d = std::min(d, PolyDist(z, c + Left(x->hf) * s)); return d; };
+    auto clearOf = [](sim::SimM* x, const std::vector<V2>& z) { V2 rear = x->p - Dir(x->hf) * 1.9 - Dir(x->HR()) * 3.0; double d = 1e9; for (V2 c : {x->p, rear}) for (double s : {-1.5, 1.5}) d = std::min(d, PolyDist(z, c + Left(x->hf) * s)); return d; };   // (its half width 1.5 m)
+    // the planned line (from where it is on): no closer to a zone than KEEP_CLEAR, so the check under way never throws it out again
+    auto lineOf = [](Board& b, const std::vector<V2>& z) { const auto& r = b.Runs().at("hauler_2"); double d = 1e9; if (r.path.planned) for (double t = r.s + 3; t < r.path.Length() - 3; t += 1) d = std::min(d, PolyDist(z, r.path.At(t))); return d; };
     {   // 1. the straight way crosses the zone: without it the route goes through, with it round, and the truck never enters it
         auto g = MakeCostGrid(*Land(260, Flat)); auto n = BuildNet({}, g.get()); RouteAsk q; q.from = {0, -60}; q.h = 0; q.to = {0, 60}; q.hasH = false; q.radius = 9;
         RouteAnswer a = PlanRoute(q, *n, *g); double through = 1e9; for (auto& p : a.path.pts) through = std::min(through, PolyDist(box, p.p));
@@ -4462,9 +4464,12 @@ static void TestKeepOut() {
         for (const std::vector<V2>& z : {std::vector<V2>{{-30, 3}, {30, 3}, {30, 30}, {-30, 30}}, std::vector<V2>{{-30, -3}, {30, -3}, {30, -30}, {-30, -30}}}) {
             Cmd(w.board, R"({"op":"plan.clear"})"); Cmd(w.board, R"({"op":"road.set","name":"By the zone","oneLane":false,"pts":[[-110,0],[-40,0],[0,0],[40,0],[110,0]]})"); Cmd(w.board, boxJ(z).c_str()); w.Step(1.0 / 60);
             for (int leg = 0; leg < 2; leg++) {
-                Cmd(w.board, leg ? R"({"op":"machine.goto","name":"hauler_2","x":-100,"z":0})" : R"({"op":"machine.goto","name":"hauler_2","x":100,"z":0})"); double near = 1e9;
-                Run e = Drive(w, "hauler_2", 200, [&] { near = std::min(near, clearOf(x, z)); });
-                printf("    along a road 3 m from a zone, %s: %s, the body %.1f m clear of it\n", leg ? "back" : "there", RunName(e), near); CHECK(e == Run::Parked && near > 0.95, "a metre clear of the zone (%.2f)", near);
+                Cmd(w.board, leg ? R"({"op":"machine.goto","name":"hauler_2","x":-100,"z":0})" : R"({"op":"machine.goto","name":"hauler_2","x":100,"z":0})"); double near = 1e9, line = 1e9; int lost = 0; bool was = false, drawn = false;
+                Run e = Drive(w, "hauler_2", 200, [&] { near = std::min(near, clearOf(x, z)); const bool pl = w.board.Runs().at("hauler_2").path.planned; if (was && !pl) lost++; was = pl; line = std::min(line, lineOf(w.board, z));
+                    if (!drawn && std::fabs(x->p.x) < 50) { drawn = true; Json k = Cmd(w.board, boxJ({{200, 200}, {210, 200}, {210, 210}}).c_str()); Cmd(w.board, (R"({"op":"keepout.del","id":)" + std::to_string((int)k["id"].Num()) + "}").c_str()); } });   // a zone drawn (and gone) far off: the net is built again
+                printf("    along a road 3 m from a zone, %s: %s, the body %.1f m clear of it, its line %.1f m, %d new plan(s) on the way\n", leg ? "back" : "there", RunName(e), near, line, lost);
+                CHECK(e == Run::Parked && near > 0.95, "a metre clear of the zone (%.2f)", near);
+                CHECK(line > KEEP_CLEAR && lost == 0, "its line %.2f m from it, never thrown out on the way (%d)", line, lost);
             }
         }
     }
@@ -4478,8 +4483,11 @@ static void TestKeepOut() {
         CHECK(ids == std::vector<int>{a}, "the zone lists the adopted road only (%d listed)", (int)ids.size());
         CHECK(RoadOf(w.board, a)["bad"].Num() > 5, "its stretch in the zone cannot be driven: %.0f m", RoadOf(w.board, a)["bad"].Num());
         Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":100,"z":0})"); double near = 1e9;
-        Run e = Drive(w, "hauler_2", 200, [&] { near = std::min(near, clearOf(x, z)); });
-        printf("    an adopted game road through a zone: %s, the body %.1f m clear of it\n", RunName(e), near); CHECK(e == Run::Parked && near > 0.95, "round the zone, off its road, a metre clear (%.2f)", near);
+        double line = 1e9; int lost = 0; bool was = false;
+        Run e = Drive(w, "hauler_2", 200, [&] { near = std::min(near, clearOf(x, z)); line = std::min(line, lineOf(w.board, z)); const bool pl = w.board.Runs().at("hauler_2").path.planned; if (was && !pl) lost++; was = pl; });
+        printf("    an adopted game road through a zone: %s, the body %.1f m clear of it, its line %.1f m, %d new plan(s) on the way\n", RunName(e), near, line, lost);
+        CHECK(e == Run::Parked && near > 0.95, "round the zone, off its road, a metre clear (%.2f)", near);
+        CHECK(line > KEEP_CLEAR && lost == 0, "its line %.2f m from it, never thrown out on the way (%d)", line, lost);
     }
     {   // 10. standing in zone A, which overlaps B (one zone then), or in a zone against a 7 m wall: it drives out to open ground and on, never deeper
         for (int two = 0; two < 2; two++) {
@@ -4498,6 +4506,14 @@ static void TestKeepOut() {
             Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":-12,"z":0})"); auto* x = w.Find("hauler_2");
             Run e = Drive(w, "hauler_2", 200); printf("    in a zone against a wall, %.0f m from it: %s, %s\n", 24 - x0, RunName(e), w.board.Runs().at("hauler_2").why.c_str());
             CHECK(e == Run::Parked && Dist(x->p, {-12, 0}) < 2.5, "it drives out of the zone and on");
+        }
+        {   // in zone A, walled in but for a gap, and another zone (Gate) across the gap: it never drives through Gate on its way out of A
+            sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, 0}, 0); NavData d; d.grid = Land(260, walls); w.board.SetNav(d); w.Step(1.0 / 60);
+            const std::vector<V2> gate{{-9, -34}, {9, -34}, {9, -21}, {-9, -21}};
+            Cmd(w.board, boxJ({{-12, -12}, {12, -12}, {12, 12}, {-12, 12}}, R"(,"name":"A")").c_str()); Cmd(w.board, boxJ(gate, R"(,"name":"Gate")").c_str());
+            Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":-70})"); auto* x = w.Find("hauler_2"); bool inGate = false;
+            Run e = Drive(w, "hauler_2", 120, [&] { inGate = inGate || InPoly(gate, x->p); }); std::string why = w.board.Runs().at("hauler_2").why; printf("    in zone A, the only way on through zone Gate: %s\n", why.c_str());
+            CHECK(e == Run::Blocked && why.find("Gate") != std::string::npos && !inGate, "it does not cross Gate, and says so");
         }
         {   // sent deeper into the zone it stands in: refused
             sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {10, 0}, 0); NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);

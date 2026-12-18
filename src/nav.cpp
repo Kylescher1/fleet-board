@@ -175,7 +175,9 @@ struct Field {
         // the shortest way (it costs 8 times as much there)
         if (!noKeep && !g.keep.empty() && g.In(p, 4)) if (g.keep[g.At(p)]) {
             if (depth0 < 0) depth0 = soft.empty() ? 0 : g.KeepDepth(soft[0].p);
-            const double dp = g.keepDepth[g.At(p)]; if (depth0 <= 0 || dp >= FLT_MAX || dp > depth0 + 1.5) return -1;   // only out of it: never deeper in than it stands, never across it
+            // only out of it: never deeper in than it stands, and no further from where it stands than its way out is long (so
+            // never across another zone, or back into this one somewhere else)
+            const double dp = g.keepDepth[g.At(p)]; if (depth0 <= 0 || dp >= FLT_MAX || dp > depth0 + 1.5 || Dist(p, soft[0].p) > depth0 + 3) return -1;
             double m = MulIn(p, dir, false); return m < 0 ? -1 : m * 20;
         }
         return MulIn(p, dir, !noKeep);

@@ -201,10 +201,18 @@ inline bool KeepShrunk(const Footprint& fp, Box& b, double m = 0.45) {
     }
     return false;
 }
-// the keep boxes a way search from s is to keep out of: those within far m, the ones it stands by made smaller (KeepShrunk)
+// the keep boxes a way search from s is to keep out of: those within far m, the ones it stands by made smaller (KeepShrunk). A long
+// row of the inside it stands on is cut into cells first, so only the few under it are let go of (game.cpp stops a loader that
+// stands in a zone; this keeps a way search from such a place from finding a way deeper in)
 template <class B> void KeepFor(const std::vector<Box>& keep, const Pose& s, double far, double m, std::vector<B>& out) {
     const Footprint fp = Footprint::From(s, false);
-    for (Box b : keep) if (Dist(b.c, s.p) - std::max(b.hx, b.hz) < far && KeepShrunk(fp, b, m)) out.push_back(B(b));
+    for (Box b : keep) {
+        if (Dist(b.c, s.p) - std::max(b.hx, b.hz) >= far) continue;
+        Box t = b; if (KeepShrunk(fp, t, m)) { out.push_back(B(t)); continue; }
+        if (b.hx <= b.hz + 0.01) continue;
+        const double len = 2 * b.hx - 1; const int n = (int)ceil(len / 4); const double w = len / n;
+        for (int i = 0; i < n; i++) { Box c = b; c.c = b.c + Left(b.h) * (-len / 2 + w * (i + 0.5)); c.hx = w / 2 + 0.5; if (KeepShrunk(fp, c, m)) out.push_back(B(c)); }
+    }
 }
 // ---- the real ground. y at a place, or false where it is not known
 using Ground = std::function<bool(V2, double&)>;

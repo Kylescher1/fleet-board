@@ -39,5 +39,14 @@ int main() {
         Planner q2; q2.ground = flat; std::vector<Line> away{Line{{x0 - 25, -20}, PI}}; q2.Start(st, away, k, obs, rm, 2.0, 0); while (q2.Busy()) q2.Work(4000);
         CHECK(q2.found, "and it can still get away from it");
     }
+    // standing in it already, 3 to 6 m in (game.cpp stops it there and says so): a way search from there finds no way deeper in
+    for (double z0 : {14.0, 16.0}) {
+        Pose st{{0, z0}, 0, 0}; std::vector<Box> obs; KeepFor(sb, st, 35, 0.45, obs);
+        Planner p; p.ground = flat; std::vector<Line> deep{Line{{0, 38}, 0}}; p.Start(st, deep, k, obs, rm, 2.0, 0); while (p.Busy()) p.Work(4000);
+        double far = 0; for (auto& q : p.path) far = std::max(far, q.s.p.z);
+        CHECK(!p.found, "standing %.0f m into it: no way 20 m deeper (%s, %.1f m in at most)", z0 - 10, p.found ? "found one" : "none", far - 10);
+        Planner q; q.ground = flat; std::vector<Line> along{Line{{14, z0}, PI / 2}}; q.Start(st, along, k, obs, rm, 2.0, 0); while (q.Busy()) q.Work(4000);
+        CHECK(!q.found, "nor 14 m along inside it (%s)", q.found ? "found one" : "none");
+    }
     printf("%d failed\n", fails); return fails ? 1 : 0;
 }
