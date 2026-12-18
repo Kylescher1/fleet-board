@@ -193,7 +193,7 @@ void Board::WearTick() {
     struct L { int id; std::vector<V2> pts; double len; };
     std::vector<L> ls;
     for (auto& r : roads) if (r.pts.size() >= 2) ls.push_back({r.id, r.pts, LineLen(r.pts)});
-    for (auto& r : staked) if (r.pts.size() >= 2) ls.push_back({r.id, r.pts, LineLen(r.pts)});
+    for (auto& r : staked) if (r.pts.size() >= 2 && !Adopted(r.key)) ls.push_back({r.id, r.pts, LineLen(r.pts)});
     for (auto& l : ls) {
         RoadWear& w = wear[l.id];
         double shape = l.pts.size(); for (size_t i = 0; i < l.pts.size(); i++) shape += (l.pts[i].x * 1.31 + l.pts[i].z * 2.17) * (i + 1);
