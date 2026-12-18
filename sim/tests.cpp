@@ -1507,23 +1507,19 @@ static void TestStuck() {
     {   // a stump on the straight line
         sim::World w; world(w, nullptr); w.rocks.push_back({{-2.2, 0}, 0.8}); StuckRes r = GoStuck(w, there, 300, false); Said("a stump on the way", r);
         CHECK(r.end == Run::Parked && Dist(w.Find("hauler_2")->p, {0, 60}) < 2.2, "gets round the stump"); CHECK(r.longest < 7, "stops pushing soon: %.1f s", r.longest); CHECK(r.blocked == 0, "not blocked on the way");
-        // and set down where it started, twice more: the stump is known now
-        for (int k = 0; k < 2; k++) {
-            auto* x = w.Find("hauler_2"); x->p = {0, -60}; x->hf = 0; x->g = 0; x->v = 0; for (int i = 0; i < 60; i++) w.Step(1.0 / 60);
-            StuckRes b = GoStuck(w, k ? there : R"({"op":"machine.goto","name":"hauler_2","x":0.5,"z":60})", 300, false); Said("the same way again", b);
-            CHECK(b.end == Run::Parked && b.stucks == 0 && b.longest < 1, "the stump is remembered");
-        }
+        // what it got stuck on is its own, for that trip only: nothing on the map for the others, and forgotten once it got there
+        // (live 18 Dec: the board-wide "bad ground" taken away). Set down where it started: it finds its way round again
+        CHECK(!StateOf(w.board).Has("badSpots"), "no bad ground on the map");
+        CHECK(w.board.Runs().at("hauler_2").stuckSpots.empty(), "forgotten once it got there");
+        { auto* x = w.Find("hauler_2"); x->p = {0, -60}; x->hf = 0; x->g = 0; x->v = 0; for (int i = 0; i < 60; i++) w.Step(1.0 / 60);
+          StuckRes b = GoStuck(w, there, 300, false); Said("the same way again", b);
+          CHECK(b.end == Run::Parked && b.blocked == 0 && b.stucks <= 2, "gets round it again (%d stucks)", b.stucks); }
     }
     {   // a bank the map does not have: 6 m up over 6 m, across the way
         sim::World w; auto truth = Land(300, [](double x, double z) { return std::fabs(x) < 12 ? 6 * Cl(std::min((z + 6) / 6, (14 - z) / 6), 0, 1) : 0.0; }); w.hills = MakeCostGrid(*truth); world(w, nullptr);
         double ymax = 0; StuckRes r = GoStuck(w, there, 300, false, [&] { ymax = std::max(ymax, w.Find("hauler_2")->y); }); Said("a bank across the way", r, &w.board); printf("    highest %.1f m\n", ymax); auto* x = w.Find("hauler_2");
         CHECK(r.end == Run::Parked && Dist(x->p, {0, 60}) < 2.2, "gets round the bank"); CHECK(r.longest < 7, "stops pushing soon: %.1f s", r.longest);
-        Json s = StateOf(w.board); printf("    remembered: %s\n", s["badSpots"].Dump().c_str()); CHECK(s["badSpots"].Size() >= 1, "the bank is on the map");
-        // its own ruts where it spun: the spot is still there (two wheel tracks 0.5 m deep across where it got stuck)
-        { NavData r2; r2.grid = Land(300, [](double x, double z) { return std::fabs(std::fabs(x) - 0.9) < 0.5 && z > -14 && z < 2 ? -0.5 : 0.0; }); w.board.SetNav(r2); for (int i = 0; i < 30; i++) w.Step(1.0 / 60);
-          CHECK(StateOf(w.board)["badSpots"].Size() >= 1, "ruts of its own: still remembered"); }
-        // the survey sees the ground there now: the spot is no longer needed
-        NavData d; d.grid = truth; w.board.SetNav(d); for (int i = 0; i < 30; i++) w.Step(1.0 / 60); CHECK(StateOf(w.board)["badSpots"].Size() == 0, "the ground changed there: forgotten");
+        CHECK(!StateOf(w.board).Has("badSpots"), "no bad ground on the map");
     }
     {   // a ramp the map knows, but wet: the wheels spin on it. A long gentle ramp to the side is firm
         auto step = Land(400, [](double x, double z) { double len = std::fabs(x) < 14 ? 20 : x > 40 && x < 75 ? 75 : 3; return 6 * Cl((z + len / 2) / len, 0, 1); });
@@ -1552,10 +1548,8 @@ static void TestStuck() {
         Said("someone behind it when it backs out", r); printf("    waited %.0f s for them; its tail no nearer than %.1f m to them while it backed\n", waited, near);
         CHECK(put > 0 && near > 4 && waited > 20, "never backs at a person: %.1f m", near); CHECK(r.end == Run::Parked, "gets there once they have gone");
     }
-    {   // learned spots expire
-        sim::World w; world(w, nullptr); w.rocks.push_back({{-2.2, 0}, 0.8}); GoStuck(w, there, 300, false); size_t n = StateOf(w.board)["badSpots"].Size();
-        w.t += 3 * 3600; w.Step(1.0 / 60); size_t later = StateOf(w.board)["badSpots"].Size(); printf("    %zu spots remembered, %zu three hours later\n", n, later); CHECK(n >= 1 && later == 0, "forgotten in time");
-        GoStuck(w, back, 300, false); CHECK(Cmd(w.board, R"({"op":"stuck.clear"})")["ok"].Bool() && StateOf(w.board)["badSpots"].Size() == 0, "and can be cleared from the page");
+    {   // an older page that still asks to clear the bad ground: no harm
+        sim::World w; world(w, nullptr); CHECK(Cmd(w.board, R"({"op":"stuck.clear"})")["ok"].Bool(), "stuck.clear still answers");
     }
 }
 
@@ -3319,6 +3313,16 @@ static void TestSureTip() {
         CHECK(!LogHas(w.board, "stayed in the body"), "not flagged as stuck");
         CHECK(r.bedMoving < 6.5, "never drives off with the body up: %.1f deg", r.bedMoving);
     }
+    {   // a tonne that hangs at the tailgate while the body is up (not weighed then) and slides back in as it comes down: weighed again
+        // with the body down and raised again, not driven off with it (live 18 Dec: 1.0 t of 11.4 t, 0.5 t of 3.8 t, after one raise)
+        sim::World w; TipJob(w, true); auto* x = w.Find("hauler_2");
+        TipRound r = TipOnce(w, 11400, [](sim::SimM& m) { m.backKg = 1000; });
+        printf("    1 t that slides back in as the body comes down: %d raises, %.0f kg left, %.1f s at the tip\n", r.raises, x->kg, r.secs);
+        CHECK(r.tipped && x->kg < 500, "emptied: %.0f kg left", x->kg);
+        CHECK(r.raises >= 2, "raised again once it came back: %d raises", r.raises);
+        CHECK(LogHas(w.board, "came back into the body"), "said why");
+        CHECK(r.bedMoving < 6.5, "never drives off with the body up: %.1f deg", r.bedMoving);
+    }
     {   // the game does not say what is in the body: by the body's angle and time; into a feeder it never pulls ahead
         sim::World w; TipJob(w, true); w.Find("hauler_2")->kgHidden = true;
         TipRound r = TipOnce(w, 10000);
@@ -3498,8 +3502,8 @@ static void TestStuckAtTip() {
 
 // lining up on a feeder (LineUp): backed in off the mark's line or crooked, it pulls forward along the line and backs in again until its
 // tail is within 0.2 m of the line and its back half within 3 deg (three times at most); no room ahead: it tips where it stands, counted
-struct LineRound { bool tipped = false; double side = 99, turn = 99, straight = 0; int lineups = -1, misses = -1; Json tip, jobTips; };
-static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}, std::vector<std::pair<double, double>> knocks = {{1.0, 15}}) {
+struct LineRound { bool tipped = false; double side = 99, turn = 99, straight = 0, farOut = 0; int lineups = -1, misses = -1; Json tip, jobTips; };
+static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}, std::vector<std::pair<double, double>> knocks = {{1.0, 15}}, bool drawn = false) {
     // knocked (m to the side, deg round its rear axle) as it comes onto the mark, once each time it backs in. mode 0: so; 1: the same with
     // a machine parked on the mark's line ahead of it (no room to pull forward); 2: nothing done to it (how straight it comes in by itself)
     LineRound out; sim::World w; w.board.PlanOnOwnThread(false); static sim::World* lw; lw = &w; if (getenv("FLEET_LOG")) w.board.SetLog([](const char* s) { printf("      [%.0f] %s\n", lw->t, s); });
@@ -3508,13 +3512,15 @@ static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}, std
     auto* x = w.Find("hauler_2"); if (geom.lf > 0) { x->geomKnown = true; x->geom = geom; }
     int load = (int)Cmd(w.board, R"({"op":"place.set","kind":"load","x":0,"z":110,"h":180})")["id"].Num();
     int dump = (int)Cmd(w.board, R"({"op":"place.set","kind":"dump","x":0,"z":60,"h":0})")["id"].Num();
-    char b[200]; snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump); int job = (int)Cmd(w.board, b)["id"].Num();
+    char b[200];
+    if (drawn) { snprintf(b, sizeof b, R"({"op":"place.set","id":%d,"entry":[[0,116],[0,60]],"entryRev":true})", dump); Cmd(w.board, b); }   // a drawn way in: backing 56 m along the mark's line (live: Dump 1 at the feeder)
+    snprintf(b, sizeof b, R"({"op":"job.set","load":%d,"dump":%d,"addTruck":"hauler_2"})", load, dump); int job = (int)Cmd(w.board, b)["id"].Num();
     snprintf(b, sizeof b, R"({"op":"job.start","id":%d})", job); Cmd(w.board, b);
     if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Loading; })) return out;
     x->kg = 10000; for (int k = 0; k < 60; k++) w.Step(1.0 / 60); Cmd(w.board, R"({"op":"truck.send","name":"hauler_2"})");
     const Geometry G = x->G(); const V2 mark{0, 60};
     auto pose = [&](double& side, double& turn) { V2 rear = x->p - Dir(x->hf) * G.lf - Dir(x->HR()) * G.lr, tail = rear - Dir(x->HR()) * 2.2; side = Dot(tail - mark, Left(0)); turn = Wrap(x->HR()) / DEG; };
-    size_t knocked = 0; bool armed = true, seen = false;
+    size_t knocked = 0; bool armed = true, seen = false, reground = false;
     std::function<void()> each = [&] {
         const TruckRun& r = w.board.Runs().at("hauler_2");
         if (r.backingIn && !seen) {   // the straight its planned way in ends with, along the mark's heading (front axle's points and the rear axle's)
@@ -3523,6 +3529,8 @@ static LineRound LineUpRound(int mode, Geometry geom = Geometry{0, 0, 0, 0}, std
             out.straight = len;
         }
         if (!r.backingIn) armed = true;
+        if (knocked > 0) out.farOut = std::max(out.farOut, Dist(x->p, mark));   // after it first came onto the mark: how far it goes from it to line up
+        if (drawn && knocked > 0 && !reground && !r.backingIn && r.path.direct) { reground = true; NavData d2; d2.grid = Land(300, Flat); w.board.SetNav(d2); }   // new ground while it pulls forward (live: the loader digs all the time)
         if (mode < 2 && armed && knocked < knocks.size() && r.backingIn && Dist(x->p, mark) < 2.5) {
             double turn = knocks[knocked].second * DEG, aside = knocks[knocked].first; knocked++; armed = false; V2 rear = x->p - Dir(x->hf) * G.lf - Dir(x->HR()) * G.lr;
             x->hf = Wrap(x->hf + turn); x->p = rear + Dir(x->HR()) * G.lr + Dir(x->hf) * G.lf + V2{aside, 0}; x->v = 0;   // round its rear axle, and to the side
@@ -3574,6 +3582,12 @@ static void TestLineUp() {
         sim::World* none = nullptr; (void)none; LineRound r = LineUpRound(1);
         printf("    knocked, a machine parked on its line ahead: %.2f m off, %.1f deg, %d line-ups, %d misses\n", r.side, r.turn, r.lineups, r.misses);
         CHECK(r.tipped && r.lineups == 0 && r.misses >= 1, "no room to pull forward: tips where it stands, counted as a miss (%d line-ups, %d misses)", r.lineups, r.misses);
+    }
+    {   // with a drawn way in (live 18 Dec: trucks backed in, drove all the way out to the start of the drawn line, backed in again)
+        LineRound r = LineUpRound(0, Geometry{0, 0, 0, 0}, {{1.0, 15}}, true);
+        printf("    with a drawn way in, knocked: %.2f m off, %.1f deg, after %d line-ups, %.0f m out from the mark at most\n", r.side, r.turn, r.lineups, r.farOut);
+        CHECK(r.tipped && r.lineups >= 1 && r.lineups <= 3, "lined up again (%d)", r.lineups);
+        CHECK(r.farOut < 30, "pulled forward along its line, not back out the whole drawn way: %.0f m from the mark at most", r.farOut);
     }
     {   // "Line up with feeder": the dump place's line through the feeder's anchor, its heading kept
         sim::World w; w.Add("feeder", {1.3, 110}, 0); w.Step(1.0 / 60);

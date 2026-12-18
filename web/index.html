@@ -1886,15 +1886,8 @@ function drawPlaces() {
     if (ui.labels || sel || hov) mapLabels.push({ k: "p" + p.id, t: p.name + (p.kind === "dig" && p.grade != null ? ` · to ${p.grade} m` : "") + (p.kind === "dig" && (p.gradeGroup ?? -1) >= 0 ? ` · ${STICK_COLOURS[p.gradeGroup]} sticks` : p.kind === "dig" && p.onGrade ? " · on grade" : ""), s: p.name, brief: view.s < .9 && !sel && !hov, box, pr: sel ? 1 : hov ? 3 : 5, force: sel || hov, chip: sel ? SEL_CHIP : { bg: "rgba(255,253,247,.94)", fg: shade(col, -38), line: col } });
   }
 }
-// ground a truck got stuck on that the map does not show (a stump, a bank, mud): every route keeps clear of it for a while.
-// And where a blocked truck got stuck
+// where a blocked truck got stuck (the board-wide "bad ground" circles were taken away, 18 Dec)
 function drawBadSpots() {
-  for (const b of S.badSpots || []) {
-    const [sx, sy] = toS(b.x, b.z), r = Math.max(7, b.r * view.s); if (sx < -200 || sy < -200 || sx > W + 200 || sy > H + 200) continue;
-    cx.setLineDash([5, 4]); cx.strokeStyle = "rgba(255,252,243,.8)"; cx.lineWidth = 3.5; cx.beginPath(); cx.arc(sx, sy, r, 0, 7); cx.stroke();
-    cx.strokeStyle = "#c0392b"; cx.lineWidth = 1.8; cx.stroke(); cx.setLineDash([]); mapMark(sx, sy, "#c0392b", "bad", 6);
-    if (ui.labels || view.s > 2.5) mapLabels.push({ k: "bad" + b.id, t: `Bad ground: ${nice(b.by)} got stuck here`, s: "Bad ground", brief: view.s < .9, box: [sx, sy, r, r], pr: 6, chip: { bg: "rgba(255,253,247,.94)", fg: "#8e2a20", line: "#c0392b" } });
-  }
   for (const m of S.machines) { const q = m.run && m.run.st === "blocked" && m.run.stuckAt; if (q) { const [sx, sy] = toS(q[0], q[1]); mapMark(sx, sy, "#c0392b", "bad", 9); } }
 }
 // a trip: a machine on its way to a point it was sent to (not a leg of a job)

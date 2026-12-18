@@ -342,6 +342,7 @@ struct TruckRun {
     // the rear axle); a stricter way asked for (as if loaded: gentle climbs, firm ground; a wider berth); blocked by it, and how often;
     // headway: where it was headT ago, and the last machine that held it up (blocker, blockerT): no headway behind one for long, it goes round
     int unstuck = 0; double standT = -1; double pushT = -1, tryT = 0, tryAt = 0, headT = -1, blockerT = -1; V2 headP; std::string blocker; bool freeing = false; std::vector<V2> freeLine; double freeT = 0; bool strict = false, stuckBlocked = false; int blockedN = 0; double retryIn = 30;
+    std::vector<std::pair<V2, double>> stuckSpots;   // where it got stuck on this trip: its own next ways keep clear of it (only its own, and only till it gets there; live 18 Dec the board-wide "bad ground" was taken away)
     int backTries = 0;               // how often it stalled backing out and looked for another way
     // making way (MakeWay): it waits (its turn, a one-lane road) where another, going elsewhere, has to pass. It keeps its wait clear of that
     // one's way (clearOf, while clearUntil), and if it already stands in it, backs up its own route (wayLine, for the rear axle) to wayS
@@ -354,7 +355,7 @@ struct TruckRun {
     // up until the load is out; a load that will not come out gets two more raises at most, then the truck goes on and says so
     int tipPh = 0;                   // 0: checking where it stands, 1: body up and emptying
     double tipT0 = -1;               // when this tip began (one clock over all its raises)
-    int tipCreeps = 0, tipRaises = 0, tipMisses = 0, creepDir = 0, tipStale = 0; double tipKgRaise = -1; double creepAt = -1, creepPushT = -1, kgFirst = -1; V2 tipP0;
+    int tipCreeps = 0, tipRaises = 0, tipMisses = 0, creepDir = 0, tipStale = 0; double tipKgRaise = -1, kgDown = -1, downAt = -1; double creepAt = -1, creepPushT = -1, kgFirst = -1; V2 tipP0;
     bool intoPlant = false;          // it tips into a feeder or crusher: no forward shakes, the tail stays over the hopper
     double tipCarried = 0; bool tipKgKnown = false;   // what it came with (weight, or the loader's buckets) and whether that was weighed
     double estKg = 0;                // what the loader put in: its buckets' weights (the body's weight is often not known)
@@ -375,7 +376,6 @@ struct TruckRun {
     int relevels = 0; double leanSince = -1; std::vector<V2> levelTried;   // backing in: pulled forward to back in again (twice at most); how often it could not; since when it pushes and does not move
 };
 // ground a truck got stuck on that the map did not show (a stump, a bank, mud): kept for a while, and every route keeps clear of it
-struct BadSpot { int id = 0; V2 p; double r = 5, t = 0, until = 0; int hits = 1; std::string by, what; };
 struct LoaderRun {
     std::string name; int job = 0;
     FleetLoaderReport rep{}; double repT = -1;   // the last report from Steady Loader (fleet_link.h)
@@ -669,11 +669,10 @@ private:
     void StepTruck(TruckRun& r, const MachineView& m, Controls& c);
     double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax);
     double ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what);
-    std::vector<BadSpot> badSpots; int nextBad = 1;
     void Unstick(TruckRun& r, const MachineView& m, Controls& c, const char* how); bool Freeing(TruckRun& r, const MachineView& m, Controls& c);
     bool KeepClear(TruckRun& r, const MachineView& m, double L, double& sStop); void MakingWay(TruckRun& r, const MachineView& m, Controls& c);
     double ClearOfClaim(const TruckRun& r, const Claim& B, double upTo, double down) const;
-    void LearnBad(const TruckRun& r, V2 at, const char* what); void ForgetChanged(const CostGrid& was, const CostGrid& now);
+    void LearnBad(TruckRun& r, V2 at, const char* what); void ForgetChanged(const CostGrid& was, const CostGrid& now);
     bool Predict(const std::string& name, const MachineView& o, double t, V2& p, double& h, double& g) const;   // where it will be in t s
     bool PlanFor(const std::string& loader, double& horizon) const;   // its plan is fresh (FleetBoardPutPlan)
     struct ParkState { bool on = false; double stillSince = -1, seen = -1; int ons = 0, offs = 0; }; std::map<std::string, ParkState> parkHold;
