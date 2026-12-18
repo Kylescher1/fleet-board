@@ -169,6 +169,16 @@ inline bool StandAtFn(const G& g, const Pose& s, double& pitch, double& roll) {
     pitch = atan((y[0] + y[1] - y[2] - y[3]) / (4 * HALF)); roll = std::max(fabs(atan((y[0] - y[1]) / 2.2)), fabs(atan((y[2] - y[3]) / 2.2))); return true;
 }
 template <class G> inline double SteepFn(const G& g, const Pose& s) { double p, r; return StandAtFn(g, s, p, r) ? std::max(fabs(p), 1.4 * r) : 0; }
+// a heap behind it: backing, would its tail go up onto a pile of dirt? The ground 1.6 m behind its rear axle against the plane it stands
+// on now (so a ramp is no heap): more than HEAP_RISE m above it on any of three lines across. (live 18 Dec: it backed up onto spilt dirt)
+constexpr double HEAP_RISE = 0.4, HEAP_BACK = 1.6;
+template <class G> inline bool HeapBehindFn(const G& g, const Pose& s) {
+    double pitch, roll; if (!StandAtFn(g, s, pitch, roll)) return false;
+    double rh = s.h - s.g; V2 rf = Dir(rh), rl = Left(rh), r = s.p - Dir(s.h) * HALF - rf * HALF;
+    for (double x : {-1.1, 0.0, 1.1}) { double ya, yt; if (!g(r + rl * x, ya) || !g(r - rf * HEAP_BACK + rl * x, yt)) continue; if (yt - (ya - tan(pitch) * HEAP_BACK) > HEAP_RISE) return true; }
+    return false;
+}
+inline bool HeapBehind(const Ground& g, const Pose& s) { return g && HeapBehindFn(g, s); }
 inline bool StandAt(const Ground& g, const Pose& s, double& pitch, double& roll) { return g && StandAtFn(g, s, pitch, roll); }
 inline double Steep(const Ground& g, const Pose& s) { double p, r; return StandAt(g, s, p, r) ? std::max(fabs(p), 1.4 * r) : 0; }   // leaning sideways is worse
 // ---- the way there: a search (hybrid A*) over short forward and reverse moves the loader can really make, until a
@@ -224,6 +234,7 @@ public:
                 for (int q = 0; q < 4 && ok; q++) { Move(m.s, dir * SEG / 4, 1.6, g, k); if ((q & 1) && (!room.In(m.s.p) || !ClearFast(m.s, obs, false, MARGIN))) ok = false; }
                 if (!ok) continue;
                 double st = Steep(ground, m.s); if (st > steepMax) continue;
+                if (dir < 0 && HeapBehind(ground, m.s)) continue;   // never backs up onto a pile of dirt
                 m.cost = c.cost + SEG * (dir < 0 ? 1.1 : 1) + SEG * 3 * Cl((st - 6 * DEG) / (10 * DEG), 0, 1.5) + (c.dir && c.dir != dir ? 5 : 0) + 0.5 * fabs(g - c.g);
                 if (nodes.size() >= 90000 || !Put(Key(m))) continue;
                 nodes.push_back(m); open.push_back({m.cost + Guess(m.s), (int)nodes.size() - 1}); std::push_heap(open.begin(), open.end());
@@ -372,7 +383,7 @@ public:
     bool WaitsForRoom() const { return boxed > 0 && leg == THINK; }
     bool Start(const In& in) {
         if (!dig.set) { Say("Set the dig place first"); return false; }
-        st = Stats(); why.clear(); contactKnown = false; footN = 0; advanced = 0; for (auto& l : lanes) l = Lane(); doneTruck = loadTruck = -1; bucketsIn = 0; emptyN = 0; nB = 0; tryN = 0; held = false; holdT = 0; stuck = 0; iv = 0; honkT = 0; more = 0; noWay = 0;
+        st = Stats(); why.clear(); heapSaid = false; contactKnown = false; footN = 0; advanced = 0; for (auto& l : lanes) l = Lane(); doneTruck = loadTruck = -1; bucketsIn = 0; emptyN = 0; nB = 0; tryN = 0; held = false; holdT = 0; stuck = 0; iv = 0; honkT = 0; more = 0; noWay = 0;
         leg = THINK; thinking = false; boxed = 0; rest0 = 0; freed = 0; tried.clear(); loose[0] = loose[1] = 0; escN = 0; failedAt.clear(); keeper = WayKeeper();
         if (OverTruck(in)) { Pose s{in.org + Dir(in.h) * AXLE_Z, in.h, in.g}; line = {s.p, in.h}; dumpLift = in.lift; Go(LEAVE, "starting with the bucket over a truck"); } else
         if (in.kg > 0.5 * cfg.bucketKg) Go(BACKED(in) ? WAIT : BACK, "starting with a full bucket"); else { PickLane(); Go(TO_DIG, "start"); NewDrive(); }
@@ -637,7 +648,8 @@ private:
     double T() const { return t - t0; }
     bool BACKED(const In& in) const { return Along(DigLine(0), in.org) < -cfg.backOut; }
     double LaneOff(int i) const { return i == 0 ? 0 : i == 1 ? cfg.side : -cfg.side; }
-    void Log(const char* f, ...) { if (!log) return; char b[400]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); log(b); }
+    mutable bool heapSaid = false;
+    void Log(const char* f, ...) const { if (!log) return; char b[400]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); log(b); }
     void Say(const char* m) { if (toast) toast(m); Log("%s", m); }
     void Go(St s, const char* w) { Log("%s -> %s (%s)", Name(state), Name(s), w); state = s; t0 = t; holdHinge = false; shakeT = 0; stuck = 0; }
     void Fail(const char* w) { Stop(w); char b[120]; snprintf(b, sizeof b, "Steady Loader stopped: %s", w); Say(b); }
@@ -793,7 +805,9 @@ private:
         Footprint fp = Footprint::From(s, false);
         for (auto& b : in.others) { BoxFast bf(b); if (fp.ClearBox(bf, 0)) scratchFast.push_back(bf); }
         auto tail = [&](const Pose& q, double m) { Pose r = Lead(q, -1); V2 f = Dir(r.h), l = Left(r.h), c = r.p - f * 1.82; for (auto& b : scratchFast) for (double x : {-1.46, 0.0, 1.46}) if (b.InsidePt(c + l * x, m)) return false; return true; };
-        if (!tail(s, 0.1)) return false; Pose q = s; double v = fabs(in.v), go = 0.5 + 0.15 * v + v * v / 5; for (double d = 0; d < go; d += 0.1) { Move(q, -0.1, std::max(0.6, v), want, slip); if (!tail(q, 0.1)) return false; } return true;
+        if (!tail(s, 0.1)) return false; Pose q = s; double v = fabs(in.v), go = 0.5 + 0.15 * v + v * v / 5; for (double d = 0; d < go; d += 0.1) { Move(q, -0.1, std::max(0.6, v), want, slip); if (!tail(q, 0.1)) return false; }
+        if (HeapBehind(ground, q)) { if (!heapSaid) { heapSaid = true; Log("a heap of dirt behind it: stops backing there"); } return false; }
+        return true;
     }
     // 1 = standing at the line's end, lined up. -1 = gives up. Every look ahead is the same Predict() the plan used.
     int Drive(const In& in, const Pose& s, const std::vector<Line>& ls, const std::vector<Box>& obs, double need, Out& o, bool strict) {

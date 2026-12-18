@@ -352,7 +352,7 @@ struct TruckRun {
     // up until the load is out; a load that will not come out gets two more raises at most, then the truck goes on and says so
     int tipPh = 0;                   // 0: checking where it stands, 1: body up and emptying
     double tipT0 = -1;               // when this tip began (one clock over all its raises)
-    int tipCreeps = 0, tipRaises = 0, tipMisses = 0, creepDir = 0; double creepAt = -1, creepPushT = -1, kgFirst = -1; V2 tipP0;
+    int tipCreeps = 0, tipRaises = 0, tipMisses = 0, creepDir = 0, tipStale = 0; double tipKgRaise = -1; double creepAt = -1, creepPushT = -1, kgFirst = -1; V2 tipP0;
     bool intoPlant = false;          // it tips into a feeder or crusher: no forward shakes, the tail stays over the hopper
     double tipCarried = 0; bool tipKgKnown = false;   // what it came with (weight, or the loader's buckets) and whether that was weighed
     double estKg = 0;                // what the loader put in: its buckets' weights (the body's weight is often not known)

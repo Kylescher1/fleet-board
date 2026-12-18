@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+From live runs on 18 December.
+
+- **Buckets per truck** is now the number you set, for every truck. Before, it was scaled by the size of each truck's body, so a big mod truck still got 3 when you set 2. A change takes effect at once, including for the truck being loaded.
+- **Tipping until empty:** a weighed truck shakes up to 3 times each raise (on flat ground, a pull ahead and then quick drops of the body). It raises again and again until the body is empty. It gives up only after 2 raises in a row get nothing out, or after 8 raises or 5 minutes. Before, it shook once and raised at most 3 times, and trucks left with most of the load still in. A truck the board can't weigh now shakes twice and always raises a second time.
+- **Steady Loader never backs up onto a pile of dirt:** backing out from the pile or the truck, it stops before its tail goes up onto a heap. Its planned paths never reverse onto one either.
+
 ## 1.7.4 (16 December 2026)
 
 Loading and hauling ore, from a day of live runs on an ore pit.

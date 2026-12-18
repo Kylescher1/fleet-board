@@ -76,6 +76,9 @@ jobs:
           FACE0=-3 RECEDE=0.3 ./build/loader-sim
           g++ -std=c++17 -O2 -Wall -Wextra -Isteady-loader/src steady-loader/test/ready.cpp -o build/loader-ready
           ./build/loader-ready
+          # backing never takes it up onto a heap of dirt (live 18 Dec)
+          g++ -std=c++17 -O2 -Isteady-loader/src steady-loader/test/heap.cpp -o build/loader-heap
+          ./build/loader-heap
 
       - name: Check Steady Loader's excavator (setup and load cycle)
         run: |

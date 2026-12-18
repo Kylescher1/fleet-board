@@ -48,13 +48,23 @@ static double RockDepth(const SimM& x, const std::vector<World::Rock>& rocks) { 
     for (auto& k : rocks) for (V2 c : ds) d = std::max(d, k.r + 1.35 - Dist(c, k.p));
     return d;
 }
+// the load runs out with the body past 35 deg, all but what sticks (stickKg) and what is still lumped in it (lumpKg); a shake
+// (the body snapped up again after a drop, or a pull ahead with it up) breaks lumpPer kg of that loose
+static void Unload(SimM& x, double dt) {
+    if (x.bed > 20 && x.lumpKg > 0) {
+        bool snap = x.lastTip < -0.1 && x.in.tip > 0.1, pull = std::fabs(x.lastV) < 0.3 && std::fabs(x.v) >= 0.3;
+        if (snap || pull) x.lumpKg = std::max(0.0, x.lumpKg - x.lumpPer);
+    }
+    x.lastTip = x.in.tip; x.lastV = x.v;
+    if (x.bed > 35) x.kg = std::max(std::min(x.kg, x.stickKg + x.lumpKg), x.kg - 9000 * dt);
+}
 static void Move(SimM& x, double dt, double slip, const CostGrid* hills) {
     Geometry G = x.G();
     if (x.engine < x.engineDelay) { if (x.driven) x.engine += dt; x.in.drive = x.in.tip = 0; }
     if (x.glue) {
         double target = x.in.brake > 0.5 ? 0 : 7 * x.in.drive, acc = target > x.v ? 2.0 : -4.5; if (std::fabs(target - x.v) < std::fabs(acc) * dt) x.v = target; else x.v += acc * dt;
         x.g += Cl(-0.7 * x.in.steer - x.g, -0.9 * dt, 0.9 * dt); x.hf = Wrap(x.hf + x.v * std::sin(x.g) / (1.9 * std::cos(x.g) + 3.0) * dt); x.p = x.p + Dir(x.hf) * (x.v * dt);
-        x.bed = Cl(x.bed + x.in.tip * 8 * dt, 0, 55); if (x.bed > 35) x.kg = std::max(std::min(x.kg, x.stickKg), x.kg - 9000 * dt); return;
+        x.bed = Cl(x.bed + x.in.tip * 8 * dt, 0, 55); Unload(x, dt); return;
     }
     // hinge: hydraulic, towards the asked angle at 0.9 rad/s (large_loader.toml steer_rate)
     double want = -Cl(x.in.steer, -1, 1) * G.gmax;
@@ -91,7 +101,7 @@ static void Move(SimM& x, double dt, double slip, const CostGrid* hills) {
     if (x.kind == Kind::Hauler) {
         if (x.in.tip > 0.1) x.bed = std::min(56.0, x.bed + 8 * dt);
         else if (x.in.tip < -0.1) x.bed = std::max(0.0, x.bed - 10 * dt);
-        if (x.bed > 35) x.kg = std::max(std::min(x.kg, x.stickKg), x.kg - 9000 * dt);
+        Unload(x, dt);
     }
 }
 
