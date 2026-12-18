@@ -607,7 +607,10 @@ private:
     // editing the board's roads (board.cpp): a road cut in two at a point ("road.split"), two that meet made one ("road.join"),
     // and a name as asked for (trimmed, 40 at most, another road's gets " (2)"). What refers to a road by its id goes with it
     Json RoadEdit(const std::string& op, const Json& c);
-    bool RoadName(const std::string& want, int self, std::string& out, std::string& err) const;
+    bool RoadName(const std::string& want, int self, std::string& out, std::string& err, const std::string& adopting = "") const;   // adopting: the key of a game road the road is copied from (its name is not taken)
+    // a road built in the game that a board road was copied from ("from"): the copy stands for it. It is left out of the net (an empty
+    // line in its place: net->info stays one per road, in order), the road condition, wear and the fill sites' roads
+    bool Adopted(const std::string& key) const;
     void RoadWorksStop(int id, const char* why);   // a roll, a regrade or a grading job under way on the road: stopped (they hold its old line)
     void ForgetConds(int a, int b);                // the roads' condition as last read, without these two (read again soon)
     int condSkip = 0;                              // a reading of the roads' condition with ver up to this was begun before roads were cut or joined: not taken

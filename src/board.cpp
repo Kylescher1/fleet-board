@@ -2407,13 +2407,14 @@ static std::string CapUtf8(std::string t, size_t n) {   // at most n bytes, not 
     size_t k = n; while (k > 0 && ((unsigned char)t[k] & 0xC0) == 0x80) k--;
     t.resize(k); while (!t.empty() && t.back() == ' ') t.pop_back(); return t;
 }
-bool Board::RoadName(const std::string& want, int self, std::string& out, std::string& err) const {
+bool Board::Adopted(const std::string& key) const { if (key.empty()) return false; for (auto& r : roads) if (r.from == key) return true; return false; }
+bool Board::RoadName(const std::string& want, int self, std::string& out, std::string& err, const std::string& adopting) const {
     const char* ws = " \t\r\n"; size_t a = want.find_first_not_of(ws), b = want.find_last_not_of(ws);
     if (a == std::string::npos) { err = "a road needs a name"; return false; }
     std::string s = CapUtf8(want.substr(a, b - a + 1), 40);
     auto taken = [&](const std::string& n) {
         for (auto& r : roads) if (r.id != self && r.name == n) return true;
-        for (auto& r : staked) { if (r.id == self) continue; auto p = prefs.find(r.key); if ((p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name) == n) return true; }
+        for (auto& r : staked) { if (r.id == self || (!adopting.empty() && r.key == adopting) || Adopted(r.key)) continue; auto p = prefs.find(r.key); if ((p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name) == n) return true; }
         return false;
     };
     out = s;
@@ -2495,6 +2496,8 @@ Json Board::RoadEdit(const std::string& op, const Json& c) {
     const double offA = after ? 0 : LB + gap, offB = after ? LA + gap : 0;
     RoadWorksStop(id, "its road was joined to another: start it again"); RoadWorksStop(id2, "its road was joined to another: start it again");
     rd->pts = std::move(J);
+    if (rd->from.empty()) rd->from = r2->from;   // (copied from a game road: still so)
+    else if (!r2->from.empty() && r2->from != rd->from) Log(1, "%s: joined to %s, which was copied from another road built in the game: that one is on the map again", rd->name.c_str(), r2->name.c_str());
     // what refers to either road: the same stretch of the one road now
     for (auto& rj : rolls) {
         if (rj.road == id) { rj.from += offA; rj.to = (rj.to < 0 ? LA : rj.to) + offA; }
@@ -2644,7 +2647,7 @@ Json Board::CommandLocked(const Json& c) {
             for (size_t i = 0; i < c["pts"].Size(); i++) { const Json& q = c["pts"][i]; V2 p{q[(size_t)0].Num(), q[(size_t)1].Num()}; if (std::isfinite(p.x) && std::isfinite(p.z) && (pts.empty() || Dist(pts.back(), p) > 0.5)) pts.push_back(p); }
             if (pts.size() < 2) return Err(rd ? "a road needs two points or more: to take it away, delete the road" : "a road needs two points or more");
         } else if (!rd) return Err("a new road needs its points (pts), two or more");
-        std::string nm; if (c.Has("name")) { std::string e; if (!RoadName(c["name"].Str(), rd ? rd->id : 0, nm, e)) return Err(e); }
+        std::string nm; if (c.Has("name")) { std::string e; if (!RoadName(c["name"].Str(), rd ? rd->id : 0, nm, e, c.Has("from") ? c["from"].Str().substr(0, 200) : rd ? rd->from : "")) return Err(e); }
         if (!rd) { roads.push_back(Road{nextId++, "", {}, true}); rd = &roads.back(); rd->name = FreeRoadName(); }
         if (!pts.empty()) rd->pts = pts;
         if (c.Has("oneLane")) rd->oneLane = c["oneLane"].Bool();

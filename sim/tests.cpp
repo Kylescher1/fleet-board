@@ -3867,6 +3867,29 @@ static void TestRoadEdit() {
         Json p; Json::Parse(b2.PlanJson(), p); Json q = Find(p["roads"], a);
         CHECK(q["from"].Str() == "stake:7" && q["name"].Str() == "Haul in" && Find(p["roads"], b)["name"].Str() == "Road 1", "kept: %s", p["roads"].Dump().c_str());
         r = Cmd(w.board, R"({"op":"road.split","id":-1,"x":0,"z":20})"); CHECK(!r["ok"].Bool() && r["error"].Str().find("built in the game") != std::string::npos, "a game road is not split: %s", r["error"].Str().c_str());
+        // joined: the copy's "from" stays when the road it goes onto has none
+        r = Cmd(w.board, R"({"op":"road.set","pts":[[0,-30],[0,0]]})"); const int e = (int)r["id"].Num();
+        snprintf(c, sizeof c, R"({"op":"road.join","id":%d,"id2":%d})", e, a); r = Cmd(w.board, c);
+        CHECK(r["ok"].Bool() && RoadOf(w.board, e)["from"].Str() == "stake:7", "a join keeps the copy's from: %s", RoadOf(w.board, e).Dump().c_str());
+    }
+    {   // a game road copied onto the board: the copy is the road the trucks drive; deleted, the game's is back
+        sim::World w; auto& x = w.Add("hauler_2", {2, -170}, 0); MWorld(w);
+        { NavData d; d.grid = Land(400, Flat); d.roads = {{"stake:7", "Road 9", {{0, -150}, {0, 0}, {0, 150}}}}; w.board.SetNav(d); w.Step(1.0 / 60); }
+        Cmd(w.board, R"({"op":"road.set","id":-1,"oneLane":true})"); w.Step(1.0 / 60);
+        auto edges = [&](int road, bool oneLane) { int n = 0; for (auto& E : w.board.TheNet()->edges) if (E.road == road && (!oneLane || E.sec >= 0)) n++; return n; };
+        CHECK(edges(0, true) > 0, "the game's road, one lane, is in the net");
+        Json r = Cmd(w.board, R"({"op":"road.set","pts":[[0,-150],[0,0],[0,150]],"name":"Road 9","oneLane":false,"from":"stake:7"})"); const int a = (int)r["id"].Num(); w.Step(1.0 / 60);
+        CHECK(RoadOf(w.board, a)["name"].Str() == "Road 9", "the copy takes the game road's name: %s", RoadOf(w.board, a)["name"].Str().c_str());
+        int secs = 0; for (auto& E : w.board.TheNet()->edges) if (E.sec >= 0) secs++;
+        CHECK(edges(0, false) == 0 && edges(1, false) > 0 && secs == 0, "the copy, two lanes, stands for it: %d edges of the game's, %d of the copy, %d one-lane", edges(0, false), edges(1, false), secs);
+        CHECK(Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":165})")["ok"].Bool(), "goto");
+        bool held = false; Run e = Drive(w, "hauler_2", 240, [&] { if (!w.board.Runs().at("hauler_2").held.empty()) held = true; });
+        CHECK(e == Run::Parked && Dist(x.p, {0, 165}) < 2 && !held, "driven as two lanes: %s, held a one-lane lock %d", RunName(e), held);
+        for (int k = 0; k < 4 * 60; k++) w.Step(1.0 / 60);
+        Json st = StateOf(w.board); bool gameRead = false; for (size_t i = 0; i < st["roadCond"]["roads"].Size(); i++) if ((int)st["roadCond"]["roads"][i]["id"].Num() == -1) gameRead = true;
+        CHECK(!gameRead, "its condition is the copy's, not the game road's");
+        char c[100]; snprintf(c, sizeof c, R"({"op":"road.del","id":%d})", a); Cmd(w.board, c); w.Step(1.0 / 60);
+        CHECK(edges(0, true) > 0, "the copy deleted: the game's road is back, one lane");
     }
     {   // split, then driven: one lane on the first part, two on the second
         sim::World w; auto& x = w.Add("hauler_2", {2, -170}, 0); MWorld(w);
