@@ -4397,7 +4397,7 @@ static void TestKeepOut() {
         Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":60})"); auto* x = w.Find("hauler_2"); double near = 1e9;
         Run e = Drive(w, "hauler_2", 200, [&] { near = std::min(near, clearOf(x, box)); });
         printf("    driven round it: %s, %.1f m off the end, the body %.1f m clear of the zone at the closest\n", RunName(e), Dist(x->p, {0, 60}), near);
-        CHECK(e == Run::Parked && Dist(x->p, {0, 60}) < 2.5, "gets there: %s", w.board.Runs().at("hauler_2").why.c_str()); CHECK(near > 0.3, "never inside the zone (%.2f m)", near);
+        CHECK(e == Run::Parked && Dist(x->p, {0, 60}) < 2.5, "gets there: %s", w.board.Runs().at("hauler_2").why.c_str()); CHECK(near > 0.95, "a metre clear of the zone (%.2f m)", near);
     }
     {   // 2. drawn while it drives, far ahead on its way: a new route at once, round it
         sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {-110, 0}, 90); auto* x = w.Find("hauler_2"); NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
@@ -4407,7 +4407,7 @@ static void TestKeepOut() {
         Json r = Cmd(w.board, boxJ(wall).c_str()); CHECK(r["ok"].Bool(), "%s", r.Dump().c_str()); double near = 1e9;
         Run e = Drive(w, "hauler_2", 240, [&] { near = std::min(near, clearOf(x, wall)); });
         printf("    drawn %.0f m ahead of it: %d new plan(s), %s, %.1f m clear at the closest\n", ahead, w.board.Runs().at("hauler_2").planId - plans, RunName(e), near);
-        CHECK(w.board.Runs().at("hauler_2").planId > plans, "a new route"); CHECK(e == Run::Parked && Dist(x->p, {110, 0}) < 2.5 && near > 0.3, "round it and there: %s", w.board.Runs().at("hauler_2").why.c_str());
+        CHECK(w.board.Runs().at("hauler_2").planId > plans, "a new route"); CHECK(e == Run::Parked && Dist(x->p, {110, 0}) < 2.5 && near > 0.95, "round it and there: %s", w.board.Runs().at("hauler_2").why.c_str());
     }
     {   // 3. the only way in covered: blocked, and the zone named. Then a place inside a zone. Then switched off: it goes
         auto walls = [](double X, double Z) { bool in = std::fabs(X) < 30 && std::fabs(Z) < 30, ring = in && (std::fabs(X) > 24 || std::fabs(Z) > 24), gap = Z < -20 && std::fabs(X) < 6; return ring && !gap ? 7.0 : 0.0; };
@@ -4464,7 +4464,7 @@ static void TestKeepOut() {
             for (int leg = 0; leg < 2; leg++) {
                 Cmd(w.board, leg ? R"({"op":"machine.goto","name":"hauler_2","x":-100,"z":0})" : R"({"op":"machine.goto","name":"hauler_2","x":100,"z":0})"); double near = 1e9;
                 Run e = Drive(w, "hauler_2", 200, [&] { near = std::min(near, clearOf(x, z)); });
-                printf("    along a road 3 m from a zone, %s: %s, the body %.1f m clear of it\n", leg ? "back" : "there", RunName(e), near); CHECK(e == Run::Parked && near > 0, "never in the zone (%.2f)", near);
+                printf("    along a road 3 m from a zone, %s: %s, the body %.1f m clear of it\n", leg ? "back" : "there", RunName(e), near); CHECK(e == Run::Parked && near > 0.95, "a metre clear of the zone (%.2f)", near);
             }
         }
     }
@@ -4479,7 +4479,39 @@ static void TestKeepOut() {
         CHECK(RoadOf(w.board, a)["bad"].Num() > 5, "its stretch in the zone cannot be driven: %.0f m", RoadOf(w.board, a)["bad"].Num());
         Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":100,"z":0})"); double near = 1e9;
         Run e = Drive(w, "hauler_2", 200, [&] { near = std::min(near, clearOf(x, z)); });
-        printf("    an adopted game road through a zone: %s, the body %.1f m clear of it\n", RunName(e), near); CHECK(e == Run::Parked && near > 0, "round the zone, off its road (%.2f)", near);
+        printf("    an adopted game road through a zone: %s, the body %.1f m clear of it\n", RunName(e), near); CHECK(e == Run::Parked && near > 0.95, "round the zone, off its road, a metre clear (%.2f)", near);
+    }
+    {   // 10. standing in zone A, which overlaps B (one zone then), or in a zone against a 7 m wall: it drives out to open ground and on, never deeper
+        for (int two = 0; two < 2; two++) {
+            sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {10, 0}, 0); NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
+            const std::vector<V2> A{{-30, -30}, {20, -30}, {20, 30}, {-30, 30}}, B{{15, -30}, {60, -30}, {60, 30}, {15, 30}};
+            Cmd(w.board, boxJ(A, R"(,"name":"A")").c_str()); if (two) Cmd(w.board, boxJ(B, R"(,"name":"B")").c_str());
+            Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":90})"); auto* x = w.Find("hauler_2"); double deeper = 0; const double z0 = x->p.z;
+            Run e = Drive(w, "hauler_2", 200, [&] { if (InPoly(A, x->p) || (two && InPoly(B, x->p))) deeper = std::max(deeper, std::fabs(x->p.x - 10) > 25 ? 99.0 : z0 - x->p.z); });
+            printf("    in zone A%s, sent out of it: %s, %s\n", two ? " (B overlapping it)" : "", RunName(e), w.board.Runs().at("hauler_2").why.c_str());
+            CHECK(e == Run::Parked && Dist(x->p, {0, 90}) < 2.5 && deeper < 3, "out and there (%.1f m deeper at most)", deeper);
+        }
+        auto walls = [](double X, double Z) { bool in = std::fabs(X) < 30 && std::fabs(Z) < 30, ring = in && (std::fabs(X) > 24 || std::fabs(Z) > 24), gap = Z < -20 && std::fabs(X) < 6; return ring && !gap ? 7.0 : 0.0; };
+        for (double x0 : {12.0, 21.0}) {
+            sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {x0, 0}, 0); NavData d; d.grid = Land(260, walls); w.board.SetNav(d); w.Step(1.0 / 60);
+            Cmd(w.board, boxJ({{6, -12}, {24, -12}, {24, 12}, {6, 12}}, R"(,"name":"Bank")").c_str());
+            Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":-12,"z":0})"); auto* x = w.Find("hauler_2");
+            Run e = Drive(w, "hauler_2", 200); printf("    in a zone against a wall, %.0f m from it: %s, %s\n", 24 - x0, RunName(e), w.board.Runs().at("hauler_2").why.c_str());
+            CHECK(e == Run::Parked && Dist(x->p, {-12, 0}) < 2.5, "it drives out of the zone and on");
+        }
+        {   // sent deeper into the zone it stands in: refused
+            sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {10, 0}, 0); NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
+            Cmd(w.board, boxJ({{-30, -30}, {20, -30}, {20, 30}, {-30, 30}}, R"(,"name":"A")").c_str());
+            Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":-5,"z":5})"); auto* x = w.Find("hauler_2"); V2 p0 = x->p;
+            Run e = Drive(w, "hauler_2", 30); std::string why = w.board.Runs().at("hauler_2").why; printf("    sent deeper into its zone: %s\n", why.c_str());
+            CHECK(e == Run::Blocked && why.find("in keep-out zone A") != std::string::npos && Dist(x->p, p0) < 1, "refused, it stays");
+        }
+        {   // boxed in by zones on every side: says so
+            sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {0, 0}, 0); NavData d; d.grid = Land(260, [](double X, double Z) { return std::max(std::fabs(X), std::fabs(Z)) > 20 && std::max(std::fabs(X), std::fabs(Z)) < 26 ? 7.0 : 0.0; }); w.board.SetNav(d); w.Step(1.0 / 60);
+            Cmd(w.board, boxJ({{-19, -19}, {19, -19}, {19, 19}, {-19, 19}}, R"(,"name":"Pen")").c_str());
+            Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":0,"z":80})"); Run e = Drive(w, "hauler_2", 30); std::string why = w.board.Runs().at("hauler_2").why; printf("    walled in, in a zone: %s\n", why.c_str());
+            CHECK(e == Run::Blocked && why.find("no way out") != std::string::npos, "says it cannot get out of the zone");
+        }
     }
     {   // 8. no surveyed ground (routes by the roads only): a zone over the only road to the dump: it waits, naming the zone, and never enters it
         sim::World w; w.Quarry(1, true); auto* x = w.Find("hauler_2"); const std::vector<V2> cut{{-150, -105}, {-130, -105}, {-130, -80}, {-150, -80}};

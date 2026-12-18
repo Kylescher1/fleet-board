@@ -1,5 +1,5 @@
-// Keep-out zones from the board's map (FleetBoardKeepOuts): as boxes along their outlines (KeepBoxes) the way search never
-// takes the loader into one, and a big zone stays a few boxes near the loader.
+// Keep-out zones from the board's map (FleetBoardKeepOuts): as boxes filling them (KeepBoxes) the way search never takes the
+// loader into one, not even from right by it (KeepFor), and a big zone stays a few boxes near the loader.
 #include "core.h"
 #include <cstdio>
 using namespace sl;
@@ -15,7 +15,7 @@ int main() {
     CHECK(InPoly(zone, {0, 12}) && !InPoly(zone, {0, 5}) && !InPoly(zone, {8, 12}), "inside and outside");
     std::vector<V2> big; for (int i = 0; i < 32; i++) big.push_back({300 + 150 * cos(i * 2 * PI / 32), 150 * sin(i * 2 * PI / 32)});
     std::vector<Box> far = KeepBoxes(big, {0, 0}, 45), nearB = KeepBoxes(big, {150, 0}, 45);
-    CHECK(far.empty() && nearB.size() > 0 && nearB.size() < 40, "a zone 300 m across: none from far off, %zu near its edge", nearB.size());
+    CHECK(far.empty() && nearB.size() > 0 && nearB.size() < 90, "a zone 300 m across: none from far off, %zu near its edge", nearB.size());
     // the way search, straight on through where the zone is: without it, it drives through it; with it, round it, every step clear
     Pose s{{0, 0}, 0, 0}; auto flat = [](V2, double& y) { y = 0; return true; }; Slip k; std::vector<Line> ls{Line{{0, 32}, 0}}; Room rm;
     auto through = [&](const Planner& p) { int n = 0; for (auto& st : p.path) { Footprint fp = Footprint::From(st.s, false); for (int i = 0; i < fp.n; i++) if (InPoly(zone, fp.pts[i])) { n++; break; } } return n; };
@@ -25,10 +25,19 @@ int main() {
     double side = 0; for (auto& st : b.path) side = std::max(side, std::fabs(st.s.p.x));
     CHECK(b.found, "with it a way is found (%zu steps, %.1f m to the side at most)", b.path.size(), side);
     CHECK(through(b) == 0, "no step of it puts the loader in the zone (%d did)", through(b));
-    // one it stands in already: it may drive out (the boxes it stands on are let go of, as Obstacles does)
-    Pose in{{0, 12.5}, PI / 2, 0}; Footprint fp = Footprint::From(in, false); int under = 0; for (auto& x : kb) if (!fp.ClearBox(BoxFast(x), 0)) under++;
-    std::vector<Box> rest; for (auto& x : kb) if (fp.ClearBox(BoxFast(x), 0)) rest.push_back(x);
-    Planner c; c.ground = flat; std::vector<Line> out{Line{{-25, 25}, PI / 2}}; c.Start(in, out, k, rest, rm, 2.0, 0); while (c.Busy()) c.Work(4000);
-    CHECK(under > 0 && c.found, "standing in a zone (on %d of its boxes): a way out found", under);
+    // the inside is filled: every point of a 40 x 40 zone is under a box, and still a few dozen boxes
+    const std::vector<V2> sq{{-20, 10}, {20, 10}, {20, 50}, {-20, 50}}; std::vector<Box> sb = KeepBoxes(sq, {0, 0}, 60);
+    int holes = 0; for (double x = -19.5; x < 20; x += 1) for (double z = 10.5; z < 50; z += 1) if (!Covered(sb, {x, z})) holes++;
+    CHECK(holes == 0 && sb.size() < 60, "a 40 m square zone is filled (%zu boxes, %d points bare)", sb.size(), holes);
+    // right by it, nose a metre or two from it, and sent to a line deep inside it: no way in is found (boxes it stands by get smaller, not dropped)
+    for (double z0 : {0.0, 4.0, 6.0}) for (double x0 : {0.0, 2.0}) {
+        Pose st{{x0, z0}, 0, 0}; std::vector<Box> obs; KeepFor(sb, st, 35, 0.45, obs);
+        double nose = -1e9; Footprint f0 = Footprint::From(st, false); for (int i = 0; i < f0.n; i++) nose = std::max(nose, f0.pts[i].z);
+        Planner p; p.ground = flat; std::vector<Line> deep{Line{{x0, 30}, 0}}; p.Start(st, deep, k, obs, rm, 2.0, 0); while (p.Busy()) p.Work(4000);
+        int in = 0; for (auto& q : p.path) { Footprint f = Footprint::From(q.s, false); for (int i = 0; i < f.n; i++) if (InPoly(sq, f.pts[i])) { in++; break; } }
+        CHECK(!p.found && in == 0, "nose %.1f m from the zone: no way 20 m into it (%s, %d steps in it)", 10 - nose, p.found ? "found one" : "none", in);
+        Planner q2; q2.ground = flat; std::vector<Line> away{Line{{x0 - 25, -20}, PI}}; q2.Start(st, away, k, obs, rm, 2.0, 0); while (q2.Busy()) q2.Work(4000);
+        CHECK(q2.found, "and it can still get away from it");
+    }
     printf("%d failed\n", fails); return fails ? 1 : 0;
 }

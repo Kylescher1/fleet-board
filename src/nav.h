@@ -19,6 +19,8 @@ struct CostGrid {
     // keep-out zones the user drew (board_keepout.cpp): per sample 0, or 1 + the zone it is in or within KEEP_MARGIN of. Nothing
     // drives there: Mul says -1 (keep false: as if there were none, to tell "a zone is in the way" from "no way at all")
     std::vector<uint8_t> keep; std::vector<std::string> keepNames;
+    std::vector<float> keepDepth;                         // per sample in a zone: m it must drive (over ground it can) to ground outside every zone; FLT_MAX: no way out
+    double KeepDepth(V2 p) const { return keep.empty() || !In(p, 0) || !keep[At(p)] ? 0.0 : (double)keepDepth[At(p)]; }
     unsigned serial = 0;                                  // which survey it was made from (a copy with other zones: the same)
     int KeepAt(V2 p) const { return keep.empty() || !In(p, 0) ? 0 : keep[At(p)]; }
     std::string KeepName(int k) const { return k > 0 && (size_t)k <= keepNames.size() ? keepNames[k - 1] : std::string("a keep-out zone"); }
@@ -31,7 +33,8 @@ struct CostGrid {
 };
 std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& g);
 // keep-out zones on the ground (polygons, plan view; their names for the reasons given): each one and `margin` m round it
-constexpr double KEEP_MARGIN = 2.5;   // m: half a hauler's width (1.5) and what the lane offset, the wander and the smoothing move its line by
+constexpr double KEEP_MARGIN = 3.5;   // m: half a hauler's width (1.5), a metre clear of the zone, and a metre for the samples (1 m apart) and the back half's swing on a bend
+constexpr double KEEP_CLEAR = KEEP_MARGIN - 1.0;   // m: a route under way whose line comes closer than this to a zone is planned again (the same test everywhere: KeepOutOnLine)
 void StampKeepOut(CostGrid& g, const std::vector<std::vector<V2>>& zones, const std::vector<std::string>& names, double margin = KEEP_MARGIN);
 bool InPoly(const std::vector<V2>& poly, V2 p);            // p inside the polygon (even-odd)
 double PolyDist(const std::vector<V2>& poly, V2 p);        // m from p to the polygon's outline (0 inside it)

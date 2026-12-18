@@ -66,7 +66,7 @@ public:
     // to have them (or none there): then there are none
     template <class F> bool KeepOuts(unsigned& seq, F each) {
         seq = 0; if (!Find() || !ko_) return false;
-        for (int i = 0; i < 64; i++) {
+        for (int i = 0; i < FLEET_KEEPOUT_MAX; i++) {
             FleetKeepOut k; std::memset(&k, 0, sizeof k); k.size = sizeof k; if (ko_(i, &k) != 1 || k.version < 1) break;
             const int n = k.count < 0 ? 0 : k.count > FLEET_KEEPOUT_PTS ? FLEET_KEEPOUT_PTS : k.count; k.name[sizeof k.name - 1] = 0; seq = k.seq;
             bool fine = n >= 3; for (int j = 0; j < n; j++) fine = fine && std::isfinite(k.x[j]) && std::isfinite(k.z[j]);

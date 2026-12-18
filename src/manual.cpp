@@ -114,6 +114,7 @@ LineCheck CheckLine(const std::vector<V2>& in, double R, const CostGrid* g, bool
     for (size_t i = 0; i + 1 < s.size(); i++) {
         V2 d = Unit(s[i + 1] - s[i]), p = s[i];
         if (!g->In(p, 4)) { snprintf(b, sizeof b, "at %.0f, %.0f it runs off the map", p.x, p.z); c.groundBad = true; c.warn.push_back(b); break; }
+        if (const int kz = g->KeepAt(p)) { snprintf(b, sizeof b, "at %.0f, %.0f it runs into keep-out zone %s", p.x, p.z, g->KeepName(kz).c_str()); c.groundBad = true; c.warn.push_back(b); break; }
         if (g->Mul(p, d, true, ld) < 0) { snprintf(b, sizeof b, "at %.0f, %.0f nothing can drive (water, a drop, trees or too steep)", p.x, p.z); c.groundBad = true; c.warn.push_back(b); break; }
         if (!side) for (double w : {-1.4, 1.4}) if (g->Mul(p + Left(HeadingOf(d)) * w, d, true, ld) < 0) { snprintf(b, sizeof b, "at %.0f, %.0f there is little room beside it for the truck's body", p.x, p.z); c.warn.push_back(b); side = true; break; }
     }

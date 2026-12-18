@@ -178,6 +178,10 @@ void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostG
             // a wheel rut is no reason to look for another way: only when there is no getting by on either side of it as well
             V2 l{-d.z, d.x}; if (!a.bad && g->Mul(a.p, d, true) < 0 && g->Mul(a.p + l * 1.2, d, true) < 0 && g->Mul(a.p - l * 1.2, d, true) < 0) { good = false; badS = a.s; }
         }
+        if (good && !keepOuts.empty() && !KeepOutAt(r.path.At(r.s), KEEP_MARGIN)) {   // a keep-out zone anywhere on the rest of it (the same test as when a zone is drawn; not while it drives out of one)
+            std::vector<V2> ahead; for (double s = r.s + 3; s < L; s += 1) ahead.push_back(r.path.At(s));
+            if (KeepOutOnLine(ahead, KEEP_CLEAR)) { good = false; badS = -1; }
+        }
         // the ground changed well ahead of one that is on its way: the new way is worked out from a point ahead of it while it drives on,
         // and joined on there (each "the way changed" used to stop it dead, a full one on a climb too, and set off again once the answer
         // came). Too close, or by a one-lane road it holds or comes to (its turn there goes by the route): it stops and asks, as before
@@ -346,7 +350,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
 // to it), between some metres ahead and 80 m: a way round it is asked for from a point a little ahead, and it drives on meanwhile.
 // Not near the route's end (it goes there whatever stands about), and not by a one-lane road (that has rules of its own)
 void Board::LookAhead(TruckRun& r, const MachineView& m) {
-    if (!ground || !net || !r.path.planned || r.backing || r.backingIn || r.ask || r.planning || r.peeking || now < r.peekAt || !r.held.empty()) return;
+    if (!ground || !net || graphDirty || gridDirty || netBusy || !r.path.planned || r.backing || r.backingIn || r.ask || r.planning || r.peeking || now < r.peekAt || !r.held.empty()) return;
     r.peekAt = now + 0.5; const double L = r.path.Length(); if (L - r.s < 30) return;
     if (r.path.manualS >= 0 && r.s + 100 > r.path.manualS) return;   // nor round anything on or near a drawn way, nor past a waypoint (manual.cpp)
     for (double v : r.path.viaS) if (v > r.s - 5 && v < r.s + 100) return;
@@ -369,7 +373,7 @@ void Board::LookAhead(TruckRun& r, const MachineView& m) {
 // a way from a point ahead, while it drives on, for ground that changed at badS on its route (InstallNet). False: it stops and asks
 bool Board::WayAhead(TruckRun& r, double badS) {
     const MachineView* m = Mach(r.name);
-    if (!m || r.peeking || r.backing || r.backingIn || !r.path.turn.empty() || !r.held.empty() || std::fabs(m->o.v) < 0.5) return false;
+    if (!m || graphDirty || gridDirty || netBusy || r.peeking || r.backing || r.backingIn || !r.path.turn.empty() || !r.held.empty() || std::fabs(m->o.v) < 0.5) return false;
     const double from = r.s + std::max(8.0, std::fabs(m->o.v) * 4 + 4);
     if (from > badS - 15) return false;
     for (auto& sp : r.path.spans) if (sp.s1 > r.s - 15 && sp.s0 < badS + 10) return false;

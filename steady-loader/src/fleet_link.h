@@ -147,6 +147,7 @@ typedef int (*FleetBoardLoadWayFn)(const char* loader, FleetLoadWay* out);
  * round it (corners: 4), so what is sent always covers the zone. */
 #define FLEET_KEEPOUT_VERSION 1
 #define FLEET_KEEPOUT_PTS 64
+#define FLEET_KEEPOUT_MAX 200   /* zones on a board at most: i runs 0 .. FLEET_KEEPOUT_MAX-1 */
 typedef struct FleetKeepOut {
     int size;                /* sizeof(FleetKeepOut) as the caller built it */
     int version;             /* FLEET_KEEPOUT_VERSION */

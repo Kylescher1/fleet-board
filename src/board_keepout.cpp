@@ -58,7 +58,7 @@ void Board::KeepOutsChanged() {
         std::vector<V2> ahead; const double L = r.path.Length();
         for (double s = std::max(0.0, r.s + 2); s <= L; s += 1) ahead.push_back(r.path.At(s));
         ahead.push_back(r.path.pts.back().p);
-        if (const KeepOut* z = KeepOutOnLine(ahead, 1.5)) {
+        if (const KeepOut* z = KeepOutOnLine(ahead, KEEP_CLEAR)) {
             ReleaseLocks(r, true); r.path = Path(); r.s = 0; r.backing = r.backingIn = false; r.legWhy = "round keep-out zone " + z->name + ", again to";
             if (ground || navGrid) r.ask = true; else { r.resume = r.st; r.st = Run::Blocked; r.t0 = now - 29.5; r.why = "its way crosses keep-out zone " + z->name; }   // (no ground: StartLeg looks at the roads again)
             Log(1, "%s: its way crosses keep-out zone %s: a new one", r.name.c_str(), z->name.c_str());
@@ -121,7 +121,7 @@ Json Board::KeepOutCommand(const std::string& op, const Json& c) {
     const bool isNew = !k;
     if (isNew) {
         std::string name; for (int n = 1; name.empty(); n++) { std::string s = "Keep out " + std::to_string(n); bool used = false; for (auto& x : keepOuts) used |= x.name == s; if (!used) name = s; }
-        if (keepOuts.size() >= 200) return KErr("200 keep-out zones at most");
+        if (keepOuts.size() >= FLEET_KEEPOUT_MAX) return KErr("200 keep-out zones at most");
         keepOuts.push_back(KeepOut{nextId++, name, pts, true}); k = &keepOuts.back();
     }
     bool geom = isNew;
