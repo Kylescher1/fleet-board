@@ -1507,23 +1507,19 @@ static void TestStuck() {
     {   // a stump on the straight line
         sim::World w; world(w, nullptr); w.rocks.push_back({{-2.2, 0}, 0.8}); StuckRes r = GoStuck(w, there, 300, false); Said("a stump on the way", r);
         CHECK(r.end == Run::Parked && Dist(w.Find("hauler_2")->p, {0, 60}) < 2.2, "gets round the stump"); CHECK(r.longest < 7, "stops pushing soon: %.1f s", r.longest); CHECK(r.blocked == 0, "not blocked on the way");
-        // and set down where it started, twice more: the stump is known now
-        for (int k = 0; k < 2; k++) {
-            auto* x = w.Find("hauler_2"); x->p = {0, -60}; x->hf = 0; x->g = 0; x->v = 0; for (int i = 0; i < 60; i++) w.Step(1.0 / 60);
-            StuckRes b = GoStuck(w, k ? there : R"({"op":"machine.goto","name":"hauler_2","x":0.5,"z":60})", 300, false); Said("the same way again", b);
-            CHECK(b.end == Run::Parked && b.stucks == 0 && b.longest < 1, "the stump is remembered");
-        }
+        // what it got stuck on is its own, for that trip only: nothing on the map for the others, and forgotten once it got there
+        // (live 18 Dec: the board-wide "bad ground" taken away). Set down where it started: it finds its way round again
+        CHECK(!StateOf(w.board).Has("badSpots"), "no bad ground on the map");
+        CHECK(w.board.Runs().at("hauler_2").stuckSpots.empty(), "forgotten once it got there");
+        { auto* x = w.Find("hauler_2"); x->p = {0, -60}; x->hf = 0; x->g = 0; x->v = 0; for (int i = 0; i < 60; i++) w.Step(1.0 / 60);
+          StuckRes b = GoStuck(w, there, 300, false); Said("the same way again", b);
+          CHECK(b.end == Run::Parked && b.blocked == 0 && b.stucks <= 2, "gets round it again (%d stucks)", b.stucks); }
     }
     {   // a bank the map does not have: 6 m up over 6 m, across the way
         sim::World w; auto truth = Land(300, [](double x, double z) { return std::fabs(x) < 12 ? 6 * Cl(std::min((z + 6) / 6, (14 - z) / 6), 0, 1) : 0.0; }); w.hills = MakeCostGrid(*truth); world(w, nullptr);
         double ymax = 0; StuckRes r = GoStuck(w, there, 300, false, [&] { ymax = std::max(ymax, w.Find("hauler_2")->y); }); Said("a bank across the way", r, &w.board); printf("    highest %.1f m\n", ymax); auto* x = w.Find("hauler_2");
         CHECK(r.end == Run::Parked && Dist(x->p, {0, 60}) < 2.2, "gets round the bank"); CHECK(r.longest < 7, "stops pushing soon: %.1f s", r.longest);
-        Json s = StateOf(w.board); printf("    remembered: %s\n", s["badSpots"].Dump().c_str()); CHECK(s["badSpots"].Size() >= 1, "the bank is on the map");
-        // its own ruts where it spun: the spot is still there (two wheel tracks 0.5 m deep across where it got stuck)
-        { NavData r2; r2.grid = Land(300, [](double x, double z) { return std::fabs(std::fabs(x) - 0.9) < 0.5 && z > -14 && z < 2 ? -0.5 : 0.0; }); w.board.SetNav(r2); for (int i = 0; i < 30; i++) w.Step(1.0 / 60);
-          CHECK(StateOf(w.board)["badSpots"].Size() >= 1, "ruts of its own: still remembered"); }
-        // the survey sees the ground there now: the spot is no longer needed
-        NavData d; d.grid = truth; w.board.SetNav(d); for (int i = 0; i < 30; i++) w.Step(1.0 / 60); CHECK(StateOf(w.board)["badSpots"].Size() == 0, "the ground changed there: forgotten");
+        CHECK(!StateOf(w.board).Has("badSpots"), "no bad ground on the map");
     }
     {   // a ramp the map knows, but wet: the wheels spin on it. A long gentle ramp to the side is firm
         auto step = Land(400, [](double x, double z) { double len = std::fabs(x) < 14 ? 20 : x > 40 && x < 75 ? 75 : 3; return 6 * Cl((z + len / 2) / len, 0, 1); });
@@ -1552,10 +1548,8 @@ static void TestStuck() {
         Said("someone behind it when it backs out", r); printf("    waited %.0f s for them; its tail no nearer than %.1f m to them while it backed\n", waited, near);
         CHECK(put > 0 && near > 4 && waited > 20, "never backs at a person: %.1f m", near); CHECK(r.end == Run::Parked, "gets there once they have gone");
     }
-    {   // learned spots expire
-        sim::World w; world(w, nullptr); w.rocks.push_back({{-2.2, 0}, 0.8}); GoStuck(w, there, 300, false); size_t n = StateOf(w.board)["badSpots"].Size();
-        w.t += 3 * 3600; w.Step(1.0 / 60); size_t later = StateOf(w.board)["badSpots"].Size(); printf("    %zu spots remembered, %zu three hours later\n", n, later); CHECK(n >= 1 && later == 0, "forgotten in time");
-        GoStuck(w, back, 300, false); CHECK(Cmd(w.board, R"({"op":"stuck.clear"})")["ok"].Bool() && StateOf(w.board)["badSpots"].Size() == 0, "and can be cleared from the page");
+    {   // an older page that still asks to clear the bad ground: no harm
+        sim::World w; world(w, nullptr); CHECK(Cmd(w.board, R"({"op":"stuck.clear"})")["ok"].Bool(), "stuck.clear still answers");
     }
 }
 
