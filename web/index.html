@@ -299,6 +299,7 @@ canvas#map { touch-action: none; }
 .st3 .s i { font-style: normal; font-weight: 700; font-size: var(--fs-s); display: inline-block; width: 17px; line-height: 17px; text-align: center; border-radius: 50%; background: #5a5447; margin-right: 5px; }
 .hb3 { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 7px; } .hb3:empty { display: none; }
 .hb3 button { pointer-events: auto; border: 1px solid #6b6455; background: #3a362e; color: #f3efe6; border-radius: 7px; padding: 4px 10px; font-size: var(--fs-s); cursor: pointer; } .hb3 button:hover { background: #4b463c; } .hb3 button:disabled { opacity: .4; cursor: default; }
+.hb3 .sg3 { display: inline-flex; align-items: center; pointer-events: auto; } .hb3 .sg3 button { border-radius: 0; margin-left: -1px; } .hb3 .sg3 button:first-child { border-radius: 7px 0 0 7px; margin-left: 0; } .hb3 .sg3 button:nth-last-of-type(1) { border-radius: 0 7px 7px 0; } .hb3 .sg3 button[aria-checked=true] { background: #f3efe6; border-color: #f3efe6; color: #26231d; font-weight: 700; } .hb3 .sg3 kbd { margin-left: 6px; }
 .hb3 button.pri { background: #ffd479; border-color: #ffd479; color: #26231d; font-weight: 700; } .hb3 button:focus-visible, .toast button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; } .hb3 kbd { font: inherit; font-size: var(--fs-s); opacity: .6; margin-left: 3px; }
 @media (max-width: 860px) { .st3 .s:not(.on), .hb3 kbd { display: none; } .hb3 button { padding: 6px 9px; } .hb3 { margin-top: 5px; gap: 5px; } }
 #draftTip { position: absolute; left: 0; top: 0; pointer-events: none; background: rgba(38,35,29,.94); color: #f3efe6; font-size: var(--fs-s); line-height: 1.5; padding: 6px 10px; border-radius: 8px; max-width: 250px; z-index: 4; display: none; box-shadow: var(--shadow); } #draftTip b { color: #fff; font-size: 13px; } #draftTip .pil { display: flex; align-items: baseline; } #draftTip .pil::before { align-self: center; } #draftTip .pil.bad { color: #ffb4a8; } #draftTip .pil.wait { color: #ffd479; }
@@ -437,6 +438,8 @@ div.tipl { margin: 6px 0; padding: 6px 10px; border-radius: 8px; background: var
 .rw-j .grow { min-width: 0; } .rw-j .dot { flex: none; }
 .seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--rule); border-radius: 9px; overflow: hidden; margin: 6px 0; }
 .seg button { border: 0; border-left: 1px solid var(--rule); background: var(--surface); padding: 7px 4px; font: inherit; font-size: var(--fs-s); font-weight: 600; color: var(--ink2); cursor: pointer; } .seg button:first-child { border-left: 0; }
+.seg.n2 { grid-template-columns: repeat(2, 1fr); } .seg.n3 { grid-template-columns: repeat(3, 1fr); } .seg small { display: block; font-size: 11px; font-weight: 400; opacity: .8; } .seg button:disabled { cursor: default; opacity: .55; }
+.ln3 { margin: 6px 0 8px; } .ln3 .lh3 { display: flex; justify-content: space-between; align-items: baseline; font-size: var(--fs-s); } .ln3 .seg { margin: 4px 0 5px; }
 .seg button[aria-checked=true] { background: var(--ink); color: var(--on-ink); } .seg button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 /* fields in the Inspector: the name above, the field across the width */
 .fields { display: grid; gap: 8px; margin: 8px 0; }
@@ -678,7 +681,29 @@ function allRoads() {
 
 // ---- editing roads: each has a designation (one lane, two lanes, exact line) and comes from somewhere
 const canEditRoad = (r) => !!r && !r.old && !isStaked(r);
-const roadKind = (r) => (r.exact ? "exact" : r.oneLane === false ? "two" : "one");
+// one lane as the trucks take it: an exact line is one lane whatever was set before; a staked road set by hand is as it was set (what the board made of it comes a moment later)
+const roadOne = (r) => !!r.exact || (r.lanes === "one" || r.lanes === "two" ? r.lanes === "one" : r.oneLane !== false);
+const roadKind = (r) => (r.exact ? "exact" : roadOne(r) ? "one" : "two");
+// what a road's lanes are set to: "one", "two", or (a staked road left to the board) "auto"
+const lanesOf = (r) => (r.exact ? "one" : isStaked(r) && r.lanes === "auto" ? "auto" : roadOne(r) ? "one" : "two");
+const LANES = { auto: ["Auto", "by its ground", "The board reads the ground: two lanes where two trucks have room to pass, one lane elsewhere"], one: ["One lane", "trucks take turns", "Trucks use it both ways, one way at a time: the others wait at its ends"], two: ["Two lanes", "trucks pass", "Trucks use it both ways, keep right and pass each other on it"] };
+const LANES_NOW = { auto: "lanes left to the board, by its ground", one: "one lane, trucks take turns on it", two: "two lanes, trucks pass on it" };
+const lanesVal = (k) => (k === "auto" ? null : k === "one");
+// an auto road that is one lane with two-lane stretches (passing places) in it
+const roadMixed = (r) => r.lanes === "auto" && r.secs && r.secs.some((x) => x >= 0) && r.secs.some((x) => x < 0);
+// sets a road's lanes (the card, the O key and the menu all come here), and offers to take it back
+async function setLanes(r, to) {
+  if (!r || r.old) return;
+  if (r.exact) { toast("An exact line is always one lane: untick exact line on its card first", true); return; }
+  const was = lanesOf(r), id = r.id, label = r.label; if (was === to) return;
+  const q = await api("road.set", { id, oneLane: lanesVal(to) }); if (!q.ok) return;
+  offerUndo(`${label}: ${LANES_NOW[to]}`, () => api("road.set", { id, oneLane: lanesVal(was) }));
+}
+// a passing place on a one-lane road: two lanes for 36 m around the point of the road nearest to w
+async function passingPlace(r, w) {
+  const p = roadNear(r, w).p, q = await api("way.set", { x: p[0], z: p[1], bay: true, name: "Passing place" }); if (!q.ok) return;
+  offerUndo(`Passing place on ${r.label}: two lanes for 36 m there`, () => api("way.del", { id: q.id }));
+}
 const ROAD_KIND = { one: "one lane", two: "two lanes", exact: "exact line" };
 const roadSrc = (r) => (r.old ? "shown only" : isStaked(r) ? "staked in the game" : r.from != null ? "copied from the game" : "drawn here");
 const roadBadge = (r) => `<span class="lb3 ${roadKind(r)}">${ROAD_KIND[roadKind(r)]}</span>`;
@@ -694,6 +719,12 @@ function roadPt(pts, s) {
   let run = 0;
   for (let i = 0; i + 1 < pts.length; i++) { const a = pts[i], b = pts[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (s <= run + L || i + 2 === pts.length) { const t = L ? Math.max(0, Math.min(1, (s - run) / L)) : 0; return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; } run += L; }
   return pts[0];
+}
+// the part of a line from s0 to s1 metres along it
+function roadCut(pts, s0, s1) {
+  const out = [roadPt(pts, s0)]; let run = 0;
+  for (let i = 0; i + 1 < pts.length; i++) { run += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]); if (run > s0 + .01 && run < s1 - .01) out.push(pts[i + 1]); }
+  out.push(roadPt(pts, s1)); return out;
 }
 // where two roads meet end to end: [{a, ae, b, be, p, d}] (ae, be: 0 the start, 1 the end)
 function roadJoints(only) {
@@ -765,11 +796,11 @@ async function addRoadPoint2(id, w) {
 async function adoptRoad(id) {
   const r = roadById(id); if (!r || !isStaked(r)) return;
   if (r.old || r.key == null) { toast("The mod in the game is older than this page: restart the game to get the new one", true); return; }
-  const label = r.label, q = await api("road.set", { pts: r.pts.map((p) => [p[0], p[1]]), name: r.name || r.label, oneLane: r.oneLane !== false, from: r.key });
+  const label = r.label, mixed = roadMixed(r), q = await api("road.set", { pts: r.pts.map((p) => [p[0], p[1]]), name: r.name || r.label, oneLane: roadOne(r), from: r.key });
   if (!q.ok) return;
   select({ type: "road", id: q.id });
   const key = String(r.key);
-  offerUndo(`${label} copied to the board: reshape it, split it and name its parts here`, async () => {
+  offerUndo(`${label} copied to the board, ${mixed ? "one lane all along (its passing places are not copied: split it, or right-click it for a passing place)" : (roadOne(r) ? "one lane" : "two lanes") + ": reshape it, split it and name its parts here"}`, async () => {
     // the copy may have been split since: every part of it goes, and the staked road shows again
     const parts = S.roads.filter((x) => !isStaked(x) && x.from != null && String(x.from) === key); let n = 0;
     for (const x of parts.length ? parts : [{ id: q.id }]) if ((await api("road.del", { id: x.id })).ok) n++;
@@ -1495,7 +1526,7 @@ function smoothLine(pts) {   // the line that is driven, its corners rounded a l
   if (n > 1) cx.lineTo(...q[n - 1]);
 }
 const roadsShown = () => layers.built || ui.tool === "road" || (ui.sel && ui.sel.type === "road");
-const roadW = (r) => (r.oneLane === false ? Math.max(4.6, Math.min(8 * view.s, 74)) : Math.max(3.2, Math.min(5 * view.s, 46)));   // 5 m for one lane, 8 m for two
+const roadW = (r) => (!roadOne(r) ? Math.max(4.6, Math.min(8 * view.s, 74)) : Math.max(3.2, Math.min(5 * view.s, 46)));   // 5 m for one lane, 8 m for two
 function drawRoads() {
   if (!roadsShown()) return;
   const all = allRoads().filter((r) => r.pts.length > 1), links = (S.links || []).filter((l) => l.pts && l.pts.length > 1);
@@ -1507,8 +1538,17 @@ function drawRoads() {
   each((r, link) => { smoothLine(r.pts); cx.strokeStyle = link ? `rgba(252,232,178,${(see * .8).toFixed(2)})` : `rgba(246,210,122,${see.toFixed(2)})`; cx.lineWidth = roadW(r); cx.stroke(); });
   // two lanes: a thin broken line down the middle
   cx.setLineDash([7, 7]); cx.lineCap = "butt"; cx.lineWidth = Math.max(1, Math.min(2, view.s * .4)); cx.strokeStyle = "rgba(74,44,16,.6)";
-  for (const r of all) if (r.oneLane === false && !r.exact) { smoothLine(r.pts); cx.stroke(); }
+  for (const r of all) if (!roadOne(r)) { smoothLine(r.pts); cx.stroke(); }
   cx.setLineDash([]);
+  // a passing place marked on a one-lane road: that stretch drawn as the two lanes it is, 18 m each way
+  for (const w of mpWays()) {
+    if (!w.bay) continue; let on = null;
+    for (const r of all) { if (!roadOne(r)) continue; const n = roadNear(r, [w.x, w.z]); if (n.d < 18 && (!on || n.d < on.n.d)) on = { r, n }; }
+    if (!on) continue;
+    const L = runLen(on.r.pts), cut = roadCut(on.r.pts, Math.max(0, on.n.at - 18), Math.min(L, on.n.at + 18)), W2 = roadW({ oneLane: false });
+    cx.lineCap = "butt"; pathLine(cut); cx.strokeStyle = "rgba(74,44,16,.9)"; cx.lineWidth = W2 + 2.6; cx.stroke(); cx.strokeStyle = "#f6d27a"; cx.lineWidth = W2; cx.stroke();
+    cx.setLineDash([7, 7]); cx.lineWidth = Math.max(1, Math.min(2, view.s * .4)); cx.strokeStyle = "rgba(74,44,16,.6)"; cx.stroke(); cx.setLineDash([]);
+  }
   // an exact line: one unbroken line down the middle, the line that is driven
   cx.lineWidth = Math.max(1.2, Math.min(2.4, view.s * .5)); cx.strokeStyle = "rgba(74,44,16,.8)";
   for (const r of all) if (r.exact) { pathLine(r.pts); cx.stroke(); }
@@ -2534,7 +2574,7 @@ function showTip(hit, px, py) {
     const s = siteById(hit.id); if (!s) return; html = siteTip(s);
   } else if (hit.type === "road") {
     const r = roadById(hit.id); if (!r) return;
-    html = `<b>${esc(r.label)}</b> · ${Math.round(runLen(r.pts))} m<br>${r.oneLane ? "one lane: one way at a time" : "two lanes"}${roadSlope(r, px, py)}${hit.part === "pt" ? "<br>drag the point to move it" + (canEditRoad(r) ? ", right-click to delete it" : "") : ""}`;
+    html = `<b>${esc(r.label)}</b> · ${Math.round(runLen(r.pts))} m<br>${r.exact ? "exact line, one lane: trucks take turns" : roadOne(r) ? "one lane: trucks take turns" : "two lanes: trucks pass"}${lanesOf(r) === "auto" ? " (auto, by its ground)" : ""}${roadSlope(r, px, py)}${hit.part === "pt" ? "<br>drag the point to move it" + (canEditRoad(r) ? ", right-click to delete it" : "") : ""}`;
   }
   tip.innerHTML = html; tip.style.display = "block";
   putTip(px, py);
@@ -2576,9 +2616,10 @@ const STEPS3 = {
 function stepHint(title, steps, at, note) {
   return `<div class="st3"><b>${title}</b>${steps.map((s, i) => `<span class="s ${i === at || i === 2 && at === 1 ? "on" : ""}"><i>${i + 1}</i>${s}</span>`).join("")}${note ? `<span>${note}</span>` : ""}</div>`;
 }
-function hintButtons(list) { return `<div class="hb3">${list.map(([id, text, key, cls, off]) => `<button data-h3="${id}" class="${cls || ""}" ${off ? "disabled" : ""}>${text}${key ? ` <kbd>${key}</kbd>` : ""}</button>`).join("")}</div>`; }
+function hintButtons(list) { return `<div class="hb3">${list.map((it) => typeof it === "string" ? it : (([id, text, key, cls, off]) => `<button data-h3="${id}" class="${cls || ""}" ${off ? "disabled" : ""}>${text}${key ? ` <kbd>${key}</kbd>` : ""}</button>`)(it)).join("")}</div>`; }
+const laneHint = () => `<span class="sg3" role="radiogroup" aria-label="Lanes of the road being drawn" title="One lane: trucks take turns on it. Two lanes: they pass on it. Both are driven both ways. O switches">${["one", "two"].map((k) => `<button role="radio" data-h3="lane${k}" aria-checked="${ui.oneLane === (k === "one")}">${LANES[k][0]}</button>`).join("")}<kbd>O</kbd></span>`;
 const HINT3 = {   // what the buttons in the hint do
-  cancel: () => setTool("select"), splitoff: () => endSplit(), finish: () => finishRoad(), ffinish: () => finishFill(), fback: () => { ui.fillPts.pop(); setHint(); markDirty(); }, back: () => { ui.roadPts.pop(); setHint(); markDirty(); }, lane: () => { ui.oneLane = !ui.oneLane; setHint(); markDirty(); },
+  cancel: () => setTool("select"), splitoff: () => endSplit(), finish: () => finishRoad(), ffinish: () => finishFill(), fback: () => { ui.fillPts.pop(); setHint(); markDirty(); }, back: () => { ui.roadPts.pop(); setHint(); markDirty(); }, laneone: () => { ui.oneLane = true; setHint(); markDirty(); }, lanetwo: () => { ui.oneLane = false; setHint(); markDirty(); },
   loader: (e) => { const r = e.currentTarget.getBoundingClientRect(); pickLoaderThen(r.left, r.bottom + 4, () => {}); },
 };
 function setHint(extra) {
@@ -2595,9 +2636,9 @@ function setHint(extra) {
   else if (ui.tool === "keepout") s = koHint();
   else if (ui.tool === "send") { const m = machine(ui.sendWho), j = m && jobOfTruck(m.name); s = m ? `Send <b>${esc(nice(m.name))}</b>: click where it should go, or press and drag to set the way it faces.${j ? ` This takes it off ${esc(j.name)}.` : ""} <a href="#" id="chgSend" style="color:#ffd479">other machine</a> · Esc to cancel` : "Pick the machine to send"; }
   else if (ui.tool === "road") {
-    const n = ui.roadPts.length, lane = ["lane", ui.oneLane ? "One lane" : "Two lanes", "O"];
+    const n = ui.roadPts.length, lane = laneHint();
     s = stepHint(n ? `Road · ${n} point${n > 1 ? "s" : ""}` : "Road", ["Click where it starts", "click along it", "double-click the end"], n ? 1 : 0, n ? "" : "Start or end on another road, anywhere along it, to join them.")
-      + hintButtons(n ? [["finish", "Finish", "Enter", "pri", n < 2], ["back", "Undo point", "Esc"], lane] : [lane, ["cancel", "Done", "Esc"]]);
+      + hintButtons(n ? [lane, ["finish", "Finish", "Enter", "pri", n < 2], ["back", "Undo point", "Esc"]] : [lane, ["cancel", "Done", "Esc"]]);
   }
   else if (ui.tool === "site") s = siteHint();
   else if (ui.tool === "select" && ui.split != null && roadById(ui.split)) s = stepHint(`Split ${esc(roadById(ui.split).label)}`, ["Click on the road where it should break"], 0, "Each part then has its own name and lanes.") + hintButtons([["splitoff", "Cancel", "Esc"]]);
@@ -2626,7 +2667,7 @@ document.addEventListener("keydown", (e) => {   // before the other keys: Esc ba
 document.addEventListener("keydown", (e) => {   // O: one lane or two, for the road being drawn or the selected one
   if (e.key.toLowerCase() !== "o" || e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input:not([type=radio]),select,textarea")) return;
   const r = ui.sel && ui.sel.type === "road" && roadById(ui.sel.id);
-  if (ui.tool === "road") { ui.oneLane = !ui.oneLane; setHint(); markDirty(); } else if (r && !r.old) api("road.set", { id: r.id, oneLane: !r.oneLane });
+  if (ui.tool === "road") { ui.oneLane = !ui.oneLane; setHint(); markDirty(); } else if (r && !r.old) setLanes(r, roadOne(r) ? "two" : "one");
 });
 function defaultHeading(w) {
   if (ui.tool === "dig" && ui.digLoader) { const m = machine(ui.digLoader); if (m) return headingFrom(w[0] - m.x, w[1] - m.z); }
@@ -3141,7 +3182,8 @@ function openMapMenu(x, y, w) {
   if (hit && hit.type === "road") {
     const r = roadById(hit.id); items.push({ head: r.label }); sendItem("here", here, w);
     items.push("-", { text: "Open it", fn: () => select(hit) });
-    if (!r.old) items.push({ text: r.oneLane ? "Make it two lanes" : "Make it one lane", fn: () => api("road.set", { id: r.id, oneLane: !r.oneLane }) });
+    if (!r.old && !r.exact) items.push({ text: roadOne(r) ? "Make it two lanes (trucks pass)" : "Make it one lane (trucks take turns)", fn: () => setLanes(r, roadOne(r) ? "two" : "one") });
+    if (!r.old && !r.exact && roadOne(r)) items.push({ text: "Passing place here: two lanes for 36 m", fn: () => passingPlace(r, w) });
     if (!r.old && !isStaked(r)) items.push(manualRoadItem(r));
     items.push(...roadEditItems(r, w, hit));
     items.push({ text: "Start a road here", fn: () => roadFrom(w) });
@@ -3212,7 +3254,7 @@ function machineActions(m) {
     if (m.kind !== "roller") A("roller", m.roller ? "Not a roller" : "Count it as a roller", () => api("machine.mark", { name: m.name, roller: !m.roller }), { grp: "more" });
   }
   if (m.kind !== "person") {
-    A("rec", m.rec ? "Stop recording: make it a road" : "Record a road as it drives", () => api(m.rec ? "record.stop" : "record.start", { name: m.name, oneLane: ui.oneLane }).then((r) => r.ok && m.rec && toast("Road recorded")), { grp: "more" });
+    A("rec", m.rec ? "Stop recording: make it a road" : "Record a road as it drives", () => api(m.rec ? "record.stop" : "record.start", { name: m.name, oneLane: ui.oneLane }).then((r) => { if (!r.ok) return; if (!m.rec) { toast(`Recording ${nice(m.name)}: drive the road, then right-click it to stop. It will be ${ui.oneLane ? "one lane" : "two lanes"}`); return; } if (r.id) select({ type: "road", id: r.id }); toast("Road recorded: its lanes and name are on its card", false, { ok: true }); }), { grp: "more" });
     if ((m.run && m.run.st !== "idle") || jobOfLoader(m.name)) A("stop", "Stop", () => api("machine.stop", { name: m.name }), { grp: onTrip(m) ? "menu" : "main", ...(onTrip(m) ? { text: "Stop here" } : {}) });
   }
   A("centre", "Centre the map on it", () => centerOn(m.x, m.z), { grp: "more" });
@@ -4057,7 +4099,7 @@ function rollsHtml() {
       const sel = (list2) => list2.map((n) => `<option value="${esc(n)}" ${n === j.roller ? "selected" : ""}>${esc(nice(n))}</option>`).join("");
       const dis = j.active ? "disabled" : "", num = (k, v, step, lo, hi, w = 62) => `<input type="number" data-rf="${k}" value="${v}" step="${step}" min="${lo}" max="${hi}" style="width:${w}px" ${["passes", "speed"].includes(k) ? "" : dis}>`;
       h += `<div class="kv"><span>Roller</span><span class="field"><select data-rf="roller" ${dis}><option value="">pick one…</option>${opts.length ? `<optgroup label="Rollers">${sel(opts)}</optgroup>` : ""}${other.length ? `<optgroup label="Other machines the board drives">${sel(other)}</optgroup>` : ""}</select></span>`;
-      h += `<span>Road</span><span class="field"><select data-rf="road" ${dis}><option value="0">pick one…</option>${roads.map((r) => `<option value="${r.id}" ${r.id === j.road ? "selected" : ""}>${esc(r.label)} (${Math.round(runLen(r.pts))} m, ${r.oneLane === false ? "two lanes" : "one lane"})</option>`).join("")}</select></span>`;
+      h += `<span>Road</span><span class="field"><select data-rf="road" ${dis}><option value="0">pick one…</option>${roads.map((r) => `<option value="${r.id}" ${r.id === j.road ? "selected" : ""}>${esc(r.label)} (${Math.round(runLen(r.pts))} m, ${roadOne(r) ? "one lane" : "two lanes"})</option>`).join("")}</select></span>`;
       h += `<span>Stretch</span><span class="field">${num("from", j.from, 5, 0, 99999)} to ${j.to < 0 ? `<input type="number" data-rf="to" placeholder="end" step="5" style="width:62px" ${dis}>` : num("to", j.to, 5, 0, 99999)} <span class="muted">m along it; empty: to its end</span></span>`;
       h += `<span>Passes</span><span class="field">${num("passes", j.passes, 1, 1, 20, 50)} <span class="muted">over every strip</span></span>`;
       h += `<span>Speed</span><span class="field">${num("speed", j.speed, 0.5, 1, 12, 50)} <span class="muted">km/h</span></span>`;
@@ -4162,7 +4204,7 @@ function placeRow3(p) {
 }
 function roadRow3(r) {
   const bad = Math.round(r.bad || 0);
-  return `<div class="row p3" tabindex="0" data-r="${r.id}" title="Show it on the map"><span class="rd ${r.exact ? "exact" : r.oneLane === false ? "two" : ""}"></span><div class="grow"><div class="nm">${esc(r.label)}</div><div class="sub">${r.old ? "shown only" : `${roadBadge(r)} ${roadSrc(r)}`}${bad > 1 ? ` · <span class="pil wait">${bad} m can't be driven</span>` : ""}</div></div>${r.old ? "" : `<button class="btn sm qs" data-ren3="r${r.id}" aria-label="Rename ${esc(r.label)}">Rename</button>`}<div class="right">${Math.round(runLen(r.pts))} m</div></div>`;
+  return `<div class="row p3" tabindex="0" data-r="${r.id}" title="Show it on the map"><span class="rd ${r.exact ? "exact" : roadOne(r) ? "" : "two"}"></span><div class="grow"><div class="nm">${esc(r.label)}</div><div class="sub">${r.old ? "shown only" : `${roadBadge(r)} ${roadSrc(r)}`}${bad > 1 ? ` · <span class="pil wait">${bad} m can't be driven</span>` : ""}</div></div>${r.old ? "" : `<button class="btn sm qs" data-ren3="r${r.id}" aria-label="Rename ${esc(r.label)}">Rename</button>`}<div class="right">${Math.round(runLen(r.pts))} m</div></div>`;
 }
 // the whole of a road on the screen, beside the cards on the map
 function showRoad(r) {
@@ -4298,14 +4340,11 @@ function openRoadWork(w) { if (w.road && roadById(w.road)) { const r = roadById(
 const flashEl = (el) => { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); };
 function roadCard(r) {
   const staked = isStaked(r), bad = Math.round(r.bad || 0);
-  let h = `<div class="card p3" data-key3="r${r.id}"><h4><span class="rd ${r.exact ? "exact" : r.oneLane === false ? "two" : ""}"></span>${r.old ? esc(r.label) : `<input value="${esc(r.label)}" data-rname="${r.id}" maxlength="40" aria-label="road name" title="Click to rename it">`}</h4><div class="kv">`;
-  h = h.replace(/<div class="kv">$/, koWarn("road", r.id) + '<div class="kv">');   // in a keep-out zone: says so
-  if (!r.old) h += `<span>Lanes</span><span class="field"><label><input type="radio" name="lanes" data-lanes="1" ${r.oneLane ? "checked" : ""}> one</label>&nbsp; <label><input type="radio" name="lanes" data-lanes="2" ${r.oneLane ? "" : "checked"}> two</label></span>`;
+  let h = `<div class="card p3" data-key3="r${r.id}"><h4><span class="rd ${r.exact ? "exact" : roadOne(r) ? "" : "two"}"></span>${r.old ? esc(r.label) : `<input value="${esc(r.label)}" data-rname="${r.id}" maxlength="40" aria-label="road name" title="Click to rename it">`}</h4><div class="kv">`;
+  h = h.replace(/<div class="kv">$/, koWarn("road", r.id) + (r.old ? "" : lanesHtml(r)) + '<div class="kv">');   // in a keep-out zone: says so; then its lanes, the setting changed most
   h += `<span>Length</span><span>${Math.round(runLen(r.pts))} m</span>`;
-  if (!r.old) h += `<span>Kind</span><span>${roadBadge(r)}</span>`;
   h += `<span>From</span><span>${roadSrc(r)}</span></div>`;
   if (r.old) h += `<div class="note">The mod in the game is older than this page and only shows this road. Restart the game, and trucks will follow it.</div>`;
-  else h += `<div class="muted">${r.oneLane ? "One lane: trucks going one way take turns with those coming the other way, and wait " + (S.settings.holdDist || 12) + " m before it." : "Two lanes: trucks keep right and pass each other."}</div>`;
   h += manualRoadHtml(r);
   if (bad > 1) h += `<div class="need"><b>${bad} m of it can't be driven</b>It is too steep there, under water, or a tree or a drop is too close.</div>`;
   if (r.bayHint) { const b = r.bayHint; h += `<div class="need"><b>${b.len} m of one lane with nowhere to pass</b>Only one truck at a time can be on it, so it sets how many loads an hour the haul can make. A passing place beside ${Math.round(b.roadX)}, ${Math.round(b.roadZ)} would cut it into ${b.a} m and ${b.b} m: 30 m of level ground 4.5 m to one side of the road (a grading job makes it). ${r.lanes !== "auto" ? "This road's lanes are set by hand, so mark the place when it is made, or now if two trucks can pass there as it is." : "The board finds it by itself once the ground is there; if two trucks can pass there as it is, mark it."}<div class="btns"><button class="btn sm" data-bayshow="1">Show</button> <button class="btn sm" data-baymark="1">Mark a passing place there</button></div></div>`; }
@@ -4314,12 +4353,22 @@ function roadCard(r) {
   h += `<div class="btns"><button class="btn sm" data-showr3="1">Show on the map</button>${staked ? "" : `<button class="btn danger sm" data-del="1">Delete</button>`}</div>`;
   return h + roadWorkHtml(r) + `</div>`;
 }
+// the card's lanes: every choice shown with what it means for the trucks, the one in use lit, and what it is doing now
+function lanesHtml(r) {
+  const now = lanesOf(r), opts = [...(isStaked(r) ? ["auto"] : []), "one", "two"], hold = S.settings.holdDist || 12;
+  const say = r.exact ? "An exact line is always one lane. Trucks drive it both ways and take turns."
+    : now === "auto" ? `The board reads the ground: two lanes where two trucks have room to pass, one lane elsewhere. Now it is <b>${roadMixed(r) ? "one lane with passing places" : roadOne(r) ? "one lane" : "two lanes"}</b>.`
+    : now === "one" ? `Trucks use it both ways, one way at a time. Those coming the other way wait ${hold} m before it.`
+    : "Trucks use it both ways. They keep right and pass each other on it.";
+  const part = r.exact || !roadOne(r) ? "" : isStaked(r) ? " To let them pass part-way, right-click the road for a passing place." : " To let them pass part-way, right-click the road for a passing place, or split it and give one part two lanes.";
+  return `<div class="ln3"><div class="lh3"><b>Lanes</b>${r.exact ? "" : `<span class="muted">O switches</span>`}</div><div class="seg n${opts.length}" role="radiogroup" aria-label="Lanes">${opts.map((k) => `<button role="radio" aria-checked="${now === k}" data-lanes="${k}" title="${LANES[k][2]}" ${r.exact ? "disabled" : ""}>${LANES[k][0]}<small>${LANES[k][1]}</small></button>`).join("")}</div><div class="muted">${say}${part}</div></div>`;
+}
 // the card's own buttons for editing a road: split it, join it with one it meets, or copy a staked one to the board
 function roadEditHtml(r) {
   if (r.old) return "";
   if (isStaked(r)) return `<div class="btns" style="margin-top:6px"><button class="btn sm" data-radopt="${r.id}" title="Makes a copy on the board that you can reshape, split, join and set to an exact line. The copy stands for the staked road.">Make editable (copy to the board)</button></div>`;
   const on = ui.split === r.id, meets = roadMeets(r);
-  let h = `<div class="btns" style="margin-top:6px"><button class="btn sm ${on ? "on3" : ""}" data-rsplit="${r.id}" aria-pressed="${on}" title="Break it into two roads, each with its own name and lanes">${on ? "Splitting: click the road…" : "Split…"}</button>`;
+  let h = `<div class="btns" style="margin-top:6px"><button class="btn sm ${on ? "on3" : ""}" data-rsplit="${r.id}" aria-pressed="${on}" title="Break it into two roads, each with its own name and lanes: for a road that is one lane for part of its way and two for the rest">${on ? "Splitting: click the road…" : "Split…"}</button>`;
   for (const m of meets) h += `<button class="btn sm" data-rjoin="${m.other.id}" title="They meet end to end: make them one road, with this one's name and lanes">Join with ${esc(m.other.label)}</button>`;
   return h + `</div>`;
 }
@@ -4495,7 +4544,7 @@ function bindIn(P) {
   P.querySelectorAll("[data-rsplit]").forEach((el) => (el.onclick = () => { const id = +el.dataset.rsplit; ui.split === id ? endSplit() : startSplit(id); }));
   P.querySelectorAll("[data-rjoin]").forEach((el) => (el.onclick = () => { const r = roadById(ui.sel.id), m = r && roadMeets(r).find((q) => q.other.id === +el.dataset.rjoin); if (m) joinRoads(r.id, m); }));
   P.querySelectorAll("[data-radopt]").forEach((el) => (el.onclick = () => adoptRoad(+el.dataset.radopt)));
-  P.querySelectorAll("[data-lanes]").forEach((el) => (el.onchange = () => api("road.set", { id: ui.sel.id, oneLane: el.dataset.lanes === "1" })));
+  P.querySelectorAll(".ln3 [data-lanes]").forEach((el) => (el.onclick = () => setLanes(roadById(ui.sel.id), el.dataset.lanes)));
   P.querySelectorAll("[data-del]").forEach((el) => (el.onclick = deleteSelected));
   P.querySelectorAll("[data-center]").forEach((el) => (el.onclick = () => { const p = placeById(ui.sel.id); centerOn(p.x, p.z); }));
   bindRolls(P);
@@ -5014,7 +5063,7 @@ function manualPlaceHtml(p) {
 }
 function manualRoadHtml(r) {
   if (r.old || isStaked(r)) return "";
-  return `<div class="field" style="margin-top:6px"><label title="Trucks drive its line as drawn: no keeping right, no wandering. It is then one lane: one way at a time."><input type="checkbox" data-mpexact="${r.id}" ${r.exact ? "checked" : ""}> exact line: drive it as drawn</label></div>`;
+  return `<div class="field" style="margin-top:6px"><label title="Trucks drive its line as drawn: no keeping right, no wandering. It is then one lane: trucks take turns on it."><input type="checkbox" data-mpexact="${r.id}" ${r.exact ? "checked" : ""}> exact line: drive it as drawn</label></div>`;
 }
 function manualWaysHtml() {
   const ws = mpWays(); if (!ws.length) return `<div class="muted" style="padding:8px 4px 0">Waypoints (W): points a job's trucks must pass on their way, set in the job.</div>`;

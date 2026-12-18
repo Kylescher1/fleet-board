@@ -106,8 +106,9 @@ There is one kind of road. The ones you staked in the game with grade sticks and
 
 - **Draw a road** (R): click along it, then double-click or press Enter to finish. Start or end on another road, anywhere along it, to join the two. To choose the way across a gap yourself, draw a road over it.
 - **Record a road** by driving it: right-click a machine and choose "Record a road as it drives".
-- **One lane or two:** press O, or use the road's card. On **one-lane** roads trucks take turns, and wait 12 m before the end that is in use.
-- **Change a road:** drag the points of a road you drew. A road staked in the game can be switched between one and two lanes here, but to move or remove it, move its grade sticks in the game.
+- **One lane or two:** every road is driven both ways. On a **one-lane** road trucks take turns: those coming the other way wait 12 m before the end that is in use. On a **two-lane** road they keep right and pass each other. Choose it under **Lanes** on the road's card, press O with the road selected, or right-click the road. While you draw a road, the hint shows both choices and O switches. Each change can be undone from its message (Ctrl+Z). There are no roads for one direction only.
+- **Part of a road:** right-click a one-lane road and choose **Passing place here**: the road is two lanes for 36 m there, and the map shows it. Or split the road and give one part two lanes.
+- **Change a road:** drag the points of a road you drew. A road staked in the game can be set to **Auto** (the board reads the ground: two lanes where two trucks have room to pass, one lane elsewhere), one lane or two lanes here, but to move or remove it, move its grade sticks in the game. Copying it to the board (**Make editable**) keeps its lanes as one setting for the whole road: passing places the board had found are not copied.
 
 ### Your own way: ways in and out, waypoints, a job's whole route, exact roads
 

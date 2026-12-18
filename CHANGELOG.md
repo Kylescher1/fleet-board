@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Lanes of a road, made plainer:** a road's card now shows its lanes as buttons that say what each does (**One lane**: trucks take turns; **Two lanes**: trucks pass), with a line on what the road is doing now. A road staked in the game also has **Auto** (by its ground), so it can go back to being left to the board. The drawing hint shows both choices with the one in use lit, always in the same place. O, the card and the right-click menu all give a message with **Undo**. Right-click a one-lane road for **Passing place here** (two lanes for 36 m); marked passing places are drawn on the map. An exact line shows as the one lane it is. Copying a staked road to the board says what became of its lanes. Roads are still driven both ways: there is no one-direction road.
 - **Dump at a feeder or the sell site, found for you:** in a job's Dump step, press **Tip into the sell site** (or into a crusher). The board works out where a truck backs up to it from the ground around it: the side with a level pad and a way in, lined up through its middle, square to the drop, the rear axle just before the edge. A dump place's card has **Find the tip spot at…** to move an existing one there.
 - **A shake is now a short sequence:** the body pulsed down and up three times, then the truck rocked forward and back to where it tipped from, then a pause for the load to slide. At a feeder the rock is short (0.4 m) so the tail stays over the hopper; on the flat it is 1 m.
 
