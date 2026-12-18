@@ -208,6 +208,58 @@ bool Board::TipEdge(const MachineView& m, Place& gp, std::string* into) const {
     gp.p = gp.p - d * by; return true;
 }
 
+// ---- a dump at a plant (a feeder, the sell site, a crusher): where a truck stands to tip into it, found from the ground round it,
+// so the user only says which plant (live 18 Dec: "I shouldn't have to adjust it by hand"). The game gives the plant's place but
+// not which way it lies, so every heading is tried: the truck's line runs through the plant's middle, and from the plant outwards
+// along it there must be a level pad the truck stands on, its rear axle at the pad's end, and a way in to the pad that a loaded
+// truck drives. A pad that ends at a built drop (the ground a metre or more lower within 2.5 m: the hopper below) is what a feeder
+// is set into, and wins; with none (a plant on the flat) the tail stands 4 m out. Among the rest: the levellest pad, the nearest,
+// and the side the trucks come from (hint: the way from the plant to the load spot, or the dump's own heading).
+bool Board::PlantDump(const std::string& plant, const double* hint, double axleBack, Place& out, std::string& why, bool& wall) const {
+    auto it = mach.find(plant); if (it == mach.end() || now - it->second.seen > 5) { why = "no " + plant + " on the site"; return false; }
+    if (!ground) { why = "the ground is not known yet: try again in a moment"; return false; }
+    const CostGrid& g = *ground; const V2 P = it->second.o.p; const double ab = axleBack > 1 ? axleBack : 5.68, padLen = ab + 3.0;
+    struct Best { double score = -1e18, h = 0, k = 0; bool wall = false; } best;
+    for (int deg = 0; deg < 360; deg += 2) {
+        const double h = deg * DEG; const V2 d = Dir(h), l = Left(h);
+        const int N = 160; double y[N], yl[N], yr[N];        // the ground along the line, every 0.25 m from the plant's middle out to 40 m (and under each wheel)
+        bool inside = true;
+        for (int i = 0; i < N && inside; i++) { double a[3]; int n = 0; for (double w : {-1.4, 0.0, 1.4}) { V2 q = P + d * (i * 0.25) + l * w; if (!g.In(q, 1)) { inside = false; break; } a[n++] = g.Y(q); } if (!inside) break; yr[i] = a[0]; yl[i] = a[2]; std::sort(a, a + 3); y[i] = a[1]; }
+        if (!inside) continue;
+        auto level = [&](int i0, int i1, double& dev, double& slope) {   // a straight fit over [i0, i1]: how far off it, how steep
+            double sx = 0, sy = 0, sxx = 0, sxy = 0; int n = 0; for (int i = i0; i <= i1; i++) { double x = i * 0.25; sx += x; sy += y[i]; sxx += x * x; sxy += x * y[i]; n++; }
+            slope = (n * sxy - sx * sy) / (n * sxx - sx * sx); double c = (sy - slope * sx) / n; dev = 0; for (int i = i0; i <= i1; i++) dev = std::max(dev, std::fabs(y[i] - c - slope * i * 0.25)); };
+        const int padN = (int)std::ceil(padLen / 0.25);
+        for (int e = 4; e <= 56 && e + padN + 72 < N; e++) {   // the pad's near end: 1 m to 14 m out from the plant's middle
+            double dev, k; level(e, e + padN, dev, k); if (dev > 0.3 || std::fabs(k) > 0.08) continue;
+            double low = 1e9; for (int i = std::max(0, e - 10); i < e; i++) low = std::min(low, y[i]);
+            const bool drop = low < y[e] - 1.0;
+            const double axle = drop ? e * 0.25 + 1.1 : std::max(e * 0.25, 4.0);
+            if (!drop && axle > 5.0) continue;   // on the flat: right by the plant or not at all (a pad far out is no tip into it)
+            if (!drop && axle - e * 0.25 > 0.01 && (e * 0.25 < 4.0)) { int ea = (int)std::lround(axle / 0.25); double d2, k2; level(ea, std::min(N - 1, ea + padN), d2, k2); if (d2 > 0.3 || std::fabs(k2) > 0.08) continue; }
+            // the way in: 15 m on from the truck's nose, no steeper than 15% anywhere, no water
+            const int i0 = (int)std::lround((axle + ab) / 0.25); bool ok = true;
+            for (int i = i0; i + 4 < std::min(N, i0 + 60); i += 4) if (std::fabs(y[i + 4] - y[i]) > 0.15) { ok = false; break; }
+            for (int i = i0; ok && i < std::min(N, i0 + 60); i += 4) { V2 q = P + d * (i * 0.25); if (g.water[g.At(q)] > 0.3) ok = false; }
+            if (!ok) break;   // (further out along this line the way in is the same: no use)
+            // the pad: not tipped to one side (at a drop that is all; CheckSpot would call the drop right behind it a ledge to keep off)
+            { const int ia = (int)std::lround(axle / 0.25); double roll = 0; for (int i = ia; i <= std::min(N - 1, ia + padN); i++) roll = std::max(roll, std::fabs(yl[i] - yr[i])); if (roll > 0.35) continue;
+              bool tree = false; for (int i = std::max(0, ia - 8); i <= std::min(N - 1, ia + padN); i += 2) if (g.treeD[g.At(P + d * (i * 0.25))] < 2.0) tree = true; if (tree) continue; }   // (no tree in the way of the truck or its tail)
+            if (!drop && CheckSpot(g, PlaceKind::Dump, P + d * (axle + ab), h).level >= 2) continue;
+            // backed up square to the drop: the edge as far out under one wheel as under the other (crossed at a slant, one wheel is
+            // at the edge while the other still has metres to go)
+            double skew = 0;
+            if (drop) { auto edgeOf = [&](const double* q) { int at = e; for (int i = e; i >= std::max(0, e - 16); i--) if (q[i] < y[e] - 0.5) { at = i; break; } return at * 0.25; }; skew = std::fabs(edgeOf(yl) - edgeOf(yr)); }
+            double score = (drop ? 100 : 0) - 40 * dev - 150 * std::fabs(k) - 0.5 * axle - 30 * skew;
+            if (hint) score -= 25 * std::min(1.0, std::fabs(Wrap(h - *hint)) / PI);
+            if (score > best.score) best = {score, h, axle, drop};
+            break;   // the nearest pad on this line
+        }
+    }
+    if (best.score < -1e17) { why = "no level place to back up to " + plant + " from any side (the ground round it is too steep, wet or off the map)"; return false; }
+    out.kind = PlaceKind::Dump; out.h = Wrap(best.h); out.p = P + Dir(best.h) * (best.k + ab); wall = best.wall; return true;
+}
+
 // What stands about, as points along each body (every metre and a half from nose to tail) and how far a route keeps from them: a
 // body's half width, the truck's own and a metre between. Machines the board drives move off by themselves and are left out (but
 // not the one that holds this truck up, nor those that are parked or stuck); so are people and machines on the move, unless they
