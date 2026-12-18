@@ -138,7 +138,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         // without waiting on the game thread and rebuild using this site's survey.
         navOut.reset(); navGrid.reset(); net.reset(); ground.reset(); staked.clear();
         netBusy = gridDirty = false; graphDirty = true; navMs = 0;
-        checks.clear(); badSpots.clear(); wear.clear(); wearPrev.clear(); wearT = -1;
+        checks.clear(); wear.clear(); wearPrev.clear(); wearT = -1;
         lastSetOff = snap.t - 100;
         if (now > 0) Log(1, "site reloaded: active jobs stopped and timers reset");
         now = snap.t;
@@ -200,7 +200,6 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         if (moved || now >= it->second.until || it->second.until > now + IGNORE_FOR + 1 || !p) it = ignored.erase(it); else ++it;
     }
     PumpNav(); PumpCond();
-    for (auto it = badSpots.begin(); it != badSpots.end();) if (now > it->until || it->t > now + 1) { Log(0, "the bad ground at %.0f, %.0f (%s) is no longer avoided: its time is up", it->p.x, it->p.z, it->what.c_str()); it = badSpots.erase(it); } else ++it;
     SiteTick();   // an ore site: on to its next dig point when this one is dug
     DigFailTick();   // the loader found nothing to dig: an ore site's next point, or the card asks the user (board_site.cpp)
     LoadLevelTick();   // the ground under a load place's stand changed for the worse: it moves to level ground before a truck comes (board_level.cpp)
@@ -366,7 +365,7 @@ void Board::StopRun(TruckRun& r, const char* why) {
     ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r);
     if (r.controlling) r.releaseOnce = true;
     r.controlling = false; r.st = Run::Idle; r.why = why; r.path = Path(); r.s = 0; r.queueFor = 0; r.yielding = false; r.waitingFor.clear(); r.resvHold = 1e18; r.resvFor.clear(); r.sPlan = -1; r.ask = r.planning = r.backing = r.backingIn = r.makingWay = false; r.clearOf.clear(); r.lastFail.clear(); r.turnSince = -1; r.upAt = -1;
-    r.freeing = r.strict = r.stuckBlocked = false; r.unstuck = r.blockedN = 0; r.pushT = -1; r.bring = 0;
+    r.freeing = r.strict = r.stuckBlocked = false; r.unstuck = r.blockedN = 0; r.pushT = -1; r.bring = 0; r.stuckSpots.clear();
 }
 void Board::ReleaseGoal(TruckRun& r) {
     if (!r.holdsGoal) return;
@@ -1180,22 +1179,13 @@ bool Board::Freeing(TruckRun& r, const MachineView& m, Controls& c) {
     r.ask = true; r.mustBack = gone < 2 && !held && !stalled; if (held || stalled) r.noBackUntil = now + 60;
     return true;
 }
-// a spot it got stuck on: on the list, or, close to one already there, that one again with a wider berth, kept longer
-void Board::LearnBad(const TruckRun& r, V2 at, const char* what) {
-    for (auto& b : badSpots) if (Dist(b.p, at) < b.r + 1) { b.hits++; b.r = 7.5; b.until = now + std::min(3600.0, 1800.0 * b.hits); b.by = r.name; b.what = what; return; }
-    BadSpot b; b.id = nextBad++; b.p = at; b.t = now; b.until = now + 1800; b.by = r.name; b.what = what; badSpots.push_back(b);
-    if (badSpots.size() > 40) badSpots.erase(badSpots.begin());
+// a spot it got stuck on: its own next ways on this trip keep clear of it (a wider berth the second time there)
+void Board::LearnBad(TruckRun& r, V2 at, const char* what) {
+    (void)what; for (auto& b : r.stuckSpots) if (Dist(b.first, at) < b.second + 1) { b.second = 7.5; return; }
+    r.stuckSpots.push_back({at, 5.0}); if (r.stuckSpots.size() > 8) r.stuckSpots.erase(r.stuckSpots.begin());
 }
 // the survey shows the ground there changed (dug, filled, or the map has it now): the spot is let go
-void Board::ForgetChanged(const CostGrid& was, const CostGrid& g) {
-    for (auto it = badSpots.begin(); it != badSpots.end();) {
-        // (the ground there as a whole, not a sample or two: a truck that spins on the spot digs its own ruts, and that let it go again.
-        // One hauler got stuck five times at the same place on 16 Dec, the spot forgotten each time it had dug in)
-        double most = 0; int n = 0, moved = 0;
-        for (double dx = -it->r; dx <= it->r; dx += 1) for (double dz = -it->r; dz <= it->r; dz += 1) { V2 p = it->p + V2{dx, dz}; if (dx * dx + dz * dz <= it->r * it->r && was.In(p, 1) && g.In(p, 1)) { const double d = std::fabs(g.Y(p) - was.Y(p)); most = std::max(most, d); n++; if (d > 0.3) moved++; } }
-        if (most > 2.0 || (n && moved >= 0.35 * n)) { Log(0, "the ground changed at %.0f, %.0f: the bad spot there is no longer avoided", it->p.x, it->p.z); it = badSpots.erase(it); } else ++it;
-    }
-}
+void Board::ForgetChanged(const CostGrid& was, const CostGrid& g) { (void)was; (void)g; }
 // A hinge that comes round swings the front about, standing most of all: in a tight place it is brought round as the machine rolls,
 // as the planner has it (some 35 deg a metre), so the nose does not sweep into a wall beside it
 void Board::HingeRate(TruckRun& r, const MachineView& m, Controls& c) {
@@ -1709,7 +1699,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         bool there = r.s >= L - 0.8 && left < 0.8 && std::fabs(m.o.v) < 0.25 && (r.holdsGoal || r.st == Run::ToPark);
         if (there && !in && r.path.backIn.size()) { r.backingIn = true; r.iv = 0; r.backS = 0; r.lastMoveT = now; r.lastMoveP = m.o.p; c.drive = 0; c.brake = 1; return; }
         if (there || in) {
-            c.drive = 0; c.brake = 1; c.park = 1; r.t0 = now; r.unstuck = r.blockedN = 0; r.strict = false;
+            c.drive = 0; c.brake = 1; c.park = 1; r.t0 = now; r.unstuck = r.blockedN = 0; r.strict = false; r.stuckSpots.clear();
             if (r.st == Run::ToLoad) { r.st = Run::Loading; r.bucketsIn = 0; r.estKg = 0; r.loaded = false; r.sendNow = false; r.kgAtLoad = m.o.kg; Log(0, "%s: at %s, ready for loading", r.name.c_str(), gp->name.c_str()); }
             else if (r.st == Run::ToDump) { r.st = Run::Tipping; r.tipT0 = -1; r.upAt = -1; Log(0, "%s: at %s, tipping", r.name.c_str(), gp->name.c_str()); }   // (TipStep checks where it stands first)
             else { r.st = Run::Parked; r.why = "arrived at " + gp->name; ReleaseLocks(r, true); Log(0, "%s: arrived at %s", r.name.c_str(), gp->name.c_str()); }
@@ -2188,9 +2178,6 @@ std::string Board::State(bool full) {
         sec.Push(std::move(x));
     }
     o.Set("sections", std::move(sec));
-    Json bad = Json::Arr();
-    for (auto& b : badSpots) { Json x = Json::Obj(); x.Set("id", b.id); x.Set("x", b.p.x); x.Set("z", b.p.z); x.Set("r", b.r); x.Set("hits", b.hits); x.Set("by", b.by); x.Set("what", b.what); x.Set("left", b.until - now); bad.Push(x); }
-    o.Set("badSpots", bad);
     { Json rl = Json::Arr(); for (auto& r : rolls) rl.Push(RollJ(r, true)); o.Set("rolls", rl); }
     if (full) {
         CheckPlaces();
@@ -2856,12 +2843,7 @@ Json Board::CommandLocked(const Json& c) {
         Log(1, "%s: stopped", n.c_str());
         return Ok();
     }
-    if (op == "stuck.clear") {   // the bad ground trucks got stuck on: one spot ("id"), or all of it
-        int id = (int)c["id"].Num(); size_t n = badSpots.size();
-        badSpots.erase(std::remove_if(badSpots.begin(), badSpots.end(), [&](const BadSpot& b) { return !id || b.id == id; }), badSpots.end());
-        if (id && n == badSpots.size()) return Err("no such spot");
-        Log(1, id ? "a bad spot cleared: routes may go over it again" : "the bad spots cleared: routes may go over them again"); return Ok();
-    }
+    if (op == "stuck.clear") { for (auto& kv : runs) kv.second.stuckSpots.clear(); return Ok(); }   // (the board-wide bad ground is gone; a page that still asks clears what trucks keep for their trip)
     if (op == "person.ignore") {   // the trucks pass by a person who has not moved at all for a long time, for 2 minutes ("on": false: no longer)
         std::string n = c["name"].Str(); const MachineView* m = Mach(n);
         if (!c["on"].Bool(true)) { if (ignored.erase(n)) Log(1, "%s: the trucks keep away from it again", n.c_str()); return Ok(); }
