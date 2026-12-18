@@ -1145,7 +1145,9 @@ static RouteAnswer PlanTurn(const RouteAsk& q, const Net& n, const CostGrid& g, 
     std::sort(cs.begin(), cs.end(), [](const Cand& a, const Cand& b) { return a.c < b.c; });
     std::vector<int> tried; double gotC = most; RouteAnswer got; int tries = 0;
     for (const Cand& c : cs) {
-        if (tries >= 6 || NowMs() - t0 > 3000) break; const Nd& a = nd[c.i]; bool near = false;
+        // (out of time it stops only once it has a way, or has tried three: the first can fail where the next does not, and a slow
+        // machine, or a sanitizer build, must not turn that into "no room to turn round")
+        if (tries >= 6 || (NowMs() - t0 > 3000 && (got.ok || tries >= 3))) break; const Nd& a = nd[c.i]; bool near = false;
         for (int t : tried) if (Dist(nd[t].p, a.p) < 4 && std::fabs(Wrap(nd[t].h - a.h)) < 20 * DEG) near = true; if (near) continue;
         tried.push_back(c.i); tries++; RouteAsk b = q; b.mustBack = false; b.from = a.p; b.h = a.h; RouteAnswer B = PlanOnce(b, n, g); if (!B.ok || B.path.back > 0 || !B.path.backOut.empty()) continue;
         { RouteAsk at = q; at.from = a.p; at.h = a.h; if (!B0.Clear(at, B.path, 25, NEED - 0.2)) continue; }   // (the way on as planned looks only where the axle goes: the body too, as it sets off)
