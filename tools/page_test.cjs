@@ -38,6 +38,18 @@ async function main() {
       return [first, height, material, update(), ground.H[0], ground.M[1], ground.D[2], gl.getError()];
     });
     assert.deepEqual(results, [1, 1, 2, 3, 20, 1, 20, 0]);
+    // A road's lanes: the card's buttons set them, the message's Undo takes it back, and an exact line stays one lane.
+    const lanes = () => page.evaluate(() => { const r = allRoads().find(r => r.label === "Narrow cut"); return [lanesOf(r), roadOne(r), document.querySelector('[data-lanes][aria-checked="true"]')?.dataset.lanes]; });
+    await page.evaluate(() => select({ type: "road", id: allRoads().find(r => r.label === "Narrow cut").id }));
+    await page.waitForSelector('[data-lanes="two"]');
+    assert.deepEqual(await lanes(), ["one", true, "one"]);
+    await page.evaluate(() => document.querySelector('[data-lanes="two"]').click());   // (not page.click: the first-visit dialog is open over the page)
+    await page.waitForFunction(() => document.querySelector('[data-lanes="two"]')?.getAttribute("aria-checked") === "true" && document.querySelector(".toast.undo3"));
+    assert.deepEqual(await lanes(), ["two", false, "two"]);
+    await page.evaluate(() => document.querySelector(".toast.undo3 button").click());
+    await page.waitForFunction(() => document.querySelector('[data-lanes="one"]')?.getAttribute("aria-checked") === "true");
+    assert.deepEqual(await page.evaluate(() => [roadOne({ exact: true, oneLane: false }), lanesOf({ id: -1, src: "game", lanes: "auto", oneLane: false }), roadOne({ id: -1, src: "game", lanes: "one", oneLane: false })]), [true, "auto", true]);
+    await page.evaluate(() => select(null));
     await page.evaluate(() => {
       window.loss = gl.getExtension("WEBGL_lose_context");
       loss.loseContext();
