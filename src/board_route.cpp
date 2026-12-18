@@ -235,6 +235,7 @@ bool Board::PlantDump(const std::string& plant, const double* hint, double axleB
             double low = 1e9; for (int i = std::max(0, e - 10); i < e; i++) low = std::min(low, y[i]);
             const bool drop = low < y[e] - 1.0;
             const double axle = drop ? e * 0.25 + 1.1 : std::max(e * 0.25, 4.0);
+            if (!drop && axle > 5.0) continue;   // on the flat: right by the plant or not at all (a pad far out is no tip into it)
             if (!drop && axle - e * 0.25 > 0.01 && (e * 0.25 < 4.0)) { int ea = (int)std::lround(axle / 0.25); double d2, k2; level(ea, std::min(N - 1, ea + padN), d2, k2); if (d2 > 0.3 || std::fabs(k2) > 0.08) continue; }
             // the way in: 15 m on from the truck's nose, no steeper than 15% anywhere, no water
             const int i0 = (int)std::lround((axle + ab) / 0.25); bool ok = true;

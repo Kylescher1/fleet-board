@@ -884,8 +884,10 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             // Into a feeder or over an edge the rock is short (the tail stays over the hopper); on the flat a metre
             const double t = now - r.jerkT, ahead = Dot(m.o.p - r.tipP0, Dir(m.o.h)), reach = drop ? 0.4 : 1.0;
             if (r.jerkPh == 0) { c.tip = std::fmod(t, 0.6) < 0.3 ? -1 : 1; if (t > 1.8) { r.jerkPh = 1; r.jerkT = now; } }
-            else if (r.jerkPh == 1) { if (ahead < reach && t < 3) { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, 0.8, c); } else { r.jerkPh = 2; r.jerkT = now; } }
-            else if (r.jerkPh == 2) { if (ahead > 0.05 && t < 4) { c.brake = 0; c.park = 0; BackTo(r, m.o.v, 0.6, 0.6, c); } else { r.jerkPh = 3; r.jerkT = now; } }
+            // (slowing as it nears each end, and on if it stalls: an apron or the heap it tipped. Back no further than 0.15 m short of
+            // where it tipped from, which stays where the raise began: a rock never walks it toward the drop)
+            else if (r.jerkPh == 1) { const bool stall = t > 1.5 && std::fabs(m.o.v) < 0.05; if (ahead < reach && t < 3 && !stall) { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, std::min(0.8, 0.2 + 0.8 * (reach - ahead)), c); } else { r.jerkPh = 2; r.jerkT = now; r.iv = 0; } }
+            else if (r.jerkPh == 2) { const bool stall = t > 1.5 && std::fabs(m.o.v) < 0.05; if (ahead > 0.15 && t < 4 && !stall) { c.brake = 0; c.park = 0; BackTo(r, m.o.v, std::min(0.6, 0.15 + 0.6 * (ahead - 0.15)), 0.6, c); } else { r.jerkPh = 3; r.jerkT = now; r.iv = 0; } }
             else if (t > 2.5 && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; }
         } else if (r.upAt >= 0) {
             if (empty) done = now - r.kgFellAt > 1.5;
@@ -914,7 +916,7 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     }
     if (r.st == Run::Tipping && r.tipPh == 2) {   // a retry: the body part way down, then up again
         c.tip = -1; r.why = "tipping: down a little to tip again";
-        if (m.o.bedKnown ? m.o.bedDeg < 22 || T > set.tipSeconds : T > 0.4 * set.tipSeconds) { r.tipPh = 1; r.t0 = now; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgLow = m.o.kg; r.kgFellAt = now; r.tipP0 = m.o.p; r.tipKgRaise = m.o.kg; }
+        if (m.o.bedKnown ? m.o.bedDeg < 22 || T > set.tipSeconds : T > 0.4 * set.tipSeconds) { r.tipPh = 1; r.t0 = now; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgLow = m.o.kg; r.kgFellAt = now; r.tipKgRaise = m.o.kg; }   // (tipP0 kept: where it first tipped from)
         return;
     }
     // down, and never off with it up
@@ -2445,7 +2447,8 @@ Json Board::CommandLocked(const Json& c) {
     }
     if (op == "place.toplant") {   // a dump at a feeder, the sell site or a crusher, found from the ground round it (PlantDump): {plant, job?, id?, preview?}
         const std::string plant = c["plant"].Str(); Job* j = c.Has("job") ? FindJob((int)c["job"].Num()) : nullptr; if (c.Has("job") && !j) return Err("no such job");
-        Place* pl = c.Has("id") ? FindPlace((int)c["id"].Num()) : nullptr; if (pl && pl->kind != PlaceKind::Dump) return Err("only a dump place goes to a plant");
+        Place* pl = c.Has("id") ? FindPlace((int)c["id"].Num()) : nullptr; if (c.Has("id") && !pl) return Err("no such place"); if (pl && pl->kind != PlaceKind::Dump) return Err("only a dump place goes to a plant");
+        if (!pl && j) if (Place* own = FindPlace(j->dump); own && own->kind == PlaceKind::Dump) { int users = 0; for (auto& x : jobs) users += x.dump == own->id || x.load == own->id || x.dig == own->id; if (users == 1) pl = own; }   // (the job's own dump, used by no other job: moved there, not a new one each press)
         double ab = 0; auto take = [&](const std::string& t) { if (const MachineView* m = Mach(t)) ab = std::max(ab, m->o.axleBack); };   // the longest truck that tips there: the shorter ones stand where they should by TipEdge
         if (j) for (auto& t : j->trucks) take(t); if (ab <= 0) for (auto& kv : mach) if (kv.second.o.kind == Kind::Hauler) take(kv.first);
         double hint = 0; const double* hp = nullptr; const MachineView* pm = Mach(plant);
@@ -2456,7 +2459,7 @@ Json Board::CommandLocked(const Json& c) {
         if (!pl) { places.push_back(Place{nextId++, PlaceKind::Dump, nameFree(PlaceKind::Dump), at.p, at.h}); pl = &places.back(); }
         else { V2 was = pl->p; double wasH = pl->h; pl->p = at.p; pl->h = at.h; PlacePathsMoved(*pl, was, wasH); }
         lipShort.erase(pl->id);
-        if (j) j->dump = pl->id;
+        if (j) { j->dump = pl->id; FillForJob(*j); }
         Log(0, "%s: at %s, facing %.0f deg, %s", pl->name.c_str(), plant.c_str(), at.h / DEG, wall ? "the trucks' tails over the drop into its hopper" : "on the flat, the tails 4 m from its middle");
         for (auto& jj : jobs) if (jj.dig == pl->id || jj.load == pl->id || jj.dump == pl->id) JobChanged(jj);
         o.Set("id", pl->id); return o;
