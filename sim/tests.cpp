@@ -3319,6 +3319,16 @@ static void TestSureTip() {
         CHECK(!LogHas(w.board, "stayed in the body"), "not flagged as stuck");
         CHECK(r.bedMoving < 6.5, "never drives off with the body up: %.1f deg", r.bedMoving);
     }
+    {   // a tonne that hangs at the tailgate while the body is up (not weighed then) and slides back in as it comes down: weighed again
+        // with the body down and raised again, not driven off with it (live 18 Dec: 1.0 t of 11.4 t, 0.5 t of 3.8 t, after one raise)
+        sim::World w; TipJob(w, true); auto* x = w.Find("hauler_2");
+        TipRound r = TipOnce(w, 11400, [](sim::SimM& m) { m.backKg = 1000; });
+        printf("    1 t that slides back in as the body comes down: %d raises, %.0f kg left, %.1f s at the tip\n", r.raises, x->kg, r.secs);
+        CHECK(r.tipped && x->kg < 500, "emptied: %.0f kg left", x->kg);
+        CHECK(r.raises >= 2, "raised again once it came back: %d raises", r.raises);
+        CHECK(LogHas(w.board, "came back into the body"), "said why");
+        CHECK(r.bedMoving < 6.5, "never drives off with the body up: %.1f deg", r.bedMoving);
+    }
     {   // the game does not say what is in the body: by the body's angle and time; into a feeder it never pulls ahead
         sim::World w; TipJob(w, true); w.Find("hauler_2")->kgHidden = true;
         TipRound r = TipOnce(w, 10000);

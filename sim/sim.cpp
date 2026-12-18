@@ -57,6 +57,8 @@ static void Unload(SimM& x, double dt) {
     }
     x.lastTip = x.in.tip; x.lastV = x.v;
     if (x.bed > 35) x.kg = std::max(std::min(x.kg, x.stickKg + x.lumpKg), x.kg - 9000 * dt);
+    if (x.bed > 35 && x.backKg > 0 && x.kg <= x.stickKg + x.lumpKg + 1) { x.hungKg = x.backKg; x.backKg = 0; }   // (what ran out to the tailgate and hangs there)
+    if (x.bed < 15 && x.hungKg > 0) { x.kg += x.hungKg; x.hungKg = 0; }   // slides back in as the body comes down
 }
 static void Move(SimM& x, double dt, double slip, const CostGrid* hills) {
     Geometry G = x.G();
