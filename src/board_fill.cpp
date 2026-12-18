@@ -43,7 +43,7 @@ void Board::AimSite(Place& s, const Job* j) {
     else {
         auto line = [&](const std::vector<V2>& pts) { for (size_t i = 0; i + 1 < pts.size(); i++) { V2 q = pts[i] + (pts[i + 1] - pts[i]) * SegT(pts[i], pts[i + 1], s.p); if (Dist(q, s.p) < bd) { bd = Dist(q, s.p); to = q; } } };
         for (auto& r : roads) line(r.pts);
-        for (auto& r : staked) line(r.pts);
+        for (auto& r : staked) if (!Adopted(r.key)) line(r.pts);
         if (bd > 1e17) return;
     }
     if (Dist(to, s.p) > 1) s.h = HeadingOf(to - s.p);

@@ -113,6 +113,7 @@ struct Road {
     int id = 0; std::string name; std::vector<V2> pts;
     bool oneLane = true;             // one lane: traffic both ways, one direction at a time (passing at its ends)
     bool exact = false;              // an exact line (manual.cpp): driven as drawn, no keeping right or wandering; always one lane
+    std::string from;                // "" or the key of the road built in the game this one was copied from (adopted, to be edited on the board)
 };
 // a point a job's legs pass through (manual.cpp), facing h when hasH
 struct Waypoint { int id = 0; std::string name; V2 p; bool hasH = false; double h = 0; bool bay = false; };   // bay: a passing place, the road by it is two lanes for 36 m
@@ -606,6 +607,16 @@ private:
     void Held(TruckRun& r, const std::string& by);   // it stands still for `by` (a machine's name) this tick (LoadWay: the loader learns it)
     std::map<int, std::vector<V2>> loadWays;          // the way the last truck planned into each load place (LoadWay, when no truck plans one now)
     std::string FreeRoadName() const; void RoadsChanged();
+    // editing the board's roads (board.cpp): a road cut in two at a point ("road.split"), two that meet made one ("road.join"),
+    // and a name as asked for (trimmed, 40 at most, another road's gets " (2)"). What refers to a road by its id goes with it
+    Json RoadEdit(const std::string& op, const Json& c);
+    bool RoadName(const std::string& want, int self, std::string& out, std::string& err, const std::string& adopting = "") const;   // adopting: the key of a game road the road is copied from (its name is not taken)
+    // a road built in the game that a board road was copied from ("from"): the copy stands for it. It is left out of the net (an empty
+    // line in its place: net->info stays one per road, in order), the road condition, wear and the fill sites' roads
+    bool Adopted(const std::string& key) const;
+    void RoadWorksStop(int id, const char* why);   // a roll, a regrade or a grading job under way on the road: stopped (they hold its old line)
+    void ForgetConds(int a, int b);                // the roads' condition as last read, without these two (read again soon)
+    int condSkip = 0;                              // a reading of the roads' condition with ver up to this was begun before roads were cut or joined: not taken
     std::map<int, SecLock> locks; std::map<int, std::string> goalLock;   // place id -> the truck whose turn it is
     // Coordination: each truck's claim is the way it will sweep in the next minute or so (a turn in several goes, backing out, its
     // route up to where it means to stop, backing in), every 2 m with when its nose gets there and when its tail has gone. Where two
