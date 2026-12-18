@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Dump at a feeder or the sell site, found for you:** in a job's Dump step, press **Tip into the sell site** (or into a crusher). The board works out where a truck backs up to it from the ground around it: the side with a level pad and a way in, lined up through its middle, square to the drop, the rear axle just before the edge. A dump place's card has **Find the tip spot at…** to move an existing one there.
+- **A shake is now a short sequence:** the body pulsed down and up three times, then the truck rocked forward and back to where it tipped from, then a pause for the load to slide. At a feeder the rock is short (0.4 m) so the tail stays over the hopper; on the flat it is 1 m.
+
+## 1.7.6 (18 December 2026)
+
 From live runs on 18 December.
 
 - **Buckets per truck** is now the number you set, for every truck. Before, it was scaled by the size of each truck's body, so a big mod truck still got 3 when you set 2. A change takes effect at once, including for the truck being loaded.

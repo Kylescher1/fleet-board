@@ -321,7 +321,7 @@ struct TruckRun {
     // operator KPIs (the job card's Performance): seconds in each phase of the cycle, every active tick in exactly one (KpiPh), and
     // what the waits were for (KpiWhy). Counted while its job runs and is not paused; zeroed with the counters above
     double kpiPh[6] = {}, kpiWhy[8] = {}; int kpiN = 0;   // (kpiN: its dumps since then)
-    double riseS = 0, kgTop = 0, kgLow = 0, kgFellAt = 0, jerkAt = -1; int jerks = 0; V2 jerkP; bool onEdge = false; int inTries = 0;   // emptying the body
+    double riseS = 0, kgTop = 0, kgLow = 0, kgFellAt = 0, jerkAt = -1, jerkT = -1; int jerks = 0, jerkPh = 0; V2 jerkP; bool onEdge = false; int inTries = 0;   // emptying the body
     Dest dest;                       // where it goes when goal is -1 (machine.goto)
     Run resume = Run::Idle;          // blocked: what it was doing
     double personT = -100;           // when it last stood for a person: it waits until they are clear, it does not creep at them
@@ -563,6 +563,7 @@ private:
     bool GoalOf(const TruckRun& r, Place& out) const; Json DestJ(const TruckRun& r) const;
     bool SideStep(TruckRun& r, const MachineView& m, const MachineView& b);
     bool TipEdge(const MachineView& m, Place& gp, std::string* into) const;   // a tip at a drop: the place moved so that the body hangs over it
+    bool PlantDump(const std::string& plant, const double* hint, double axleBack, Place& out, std::string& why, bool& wall) const;   // a dump at a feeder or crusher, from the ground round it (board_route.cpp)
     std::string tipInto;             // (while one backs in to a tip: the feeder or crusher it tips into, which is meant to be right behind it)
     bool BackIn(TruckRun& r, const MachineView& m, const std::string& to, Controls& c);
     // tipping (TipStep): the place the body should hang over, and how far off it the truck stands (+: ahead of it, it must go back)
