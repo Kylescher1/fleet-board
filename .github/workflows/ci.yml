@@ -79,6 +79,9 @@ jobs:
           # backing never takes it up onto a heap of dirt (live 18 Dec)
           g++ -std=c++17 -O2 -Isteady-loader/src steady-loader/test/heap.cpp -o build/loader-heap
           ./build/loader-heap
+          # keep-out zones from the board's map: the way search never takes it into one (KeepBoxes)
+          g++ -std=c++17 -O2 -Isteady-loader/src steady-loader/test/keepout.cpp -o build/loader-keepout
+          ./build/loader-keepout
 
       - name: Check Steady Loader's excavator (setup and load cycle)
         run: |

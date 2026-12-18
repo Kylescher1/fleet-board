@@ -170,6 +170,10 @@ void TickDigger(DigUnit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool
         Grid g; double y; if (u.ordered && ReadGrid(site, g) && GroundAt(g, {o.dig_x, o.dig_z}, y)) { in.groundOk = true; in.groundY = y; }
     }
     bool want = active && u.calOk && ok && !seated && !lost && u.mine && canStart && !u.failed;
+    if (want && !u.go) {   // it never drives, so a keep-out zone matters only where it would dig: not in one
+        std::string keepIn; unsigned seq = 0; u.link.KeepOuts(seq, [&](const char* n, const float* x, const float* z, int c) { std::vector<V2> p; for (int i = 0; i < c; i++) p.push_back(V2{x[i], z[i]}); if (keepIn.empty() && InPoly(p, V2{o.dig_x, o.dig_z})) keepIn = n; });
+        if (!keepIn.empty()) { u.failed = true; u.problem = "its dig place is in keep-out zone " + keepIn + " on the board's map: move the dig place or the zone"; ml->Log(MOD, "%s: %s", u.name.c_str(), u.problem.c_str()); want = false; }
+    }
     if (want && !u.go) {
         u.core.digP = {o.dig_x, o.dig_z}; u.core.digSet = true; u.core.log = &CoreLog; u.core.cfg.clearance = Number("height over the truck", 0.4, 0.2, 1.2) + 0.1;
         if (!u.core.Start(in)) { u.failed = true; u.problem = u.core.why; ml->Log(MOD, "%s: %s", u.name.c_str(), u.problem.c_str()); want = false; }

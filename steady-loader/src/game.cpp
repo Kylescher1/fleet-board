@@ -152,6 +152,7 @@ struct Unit {
     bool ordered = false, go = false; int offT = 0;                      // the board has a job for it; it is at work
     double ox = 0, oz = 0, oh = 0, gy = 0, gs = 0; bool hasGy = false, onGrade = false;           // the dig place as ordered
     std::string problem; int sayT = 0, rescans = 0;
+    unsigned keepSeq = 0; int keepT = 0; std::vector<std::vector<V2>> keepPolys; std::vector<std::string> keepNames;   // keep-out zones on the board's map (FleetBoardKeepOuts)
     std::string vetoKey, veto; int vetoN = 0;      // full and waiting, while the truck the board says is ready is not taken: why (for the board)
     std::string taken; V2 takenAt;                 // the truck it has taken, and where that stood then (ready.h: how far it has moved since)
     V2 leftAt; double leftH = 0; bool parked = false, holdRoll = false, lastMine = true; int still = 0;
@@ -380,6 +381,9 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         for (auto& t : sc.others) add(t, 2.2);
         for (auto& t : sc.loaders) add(t, 3.0);
     }
+    // keep-out zones on the board's map, read again once a second: boxes along their outlines near it (core.h KeepBoxes), never driven over
+    if (++u.keepT % 60 == 1) { u.keepPolys.clear(); u.keepNames.clear(); u.link.KeepOuts(u.keepSeq, [&](const char* n, const float* x, const float* z, int c) { std::vector<V2> p; for (int i = 0; i < c; i++) p.push_back(V2{x[i], z[i]}); u.keepPolys.push_back(p); u.keepNames.push_back(n); }); }
+    if (ok) for (auto& p : u.keepPolys) for (auto& b : KeepBoxes(p, in.org, 45)) in.keep.push_back(b);
 
     // ---- may it work now?
     bool want = (u.own && !u.waitOut) || active;
@@ -389,7 +393,9 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
     if (other) want = false;
     bool checking = want && !u.proven; if (checking) want = false; else if (!u.proven) { u.step = u.stepT = u.way = 0; u.waitsClear = false; }
     if (want && !u.go) {
-        if (u.ordered && !u.core.dig.set && !SetDig(u, site)) { u.failed = true; ml->Log(MOD, "%s: %s", u.name.c_str(), u.problem.c_str()); want = false; }
+        std::string keepIn; if (u.ordered) for (size_t i = 0; i < u.keepPolys.size() && keepIn.empty(); i++) if (InPoly(u.keepPolys[i], V2{o.dig_x, o.dig_z})) keepIn = u.keepNames[i];
+        if (!keepIn.empty()) { u.failed = true; u.problem = "its dig place is in keep-out zone " + keepIn + " on the board's map: move the dig place or the zone"; ml->Log(MOD, "%s: %s", u.name.c_str(), u.problem.c_str()); want = false; }
+        else if (u.ordered && !u.core.dig.set && !SetDig(u, site)) { u.failed = true; ml->Log(MOD, "%s: %s", u.name.c_str(), u.problem.c_str()); want = false; }
         else if (u.core.state != OFF && hypot(in.org.x - u.leftAt.x, in.org.z - u.leftAt.z) < 0.3 && fabs(Wrap(in.h - u.leftH)) < 0.05) ml->Log(MOD, "%s: goes on (%s)", u.name.c_str(), Name(u.core.state));
         else want = u.core.Start(in);
     }

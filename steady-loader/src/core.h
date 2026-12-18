@@ -159,6 +159,27 @@ inline End Predict(Pose s, const Line& l, const Slip& k, const std::vector<Box>&
 inline End Predict(Pose s, const Line& l, const Slip& k, const std::vector<BoxFast>& obs, double needStraight, double ds = 0.15, double m = 0) {
     return PredictImpl(s, l, k, obs, needStraight, ds, m);
 }
+// ---- keep-out zones (the board's map): a polygon as boxes `cell` m square, overlapping a little, laid along its outline. The
+// outline is all that is needed to keep a machine from crossing into it, and a big zone stays a few dozen small boxes, each
+// close to its middle (Obstacles and Hits leave out boxes whose middle is far off). near/far: only those within far m of near
+inline bool InPoly(const std::vector<V2>& poly, V2 p) {
+    bool in = false; for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) { const V2 &a = poly[i], &b = poly[j]; if ((a.z > p.z) != (b.z > p.z) && p.x < (b.x - a.x) * (p.z - a.z) / (b.z - a.z) + a.x) in = !in; }
+    return poly.size() >= 3 && in;
+}
+inline std::vector<Box> KeepBoxes(const std::vector<V2>& poly, V2 near, double far, double cell = 4) {
+    std::vector<Box> out; if (poly.size() < 3) return out; std::vector<std::pair<long, long>> seen;
+    for (size_t i = 0; i < poly.size(); i++) {
+        const V2 a = poly[i], b = poly[(i + 1) % poly.size()]; const int n = std::max(1, (int)ceil(Dist(a, b) / (cell / 4)));
+        for (int k = 0; k <= n; k++) {
+            const V2 q = a + (b - a) * ((double)k / n); const long cx = (long)floor(q.x / cell), cz = (long)floor(q.z / cell);
+            if (std::find(seen.begin(), seen.end(), std::make_pair(cx, cz)) != seen.end()) continue;
+            seen.push_back({cx, cz});
+            const V2 c{(cx + 0.5) * cell, (cz + 0.5) * cell};
+            if (Dist2(c, near) <= far * far) out.push_back({c, 0, cell / 2 + 0.5, cell / 2 + 0.5});
+        }
+    }
+    return out;
+}
 // ---- the real ground. y at a place, or false where it is not known
 using Ground = std::function<bool(V2, double&)>;
 // how the machine would stand there: its pitch and roll, from the ground under its tyres
@@ -286,6 +307,9 @@ struct In {
     // load place): it does not stand on that while it waits. And a truck that stands still because the loader is in its way: how
     // long it has, and where it is to go from there. All empty: it waits where it backed out to, as it always did
     std::vector<V2> way; double wayHalf = 1.5; std::string waiter; double waited = 0; std::vector<V2> waiterWay;
+    // keep-out zones drawn on the board's map (FleetBoardKeepOuts): boxes along their outlines (KeepBoxes), never driven over.
+    // Kept apart from `others` (machines: those may move on, and a box it already stands on is let go of the same way)
+    std::vector<Box> keep;
 };
 struct Out { double drive = 0, steer = 0, lift = 0, tilt = 0, brake = 0; bool honk = false; };
 struct Site { bool set = false; V2 p; double h = 0, y = 0, slope = 0; double slopeA() const { return atan(slope); } };
@@ -743,6 +767,7 @@ private:
         for (auto& k : in.trucks) { add(k.front); add(k.rear); }
         Footprint fp = Footprint::From(s, false);
         for (auto& b : in.others) if (Dist2(b.c, s.p) < 35.0 * 35.0 && fp.ClearBox(BoxFast(b), 0)) v.push_back(b);
+        for (auto& b : in.keep) if (Dist2(b.c, s.p) < 35.0 * 35.0 && fp.ClearBox(BoxFast(b), 0)) v.push_back(b);   // (a zone it stands in already: it may drive out)
         return v;
     }
     void NewDrive() { lastFwd = false; leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; escN = 0; failedAt.clear(); }
@@ -811,6 +836,7 @@ private:
         for (auto& k : in.trucks) { scratchFast.emplace_back(k.front); scratchFast.emplace_back(k.rear); }
         Footprint fp = Footprint::From(s, false);
         for (auto& b : in.others) { BoxFast bf(b); if (fp.ClearBox(bf, 0)) scratchFast.push_back(bf); }
+        for (auto& b : in.keep) { BoxFast bf(b); if (Dist2(b.c, s.p) < 20.0 * 20.0 && fp.ClearBox(bf, 0)) scratchFast.push_back(bf); }
         auto tail = [&](const Pose& q, double m) { Pose r = Lead(q, -1); V2 f = Dir(r.h), l = Left(r.h), c = r.p - f * 1.82; for (auto& b : scratchFast) for (double x : {-1.46, 0.0, 1.46}) if (b.InsidePt(c + l * x, m)) return false; return true; };
         heapStop = false; if (!tail(s, 0.1)) return false; Pose q = s; double v = fabs(in.v), go = 0.5 + 0.15 * v + v * v / 5; for (double d = 0; d < go; d += 0.1) { Move(q, -0.1, std::max(0.6, v), want, slip); if (!tail(q, 0.1)) return false; }
         if (HeapBehind(ground, q, &backRef)) { heapStop = true; if (!heapSaid) { heapSaid = true; Log("a heap of dirt behind it: stops backing there"); } return false; }
