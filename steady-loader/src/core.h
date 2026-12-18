@@ -169,6 +169,23 @@ inline bool StandAtFn(const G& g, const Pose& s, double& pitch, double& roll) {
     pitch = atan((y[0] + y[1] - y[2] - y[3]) / (4 * HALF)); roll = std::max(fabs(atan((y[0] - y[1]) / 2.2)), fabs(atan((y[2] - y[3]) / 2.2))); return true;
 }
 template <class G> inline double SteepFn(const G& g, const Pose& s) { double p, r; return StandAtFn(g, s, p, r) ? std::max(fabs(p), 1.4 * r) : 0; }
+// a heap behind it: backing, would its tail go up onto a pile of dirt? The ground 1.6 m behind its rear axle against the plane it stands
+// on now (so a ramp is no heap): more than HEAP_RISE m above it on any of three lines across. (live 18 Dec: it backed up onto spilt dirt)
+constexpr double HEAP_RISE = 0.4, HEAP_BACK = 1.6;
+// ref: where the backing (or the way search) began. Its plane too, carried on along its heading: once the rear axle is up on the
+// heap the machine's own plane tilts with it and would hide the heap (Fable's review)
+template <class G> inline bool HeapBehindFn(const G& g, const Pose& s, const Pose* ref = nullptr) {
+    double pitch, roll; if (!StandAtFn(g, s, pitch, roll)) return false;
+    double rh = s.h - s.g; V2 rf = Dir(rh), rl = Left(rh), r = s.p - Dir(s.h) * HALF - rf * HALF;
+    for (double x : {-1.1, 0.0, 1.1}) { double ya, yt; if (!g(r + rl * x, ya) || !g(r - rf * HEAP_BACK + rl * x, yt)) continue; if (yt - (ya - tan(pitch) * HEAP_BACK) > HEAP_RISE) return true; }
+    if (ref) {
+        double p0, r0; if (!StandAtFn(g, *ref, p0, r0)) return false;
+        V2 f0 = Dir(ref->h), a0 = ref->p - f0 * (2 * HALF); double y0; if (!g(a0, y0)) return false;   // its rear axle, near enough
+        for (double x : {-1.1, 0.0, 1.1}) { V2 q = r - rf * HEAP_BACK + rl * x; double yt; if (!g(q, yt)) continue; if (yt - (y0 + tan(p0) * Dot(q - a0, f0)) > HEAP_RISE + 0.1) return true; }
+    }
+    return false;
+}
+inline bool HeapBehind(const Ground& g, const Pose& s, const Pose* ref = nullptr) { return g && HeapBehindFn(g, s, ref); }
 inline bool StandAt(const Ground& g, const Pose& s, double& pitch, double& roll) { return g && StandAtFn(g, s, pitch, roll); }
 inline double Steep(const Ground& g, const Pose& s) { double p, r; return StandAt(g, s, p, r) ? std::max(fabs(p), 1.4 * r) : 0; }   // leaning sideways is worse
 // ---- the way there: a search (hybrid A*) over short forward and reverse moves the loader can really make, until a
@@ -181,7 +198,7 @@ class Planner {
     struct Q { double f; int n; bool operator<(const Q& o) const { return f > o.f; } };
     struct Goal { V2 q, lf, ll; };
     std::vector<Node> nodes; std::vector<Q> open; std::vector<uint32_t> seen; std::vector<Line> ln; std::vector<Goal> goals; Slip k; std::vector<BoxFast> obs; Room room; double need = 2, minRun = 2.6, steepMax = 0, leanLeast = 0; std::vector<double> lean; int left = 0; bool busy = false;
-    static constexpr double PLAN_G = 33 * DEG;   // tighter than this it could not correct any more
+    static constexpr double PLAN_G = 33 * DEG, HEAP_COST = 40;   // tighter than this it could not correct any more
     static constexpr int HB = 1 << 17; static constexpr double SEG = 1.0, MARGIN = 0.35;
     uint32_t Key(const Node& n) const { int x = (int)floor((n.s.p.x - nodes[0].s.p.x) / 0.8) + 256, z = (int)floor((n.s.p.z - nodes[0].s.p.z) / 0.8) + 256, h = (int)floor(Wrap(n.s.h) / (15 * DEG)) + 12, g = n.s.g > 12 * DEG ? 2 : n.s.g < -12 * DEG ? 0 : 1; return 1u + ((uint32_t)(x & 511) << 17 | (uint32_t)(z & 511) << 8 | (uint32_t)(h & 31) << 3 | (uint32_t)(n.dir > 0) << 2 | g); }
     bool Put(uint32_t key) { uint32_t i = key * 2654435761u >> 15; for (int c = 0; c < 64; c++, i = (i + 1) & (HB - 1)) { if (seen[i] == key) return false; if (!seen[i]) { seen[i] = key; return true; } } return false; }
@@ -224,7 +241,8 @@ public:
                 for (int q = 0; q < 4 && ok; q++) { Move(m.s, dir * SEG / 4, 1.6, g, k); if ((q & 1) && (!room.In(m.s.p) || !ClearFast(m.s, obs, false, MARGIN))) ok = false; }
                 if (!ok) continue;
                 double st = Steep(ground, m.s); if (st > steepMax) continue;
-                m.cost = c.cost + SEG * (dir < 0 ? 1.1 : 1) + SEG * 3 * Cl((st - 6 * DEG) / (10 * DEG), 0, 1.5) + (c.dir && c.dir != dir ? 5 : 0) + 0.5 * fabs(g - c.g);
+                const bool heap = dir < 0 && HeapBehind(ground, m.s, &nodes[0].s);   // backing up onto a pile of dirt: only when there is no other way
+                m.cost = c.cost + SEG * (dir < 0 ? 1.1 : 1) + SEG * 3 * Cl((st - 6 * DEG) / (10 * DEG), 0, 1.5) + (c.dir && c.dir != dir ? 5 : 0) + 0.5 * fabs(g - c.g) + (heap ? HEAP_COST : 0);
                 if (nodes.size() >= 90000 || !Put(Key(m))) continue;
                 nodes.push_back(m); open.push_back({m.cost + Guess(m.s), (int)nodes.size() - 1}); std::push_heap(open.begin(), open.end());
             }
@@ -372,7 +390,7 @@ public:
     bool WaitsForRoom() const { return boxed > 0 && leg == THINK; }
     bool Start(const In& in) {
         if (!dig.set) { Say("Set the dig place first"); return false; }
-        st = Stats(); why.clear(); contactKnown = false; footN = 0; advanced = 0; for (auto& l : lanes) l = Lane(); doneTruck = loadTruck = -1; bucketsIn = 0; emptyN = 0; nB = 0; tryN = 0; held = false; holdT = 0; stuck = 0; iv = 0; honkT = 0; more = 0; noWay = 0;
+        st = Stats(); why.clear(); heapSaid = false; contactKnown = false; footN = 0; advanced = 0; for (auto& l : lanes) l = Lane(); doneTruck = loadTruck = -1; bucketsIn = 0; emptyN = 0; nB = 0; tryN = 0; held = false; holdT = 0; stuck = 0; iv = 0; honkT = 0; more = 0; noWay = 0;
         leg = THINK; thinking = false; boxed = 0; rest0 = 0; freed = 0; tried.clear(); loose[0] = loose[1] = 0; escN = 0; failedAt.clear(); keeper = WayKeeper();
         if (OverTruck(in)) { Pose s{in.org + Dir(in.h) * AXLE_Z, in.h, in.g}; line = {s.p, in.h}; dumpLift = in.lift; Go(LEAVE, "starting with the bucket over a truck"); } else
         if (in.kg > 0.5 * cfg.bucketKg) Go(BACKED(in) ? WAIT : BACK, "starting with a full bucket"); else { PickLane(); Go(TO_DIG, "start"); NewDrive(); }
@@ -393,7 +411,7 @@ public:
 
     Out Tick(const In& in) {
         Out o; if (state == OFF) return o;
-        t += DT; Pose s{in.org + Dir(in.h) * AXLE_Z, in.h, in.g}; meter.Sample(in.v, in.h, in.g);
+        t += DT; Pose s{in.org + Dir(in.h) * AXLE_Z, in.h, in.g}; here = s; meter.Sample(in.v, in.h, in.g);
         bool lean = fabs(in.roll) > 22 * DEG || fabs(in.pitch) > 29 * DEG; steepT = lean ? steepT + DT : 0;   // a bump is over in a moment
         if (fabs(in.roll) > 30 * DEG || fabs(in.pitch) > 38 * DEG || steepT > (leg == ESC && (state == TO_DIG || state == TO_TRUCK) ? 4.0 : 0.6)) {
             steepT = 0; bool far = fabs(in.roll) > 30 * DEG || fabs(in.pitch) > 38 * DEG;
@@ -514,7 +532,7 @@ public:
             const bool quick = T() > 1.0 && a - stop > 3.5 && fabs(bg) < 6 * DEG && fabs(in.g) < 6 * DEG && fabs(Side(l, s.p)) < 0.4;
             Speed(in, quick ? -std::max(1.8, cfg.backFast) : -1.8, o); if (T() > 0.7) Carry(in, o); else { o.tilt = 1; o.lift = 0.5; }
             bool blocked = !BackClear(in, s, bg) || Hits(s, in.v, -1, bg, Obstacles(in, s)); if (blocked) { Brake(in, o); o.steer = Steer(in.g); }
-            if (a < stop || T() > 25 || (blocked && fabs(in.v) < 0.05 && T() > 2 && (a < -2 || T() > 12))) { if (bite == 1) { Go(LOWER, "another bite"); kgIn = in.kg; } else if (bite == 2) { bite = 0; Go(TO_DIG, "lines up again"); NewDrive(); } else Go(WAIT, "clear of the pile"); more = 0; } break; }
+            if (a < stop || T() > 25 || (blocked && fabs(in.v) < 0.05 && T() > 2 && (a < -2 || T() > 12 || heapStop))) { if (bite == 1) { Go(LOWER, "another bite"); kgIn = in.kg; } else if (bite == 2) { bite = 0; Go(TO_DIG, "lines up again"); NewDrive(); } else Go(WAIT, "clear of the pile"); more = 0; } break; }
         case WAIT: {
             Carry(in, o); Brake(in, o); const Truck* k = Pick(in, s);
             if (k && T() > 0.3) { if (k->id != loadTruck) { loadTruck = k->id; bucketsIn = 0; } if (k->had >= 0) bucketsIn = k->had; if (Aim(*k, s, in)) { Go(TO_TRUCK, "a truck is ready"); NewDrive(); } }
@@ -579,7 +597,7 @@ public:
             bool blocked = !BackClear(in, s, bg); if (blocked) Brake(in, o);
             if (a < -3.4) Carry(in, o); else ArmTo(in, dumpLift, 30 * DEG, o);
             if (honkT > 0 && a < -2.6) { o.honk = true; honkT = 0; }
-            if (a < -5.8 || T() > 18 || (blocked && fabs(in.v) < 0.05 && a < -3.6 && T() > 2)) { if (honkT > 0) { o.honk = true; honkT = 0; } bool full = in.kg > 0.5 * cfg.bucketKg; if (full) Go(WAIT, "still loaded"); else { PickLane(); Go(TO_DIG, "back to the pile"); NewDrive(); } } break; }
+            if (a < -5.8 || T() > 18 || (blocked && fabs(in.v) < 0.05 && T() > 2 && (a < -3.6 || (heapStop && a < -1.5)))) { if (honkT > 0) { o.honk = true; honkT = 0; } bool full = in.kg > 0.5 * cfg.bucketKg; if (full) Go(WAIT, "still loaded"); else { PickLane(); Go(TO_DIG, "back to the pile"); NewDrive(); } } break; }
         default: break;
         }
         Safety(in, s, o); return o;
@@ -637,9 +655,10 @@ private:
     double T() const { return t - t0; }
     bool BACKED(const In& in) const { return Along(DigLine(0), in.org) < -cfg.backOut; }
     double LaneOff(int i) const { return i == 0 ? 0 : i == 1 ? cfg.side : -cfg.side; }
-    void Log(const char* f, ...) { if (!log) return; char b[400]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); log(b); }
+    mutable bool heapSaid = false, heapStop = false; Pose backRef, here;   // heapStop: BackClear stopped it for a heap (not a machine)
+    void Log(const char* f, ...) const { if (!log) return; char b[400]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); log(b); }
     void Say(const char* m) { if (toast) toast(m); Log("%s", m); }
-    void Go(St s, const char* w) { Log("%s -> %s (%s)", Name(state), Name(s), w); state = s; t0 = t; holdHinge = false; shakeT = 0; stuck = 0; }
+    void Go(St s, const char* w) { Log("%s -> %s (%s)", Name(state), Name(s), w); if (s == BACK || s == LEAVE) backRef = here; state = s; t0 = t; holdHinge = false; shakeT = 0; stuck = 0; }
     void Fail(const char* w) { Stop(w); char b[120]; snprintf(b, sizeof b, "Steady Loader stopped: %s", w); Say(b); }
     void Nose(double n) { noseMax = std::max(noseMax, n); }
     static double Steer(double g) { return -Cl(g, -STEER_MAX, STEER_MAX) / STEER_MAX; }
@@ -793,7 +812,9 @@ private:
         Footprint fp = Footprint::From(s, false);
         for (auto& b : in.others) { BoxFast bf(b); if (fp.ClearBox(bf, 0)) scratchFast.push_back(bf); }
         auto tail = [&](const Pose& q, double m) { Pose r = Lead(q, -1); V2 f = Dir(r.h), l = Left(r.h), c = r.p - f * 1.82; for (auto& b : scratchFast) for (double x : {-1.46, 0.0, 1.46}) if (b.InsidePt(c + l * x, m)) return false; return true; };
-        if (!tail(s, 0.1)) return false; Pose q = s; double v = fabs(in.v), go = 0.5 + 0.15 * v + v * v / 5; for (double d = 0; d < go; d += 0.1) { Move(q, -0.1, std::max(0.6, v), want, slip); if (!tail(q, 0.1)) return false; } return true;
+        heapStop = false; if (!tail(s, 0.1)) return false; Pose q = s; double v = fabs(in.v), go = 0.5 + 0.15 * v + v * v / 5; for (double d = 0; d < go; d += 0.1) { Move(q, -0.1, std::max(0.6, v), want, slip); if (!tail(q, 0.1)) return false; }
+        if (HeapBehind(ground, q, &backRef)) { heapStop = true; if (!heapSaid) { heapSaid = true; Log("a heap of dirt behind it: stops backing there"); } return false; }
+        return true;
     }
     // 1 = standing at the line's end, lined up. -1 = gives up. Every look ahead is the same Predict() the plan used.
     int Drive(const In& in, const Pose& s, const std::vector<Line>& ls, const std::vector<Box>& obs, double need, Out& o, bool strict) {
