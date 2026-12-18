@@ -34,6 +34,8 @@ struct SimM {
     bool kgHidden = false; double stickKg = 0;
     // ...and what comes out only a piece at a time, as the body is shaken (dropped and snapped up again, or pulled ahead) or raised again: lumpPer kg a shake
     double lumpKg = 0, lumpPer = 0; double lastTip = 0, lastV = 0;
+    // ...and what hangs at the tailgate while the body is up, not weighed then, and slides back in as it comes down (live 18 Dec): once
+    double backKg = 0, hungKg = 0;
     double bedMax = 0, axleBack = 0, bodySize = 1;   // as the glue gives a mod truck (0: not known / the stock hauler's 5.68 m)
     // walkers
     V2 walkTo; double pause = 0;

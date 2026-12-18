@@ -816,7 +816,7 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     c.brake = 1; c.park = 1; c.drive = 0; double T = now - r.t0;
     const double cap = set.tipSeconds * 2.5 + 40;   // one raise: no longer than this
     if (r.st == Run::Tipping && r.tipT0 < 0) {      // a new tip
-        r.tipT0 = now; r.tipPh = 0; r.tipCreeps = r.tipRaises = r.tipMisses = 0; r.tipStale = 0; r.tipKgRaise = -1; r.creepAt = -1; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.t0 = now;
+        r.tipT0 = now; r.tipPh = 0; r.tipCreeps = r.tipRaises = r.tipMisses = 0; r.tipStale = 0; r.tipKgRaise = -1; r.kgDown = -1; r.downAt = -1; r.creepAt = -1; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.t0 = now;
         r.tipKgKnown = m.o.kgKnown && r.kgLive && std::isfinite(m.o.kg);
         r.tipCarried = r.tipKgKnown ? m.o.kg : r.estKg; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; T = 0;
     }
@@ -925,6 +925,18 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     // keeps lowering it, and holds it still while it is above 6 deg). Not known: by time, all the way down
     bool down = m.o.bedKnown ? m.o.bedDeg < 6 : T > set.tipSeconds;
     if (!down && m.o.bedKnown && T > set.tipSeconds * 2.5) { r.why = "the body does not come down"; if (m.o.bedDeg > 6) return; }
+    // weighed again with the body down: what hung at the tailgate while it was up was not weighed then, and slides back in as it comes
+    // down (live 18 Dec: trucks went off after one raise with a tonne still in). Still in it: up again, by the same rules as a raise
+    // (each one has to get 150 kg more out than the last, TIP_RAISES at most, TIP_ALL in all)
+    if (down && kg && m.o.kg >= emptyAt && r.tipRaises < TIP_RAISES && now - r.tipT0 < std::max(3 * cap, TIP_ALL)) {
+        if (r.downAt < 0) r.downAt = now;
+        if (now - r.downAt < 1.0) { c.tip = 0; r.why = "weighing what is left"; return; }   // (settled first)
+        if (m.o.kg - r.kgLow >= 150) {   // (heavier now than it was at the end of the raise: it came back. The same: it is stuck, and was raised for that already)
+            r.kgDown = m.o.kg; r.downAt = -1;
+            Log(1, "%s: %s came back into the body as it came down: up again (raise %d)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises + 1);
+            r.st = Run::Tipping; r.tipPh = 1; r.t0 = now; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; r.tipKgRaise = m.o.kg; r.tipStale = 0; c.tip = 1; return;
+        }
+    }
     if (down || T > set.tipSeconds * 2.5) {
         c.tip = 0; TipDone(r, m, j);
         if (j && j->draining) {
