@@ -2212,6 +2212,7 @@ std::string Board::State(bool full) {
         Json st = Json::Arr(); for (auto& s : sites) st.Push(SiteJ(s, true)); o.Set("sites", st);
         o.Set("waypoints", WaysJ());
         o.Set("keepOuts", KeepOutsJ(true));
+        o.Set("keepMargin", KEEP_MARGIN);   // m round a zone the board keeps trucks out of as well (nav.h)
     }
     lines.assign(log.begin(), log.end());
     works = WorksJ(); if (perfLast.t == Json::OBJ) o.Set("perf", perfLast);

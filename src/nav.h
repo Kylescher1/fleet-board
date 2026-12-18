@@ -34,6 +34,7 @@ struct CostGrid {
 std::shared_ptr<CostGrid> MakeCostGrid(const NavGrid& g);
 // keep-out zones on the ground (polygons, plan view; their names for the reasons given): each one and `margin` m round it
 constexpr double KEEP_MARGIN = 4.5;   // m: half a hauler's width (1.5), a metre clear of the zone, and two for how far it strays off its line and the back half's swing on a bend (measured: up to 2.8 m nearer than its line)
+constexpr double KEEP_TURN = 14;    // m: how far beyond its shortest way out a machine standing in a zone may drive in it, to turn out of it (a hauler's circle is about 9 m)
 constexpr double KEEP_CLEAR = KEEP_MARGIN - 1.0;   // m: a route under way whose line comes closer than this to a zone is planned again (the same test everywhere: KeepOutOnLine)
 void StampKeepOut(CostGrid& g, const std::vector<std::vector<V2>>& zones, const std::vector<std::string>& names, double margin = KEEP_MARGIN);
 bool InPoly(const std::vector<V2>& poly, V2 p);            // p inside the polygon (even-odd)

@@ -4529,6 +4529,18 @@ static void TestKeepOut() {
             Run e = Drive(w, "hauler_2", 120, [&] { inGate = inGate || InPoly(gate, x->p); }); std::string why = w.board.Runs().at("hauler_2").why; printf("    in zone A, the only way on through zone Gate: %s\n", why.c_str());
             CHECK(e == Run::Blocked && why.find("Gate") != std::string::npos && !inGate, "it does not cross Gate, and says so");
         }
+        {   // a zone drawn right beside it (or over it): from 5 m outside to 6 m inside its edge, facing along it, away or into it,
+            // and sent off ahead and away: it steers out on its own circle (the old rule left it no room to turn: blocked for good)
+            const std::vector<V2> Z{{0, -40}, {60, -40}, {60, 40}, {0, 40}}; int bad = 0, n = 0; std::string say;
+            for (double x0 : {-5.0, -2.5, -1.0, 0.0, 1.5, 3.0, 4.5, 6.0}) for (double hd : {0.0, 45.0, 90.0, 180.0, 270.0}) {
+                sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {x0, 0}, hd); NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
+                Cmd(w.board, boxJ(Z, R"(,"name":"Z")").c_str()); auto* x = w.Find("hauler_2");
+                Cmd(w.board, R"({"op":"machine.goto","name":"hauler_2","x":-60,"z":50})"); Run e = Drive(w, "hauler_2", 150); n++;
+                if (!(e == Run::Parked && Dist(x->p, {-60, 50}) < 3)) { bad++; char b[200]; snprintf(b, sizeof b, " [%.1f m in, facing %.0f: %s]", x0, hd, w.board.Runs().at("hauler_2").why.c_str()); say += b; }
+            }
+            printf("    a zone drawn beside it, %d starts: %d stuck%s\n", n, bad, say.c_str());
+            CHECK(bad == 0, "it gets out from every start");
+        }
         {   // sent deeper into the zone it stands in: refused
             sim::World w; w.board.PlanOnOwnThread(false); w.Add("hauler_2", {10, 0}, 0); NavData d; d.grid = Land(300, Flat); w.board.SetNav(d); w.Step(1.0 / 60);
             Cmd(w.board, boxJ({{-30, -30}, {20, -30}, {20, 30}, {-30, 30}}, R"(,"name":"A")").c_str());

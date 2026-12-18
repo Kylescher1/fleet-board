@@ -48,5 +48,22 @@ int main() {
         Planner q; q.ground = flat; std::vector<Line> along{Line{{14, z0}, PI / 2}}; q.Start(st, along, k, obs, rm, 2.0, 0); while (q.Busy()) q.Work(4000);
         CHECK(!q.found, "nor 14 m along inside it (%s)", q.found ? "found one" : "none");
     }
+    // a diamond (edges at 45 degrees): filled, and nothing sticks out of it (boxes on a grid made a staircase reaching metres out)
+    const std::vector<V2> dia{{0, 10}, {28, 38}, {0, 66}, {-28, 38}}; std::vector<Box> db = KeepBoxes(dia, {0, 0}, 100);
+    int dh = 0, outC = 0; for (double x = -28; x <= 28; x += 0.5) for (double z = 10; z <= 66; z += 0.5) { const V2 q{x, z}; double e = 1e9; for (size_t i = 0; i < dia.size(); i++) { V2 a = dia[i], b = dia[(i + 1) % dia.size()]; double t = std::clamp(Dot(q - a, b - a) / Dot(b - a, b - a), 0.0, 1.0); e = std::min(e, Dist(q, a + (b - a) * t)); }
+        if (InPoly(dia, q) && !Covered(db, q)) dh++; if (!InPoly(dia, q) && e > 0.2 && Covered(db, q)) outC++; }
+    CHECK(dh == 0 && outC == 0, "a diamond zone is filled, nothing more than 0.2 m outside it (%zu boxes, %d bare, %d outside)", db.size(), dh, outC);
+    // turned 0.6 rad, beside its edge (nose up to a metre from it), by the box or the diamond: a way to a place outside is found,
+    // and none takes it further in than it stands
+    for (int d = 0; d < 2; d++) for (double z0 : {4.0, 6.0}) for (double hd : {0.0, 0.6, -0.6}) {
+        const std::vector<V2>& zz = d ? dia : sq; Pose st{{d ? 6.0 : 0.0, z0 + (d ? 6 : 0)}, hd, 0}; std::vector<Box> obs; KeepFor(KeepBoxes(zz, st.p, 60), st, 35, 0.45, obs);
+        auto cornersIn = [&](const Pose& q) { Footprint f = Footprint::From(q, false); int n = 0; for (int i = 0; i < f.n; i++) if (InPoly(zz, f.pts[i])) n++; return n; };
+        for (double gh : {hd, hd + PI}) {
+            Planner p; p.ground = flat; std::vector<Line> out{Line{{st.p.x - 30, st.p.z - 25}, gh}}; p.Start(st, out, k, obs, rm, 2.0, 0); while (p.Busy()) p.Work(4000);
+            Planner free; free.ground = flat; free.Start(st, out, k, {}, rm, 2.0, 0); while (free.Busy()) free.Work(4000);   // (some it finds no way to with no zone either)
+            int worse = 0; for (auto& q : p.path) if (cornersIn(q.s) > cornersIn(st)) worse++;
+            CHECK((p.found || !free.found) && worse == 0, "%s, %.1f rad, nose by its edge: a way out found (%s; with no zone %s), never further in (%d)", d ? "diamond" : "square", hd, p.found ? "yes" : "no", free.found ? "yes" : "no", worse);
+        }
+    }
     printf("%d failed\n", fails); return fails ? 1 : 0;
 }

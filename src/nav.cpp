@@ -165,7 +165,7 @@ struct Field {
     const CostGrid& g; const std::vector<uint8_t>* road = nullptr; const std::vector<uint8_t>* extra = nullptr; std::vector<Soft> soft; bool hard = false;
     Load load = Load::Any; bool rev = false;     // rev: the cost from everywhere TO the start, so it is driven the other way
     bool noKeep = false;                         // as if there were no keep-out zones (only to say why there is no way)
-    mutable double depth0 = -1;                  // the start's depth in the keep-out zones (CostGrid::keepDepth), once looked up
+    mutable double depth0 = -1; mutable int keep0 = 0;   // the start's depth in the keep-out zones (CostGrid::keepDepth) and the zone, once looked up
     int k, w, h; double cell; std::vector<float> d; std::vector<int> prev, src;
     explicit Field(const CostGrid& c) : g(c) { k = std::max(1, (int)std::lround(2 / c.step)); w = (c.w - 1) / k; h = (c.h - 1) / k; cell = k * c.step; }
     V2 P(int i) const { return {g.x0 + (i % w) * cell, g.z0 + (i / w) * cell}; }
@@ -174,10 +174,12 @@ struct Field {
         // a keep-out zone: never, and no soft start or end lets it in. Only a machine that stands in one already drives out of it,
         // the shortest way (it costs 8 times as much there)
         if (!noKeep && !g.keep.empty() && g.In(p, 4)) if (g.keep[g.At(p)]) {
-            if (depth0 < 0) depth0 = soft.empty() ? 0 : g.KeepDepth(soft[0].p);
-            // only out of it: never deeper in than it stands, and no further from where it stands than its way out is long (so
-            // never across another zone, or back into this one somewhere else)
-            const double dp = g.keepDepth[g.At(p)]; if (depth0 <= 0 || dp >= FLT_MAX || dp > depth0 + 1.5 || Dist(p, soft[0].p) > depth0 + 3) return -1;
+            if (depth0 < 0) { depth0 = soft.empty() ? 0 : g.KeepDepth(soft[0].p); keep0 = soft.empty() ? 0 : g.KeepAt(soft[0].p); }
+            // only out of it: never deeper in than it stands (and a little, while it turns), and near where it stands: in the zone it
+            // stands in as far as its way out is long and a turn on a truck's circle (KEEP_TURN) more, so it can steer out of one
+            // drawn right beside it; in any other zone no further than its way out is long (never across one, or back in elsewhere)
+            const double dp = g.keepDepth[g.At(p)], reach = depth0 + (g.keep[g.At(p)] == keep0 ? KEEP_TURN : 3.0);
+            if (depth0 <= 0 || dp >= FLT_MAX || dp > depth0 + 1.5 || Dist(p, soft[0].p) > reach) return -1;
             double m = MulIn(p, dir, false); return m < 0 ? -1 : m * 20;
         }
         return MulIn(p, dir, !noKeep);

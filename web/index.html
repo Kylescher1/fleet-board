@@ -2839,7 +2839,7 @@ async function deleteKeepOut(id) {
 function koWarn(kind, id) {
   const zs = keepOuts().filter((k) => k.on !== false && (k[kind === "place" ? "places" : "roads"] || []).includes(id)); if (!zs.length) return "";
   const names = zs.map((k) => esc(k.name)).join(", ");
-  return `<div class="need" data-k="kow"><b>&#x26A0; ${kind === "place" ? "Inside" : "Crosses"} keep-out zone ${names}</b>${kind === "place" ? "No machine the board drives goes in there: move it out, or turn the zone off." : "That stretch is not driven: trucks find another way, or none."}</div>`;
+  return `<div class="need" data-k="kow"><b>&#x26A0; ${kind === "place" ? "In or right by" : "Crosses or runs right by"} keep-out zone ${names}</b>${kind === "place" ? `No truck gets to a place in a zone or within ${S.keepMargin || 4.5} m of it: move it further off, or turn the zone off.` : "That stretch is not driven: trucks find another way, or none."}</div>`;
 }
 function koRow(k) {
   const warn = (k.places || []).length + (k.roads || []).length;
@@ -2848,12 +2848,14 @@ function koRow(k) {
 function koCard(k) {
   const on = k.on !== false, mine = iManage();
   let h = `<div class="card p3" data-key3="ko${k.id}"><h4><span class="dot" style="background:${KO_COL}"></span><input value="${esc(k.name)}" data-koname="${k.id}" maxlength="40" aria-label="name of this keep-out zone" title="Click to rename it" ${mine ? "" : "disabled"}></h4>`;
-  h += `<div class="muted">No machine the board drives goes in here: trucks plan round it, rollers, graders and dozers do not work in it, Steady Loader's loader keeps out of it.</div><div class="kv">`;
+  const mg = S.keepMargin || 4.5;
+  h += `<div class="muted">No machine the board drives goes in here: trucks plan round it, rollers, graders and dozers do not work in it, Steady Loader's loader keeps out of it. Trucks also keep ${mg} m away from its edge (room for their body and a metre more), so a place or a road within ${mg} m of it cannot be used while it is on: those are listed below.</div><div class="kv">`;
   h += `<span>Kept out</span><span class="field"><label><input type="checkbox" data-koon="${k.id}" ${on ? "checked" : ""} ${mine ? "" : "disabled"}> ${on ? "on" : "off: machines may go in"}</label></span>`;
   h += `<span>Area</span><span>${Math.round(polyArea(k.pts || [])).toLocaleString()} m² · ${(k.pts || []).length} corners</span></div>`;
   const ps = (k.places || []).map(placeById).filter(Boolean), rs = (k.roads || []).map(roadById).filter(Boolean);
-  for (const p of ps) h += `<div class="need"><b>${esc(p.name)} is inside this zone</b>${on ? "Trucks cannot get to it while the zone is on." : "The zone is off: nothing is kept out."}</div>`;
-  for (const r of rs) h += `<div class="need"><b>${esc(r.label)} crosses this zone</b>${on ? "That stretch is not used: trucks find another way." : "The zone is off: nothing is kept out."}</div>`;
+  if (on && !ps.length && !rs.length) h += `<div class="muted">No place or road is in it or within ${mg} m of it.</div>`;
+  for (const p of ps) h += `<div class="need"><b>${esc(p.name)} is in this zone or within ${mg} m of it</b>${on ? "Trucks cannot get to it while the zone is on." : "The zone is off: nothing is kept out."}</div>`;
+  for (const r of rs) h += `<div class="need"><b>${esc(r.label)} crosses this zone or runs within ${mg} m of it</b>${on ? "That stretch is not used: trucks find another way." : "The zone is off: nothing is kept out."}</div>`;
   h += `<div class="muted">${mine ? "Drag its corners on the map to reshape it; right-click a corner to take it away, an edge to add one." : ""}</div><div class="btns"><button class="btn sm" data-koshow="${k.id}">Show on the map</button>${mine ? `<button class="btn danger sm" data-del="1">Delete</button>` : ""}</div></div>`;
   return h;
 }
