@@ -138,8 +138,11 @@ void Board::PumpNav() {
     if (!navOut) navOut = std::make_shared<NavOut>();
     auto out = navOut; auto grid = navGrid; auto oldNet = ground ? net : nullptr; auto old = ground; bool newGrid = gridDirty || !ground, newRoads = graphDirty; int id = ++netId;
     graphDirty = gridDirty = false; netBusy = true;
+    const bool newKeep = keepDirty; keepDirty = false; std::vector<std::vector<V2>> kz; std::vector<std::string> kn;   // keep-out zones (board_keepout.cpp): stamped on the ground
+    for (auto& k : keepOuts) if (k.on && k.pts.size() >= 3) { kz.push_back(k.pts); kn.push_back(k.name); }
     worker->Post([=]() mutable {
-        auto t0 = std::chrono::steady_clock::now(); std::shared_ptr<const CostGrid> g = old; if (newGrid) g = MakeCostGrid(*grid);
+        auto t0 = std::chrono::steady_clock::now(); std::shared_ptr<const CostGrid> g = old;
+        if (newGrid || (newKeep && old)) { auto c = newGrid ? MakeCostGrid(*grid) : std::make_shared<CostGrid>(*old); if (c) StampKeepOut(*c, kz, kn); g = c; }
         std::shared_ptr<const Net> n = oldNet; if (newRoads || !n || !g || !NetStillGood(*n, *g)) n = BuildNet(in, g.get(), marks);
         std::lock_guard<std::mutex> l(out->mu); out->fresh = true; out->grid = g; out->net = n; out->netId = id; out->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     });
@@ -149,7 +152,7 @@ void Board::PumpNav() {
 // a new net, or new ground under the same one. Trucks on their way keep going where their route is still good
 void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostGrid> g) {
     if (g && ground && g != ground) ForgetChanged(*ground, *g);
-    if (g != ground) groundGen++;
+    if (g != ground && !(g && ground && g->src && g->src == ground->src)) groundGen++;   // (only the keep-out zones changed: the same ground)
     bool changed = n != net; net = n; ground = g;
     if (changed) condDirty = true;   // (roads of "auto" lanes may have been found one or two lanes)
     if (changed) { for (auto& kv : runs) kv.second.held.clear(), kv.second.exits.clear(); locks.clear(); }   // sections have other numbers now

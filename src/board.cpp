@@ -245,6 +245,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         if (r.controlling) out.push_back(c);
         else if (r.releaseOnce) { Controls z; z.name = r.name; z.brake = 1; z.park = 1; out.push_back(z); r.releaseOnce = false; }
     }
+    if (!keepOuts.empty() && now >= keepWorksAt) { keepWorksAt = now + 1; KeepOutWorks(); }   // road works run into a keep-out zone: stopped (board_keepout.cpp)
     WorksTick(out);                   // dozers on grading jobs, and road wear (board_works.cpp)
     for (Controls& c : out) ParkHold(c);   // the parking brake: set once it has stood a moment, released once when it drives
     for (auto it = tests.begin(); it != tests.end();) {   // hand tests from the controls lab
@@ -2037,7 +2038,7 @@ std::string Board::PlanJson() {
     Json rj = Json::Arr(); for (auto& r : rolls) rj.Push(RollJ(r, false)); o.Set("rolls", rj);
     Json rg = Json::Arr(); for (auto& x : regrades) rg.Push(RegradeJ(x, false)); o.Set("regrades", rg);
     o.Set("settings", SettingsJ());
-    SitesToPlan(o); ManualToPlan(o); DiggersToPlan(o);
+    SitesToPlan(o); ManualToPlan(o); DiggersToPlan(o); KeepOutsToPlan(o);
     return o.Dump();
 }
 bool Board::LoadPlan(const std::string& text, std::string* err, const Actor& who) {
@@ -2208,6 +2209,7 @@ std::string Board::State(bool full) {
         o.Set("settings", SettingsJ());
         Json st = Json::Arr(); for (auto& s : sites) st.Push(SiteJ(s, true)); o.Set("sites", st);
         o.Set("waypoints", WaysJ());
+        o.Set("keepOuts", KeepOutsJ(true));
     }
     lines.assign(log.begin(), log.end());
     works = WorksJ(); if (perfLast.t == Json::OBJ) o.Set("perf", perfLast);
@@ -2287,7 +2289,7 @@ Json Board::Command(const Json& cmd, const Actor& who) {
     actor = Actor();
     // the new version of what was edited, so that the page's next edit of it is not taken for an old one
     int id = (int)(r.Has("id") ? r["id"].Num() : cmd["id"].Num());
-    if (r["ok"].Bool() && (kind == "place" || kind == "road" || kind == "job") && id) if (const Ver* v = VerOf(kind + ":" + std::to_string(id))) r.Set("ver", v->v);
+    if (r["ok"].Bool() && (kind == "place" || kind == "road" || kind == "job" || kind == "keepout") && id) if (const Ver* v = VerOf(kind + ":" + std::to_string(id))) r.Set("ver", v->v);
     return r;
 }
 
@@ -2305,13 +2307,14 @@ void Board::Revise() {
     for (auto& r : roads) see("road:" + std::to_string(r.id), RoadJ(r).Dump(), r.name);
     for (auto& r : staked) { auto p = prefs.find(r.key); std::string n = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; see("road:" + std::to_string(r.id), n + "|" + std::to_string(p == prefs.end() ? 0 : p->second.lanes), n); }
     for (auto& j : jobs) { Json x = JobJ(j); x.Set("active", false); x.Set("paused", false); see("job:" + std::to_string(j.id), x.Dump(), j.name); }
+    for (auto& k : keepOuts) { std::string sig = k.name + (k.on ? "|on" : "|off"); char b[48]; for (V2 q : k.pts) { snprintf(b, sizeof b, "|%.2f,%.2f", q.x, q.z); sig += b; } see("keepout:" + std::to_string(k.id), sig, k.name); }
     for (auto& kv : vers) if (!kv.second.gone && !seen.count(kv.first)) { Ver& v = kv.second; v.gone = true; v.v++; v.by.push_back({v.v, actor}); if (v.by.size() > 16) v.by.pop_front(); changed = true; }
     if (changed) planSeq++;
 }
 // an edit made on an old view: refused when someone else changed the thing since (the page sends the version it saw)
 Json Board::Stale(const Json& c) {
     std::string op = c["op"].Str(), kind = op.substr(0, op.find('.'));
-    if (!c.Has("ver") || !c.Has("id") || (kind != "place" && kind != "road" && kind != "job") || op == "job.start" || op == "job.stop" || op == "job.pause" || op == "job.resume") return Json();
+    if (!c.Has("ver") || !c.Has("id") || (kind != "place" && kind != "road" && kind != "job" && kind != "keepout") || op == "job.start" || op == "job.stop" || op == "job.pause" || op == "job.resume") return Json();
     const Ver* v = VerOf(kind + ":" + std::to_string((int)c["id"].Num())); int saw = (int)c["ver"].Num();
     if (!v || saw >= v->v) return Json();
     const Actor* other = nullptr; bool someone = false;
@@ -2405,6 +2408,7 @@ Json Board::CommandLocked(const Json& c) {
     if (op.rfind("site.", 0) == 0) return SiteCommand(op, c);   // ore sites: board_site.cpp
     if (op.rfind("digger.", 0) == 0) return DiggerCommand(op, c);   // excavators: board_digger.cpp
     if (op == "road.fix") return RoadFix(c);
+    if (op.rfind("keepout.", 0) == 0) return KeepOutCommand(op, c);   // keep-out zones: board_keepout.cpp
     if (op.rfind("way.", 0) == 0 || op == "path.check") return ManualCommand(op, c);   // drawn ways: manual.cpp
     auto readV = [](const Json& j, V2& v) { if (!j.Has("x") || !j.Has("z")) return false; v = {j["x"].Num(), j["z"].Num()}; return std::isfinite(v.x) && std::isfinite(v.z); };
     auto nameFree = [&](PlaceKind k) {
@@ -2828,6 +2832,7 @@ Json Board::CommandLocked(const Json& c) {
         SitesFromPlan(op == "plan.load" ? c["plan"] : Json()); for (auto& j : jobs) if (j.site && !FindSite(j.site)) j.site = 0;
         ManualFromPlan(op == "plan.load" ? c["plan"] : Json());
         DiggersFromPlan(op == "plan.load" ? c["plan"] : Json());
+        KeepOutsFromPlan(op == "plan.load" ? c["plan"] : Json());
         // keep runs with releaseOnce pending so the next Tick() still writes brake+park before erasing them
         for (auto it = runs.begin(); it != runs.end();) if (!it->second.releaseOnce) it = runs.erase(it); else ++it;
         regrades.clear();

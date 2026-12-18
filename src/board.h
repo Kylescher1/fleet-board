@@ -117,6 +117,7 @@ struct Road {
 // a point a job's legs pass through (manual.cpp), facing h when hasH
 struct Waypoint { int id = 0; std::string name; V2 p; bool hasH = false; double h = 0; bool bay = false; };   // bay: a passing place, the road by it is two lanes for 36 m
 struct OreLook { bool known = false; int n = 0; double frac = 0, thick = 0, floor = NAN, y = NAN; std::string top; bool deep = false; double cutVol = 0, onTop = 0; };   // deep: the ore goes deeper than is read (thick is then "or more"); cutVol > 0: frac is the ore's share BY VOLUME of what the loader cuts first there (m3 looked at), and onTop the share of the samples with ore on top   // frac: of the samples, those with ore on top; thick: their mean ore; floor: the ore's bottom, mean; y: the ground, mean; top: the most common top (ore, when frac >= 0.2)
+struct KeepOut { int id = 0; std::string name; std::vector<V2> pts; bool on = true; };   // a keep-out zone (board_keepout.cpp): no machine drives there
 struct DigSpot { V2 p; double h = 0; OreLook ore; int level = 0; bool face = false, isOre = false; };   // a dig place found for a job (Board::FindDigSpot)
 struct Job {
     int id = 0; std::string name;
@@ -495,6 +496,8 @@ public:
     void LoaderPlan(const char* loader, const FleetPlan* plan);   // the loader's plan, and the trucks' near it (fleet_link.h)
     int TruckPlan(const char* loader, int i, FleetPlan* out);
     int LoadWay(const char* loader, FleetLoadWay* out);           // the way into its load place, and a truck that waits for it (fleet_link.h)
+    int KeepOuts(int i, FleetKeepOut* out);                       // the i-th keep-out zone that is on (fleet_link.h; board_keepout.cpp)
+    std::vector<KeepOut> KeepOutList() { std::lock_guard<std::mutex> l(mu); return keepOuts; }
     // ---- road condition (roadcond.h), any thread
     std::shared_ptr<const RoadConds> RoadCond();      // the latest, worked out off the tick when the ground or the roads change (null: not yet)
     std::vector<std::vector<V2>> RoadLines();          // every road's line (staked and drawn): where the survey reads the fine ground
@@ -749,6 +752,17 @@ private:
     bool DiggerBand(const std::string& n, double& lo, double& hi) const;   // how far from it it digs (set up: as digger.h's Start takes it)
     void DiggerSnapDig(const std::string& n, V2& dig);                // a dig place too near or too far: moved into that
     std::string DiggerDigOff(const std::string& n, V2 dig) const;     // "" or why it cannot dig there
+    // keep-out zones (board_keepout.cpp): polygons no machine drives into. Stamped on the ground the planner uses (CostGrid::keep);
+    // a change re-plans every route that crosses one, and stops road works that run through one
+    std::vector<KeepOut> keepOuts; unsigned keepSeq = 1; bool keepDirty = false; double keepWorksAt = 0;
+    KeepOut* FindKeepOut(int id);
+    Json KeepOutCommand(const std::string& op, const Json& c);       // keepout.set, keepout.del
+    Json KeepOutsJ(bool state) const;                                // for the plan, or the state (with what each one covers)
+    void KeepOutsToPlan(Json& plan) const; void KeepOutsFromPlan(const Json& plan);
+    void KeepOutsChanged();                                          // new ground for the planner, routes through them asked again, works stopped
+    const KeepOut* KeepOutAt(V2 p, double margin) const;             // the zone that is on at p (or within margin of it), or null
+    const KeepOut* KeepOutOnLine(const std::vector<V2>& line, double half) const;   // the first zone that is on that a line (a strip half m wide) crosses
+    void KeepOutWorks();                                             // road works (roller, grader, regrade) that run into a zone: stopped, saying why
     // ---- ways drawn by hand (manual.cpp): entry and exit paths of places, waypoints, exact roads
     std::vector<Waypoint> ways;
     Json ManualCommand(const std::string& op, const Json& c);     // way.set, way.del, path.check
