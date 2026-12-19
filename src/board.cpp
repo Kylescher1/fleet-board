@@ -808,18 +808,31 @@ bool Board::LineUp(TruckRun& r, const MachineView& m, const std::string& to, boo
 // the dump with most of the load still in), as long as each raise still gets some out; it gives up only after TIP_STALE raises in a
 // row that get nothing out, TIP_RAISES raises or TIP_ALL s, and then goes on all the same and says so on its card. One not weighed
 // gets a second raise when its body says it may not have emptied. It never goes round tipping again for what is stuck in its body (LoadedNow leaves that out), the loop #28 took away.
-static constexpr int TIP_SHAKES = 3, TIP_RAISES = 8, TIP_STALE = 2; static constexpr double TIP_ALL = 300;
+static constexpr int TIP_SHAKES = 3, TIP_RAISES = 8, TIP_STALE = 2, TIP_DOWN = 2; static constexpr double TIP_ALL = 300;
 bool Board::TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const {
     plant = false; if (!GoalOf(r, gp)) return false;
     if (gp.kind == PlaceKind::Dump) { std::string into; Place e = gp; TipEdge(m, e, &into); plant = !into.empty(); if (gp.entry.size() < 2 || OwnWayIn(gp, m.o)) gp = e; }   // (a drawn way in ends where the user put the mark; one too tight for it: its own way, as AskRoute planned it)
     if (plant) if (auto it = lipShort.find(r.goal); it != lipShort.end()) gp.p = gp.p + Dir(gp.h) * it->second;   // where its tail met the hopper
     return true;
 }
+// a truck tipping at its place holds the turn there till it has gone: one that lost it (the machine out of sight for a moment,
+// its pose not known, you in its seat) takes it back, so the next truck does not back in under its raised body (live 18 Dec)
+void Board::KeepTurn(TruckRun& r) {
+    if (r.holdsGoal || r.goal <= 0) return;
+    auto it = goalLock.find(r.goal);
+    if (it != goalLock.end() && it->second != r.name) {
+        auto o = runs.find(it->second);
+        if (o != runs.end() && o->second.backingIn && o->second.goal == r.goal) return;   // (already backing in: it is stopped by what is behind it)
+        if (o != runs.end()) { o->second.holdsGoal = false; Log(1, "%s: still at %s: takes its turn back from %s", r.name.c_str(), [&] { Place pt; const Place* p = PlaceOrSpot(r.goal, pt); return p ? p->name : std::string("the place"); }().c_str(), it->second.c_str()); }
+    }
+    goalLock[r.goal] = r.name; r.holdsGoal = true;
+}
 void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c) {
     c.brake = 1; c.park = 1; c.drive = 0; double T = now - r.t0;
+    KeepTurn(r);
     const double cap = set.tipSeconds * 2.5 + 40;   // one raise: no longer than this
     if (r.st == Run::Tipping && r.tipT0 < 0) {      // a new tip
-        r.tipT0 = now; r.tipPh = 0; r.tipCreeps = r.tipRaises = r.tipMisses = 0; r.tipStale = 0; r.tipKgRaise = -1; r.kgDown = -1; r.downAt = -1; r.creepAt = -1; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.t0 = now;
+        r.tipT0 = now; r.tipPh = 0; r.tipCreeps = r.tipRaises = r.tipMisses = 0; r.tipStale = 0; r.tipKgRaise = -1; r.kgDown = -1; r.downRaises = 0; r.jerkKg0 = -1; r.downAt = -1; r.creepAt = -1; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.t0 = now;
         r.tipKgKnown = m.o.kgKnown && r.kgLive && std::isfinite(m.o.kg);
         r.tipCarried = r.tipKgKnown ? m.o.kg : r.estKg; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; T = 0;
     }
@@ -891,11 +904,11 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
             // where it tipped from, which stays where the raise began: a rock never walks it toward the drop)
             else if (r.jerkPh == 1) { const bool stall = t > 1.5 && std::fabs(m.o.v) < 0.05; if (ahead < reach && t < 3 && !stall) { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, std::min(0.8, 0.2 + 0.8 * (reach - ahead)), c); } else { r.jerkPh = 2; r.jerkT = now; r.iv = 0; } }
             else if (r.jerkPh == 2) { const bool stall = t > 1.5 && std::fabs(m.o.v) < 0.05; if (ahead > 0.15 && t < 4 && !stall) { c.brake = 0; c.park = 0; BackTo(r, m.o.v, std::min(0.6, 0.15 + 0.6 * (ahead - 0.15)), 0.6, c); } else { r.jerkPh = 3; r.jerkT = now; r.iv = 0; } }
-            else if (t > 2.5 && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; }
+            else if (t > 2.5 && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; if (kg && r.jerkKg0 - m.o.kg < 60) r.jerks = TIP_SHAKES; }   // (a shake that shook nothing loose: no more this raise)
         } else if (r.upAt >= 0) {
             if (empty) done = now - r.kgFellAt > 1.5;
             else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : r.jerks ? 4 : 8)) {   // (not weighed: longer up, a heavy load of ore slides slowly; 4 s more after the shake)
-                if (r.jerks < (kg ? TIP_SHAKES : 2)) { r.jerks++; r.jerkAt = r.jerkT = now; r.jerkPh = 0; r.iv = 0; } else done = true;
+                if (r.jerks < (kg ? TIP_SHAKES : 2)) { r.jerks++; r.jerkAt = r.jerkT = now; r.jerkPh = 0; r.iv = 0; r.jerkKg0 = m.o.kg; } else done = true;
             }
         }
         if (done || T > cap) {
@@ -934,7 +947,13 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     if (down && kg && m.o.kg >= emptyAt && r.tipRaises < TIP_RAISES && now - r.tipT0 < std::max(3 * cap, TIP_ALL)) {
         if (r.downAt < 0) r.downAt = now;
         if (now - r.downAt < 1.0) { c.tip = 0; r.why = "weighing what is left"; return; }   // (settled first)
-        if (m.o.kg - r.kgLow >= 150) {   // (heavier now than it was at the end of the raise: it came back. The same: it is stuck, and was raised for that already)
+        // (heavier now than it was at the end of the raise: it came back. The same: it is stuck, and was raised for that already.
+        // And each raise for it has to get a quarter tonne out over the last weighing with the body down, TIP_DOWN times at most:
+        // live 18 Dec a truck went up five times for 0.8, 0.7, 0.6, 0.5 t that only rode the tailgate up and down)
+        const bool gains = r.kgDown < 0 || r.kgDown - m.o.kg >= 250;
+        if (!gains || r.downRaises >= TIP_DOWN) Log(0, "%s: %s still in the body, and another raise gets no more out: it goes on", r.name.c_str(), tonnes(m.o.kg).c_str());
+        else if (m.o.kg - r.kgLow >= 150) {
+            r.downRaises++;
             r.kgDown = m.o.kg; r.downAt = -1;
             Log(1, "%s: %s came back into the body as it came down: up again (raise %d)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises + 1);
             r.st = Run::Tipping; r.tipPh = 1; r.t0 = now; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; r.tipKgRaise = m.o.kg; r.tipStale = 0; c.tip = 1; return;
@@ -1349,7 +1368,13 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
     }
     if (!m.o.drivable || !m.o.headingKnown) { ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r); r.controlling = false; r.why = m.o.whyNot.empty() ? "the board cannot drive this machine (no pose for its kind)" : m.o.whyNot; return; }
     if (m.o.name == seated && !set.driveWhileSeated && r.st == Run::Parked) { ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r); r.st = Run::Idle; r.controlling = false; r.why.clear(); return; }   // yours again
-    if (m.o.name == seated && !set.driveWhileSeated) { ReleaseLocks(r, true); ReleaseGoal(r); ReleaseLeaving(r); r.controlling = false; r.why = "you are driving it: the board waits"; return; }
+    if (m.o.name == seated && !set.driveWhileSeated) {
+        // at the place, loading or tipping: it keeps its turn there while you sit in it (live 18 Dec: a truck backed in under one
+        // still tipping); driven off the place, the turn goes
+        Place sp; const bool atPlace = (r.st == Run::Loading || r.st == Run::Tipping || r.st == Run::Lowering) && GoalOf(r, sp) && Dist(m.o.p, sp.p) < 15;
+        ReleaseLocks(r, true); if (!atPlace) { ReleaseGoal(r); ReleaseLeaving(r); }
+        r.controlling = false; r.why = "you are driving it: the board waits"; return;
+    }
     r.controlling = true;
     if (j && j->paused && !sent) { c.brake = 1; c.park = std::fabs(m.o.v) < 0.1 ? 1 : 0; r.why = "paused"; return; }
 
