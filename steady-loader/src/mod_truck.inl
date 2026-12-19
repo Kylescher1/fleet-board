@@ -24,12 +24,22 @@ struct ModTruck {
     double size = 1; double sign = 1;   // which way its steering goes: found out as it drives, should it not be the game's way
 };
 std::string TextAt(uintptr_t a) { uintptr_t p = 0; uint64_t n = 0; char b[64]; if (!Rd(a, p) || !Rd(a + 8, n) || !p || !n || n >= sizeof b || !ReadRaw(p, b, (size_t)n)) return ""; std::string s(b, (size_t)n); for (auto& c : s) c = (char)tolower((unsigned char)c); return s; }
-int ListAt(uintptr_t a, size_t stride, uintptr_t& first, int most) { uintptr_t e = 0; if (!Rd(a, first) || !Rd(a + 8, e) || e < first || (e - first) % stride || (e - first) / stride > (size_t)most) return -1; return (int)((e - first) / stride); }
+int ListAt(uintptr_t a, size_t stride, uintptr_t& first, int most) { uintptr_t e = 0; if (!ListAt2(a, stride, first, e) || e < first || (e - first) % stride || (e - first) / stride > (size_t)most) return -1; return (int)((e - first) / stride); }
+// The record's bodies, by name: their first and the size of one. With {first, end} the size is the span over the count;
+// a list that keeps its count (8bc760ee0dcf) gives no span, so the size is the one every body's name reads well at.
+bool BodyNames(uintptr_t spec, int n, uintptr_t& bod, size_t& bs) {
+    uint64_t v[2]; if (n < 1 || !Rd(spec + 0x20, v)) return false;
+    bod = (uintptr_t)v[0];
+    if (v[1] > v[0]) { if ((v[1] - v[0]) % n) return false; bs = (size_t)((v[1] - v[0]) / n); return true; }
+    if (v[1] != (uint64_t)n) return false;
+    for (bs = 0x40; bs <= 0x800; bs += 8) { int k = 0; for (; k < n && !TextAt(bod + bs * k).empty(); k++) {} if (k == n) return true; }
+    return false;
+}
 ModTruck ReadModTruck(uintptr_t m, uintptr_t spec) {
-    ModTruck t; t.spec = spec; uintptr_t live, hin, art, axl, con, bod, be = 0; t.why = "it is a mod's machine, and not a dump truck the board can read";
+    ModTruck t; t.spec = spec; uintptr_t live, hin, art, axl, con, bod; size_t bs = 0; t.why = "it is a mod's machine, and not a dump truck the board can read";
     t.nBody = ListAt(m + MOD_BODIES, MOD_BODY_EACH, live, 64); int nh = ListAt(spec + 0x38, MOD_HINGE, hin, 64), na = ListAt(spec + MOD_ART, 0x1C0, art, 32), nx = ListAt(spec + MOD_AXLE, 0xA0, axl, 16), nc = ListAt(spec + MOD_CTL, MOD_CTL_EACH, con, 64);
-    if (t.nBody < 2 || nh < 1 || na < 0 || nx < 0 || nc < 2 || !Rd(spec + 0x20, bod) || !Rd(spec + 0x28, be) || be <= bod || (be - bod) % t.nBody) return t;
-    size_t bs = (be - bod) / t.nBody; auto is = [](const std::string& n, std::initializer_list<const char*> l) { for (const char* s : l) if (n == s) return true; return false; };
+    if (t.nBody < 2 || nh < 1 || na < 0 || nx < 0 || nc < 2 || !BodyNames(spec, t.nBody, bod, bs)) return t;
+    auto is = [](const std::string& n, std::initializer_list<const char*> l) { for (const char* s : l) if (n == s) return true; return false; };
     auto has = [](const std::string& n, std::initializer_list<const char*> l) { for (const char* s : l) if (n.find(s) != std::string::npos) return true; return false; };
     for (int k = 0; k < nc && k < 32; k++) { std::string n = TextAt(con + MOD_CTL_EACH * k);
         if (is(n, {"throttle", "drive", "gas", "travel", "accelerator"})) t.cDrive = k; else if (is(n, {"steer", "steering", "turn", "wheel"})) t.cSteer = k; else if (is(n, {"tip", "dump", "bed", "hoist", "body", "tipper", "dump_bed", "bed_tip", "bed_lift"})) t.cTip = k;

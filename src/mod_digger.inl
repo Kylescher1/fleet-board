@@ -13,10 +13,9 @@ struct ModDigger {
 inline bool DigName(const std::string& n, std::initializer_list<const char*> l) { for (const char* s : l) if (n == s) return true; return false; }
 ModDigger ReadModDigger(uintptr_t m, uintptr_t spec) {
     ModDigger d; d.spec = spec; d.why = "it is a mod's machine, and not an excavator the loader can read";
-    uintptr_t live = 0, hin = 0, con = 0, bod = 0, be = 0;
+    uintptr_t live = 0, hin = 0, con = 0, bod = 0; size_t bs = 0;
     d.nBody = ListAt(m + MOD_BODIES, MOD_BODY_EACH, live, 64); int nh = ListAt(spec + 0x38, MOD_HINGE, hin, 64), nc = ListAt(spec + MOD_CTL, MOD_CTL_EACH, con, 64);
-    if (d.nBody < 4 || nh < 3 || nc < 3 || !Rd(spec + 0x20, bod) || !Rd(spec + 0x28, be) || be <= bod || (be - bod) % d.nBody) return d;
-    size_t bs = (be - bod) / d.nBody;
+    if (d.nBody < 4 || nh < 3 || nc < 3 || !BodyNames(spec, d.nBody, bod, bs)) return d;
     for (int i = 0; i < d.nBody; i++) {
         std::string n = TextAt(bod + bs * i);
         if (d.house < 0 && DigName(n, {"house", "upper", "superstructure", "upperstructure", "tourelle", "turret", "oberwagen"})) d.house = i;

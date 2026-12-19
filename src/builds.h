@@ -5,6 +5,11 @@
 #include <cstdint>
 #include <cstring>
 
+// The game's lists, read as {first item, end}. Builds up to 6b14b4017d86 keep MSVC's vector, {first, end, capacity};
+// 8bc760ee0dcf on keep {first, count, capacity}. A count is far below any address, so v[1] under v[0] is a count:
+// ListEnds turns it into the end, and leaves an end as it is. stride: an item's size, in bytes.
+inline void ListEnds(uint64_t v[2], uint64_t stride) { if (v[1] < v[0]) v[1] = v[0] + v[1] * stride; }
+
 namespace fb {
 struct Frames { uint32_t front, rear; };   // of a machine: a pose is 3 rows of float4 with the place, 3 doubles, 0x40 further on
 struct Build {
