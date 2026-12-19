@@ -5,7 +5,14 @@
 //   record  +20 bodies (name); +38 hinges, E0 each: parent +24, child +28, place +30, axis +40, limits +50 +54; +68 articulations, 1C0 each:
 //           parent +20, child +24, place +30, two axes at +40 and +100: direction +20, limits +30 +34; +850 axles, A0 each: body +20, place +30
 //           +7F0 controls, B0 each, by name. A control's value is in the machine's row of inputs at +50, 4 each, in the order of that list
-constexpr uintptr_t MOD_SPEC = 0x12E8, MOD_BODIES = 0x12F8, MOD_INPUTS = 0x50;
+constexpr uintptr_t MOD_INPUTS = 0x50;
+// The machine's and the record's numbers above are build 25c710534b58's. Build 6b14b4017d86 (staging, 19 December 2026) moved them: the
+// machine's record +1B30, its bodies +1B40; in the record hinges F0 each (same fields), articulations at +80, axles at +B68,
+// controls at +B00, D0 each (name first, as before). Found by pairing the two builds' code; SetModLayout picks them by the game's id.
+uintptr_t MOD_SPEC = 0x12E8, MOD_BODIES = 0x12F8, MOD_HINGE = 0xE0, MOD_ART = 0x68, MOD_AXLE = 0x850, MOD_CTL = 0x7F0, MOD_CTL_EACH = 0xB0;
+void SetModLayout(const char* id) {
+    if (id && !strcmp(id, "6b14b4017d86")) { MOD_SPEC = 0x1B30; MOD_BODIES = 0x1B40; MOD_HINGE = 0xF0; MOD_ART = 0x80; MOD_AXLE = 0xB68; MOD_CTL = 0xB00; MOD_CTL_EACH = 0xD0; }
+}
 enum { MT_HINGE, MT_WHEELS, MT_TRACKS };
 struct ModTruck {
     uintptr_t spec = 0; bool ok = false; std::string why; int front = 0, rear = 0, bed = -1, nBody = 0; int steer = MT_HINGE;
@@ -16,16 +23,16 @@ std::string TextAt(uintptr_t a) { uintptr_t p = 0; uint64_t n = 0; char b[64]; i
 int ListAt(uintptr_t a, size_t stride, uintptr_t& first, int most) { uintptr_t e = 0; if (!Rd(a, first) || !Rd(a + 8, e) || e < first || (e - first) % stride || (e - first) / stride > (size_t)most) return -1; return (int)((e - first) / stride); }
 ModTruck ReadModTruck(uintptr_t m, uintptr_t spec) {
     ModTruck t; t.spec = spec; uintptr_t live, hin, art, axl, con, bod, be = 0; t.why = "it is a mod's machine, and not a dump truck the board can read";
-    t.nBody = ListAt(m + MOD_BODIES, 0xE0, live, 64); int nh = ListAt(spec + 0x38, 0xE0, hin, 64), na = ListAt(spec + 0x68, 0x1C0, art, 32), nx = ListAt(spec + 0x850, 0xA0, axl, 16), nc = ListAt(spec + 0x7F0, 0xB0, con, 64);
+    t.nBody = ListAt(m + MOD_BODIES, 0xE0, live, 64); int nh = ListAt(spec + 0x38, MOD_HINGE, hin, 64), na = ListAt(spec + MOD_ART, 0x1C0, art, 32), nx = ListAt(spec + MOD_AXLE, 0xA0, axl, 16), nc = ListAt(spec + MOD_CTL, MOD_CTL_EACH, con, 64);
     if (t.nBody < 2 || nh < 1 || na < 0 || nx < 0 || nc < 2 || !Rd(spec + 0x20, bod) || !Rd(spec + 0x28, be) || be <= bod || (be - bod) % t.nBody) return t;
     size_t bs = (be - bod) / t.nBody; auto is = [](const std::string& n, std::initializer_list<const char*> l) { for (const char* s : l) if (n == s) return true; return false; };
     auto has = [](const std::string& n, std::initializer_list<const char*> l) { for (const char* s : l) if (n.find(s) != std::string::npos) return true; return false; };
-    for (int k = 0; k < nc && k < 32; k++) { std::string n = TextAt(con + 0xB0 * k);
+    for (int k = 0; k < nc && k < 32; k++) { std::string n = TextAt(con + MOD_CTL_EACH * k);
         if (is(n, {"throttle", "drive", "gas", "travel", "accelerator"})) t.cDrive = k; else if (is(n, {"steer", "steering", "turn", "wheel"})) t.cSteer = k; else if (is(n, {"tip", "dump", "bed", "hoist", "body", "tipper", "dump_bed", "bed_tip", "bed_lift"})) t.cTip = k;
         else if (is(n, {"brake", "brakes", "service_brake", "foot_brake"})) t.cBrake = k; else if (is(n, {"park", "parking_brake", "handbrake", "hand_brake", "park_brake"})) t.cPark = k; }
     int bedOn = -1;
     for (int k = 0; k < nh; k++) {
-        uintptr_t a = hin + 0xE0 * k; int pa = RdOr<int>(a + 0x24, -1), ch = RdOr<int>(a + 0x28, -1); if (pa < 0 || ch < 0 || pa >= t.nBody || ch >= t.nBody) continue;
+        uintptr_t a = hin + MOD_HINGE * k; int pa = RdOr<int>(a + 0x24, -1), ch = RdOr<int>(a + 0x28, -1); if (pa < 0 || ch < 0 || pa >= t.nBody || ch >= t.nBody) continue;
         std::string jn = TextAt(a), cn = TextAt(bod + bs * ch); float ax = RdOr<float>(a + 0x40, 0), lo = RdOr<float>(a + 0x50, 0), hi = RdOr<float>(a + 0x54, 0);
         if ((has(cn, {"bed", "dump", "tipper", "skip", "box"}) || has(jn, {"tip", "dump", "bed", "hoist"})) && !has(cn, {"gate", "ram"}) && std::fabs(ax) > 0.9 && hi - lo > 25 * DEG && hi - lo < 100 * DEG) { t.bed = ch; bedOn = pa; t.bedMax = (hi - lo) / DEG; break; }
     }
