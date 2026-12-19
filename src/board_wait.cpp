@@ -1,0 +1,176 @@
+// Fleet Board: waiting spots. "Here is where trucks wait their turn for this load or dump place."
+//
+// One truck at a time stands at a load or dump place (goalLock, holdsGoal: board.cpp). The others wait their turn: on the road
+// behind (GoalHold), or, at some load places, at a stand the board finds itself (QueueStand). Neither is always where the user
+// wants them: the road's end may be another place's mark (a truck waited for the load place standing on the dump spot, where
+// its one-lane road starts). So the user can set up to MAX_WAITS waiting spots on a load or dump place: where a truck's front
+// stands and the way it faces, the first one first.
+//
+//  - A truck on its way to the place that is about to stop for its turn (or for want of room past a one-lane road, the place
+//    being taken) goes to the first free spot instead: forwards, by the planner, like any drive (queueFor + queueSlot). It
+//    stands there braked, and when the turn is its own it drives from the spot to the place: a new plan, the back-in at a dump
+//    and the place's drawn way in included.
+//  - One truck to a spot. With every spot taken the next ones wait on the road, as they always did.
+//  - The user's spots replace the board's own stand (QueueStand) at that place. A place without spots is as it was.
+//  - Never on another place's mark, in a loader's working ground, on a fill site or in a keep-out zone: such a spot is not
+//    used, and the place's card says why (WaitSpotBad, looked at each time, since places and zones move).
+#include "board.h"
+#include "nav.h"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+
+namespace fb {
+
+static const double BODY[] = {0.0, 3.5, 7.0, 10.5};   // m behind its front: the truck's length, sampled
+static double SegDist(V2 a, V2 b, V2 p) { return Dist(p, a + (b - a) * SegT(a, b, p)); }
+
+void Board::WaitFromJ(Place& x, const Json& q) {
+    x.waits.clear(); if (x.kind != PlaceKind::Load && x.kind != PlaceKind::Dump) return;
+    const Json& a = q["waits"];
+    for (size_t i = 0; i < a.Size() && x.waits.size() < MAX_WAITS; i++) {
+        const double px = a[i][(size_t)0].Num(), pz = a[i][(size_t)1].Num(), h = a[i][(size_t)2].Num();
+        if (a[i].Size() >= 3 && std::isfinite(px) && std::isfinite(pz) && std::isfinite(h)) x.waits.push_back({{px, pz}, Wrap(h * DEG)});
+    }
+}
+void Board::WaitJ(const Place& p, Json& o) const {
+    if (p.waits.empty()) return;
+    Json a = Json::Arr();
+    for (auto& w : p.waits) { Json q = Json::Arr(); q.Push(std::round(w.p.x * 100) / 100); q.Push(std::round(w.p.z * 100) / 100); q.Push(std::round(Wrap(w.h) / DEG * 10) / 10); a.Push(q); }
+    o.Set("waits", a);
+}
+// place.set's "waits": [[x, z, h deg], ...] (the first is used first), or null for none. "": fine
+std::string Board::WaitRead(Place& pl, const Json& c, std::vector<std::string>& warn) {
+    if (!c.Has("waits")) return "";
+    const Json& a = c["waits"];
+    if (a.t != Json::ARR || !a.Size()) { pl.waits.clear(); waitOff.erase(pl.id); return ""; }
+    if (pl.kind != PlaceKind::Load && pl.kind != PlaceKind::Dump) return "waiting spots are for load and dump places";
+    if (a.Size() > MAX_WAITS) return "a place has three waiting spots at most";
+    std::vector<WaitSpot> l; char b[200];
+    for (size_t i = 0; i < a.Size(); i++) {
+        const double px = a[i][(size_t)0].Num(), pz = a[i][(size_t)1].Num(), h = a[i][(size_t)2].Num();
+        if (a[i].Size() < 3 || !std::isfinite(px) || !std::isfinite(pz) || !std::isfinite(h)) return "a waiting spot is [x, z, h]: where the truck's front stands and the way it faces";
+        if (Dist({px, pz}, pl.p) > 1000) { snprintf(b, sizeof b, "a waiting spot %.0f m from its place: it must be within 1000 m", Dist({px, pz}, pl.p)); return b; }
+        l.push_back({{px, pz}, Wrap(h * DEG)});
+    }
+    pl.waits = l; waitOff.erase(pl.id);
+    for (size_t i = 0; i < pl.waits.size(); i++) { std::string why; if (WaitSpotBad(pl, i, &why)) warn.push_back(WaitName(pl, i) + " is not used: " + why); }
+    return "";
+}
+std::string Board::WaitName(const Place& pl, size_t i) { return pl.waits.size() > 1 ? "waiting spot " + std::to_string(i + 1) : "the waiting spot"; }
+
+// A spot no truck may stand at (why: for the card). The whole truck is looked at, not only where its front is.
+bool Board::WaitSpotBad(const Place& pl, size_t i, std::string* why) const {
+    if (i >= pl.waits.size()) return true;
+    const WaitSpot& w = pl.waits[i]; const V2 f = Dir(w.h);
+    auto say = [&](const std::string& s) { if (why) *why = s; return true; };
+    for (double a : BODY) {
+        const V2 b = w.p - f * a;
+        for (auto& q : places) {
+            if (q.kind == PlaceKind::Dig) { if (Dist(b, q.p - Dir(q.h) * 5) < 13) return say("it is in the loader's working ground at " + q.name); continue; }
+            if (q.kind == PlaceKind::FillSite) { if (q.area.size() >= 3 && PolyDist(q.area, b) < 2) return say("it is on fill site " + q.name); continue; }
+            if (SegDist(q.p, q.p - Dir(q.h) * 10.5, b) < 5) return say(q.id == pl.id ? "it is on the mark of " + q.name + " itself" : "it is on the mark of " + q.name + ": a truck must not wait where another one stands");
+            for (size_t k = 0; k < q.waits.size(); k++) {
+                if (q.id == pl.id && k >= i) break;   // (of two that overlap, the first is used)
+                if (q.id > pl.id) continue;                // (and of two places', the older place's)
+                if (SegDist(q.waits[k].p, q.waits[k].p - Dir(q.waits[k].h) * 10.5, b) < 4) return say(q.id == pl.id ? "it overlaps waiting spot " + std::to_string(k + 1) : "it overlaps a waiting spot of " + q.name);
+            }
+        }
+        if (const KeepOut* z = KeepOutAt(b, KEEP_MARGIN)) { char t[160]; snprintf(t, sizeof t, "it is in keep-out zone %s (or within %.1f m of it)", z->name.c_str(), KEEP_MARGIN); return say(t); }
+    }
+    return false;
+}
+// the first spot of the place it goes to that it could wait at now: fit to stand at, nobody else's, nothing standing on it (-1: none)
+int Board::WaitSlotFree(const TruckRun& r) const {
+    const Place* gp = r.goal > 0 ? FindPlace(r.goal) : nullptr;
+    if (!gp || gp->waits.empty() || (gp->kind != PlaceKind::Load && gp->kind != PlaceKind::Dump)) return -1;
+    if (auto it = waitOff.find(gp->id); it != waitOff.end() && now < it->second.first) return -1;
+    for (size_t i = 0; i < gp->waits.size(); i++) {
+        bool taken = false;
+        for (auto& kv : runs) if (kv.first != r.name && kv.second.controlling && kv.second.queueFor == r.goal && kv.second.queueSlot == (int)i) { taken = true; break; }
+        if (taken || WaitSpotBad(*gp, i)) continue;
+        const V2 a = gp->waits[i].p, b = a - Dir(gp->waits[i].h) * 10.5;
+        for (auto& kv : mach) {
+            const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1 || std::fabs(o.o.v) > 0.3) continue;
+            if (SegDist(a, b, o.o.p) < 5 || SegDist(a, b, o.o.p - Dir(o.o.h) * 5) < 5) { taken = true; break; }
+        }
+        if (!taken) return (int)i;
+    }
+    return -1;
+}
+int Board::WaitSlots(int goal) const { const Place* gp = goal > 0 ? FindPlace(goal) : nullptr; return gp && (gp->kind == PlaceKind::Load || gp->kind == PlaceKind::Dump) ? (int)gp->waits.size() : 0; }
+bool Board::AtWaitSpot(const TruckRun& t) const { return t.queueSlot >= 0 && t.queueFor && t.queueFor == t.goal && !t.ask && !t.planning && !t.path.pts.empty() && t.path.Length() - t.s < 2; }
+
+// Each tick of a truck on its way to a load or dump place, where it would stop at sStop along its way. True: a new way is asked
+// for (it stands still for it).
+bool Board::WaitStep(TruckRun& r, const MachineView& m, double sStop) {
+    if (r.st != Run::ToLoad && r.st != Run::ToDump) return false;
+    if (r.backing || r.backingIn || r.ask || r.planning || r.path.pts.empty()) { r.turnWaitT = -1; return false; }
+    const Place* gp = r.goal > 0 ? FindPlace(r.goal) : nullptr; if (!gp) return false;
+    const double L = r.path.Length();
+    if (r.queueFor == r.goal && r.queueSlot >= 0) {   // on its way to its spot, or at it
+        const bool there = (size_t)r.queueSlot < gp->waits.size() && Dist(gp->waits[r.queueSlot].p, r.queueP) < 0.3 && std::fabs(Wrap(gp->waits[r.queueSlot].h - r.queueH)) < 0.02;
+        std::string why;
+        if (!there || WaitSpotBad(*gp, r.queueSlot, &why)) {   // moved, taken away, or no place to stand any more
+            Log(0, "%s: its waiting spot at %s %s: on to the place", r.name.c_str(), gp->name.c_str(), there ? ("cannot be used (" + why + ")").c_str() : "was moved or taken away");
+            r.queueFor = 0; r.queueSlot = -1; r.ask = true; r.legWhy = "its waiting spot has gone, on to"; return true;
+        }
+        if (r.holdsGoal && L - r.s > 40) {   // its turn came while it was still a good way off: straight to the place
+            Log(0, "%s: its turn at %s before it got to its waiting spot: straight there", r.name.c_str(), gp->name.c_str());
+            r.queueFor = 0; r.queueSlot = -1; r.waitAgainAt = now + 10; r.ask = true; r.legWhy = "its turn now, straight to"; return true;
+        }
+        return false;
+    }
+    if (gp->waits.empty()) { r.turnWaitT = -1; return false; }
+    // (how near it has been to a spot on this leg: one it has passed by more than 20 m it does not turn back for)
+    double dNow = 1e18; for (auto& w : gp->waits) dNow = std::min(dNow, Dist(m.o.p, w.p));
+    r.spotNear = std::min(r.spotNear, dNow);
+    if (r.holdsGoal || r.queueFor || dNow > r.spotNear + 20) { r.turnWaitT = -1; return false; }
+    // When: it is about to stop for its turn, or before a one-lane road with no room past it (the place being taken); or it is by
+    // the spot now with the turn not its own, standing, or as near as its way takes it (a spot at the start of a long way to the
+    // place: that is where the user wants it to wait, not at the last place it could)
+    const bool turn = r.waitingFor.rfind("waiting its turn", 0) == 0, room = r.noRoom && r.yielding;
+    bool by = false;
+    if (dNow < 150 && !(sStop - r.s <= 25 && (turn || room))) {
+        auto lk = goalLock.find(r.goal); const bool taken = lk != goalLock.end() && lk->second != r.name;
+        if (taken) {
+            by = std::fabs(m.o.v) < 0.3;
+            if (!by) { double ahead = 1e18; for (double x = r.s + 4; x <= std::min(L, r.s + 400); x += 4) { const V2 q = r.path.At(x); for (auto& w : gp->waits) ahead = std::min(ahead, Dist(q, w.p)); } by = ahead > dNow - 3; }
+        }
+    }
+    if (!by && (sStop - r.s > 25 || (!turn && !room))) { r.turnWaitT = -1; return false; }
+    if (r.turnWaitT < 0) r.turnWaitT = now;
+    // the one that has waited longest goes to a spot that comes free: one waited on the road for 12 minutes while each spot that
+    // came free went to a truck that had only just come
+    for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.controlling && t.goal == r.goal && t.st == r.st && !t.holdsGoal && !t.queueFor && !t.ask && !t.planning && t.turnWaitT >= 0 && t.turnWaitT < r.turnWaitT - 0.5) return false; }
+    if (now < r.waitAgainAt) return false;   // (it has only just left its way to a spot, the turn its own: not straight back if that is lost again)
+    const int k = WaitSlotFree(r); if (k < 0) return false;
+    const WaitSpot& w = gp->waits[k];
+    if (SegDist(w.p, w.p - Dir(w.h) * 10.5, m.o.p) < 1.5 && std::fabs(Wrap(m.o.h - w.h)) < 0.5 && std::fabs(m.o.v) < 0.3) return false;   // (it stands on it as it is)
+    r.queueToGo = L - r.s;   // (how far it still was from the place: what it counts as, for whose turn is next, till it stands at the spot)
+    r.queueFor = r.goal; r.queueSlot = k; r.queueP = w.p; r.queueH = w.h; r.ask = true; r.legWhy = "to its waiting spot, for its turn at";
+    Log(0, "%s: %s is taken: to %s to wait its turn (%.0f, %.0f h %.0f)", r.name.c_str(), gp->name.c_str(), WaitName(*gp, k).c_str(), w.p.x, w.p.z, w.h / DEG);
+    return true;
+}
+// no way to its spot: not again for two minutes, and the card says so
+void Board::WaitFailed(TruckRun& r, const std::string& why) {
+    const Place* gp = FindPlace(r.queueFor);
+    Log(1, "%s: cannot get to %s of %s to wait its turn (%s): waits on the way in", r.name.c_str(), gp ? WaitName(*gp, r.queueSlot).c_str() : "the waiting spot", gp ? gp->name.c_str() : "its place", why.c_str());
+    waitOff[r.queueFor] = {now + 120, r.name + " could not get to " + (gp ? WaitName(*gp, r.queueSlot) : std::string("the waiting spot")) + ": " + why};
+}
+// for the state: what is wrong with its spots, and who waits at each
+void Board::WaitState(const Place& p, Json& o) const {
+    if (p.waits.empty()) return;
+    Json w = Json::Arr(), who = Json::Arr(), bad = Json::Arr();
+    for (size_t i = 0; i < p.waits.size(); i++) {
+        std::string why; const bool no = WaitSpotBad(p, i, &why); bad.Push(no); if (no) { std::string n = WaitName(p, i); n[0] = (char)std::toupper((unsigned char)n[0]); w.Push(n + " is not used: " + why + ". Move it"); }
+        std::string name; for (auto& kv : runs) if (kv.second.controlling && kv.second.queueFor == p.id && kv.second.queueSlot == (int)i) name = kv.first;
+        who.Push(name);
+    }
+    if (auto it = waitOff.find(p.id); it != waitOff.end() && now < it->second.first) { char b[80]; snprintf(b, sizeof b, " (tried again in %.0f s; trucks wait on the road meanwhile)", std::max(1.0, it->second.first - now)); w.Push(it->second.second + b); }
+    if (w.Size()) o.Set("waitWarn", w);
+    o.Set("waitWho", who); o.Set("waitBad", bad);
+}
+
+}
