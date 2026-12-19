@@ -3662,7 +3662,7 @@ function fleetBind(P) {
 // the find field of the list that is open: / goes to it, Esc empties it, the down arrow goes on into the list
 let placeFind = "", findAsked = false;
 function focusFind() {
-  if ($("side").classList.contains("min")) return;
+  if ($("side").classList.contains("min") || ui.tool !== "select" || ui.pick) return;   // (not while placing or picking on the map: that goes on in the tab it began in)
   findAsked = true; if (ui.tab === "jobs") setTab("fleet"); else renderSide(true);
   const el = $("pane").querySelector("[data-ffind], [data-pfind]"); if (el) { el.focus(); el.select(); }
 }
