@@ -3216,7 +3216,7 @@ static TipRound TipOnce(sim::World& w, double kg, std::function<void(sim::SimM&)
     if (!StepUntil(w, 120, [&] { return StateOfTruck(w) == Run::Tipping; })) return out;
     if (atTip) atTip(*x);
     bool wasUp = false; V2 p0 = x->p; bool rose = false; const double t0 = w.t;
-    out.tipped = StepUntil(w, 240, [&] { return StateOfTruck(w) == Run::ToLoad; }, [&] { out.secs = w.t - t0; if (StateOfTruck(w) != Run::Tipping && std::fabs(x->v) > 0.05) out.bedMoving = std::max(out.bedMoving, x->bed);
+    out.tipped = StepUntil(w, 240, [&] { return StateOfTruck(w) == Run::ToLoad; }, [&] { out.secs = w.t - t0; if (StateOfTruck(w) != Run::Tipping && StateOfTruck(w) != Run::Lowering && std::fabs(x->v) > 0.05) out.bedMoving = std::max(out.bedMoving, x->bed);   // (it shakes, and lowers rolling forward, with the body up: that is the tip, not driving off)
         if (x->bed > 3 && !rose) { rose = true; out.eUp = Dot(x->p - mark, Dir(x->hf)); p0 = x->p; }
         if (rose) out.maxAhead = std::max(out.maxAhead, Dist(x->p, p0));
         bool up = x->bed > 30; if (up && !wasUp) out.raises++; wasUp = up;
