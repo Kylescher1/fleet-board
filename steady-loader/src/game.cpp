@@ -146,7 +146,7 @@ bool FindFoot(const Grid& g, V2 p, double h, Site& s) { return sl::FindDig([&](V
 // ---- one loader
 struct Unit {
     std::string name; uintptr_t m = 0; int idx = -1;
-    Core core; BoardLink link; unsigned planTick = 0;
+    Core core; BoardLink link; unsigned planTick = 0; int restN = 0;   // ticks it has waited standing still (let rest after 240)
     bool own = false, waitOut = false;             // started with this mod's key; it waits until the player has got out
     bool stopped = false, failed = false;          // the player said stop; it gave up. Either lasts until it is started anew
     bool ordered = false, go = false; int offT = 0;                      // the board has a job for it; it is at work
@@ -452,7 +452,13 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
             u.ox = x; u.oz = z; if (u.hasGy && u.onGrade) u.gy += u.gs * by;   // (the grade at the place goes along its slope with it: the board's next order is not read as a new dig place)
             ml->Log(MOD, "%s: its dig place moves %.1f m along its line, to %.1f, %.1f", u.name.c_str(), by, x, z); return true;
         };
-        const double c0 = WallMs(); Out out = u.core.Tick(in); costCore.Add(WallMs() - c0); Write(u, row, out); wrote = engine = true; u.core.mayAdvance = nullptr;
+        const double c0 = WallMs(); Out out = u.core.Tick(in); costCore.Add(WallMs() - c0); u.core.mayAdvance = nullptr;
+        // waiting for a truck, standing still, its bucket and arm held: after 4 s its controls are left alone and its engine is let
+        // stop, so the game can put it to sleep (a held machine stays awake at about 1 ms a step); anything it does next wakes it
+        const bool rests = u.core.state == WAIT && fabs(in.v) < 0.05 && fabs(out.drive) < 1e-3 && fabs(out.lift) < 0.05 && fabs(out.tilt) < 0.05 && out.brake >= 0.5;
+        u.restN = rests ? u.restN + 1 : 0;
+        if (u.restN <= 240) { Write(u, row, out); wrote = engine = true; }
+        else { wrote = true; if (u.restN == 241) ml->Log(MOD, "%s: waits for a truck, standing still: let rest", u.name.c_str()); }
         if (u.ordered && ++u.planTick % 10 == 0) {   // its way, for the board's trucks to keep out of (six times a second)
             std::vector<V2> way; u.core.Planned(way); std::vector<double> xz; for (V2 q : way) { xz.push_back(q.x); xz.push_back(q.z); }
             u.link.PutPlan(u.name.c_str(), xz.data(), (int)way.size(), 2.0, u.ox, u.oz, 9);
