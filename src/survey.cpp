@@ -111,6 +111,7 @@ bool Survey::Ground(uint64_t s) {
     if (w < 64 || h < 64 || w > 16384 || h > 16384 || !(cell > 0.05f && cell < 4.0f)) return false;
     size_t n = (size_t)w * h; uint64_t cells[2], surf[2], wat[2];
     if (!Rd(g + build->gCells, cells) || !Rd(g + build->gSurface, surf) || !Rd(g + build->gWater, wat)) return false;
+    ListEnds(cells, CELL); ListEnds(surf, 4); ListEnds(wat, 4);
     if (cells[1] - cells[0] != n * CELL || surf[1] - surf[0] != n * 4) return false;
     bool water = wat[1] - wat[0] == n * 4;
 
@@ -169,7 +170,7 @@ bool Survey::Ground(uint64_t s) {
 }
 
 bool Survey::Trees(uint64_t s) {
-    uint64_t v[2]; if (!Rd(s + build->trees, v) || v[1] < v[0] || (v[1] - v[0]) % TREE || (v[1] - v[0]) / TREE > 200000) return false;
+    uint64_t v[2]; if (!Rd(s + build->trees, v) || (ListEnds(v, TREE), v[1] < v[0]) || (v[1] - v[0]) % TREE || (v[1] - v[0]) / TREE > 200000) return false;
     size_t n = (size_t)(v[1] - v[0]) / TREE; treeBuf.resize(n * TREE); std::vector<float> t;
     t.reserve(trees.size());
     if (n && !Read(v[0], treeBuf.data(), treeBuf.size())) return false;
@@ -185,7 +186,7 @@ bool Survey::Trees(uint64_t s) {
 
 bool Survey::Features(uint64_t s) {
     Json o = Json::Obj(), mats = Json::Arr(), roads = Json::Arr(); uint64_t v[2]; std::vector<std::string> names;
-    if (Rd(s + build->materials, v) && v[1] > v[0] && (v[1] - v[0]) % MATERIAL == 0 && (v[1] - v[0]) / MATERIAL <= 64)
+    if (Rd(s + build->materials, v) && (ListEnds(v, MATERIAL), v[1] > v[0]) && (v[1] - v[0]) % MATERIAL == 0 && (v[1] - v[0]) / MATERIAL <= 64)
         for (uint64_t a = v[0]; a < v[1]; a += MATERIAL) {
             uint64_t str[2]; char nm[48] = {}; float price = 0; Json m = Json::Obj();
             if (Rd(a, str) && str[1] < sizeof nm) Read(str[0], nm, (size_t)str[1]);
@@ -198,7 +199,7 @@ bool Survey::Features(uint64_t s) {
     std::vector<GameRoad> found; std::vector<GradeStick> sticks;
     for (int i = 0; i < STICK_AREAS; i++) {
         int32_t mode = 0; uint64_t a = s + build->sticks + 0x20ull * i;
-        if (!Rd(a, mode) || !Rd(a + 8, v) || v[1] <= v[0] || (v[1] - v[0]) % STICK || (v[1] - v[0]) / STICK > 4000) continue;
+        if (!Rd(a, mode) || !Rd(a + 8, v) || (ListEnds(v, STICK), v[1] <= v[0]) || (v[1] - v[0]) % STICK || (v[1] - v[0]) / STICK > 4000) continue;
         size_t n = (size_t)(v[1] - v[0]) / STICK; std::vector<float> f(n * 6); if (!Read(v[0], f.data(), n * STICK)) continue;
         std::vector<std::pair<double, double>> p; bool ok = true;
         for (size_t k = 0; k < n; k++) { float x = f[k * 6], z = f[k * 6 + 1]; if (!(std::fabs(x) < 1e5f && std::fabs(z) < 1e5f)) ok = false; p.push_back({x, z}); }
@@ -280,6 +281,7 @@ bool Survey::Wanted() const {
 bool Survey::Strips(uint64_t s) {
     uint64_t g = s + build->grid; uint32_t w = 0, h = 0; float cell = 0; int32_t ox = 0, oz = 0; uint64_t surf[2];
     if (!Rd(g + build->gW, w) || !Rd(g + build->gH, h) || !Rd(g + build->gCell, cell) || !Rd(g + build->gOX, ox) || !Rd(g + build->gOZ, oz) || !Rd(g + build->gSurface, surf)) return false;
+    ListEnds(surf, 4);
     if (w < 64 || h < 64 || w > 16384 || h > 16384 || !(cell > 0.05f && cell < 4.0f) || surf[1] - surf[0] != (uint64_t)w * h * 4) return false;
     std::vector<std::vector<V2>> lines; for (auto& r : staked) lines.push_back(r.pts);
     { std::lock_guard<std::mutex> l(mu); lines.insert(lines.end(), boardLines.begin(), boardLines.end()); }
@@ -302,7 +304,7 @@ bool Survey::TakeNav(uint32_t* seen, NavData* out) {
 std::string Survey::Layers(const std::string& query) const {
     Json o = Json::Obj(), pts = Json::Arr(); uint64_t s = site, g = s + (build ? build->grid : 0); uint32_t w = 0, h = 0; float cell = 0; int32_t ox = 0, oz = 0; uint64_t cells[2], surf[2];
     if (!build || !s || !Rd(g + build->gW, w) || !Rd(g + build->gH, h) || !Rd(g + build->gCell, cell) || !Rd(g + build->gOX, ox) || !Rd(g + build->gOZ, oz) || !Rd(g + build->gCells, cells) || !Rd(g + build->gSurface, surf)
-        || w < 64 || h < 64 || w > 16384 || h > 16384 || !(cell > 0.05f && cell < 4.0f) || cells[1] - cells[0] != (uint64_t)w * h * CELL) { o.Set("ready", false); return o.Dump(); }
+        || (ListEnds(cells, CELL), ListEnds(surf, 4), false) || w < 64 || h < 64 || w > 16384 || h > 16384 || !(cell > 0.05f && cell < 4.0f) || cells[1] - cells[0] != (uint64_t)w * h * CELL) { o.Set("ready", false); return o.Dump(); }
     double x = FArg(query, "x=", 0), z = FArg(query, "z=", 0), hd = FArg(query, "h=", 0) * DEG, st = Cl(FArg(query, "step=", 1), 0.1, 50); int n = (int)Cl(FArg(query, "n=", 1), 1, 40);
     std::vector<std::string> names; { std::lock_guard<std::mutex> l(const_cast<std::mutex&>(mu)); names = layerNames; }
     for (int k = 0; k < n; k++) {

@@ -61,6 +61,7 @@ bool CallPos(uintptr_t m, double c[4]) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 template <class T> bool Rd(uintptr_t a, T& v) { return ReadRaw(a, &v, sizeof v); }
+bool ListAt2(uintptr_t a, uint64_t stride, uintptr_t& b, uintptr_t& e) { uint64_t v[2]; if (!Rd(a, v)) return false; ListEnds(v, stride); b = (uintptr_t)v[0]; e = (uintptr_t)v[1]; return true; }   // a list's first item and end (builds.h)
 template <class T> T RdOr(uintptr_t a, T def) { T v; return Rd(a, v) ? v : def; }
 
 struct Frame { float R[3][4]; double P[3]; };      // rows: left, up, forward
@@ -134,6 +135,7 @@ struct Grid { uintptr_t at = 0; uint32_t w = 0, h = 0; float cell = 0; int ox = 
 bool ReadGrid(uintptr_t site, Grid& g) {
     uintptr_t b = site + B->grid; uint64_t v[2];
     if (!Rd(b + B->gridW, g.w) || !Rd(b + B->gridH, g.h) || !Rd(b + B->gridCell, g.cell) || !Rd(b + B->gridOx, g.ox) || !Rd(b + B->gridOz, g.oz) || !Rd(b + B->gridSurface, v)) return false;
+    ListEnds(v, 4);
     if (g.w < 64 || g.h < 64 || g.w > 16384 || g.h > 16384 || !(g.cell > 0.05f && g.cell < 4.0f) || v[1] - v[0] != (uint64_t)g.w * g.h * 4) return false;
     g.at = v[0]; return true;
 }
@@ -179,7 +181,7 @@ void AfterReset(uintptr_t site) {                  // the game calls OnTick insi
     run.clear(); origReset(site);
     if (run.empty() || site != runSite) return;
     uintptr_t b = 0, e = 0; const uint8_t one = 1;
-    if (Rd(site + B->runFlags, b) && Rd(site + B->runFlags + 8, e) && e >= b && e - b < 5000)
+    if (ListAt2(site + B->runFlags, 1, b, e) && e >= b && e - b < 5000)
         for (int i : run) if (i >= 0 && (uintptr_t)i < e - b) WriteRaw(b + i, &one, 1);
     run.clear();
 }
@@ -540,15 +542,15 @@ void TickSite(uintptr_t site) {
     if (site != lastSite) { lastSite = site; units.clear(); figures.clear(); still.clear(); modTrucks.clear(); run.clear(); runSite = 0; saidLost = false; diggers.clear(); digSeen.clear(); }
     digNow.clear();
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
-    if (!Rd(site + B->machines, b) || !Rd(site + B->machines + 8, e) || e < b || (e - b) / 8 > 5000) return;
-    Rd(site + B->controls, cb); Rd(site + B->controls + 8, ce);
+    if (!ListAt2(site + B->machines, 8, b, e) || e < b || (e - b) / 8 > 5000) return;
+    ListAt2(site + B->controls, B->row, cb, ce);
     size_t n = (size_t)(e - b) / 8, nctl = ce > cb ? (size_t)(ce - cb) / B->row : 0;
 
     // playing with others: whose game runs each machine, from the game's own list right behind the local player's number (the game's
     // own test before it writes a machine's controls is owners[machine] == player). A loader that does not know this build cannot say
     // (it answers -2). A list that is not one entry a machine is not what we think it is: then nothing is known
     int myPlayer = 0; bool session = false; if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { myPlayer = p; session = true; } }
-    uintptr_t ob = 0, oe = 0; bool owners = session && Rd(site + B->player + 4, ob) && Rd(site + B->player + 12, oe) && oe > ob && (oe - ob) == n * 4;
+    uintptr_t ob = 0, oe = 0; bool owners = session && ListAt2(site + B->player + 4, 4, ob, oe) && oe > ob && (oe - ob) == n * 4;
     auto ownerOf = [&](size_t i, uintptr_t m) {   // -1: not known
         int o = owners ? RdOr<int>(ob + 4 * i, -1) : -1, l = ml->version >= 5 && ml->Simulator ? ml->Simulator(site, m) : -1; if (o > 255) o = -1;
         return o < 0 ? (l < 0 ? -1 : l) : l >= 0 && l != o ? -1 : o;   // both known: they must agree

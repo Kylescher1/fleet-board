@@ -117,6 +117,7 @@ bool CallPos(uintptr_t m, double c[4]) {
 #endif
 template <class T> bool Rd(uintptr_t a, T& v) { return ReadRaw(a, &v, sizeof v); }
 template <class T> T RdOr(uintptr_t a, T def) { T v; return Rd(a, v) ? v : def; }
+bool ListAt2(uintptr_t a, uint64_t stride, uintptr_t& b, uintptr_t& e) { uint64_t v[2]; if (!Rd(a, v)) return false; ListEnds(v, stride); b = (uintptr_t)v[0]; e = (uintptr_t)v[1]; return true; }   // a list's first item and end (builds.h)
 
 struct Pose { float R[3][4]; double P[3]; };
 bool ReadPose(uintptr_t m, uintptr_t off, Pose& p) {
@@ -308,7 +309,7 @@ void AfterReset(uintptr_t site) {
     origReset(site);
     if (run.empty() || site != runSite) return;
     uintptr_t b = 0, e = 0;
-    if (!Rd(site + build->run, b) || !Rd(site + build->run + 8, e) || e < b || e - b > 5000) { run.clear(); return; }
+    if (!ListAt2(site + build->run, 1, b, e) || e < b || e - b > 5000) { run.clear(); return; }
     const uint8_t one = 1;
     for (int i : run) if (i >= 0 && (uintptr_t)i < e - b) WriteRaw(b + i, &one, 1);
     run.clear();
@@ -322,7 +323,7 @@ constexpr double IDLE_OFF = 30;   // s: an engine is kept running this long afte
 // 100% at about 1 ms a step each (step 17.6 ms, 41 fps); let go of, they slept and the step took 9.8 ms (58 fps).
 // It is driven again the moment the board asks it for anything (its engine takes a second or so to start).
 constexpr double REST_AFTER = 4;
-uint8_t FlagAt(uintptr_t vec, int i) { uintptr_t b = 0, e = 0; return Rd(vec, b) && Rd(vec + 8, e) && e > b && (uintptr_t)i < e - b ? RdOr<uint8_t>(b + i, 0xFF) : 0xFF; }
+uint8_t FlagAt(uintptr_t vec, int i) { uintptr_t b = 0, e = 0; return ListAt2(vec, 1, b, e) && e > b && (uintptr_t)i < e - b ? RdOr<uint8_t>(b + i, 0xFF) : 0xFF; }
 std::string Row(const float* r) {
     char t[160]; snprintf(t, sizeof t, "drive %.2f steer %.2f lift %.2f tilt %.2f brake %.2f park %.2f tracks %.2f %.2f range %.2f speed %.2f",
                           r[0], r[1], r[2], r[3], r[4], r[5], r[12], r[13], r[14], r[15]);
@@ -378,8 +379,8 @@ void OnTick(uintptr_t site) {
     if (!known) { board->Tick(snap); return; }   // a game build this glue does not know: the page still works, empty
 
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
-    if (!Rd(site + build->machines, b) || !Rd(site + build->machines + 8, e) || e < b || (e - b) / 8 > 5000) return;
-    Rd(site + build->ctl, cb); Rd(site + build->ctl + 8, ce);
+    if (!ListAt2(site + build->machines, 8, b, e) || e < b || (e - b) / 8 > 5000) return;
+    ListAt2(site + build->ctl, CTL_STRIDE, cb, ce);
     size_t n = (size_t)(e - b) / 8, nctl = (ce > cb) ? (size_t)(ce - cb) / CTL_STRIDE : 0;
     int seat = RdOr<int>(site + build->seat, -1);
     // build->figures is the list's first figure on foot (one for each player). Machines delivered later stand AFTER the
@@ -406,7 +407,7 @@ void OnTick(uintptr_t site) {
     // playing with others: whose game runs each machine. From the game's own list: a loader that does not know this build
     // cannot say (it answers -2 for every machine). Not exactly one entry a machine: not what we think it is, so no answer
     uintptr_t ob = 0, oe = 0; const uint32_t OW = build->player + OWNERS_AFTER_PLAYER;
-    bool owners = session && Rd(site + OW, ob) && Rd(site + OW + 8, oe) && oe > ob && (oe - ob) == n * 4;
+    bool owners = session && ListAt2(site + OW, 4, ob, oe) && oe > ob && (oe - ob) == n * 4;
     auto ownerOf = [&](size_t i, uintptr_t m) {   // -1: not known
         int o = owners ? RdOr<int>(ob + 4 * i, -1) : -1, l = ml->version >= 5 && ml->Simulator ? ml->Simulator(site, m) : -1;
         if (o > 255) o = -1;
