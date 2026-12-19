@@ -313,9 +313,14 @@ void AfterReset(uintptr_t site) {
     run.clear();
 }
 // what is kept about each machine the board drives: when it was last asked to do something, and whether it answered
-struct Drive { double lastWork = -1e9, askT = -1, x = 0, z = 0; bool said = false, ok = false; V2 last; double lastT = -1, turnT = -1, turnAt = 0, turnAsk = 0; bool turnOk = false; bool parkBrake = false; };
+struct Drive { double lastWork = -1e9, askT = -1, x = 0, z = 0; bool said = false, ok = false; V2 last; double lastT = -1, turnT = -1, turnAt = 0, turnAsk = 0; bool turnOk = false; bool parkBrake = false; double restT = -1; bool resting = false, sleptSaid = false; };
 std::map<std::string, Drive> drives;
 constexpr double IDLE_OFF = 30;   // s: an engine is kept running this long after the last thing it was asked
+// A machine the board holds still is let go of once it has stood braked this long: its brakes set once, then nothing written
+// and its engine let stop, so the game can put it to sleep. Live 18 Dec: held braked, 5 haulers and the loader stayed awake
+// 100% at about 1 ms a step each (step 17.6 ms, 41 fps); let go of, they slept and the step took 9.8 ms (58 fps).
+// It is driven again the moment the board asks it for anything (its engine takes a second or so to start).
+constexpr double REST_AFTER = 4;
 uint8_t FlagAt(uintptr_t vec, int i) { uintptr_t b = 0, e = 0; return Rd(vec, b) && Rd(vec + 8, e) && e > b && (uintptr_t)i < e - b ? RdOr<uint8_t>(b + i, 0xFF) : 0xFF; }
 std::string Row(const float* r) {
     char t[160]; snprintf(t, sizeof t, "drive %.2f steer %.2f lift %.2f tilt %.2f brake %.2f park %.2f tracks %.2f %.2f range %.2f speed %.2f",
@@ -541,6 +546,19 @@ void OnTick(uintptr_t site) {
         auto it = byName.find(c.name); if (it == byName.end() || it->second.idx >= (int)nctl) continue;
         if (it->second.idx == seat && !allowSeated) continue;   // never fight the player's own hands unless driveWhileSeated is enabled
         const Seen& sn = it->second; if (!sn.spec && !sn.mod) continue;   // only machines whose inputs are known
+        {   // standing still, braked, asked for nothing: let it rest (REST_AFTER)
+            Drive& dr = drives[c.name];
+            const bool stand = !lost && std::fabs(c.drive) < 1e-3 && c.tip == 0 && c.blade == 0 && c.aux < 0 && c.brake >= 0.5;
+            if (stand && std::fabs(sn.v) < 0.05) { if (dr.restT < 0) dr.restT = snap.t; }
+            else { dr.restT = -1; dr.resting = false; }
+            if (dr.restT >= 0 && snap.t - dr.restT > REST_AFTER) {
+                if (dr.resting) {
+                    if (!dr.sleptSaid && FlagAt(site + build->asleep, sn.idx) == 1) { dr.sleptSaid = true; ml->Log(MOD, "%s: stands braked, let rest: the game put it to sleep", c.name.c_str()); }
+                    continue;
+                }
+                dr.resting = true; c.steer = 0; c.brake = 1; c.park = 1;   // (set once, as when the board lets a machine go)
+            }
+        }
         uintptr_t a = cb + CTL_STRIDE * (size_t)sn.idx;
         auto put = [&](uintptr_t off, double v) { float f = (float)v; WriteRaw(a + off, &f, 4); };
         double drive = Cl(c.drive, -1, 1), steer = Cl(c.steer, -1, 1), tip = 0;
@@ -576,7 +594,7 @@ void OnTick(uintptr_t site) {
         // its engine: on for as long as there is work, and a little longer
         Drive& d = drives[c.name];
         if (drive != 0 || tip != 0 || blade != 0 || aux != 0 || (steer != 0 && c.brake < 0.5)) d.lastWork = snap.t;
-        if (snap.t - d.lastWork < IDLE_OFF) { run.push_back(sn.idx); runSite = site; }
+        if (snap.t - d.lastWork < IDLE_OFF && !d.resting) { run.push_back(sn.idx); runSite = site; }
         // did it answer? Said once for each machine, with what is needed to find out why when it did not
         bool asked = std::fabs(drive) > 0.15 && c.brake < 0.5;
         if (!asked) d.askT = -1;
