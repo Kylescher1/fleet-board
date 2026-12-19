@@ -561,7 +561,7 @@ std::shared_ptr<const ManualAsk> Board::ManualFor(const TruckRun& r, const Machi
         }
     }
     LineCheck c;
-    if (const Place* pl = r.goal > 0 ? FindPlace(r.goal) : nullptr; pl && pl->kind != PlaceKind::FillSite && pl->entry.size() >= 2) {
+    if (const Place* pl = r.goal > 0 && !(r.queueFor && r.queueFor == r.goal) ? FindPlace(r.goal) : nullptr; pl && pl->kind != PlaceKind::FillSite && pl->entry.size() >= 2) {   // (not on its way to a waiting spot by it: the way in is for when its turn comes)
         if (Dist(pl->entry.back(), pl->p) > 0.5) M->badEntry = "its entry path no longer ends on its mark (the place was moved): draw it again";
         else if (TooTight(pl->entry, pl->entryRev, rmin, c)) tight(*pl, true, c, rmin * (pl->entryRev ? 1.1 : 1.0));   // (the planner's way in, as with none drawn)
         else if (cannot(*pl, true, pl->entry, pl->entryRev)) {}   // (and so with ground it cannot drive)

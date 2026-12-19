@@ -94,6 +94,7 @@ struct Controls {
 enum class PlaceKind { Dig, Load, Dump, Park, FillSite };
 const char* PlaceKindName(PlaceKind k);
 struct FillSpot { V2 p; int tips = 0; int gen = -1; int fails = 0; };   // a fill site's tip spot: p where the load lands; tips: loads tipped there; gen: the ground then; fails: no way there
+struct WaitSpot { V2 p; double h = 0; };   // where a truck waits its turn for a place (board_wait.cpp): its front, and the way it faces
 struct Place {
     int id = 0; PlaceKind kind = PlaceKind::Dump; std::string name;
     V2 p; double h = 0;              // dig: where the bucket meets the pile, facing into it. Others: where a truck's front
@@ -108,6 +109,7 @@ struct Place {
     // drawn by hand (manual.cpp): the last of the way in, ending on the mark, and the first of the way out, from it. Forwards, or
     // backing (…Rev: the line is the one the back of the truck goes along). Empty: the planner finds its own way
     std::vector<V2> entry, exit; bool entryRev = false, exitRev = false;
+    std::vector<WaitSpot> waits;     // load, dump: the waiting spots the user set, the first used first (board_wait.cpp). Empty: on the road, or the board's own stand
 };
 struct Road {
     int id = 0; std::string name; std::vector<V2> pts;
@@ -313,6 +315,11 @@ struct TruckRun {
     std::set<int> held;              // section locks it holds
     bool holdsGoal = false;          // it has the load/dump place's turn
     int queueFor = 0;                // its route ends at a stand by this load place, off the way in and out, where it waits its turn (QueueStand)
+    int queueSlot = -1; V2 queueP; double queueH = 0;   // >= 0: that stand is this waiting spot of the place, set by the user (board_wait.cpp), as it was when it set off for it
+    double queueToGo = 0, waitAgainAt = -1e9;   // on its way to a waiting spot: how far from the place it was when it turned off for it; not to a spot again before then
+    double spotNear = 1e18;          // the nearest it has been to a waiting spot of the place it goes to, on this leg
+    double turnWaitT = -1;           // since when it has been about to stop, or stood, for its turn at a place with waiting spots: the longest first to a free one
+    int standFor = 0;                // it set off from its waiting spot for this place, its turn come: the turn stays its own till it is there (one nearer on its way took it each time, and it went back to the spot for ever)
     int leaving = 0;                 // the place it is leaving: its turn there is kept until it is clear of it
     double iv = 0;                   // speed controller's integral
     bool controlling = false, releaseOnce = false, yielding = false, noRoom = false; std::string waitingFor, blockedBy; double blockedSince = 0; double ownLoaderSince = -1; bool ownLoaderSaid = false;
@@ -510,6 +517,8 @@ public:
 
     // for tests
     const std::map<std::string, TruckRun>& Runs() const { return runs; }
+    const std::vector<Place>& Places() const { return places; }
+    bool AtWaitSpot(const TruckRun& t) const;                         // it stands at its waiting spot (board_wait.cpp)
     const Net* TheNet() const { return net.get(); } const CostGrid* Ground() const { return ground.get(); } double NavMs() const { return navMs; }
     double Now() const { return now; }
     double StateLockedMs() const { return stateLockedMs; }   // the CPU time the last State() held the lock
@@ -659,6 +668,16 @@ private:
     struct QStand { V2 p; double h = 0; bool ok = false; double at = -1e9; V2 gp; double gh = 0; };
     mutable std::map<int, QStand> qStands;
     bool QueueStand(const TruckRun& r, V2* p = nullptr, double* h = nullptr) const;
+    // waiting spots the user set on a load or dump place (board_wait.cpp)
+    static constexpr size_t MAX_WAITS = 3;
+    std::map<int, std::pair<double, std::string>> waitOff;           // place -> its spots are not tried until then (no way to one), and why
+    static void WaitFromJ(Place& x, const Json& q); void WaitJ(const Place& p, Json& o) const; void WaitState(const Place& p, Json& o) const;
+    std::string WaitRead(Place& pl, const Json& c, std::vector<std::string>& warn);   // place.set's waits ("": fine)
+    static std::string WaitName(const Place& pl, size_t i);
+    bool WaitSpotBad(const Place& pl, size_t i, std::string* why = nullptr) const;   // on another place's mark, in a keep-out zone, ...: never used
+    int WaitSlotFree(const TruckRun& r) const; int WaitSlots(int goal) const;
+    bool WaitStep(TruckRun& r, const MachineView& m, double sStop);   // to a free spot when it is about to stop for its turn; off again when the spot goes
+    void WaitFailed(TruckRun& r, const std::string& why);
     bool QueueFree(const TruckRun& r) const;                 // there is such a stand, and no other truck goes to it
     double HoldBefore(const TruckRun& r, size_t idx) const;  // where it waits before a one-lane stretch, clear of those who come out
     void ReleaseLocks(TruckRun& r, bool all);

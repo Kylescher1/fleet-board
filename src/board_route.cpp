@@ -101,9 +101,10 @@ void Board::PumpNav() {
         if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
         if (!a.note.empty()) { if (!r.routeOff) Log(1, "%s: %s", r.name.c_str(), a.note.c_str()); r.routeOff = true; }   // (its job's drawn route could not be driven: not again this leg)
+        if (!a.ok && r.queueFor && r.queueSlot >= 0) { WaitFailed(r, a.why); r.queueFor = 0; r.queueSlot = -1; r.ask = true; continue; }   // no way to its waiting spot (board_wait.cpp)
         if (!a.ok && r.queueFor) {   // no way to the stand: not again for a while, and on to the place as before
             Log(1, "%s: cannot get to the stand by %s to wait its turn (%s): waits on the way in", r.name.c_str(), to.c_str(), a.why.c_str());
-            QStand& Q = qStands[r.queueFor]; Q.ok = false; Q.at = now + 120; r.queueFor = 0; r.ask = true; continue;
+            QStand& Q = qStands[r.queueFor]; Q.ok = false; Q.at = now + 120; r.queueFor = 0; r.queueSlot = -1; r.ask = true; continue;
         }
         if (!a.ok) {
             if (IsSpot(r.goal)) SpotFailed(r.goal);   // a fill spot it cannot get to: after twice, another
@@ -322,8 +323,12 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     q.wb = m.o.steer == Obs::Steer::Wheels ? G.lf : G.lf + G.lr; q.laneOffset = set.laneOffset; q.wander = WanderOf(r.name, r.trips); q.wanderMax = set.wander; q.loaded = m.o.kind == Kind::Hauler && (r.loaded || r.st == Run::ToDump || (m.o.kgKnown && m.o.kg > 4000)); const Job* j = FindJob(r.job);
     if (m.o.steer == Obs::Steer::Hinge) q.lr = std::min(G.lr, q.wb - 0.5);   // (for turning in tight places: how its back half swings in)
     if (r.st == Run::ToLoad && gp.kind == PlaceKind::Load) { V2 sp; double sh; if (StandFor(gp, sp, sh)) { q.to = sp; q.toH = sh; } }   // a load place on a slope: to a flatter stand by it (board_level.cpp)
-    if (r.queueFor && r.queueFor == r.goal) { V2 qp; double qh; if (QueueStand(r, &qp, &qh)) { q.to = qp; q.toH = qh; } else r.queueFor = 0; }   // to wait its turn off the way
-    if (r.st == Run::ToDump && gp.kind == PlaceKind::Dump) { r.onEdge = TipEdge(m, gp, nullptr); q.to = gp.p; q.backFirst = true; }
+    if (r.queueFor && r.queueFor == r.goal) {   // to wait its turn off the way: at the waiting spot the user set (board_wait.cpp), or the board's own stand
+        V2 qp; double qh;
+        if (r.queueSlot >= 0) { q.to = r.queueP; q.toH = r.queueH; q.hasH = true; }
+        else if (QueueStand(r, &qp, &qh)) { q.to = qp; q.toH = qh; } else r.queueFor = 0;
+    }
+    if (r.st == Run::ToDump && gp.kind == PlaceKind::Dump && !(r.queueFor && r.queueFor == r.goal)) { r.onEdge = TipEdge(m, gp, nullptr); q.to = gp.p; q.backFirst = true; }
     for (const Stand& st : Standing(r, false)) for (V2 p : st.pts) q.avoid.push_back({p, st.soft, st.hard});
     // the loaders' working ground, at every job that runs: not through it while there is any other way (a full truck turned round right
     // in front of the bucket, and loader and truck planned round each other until both stood)
@@ -656,6 +661,7 @@ double Board::PlaceHold(const TruckRun& r, double end) const {
 bool Board::QueueStand(const TruckRun& r, V2* outP, double* outH) const {
     if (r.st != Run::ToLoad || !ground || !net || r.path.spans.empty() || !r.path.planned || r.path.manualS >= 0) return false;
     const Place* gp = FindPlace(r.goal); if (!gp || gp->kind != PlaceKind::Load || !gp->entry.empty() || !gp->exit.empty()) return false;
+    if (!gp->waits.empty()) return false;   // the user said where trucks wait there (board_wait.cpp)
     const Claim* XW = ExitWay(r.goal); if (!XW) return false;   // (none till one has left: how it leaves is not known)
     QStand& Q = qStands[r.goal];
     const bool fresh = now < Q.at + 3 && Q.at <= now + 600 && Dist(Q.gp, gp->p) < 0.5 && std::fabs(Wrap(Q.gh - gp->h)) < 0.05;
@@ -716,11 +722,13 @@ int Board::RoomAfter(const TruckRun& r, size_t last) const {
     const double h = goal ? PlaceHold(r, end) : std::min(sp[last + 1].s0 - set.holdDist, HoldBefore(r, last + 1)); int room = h - end >= len + 3 ? 1 + (int)((h - end - len - 3) / slot) : 0;
     if (goal) room++;   // the one whose turn it is
     if (goal && r.st == Run::ToLoad && QueueStand(r)) room++;   // and one at the stand by the place, off the way (QueueStand)
+    if (goal && r.queueSlot >= 0 && r.queueFor == r.goal) room += 99;   // its own waiting spot is past this road, and nobody else's (board_wait.cpp)
     const double L = r.path.Length();
     for (auto& kv : runs) {
         const TruckRun& t = kv.second; if (t.name == r.name || !t.controlling) continue;
         const bool on = t.st == Run::ToLoad || t.st == Run::ToDump || t.st == Run::ToPark;
         if (goal) {
+            if (t.queueFor == r.goal && t.queueSlot >= 0) continue;                                              // at its own waiting spot: no room of anybody's
             if (t.queueFor == r.goal && t.st == Run::ToLoad) { room--; continue; }                               // at the stand, or on its way there
             // one that has just left the place and goes down this road soon, the other way: it goes first. Let in now, this one would
             // meet it on the road, or hold it at the top for the whole way up (a loaded truck waited 2 minutes for an empty one)
