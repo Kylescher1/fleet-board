@@ -16,6 +16,9 @@
 //    used, and the place's card says why (WaitSpotBad, looked at each time, since places and zones move).
 #include "board.h"
 #include "nav.h"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 
 namespace fb {

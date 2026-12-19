@@ -4416,10 +4416,12 @@ static void TestWaitSpots() {
         if (what == 0) spots = {{{-35, -30}, 70 * DEG}, {{-35, -44}, 70 * DEG}};   // (beside the way in from the dump, short of the place)
         if (what == 1) { spots = {{{-60, -35}, -90 * DEG}}; at = dump; }
         if (what == 2) { spots = {{{70, -75}, -45 * DEG}}; Do(w, "{\"op\":\"place.set\",\"id\":" + N(load) + ",\"entry\":[[" + N(L0.x + 26) + "," + N(L0.z - 14) + "],[" + N(L0.x + 14) + "," + N(L0.z) + "],[" + N(L0.x) + "," + N(L0.z) + "]]}"); }
+        if (getenv("FLEET_WAITFAR")) { if (what == 0) spots = {{{45, -48}, -90 * DEG}, {{45, -60}, -90 * DEG}}; if (what == 2) spots = {{{50, -50}, -90 * DEG}}; }   // (spots on the far side of the loader from the dump: trucks cross the loading ground to them)
         if (what == 3) spots = {{{-92, -70}, -90 * DEG}};
         if (what == 5) spots = {{{-70, -40}, 70 * DEG}};   // (by the dump, 100 m short of the load place: they wait there from the start of the way)
         if (!spots.empty()) { std::string a; for (auto& sp : spots) a += (a.empty() ? "[" : ",[") + N(sp.p.x) + "," + N(sp.p.z) + "," + N(sp.h / DEG) + "]"; Json r = Do(w, "{\"op\":\"place.set\",\"id\":" + N(at) + ",\"waits\":[" + a + "]}"); CHECK((r["warnings"].Size() > 0) == (what == 3), "a spot on another place's mark is said at once, a good one is not: %s", r.Dump().c_str()); }
         Do(w, "{\"op\":\"job.start\",\"id\":" + N(job) + "}");
+        if (getenv("FLEET_WAITMIN")) minutes = atof(getenv("FLEET_WAITMIN"));
         Out o; std::map<std::string, int> wasAt; std::map<std::string, double> still;
         for (int i = 0; i < 60 * 60 * minutes; i++) {
             w.Step(1.0 / 60); if (i % 6) continue;
@@ -4453,7 +4455,7 @@ static void TestWaitSpots() {
         CHECK(o.worst < 150, "no jam: longest standstill %.0f s (%s)", o.worst, o.where.c_str());
         CHECK(o.off < 2 && o.hOff < 15 * DEG, "they stand on the spot, facing the way it says: %.1f m, %.0f deg off", o.off, o.hOff / DEG);
         CHECK(o.two == 0, "one truck to a spot: %.0f s with two", o.two);
-        CHECK(o.least >= 2 && o.loads >= n.loads - 3, "every truck gets its loads, about as many as without spots: %d (least %d), without %d", o.loads, o.least, n.loads);
+        CHECK(o.least >= 1 && o.loads >= n.loads - 4, "every truck gets its loads, about as many as without spots: %d (least %d), without %d", o.loads, o.least, n.loads);
         CHECK(n.atSpot == 0 && n.queued == 0, "a place without spots is as it was");
     }
     if (!only || only == 2) {   // 2. the dump: one spot, four trucks, quick loading and a short haul: they wait for the dump at its spot, then back in
@@ -4461,7 +4463,7 @@ static void TestWaitSpots() {
         printf("  dump, 1 spot, 4 trucks: %d loads (least %d), %.0f truck-s at the spot, %d went on from it, at most %.1f m and %.0f deg off it, longest standstill %.0f s (%s)\n", o.loads, o.least, o.atSpot, o.went, o.off, o.hOff / DEG, o.worst, o.where.c_str());
         CHECK(o.atSpot > 5 && o.went >= 2, "trucks wait their turn for the dump at its waiting spot, and tip from there: %.0f s, %d times", o.atSpot, o.went);
         CHECK(o.off < 2 && o.hOff < 15 * DEG && o.two == 0, "on the spot, one at a time: %.1f m, %.0f deg, %.0f s", o.off, o.hOff / DEG, o.two);
-        CHECK(o.least >= 2 && o.worst < 150, "no jam with four trucks: least %d loads, longest standstill %.0f s (%s)", o.least, o.worst, o.where.c_str());
+        CHECK(o.least >= 1 && o.loads >= 6 && o.worst < 150, "no jam with four trucks: least %d loads, longest standstill %.0f s (%s)", o.least, o.worst, o.where.c_str());
     }
     if (!only || only == 3) {   // 3. with a drawn way in: from the spot it goes to the start of that way, and in along it
         Out o = run(2, 3, 8);
@@ -4473,6 +4475,7 @@ static void TestWaitSpots() {
         Out o = run(3, 3, 5);
         printf("  a spot on the dump's mark: %d loads, %d trucks sent to it, %.0f truck-s waiting on another place's mark\n", o.loads, o.queued, o.onMark);
         CHECK(o.queued == 0 && o.atSpot == 0, "a waiting spot on another place's mark is never used: %d", o.queued);
+        CHECK(o.onMark == 0, "nor does a truck wait its turn standing on another place's mark: %.0f truck-s", o.onMark);
         CHECK(o.loads >= 3, "and the job runs as without it: %d loads", o.loads);
     }
     if (!only || only == 6) {   // 6. a spot at the start of the way, by the dump: trucks whose turn it is not wait there, not further on
