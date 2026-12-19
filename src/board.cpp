@@ -898,14 +898,14 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
         if (r.jerkAt >= 0) {   // a shake, hard (live 18 Dec: "more aggressive shaking"; what stuck came out only to jolts, as the autopilot
             // mod's "tip roll" does it): the body snapped down and up twice, then it rolls forward fast off its heap and stops hard, backs
             // half a metre and stops hard, a little further forward each shake. The truck never backs past where it tipped from.
-            // Into a feeder or over an edge the rolls stay short (the tail stays over the hopper)
+            // Into a feeder or over an edge the rolls stay short, under half a metre (the tail stays over the hopper)
             const double t = now - r.jerkT, ahead = Dot(m.o.p - r.tipP0, Dir(m.o.h));
-            const double rollMax = drop ? std::min(1.0, set.tipRoll) : set.tipRoll, reach = std::max(0.5, rollMax * std::min(1.0, r.jerks / (double)TIP_SHAKES));
+            const double rollMax = drop ? std::min(0.45, set.tipRoll) : set.tipRoll, reach = std::max(0.5, rollMax * std::min(1.0, r.jerks / (double)TIP_SHAKES));
             auto nose = [&] { V2 n = m.o.p + Dir(m.o.h) * 1.6; for (auto& kv : mach) { if (kv.first == r.name || now - kv.second.seen > 1 || Ignored(kv.first, kv.second)) continue; V2 d = kv.second.o.p - n; double a = Dot(d, Dir(m.o.h)); if (a > -1 && a < reach + 6 && std::fabs(Dot(d, Left(m.o.h))) < 3.5) return false; } return true; };
             if (r.jerkPh == 0) { c.tip = std::fmod(t, 0.4) < 0.2 ? -1 : 1; if (t > 0.8) { r.jerkPh = 1; r.jerkT = now; if (!nose()) r.jerkPh = 4; } }
             else if (r.jerkPh == 1) {   // forward, fast
                 const bool stall = t > 1.2 && std::fabs(m.o.v) < 0.05;
-                if (ahead < reach - 0.15 && t < 4 && !stall) { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, drop ? 1.0 : 2.0, c); c.drive = std::max(c.drive, 0.8); }
+                if (ahead < reach - 0.15 && t < 4 && !stall) { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, drop ? 0.8 : 2.0, c); c.drive = std::max(c.drive, 0.8); }
                 else { r.jerkPh = 2; r.jerkT = now; r.iv = 0; }
             }
             else if (r.jerkPh == 2) { c.drive = 0; c.brake = 1; c.park = 1; if (std::fabs(m.o.v) < 0.05 || t > 1.5) { r.jerkPh = 3; r.jerkT = now; } }   // stop hard
@@ -951,7 +951,7 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     // after shaking it lowers the body rolling forward (as the autopilot mod does): what hangs at the tailgate goes off the back
     // instead of sliding back in as the body comes down. A metre or two, slowly, with nothing in front of it
     if (r.rollDown && m.o.bedKnown && m.o.bedDeg > 12 && T < 6) {
-        const double went = Dot(m.o.p - V2{r.lowerP0x, r.lowerP0z}, Dir(m.o.h)), lim = (r.intoPlant || r.onEdge) ? 1.0 : 2.5;
+        const bool drop = r.intoPlant || r.onEdge; const double went = drop ? Dot(m.o.p - r.tipP0, Dir(m.o.h)) : Dot(m.o.p - V2{r.lowerP0x, r.lowerP0z}, Dir(m.o.h)), lim = drop ? 0.5 : 2.5;   // (into a hopper: the tail kept over it, half a metre from where it tipped at most)
         bool clear = true; { V2 n = m.o.p + Dir(m.o.h) * 1.6; for (auto& kv : mach) { if (kv.first == r.name || now - kv.second.seen > 1 || Ignored(kv.first, kv.second)) continue; V2 d = kv.second.o.p - n; double a = Dot(d, Dir(m.o.h)); if (a > -1 && a < 8 && std::fabs(Dot(d, Left(m.o.h))) < 3.5) clear = false; } }
         if (clear && went < lim) { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, 0.8, c); r.why = "lowering the body, rolling forward"; return; }
     }
