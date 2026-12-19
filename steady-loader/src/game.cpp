@@ -56,7 +56,8 @@ bool CallPos(uintptr_t m, double c[4]) {
     __try {   // (only ever a function of the game itself)
         uintptr_t fn = (*(uintptr_t**)m)[B->posSlot];
         if (imageHi && (fn < imageLo || fn >= imageHi)) return false;
-        ((void* (*)(double*, uintptr_t))fn)(c, m); return true;
+        // into a buffer of its own, far bigger than a place: a wrong slot (a new build) must not write over this stack
+        alignas(32) double t[16] = {}; ((void* (*)(double*, uintptr_t))fn)(t, m); memcpy(c, t, 4 * sizeof(double)); return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 template <class T> bool Rd(uintptr_t a, T& v) { return ReadRaw(a, &v, sizeof v); }

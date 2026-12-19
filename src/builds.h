@@ -15,7 +15,7 @@ struct Build {
     int posSlot;                                                    // its vtable's "where are you"
     uint32_t rpm, engineState, engineWanted, parkReleased;          // only read, for the log
     uint32_t loaderKg, haulerBody, figurePos;
-    uint32_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : !strcmp(id, "6b14b4017d86") ? 0x1F3F6A0 : 0; }   // the class of machines that mods bring (0: not known in that build)
+    uint32_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : !strcmp(id, "6b14b4017d86") ? 0x1F3F690 : 0; }   // the class of machines that mods bring (0: not known in that build)
     uint32_t haulerKg() const { return tick == 0x16D44 ? 0x13AC : tick == 0x171E4 ? 0x13EC : 0; }   // a hauler's load, kg (0: not known in that build)
     // a mod's truck (mod_load.h): in the machine its container's number (an int, -1: none) and, right behind it, what the game says it
     // carries, kg (a float: the same figure the game puts in its own hauler at haulerKg, written by the same code); in its record
@@ -65,7 +65,7 @@ inline constexpr Build BUILDS[] = {
         // grid, materials, trees, control rows unchanged inside. Each type's slot 28 reads the frame given here. Not yet seen live.
         "6b14b4017d86",
         0x154A0, 0x15698, 0x1589C, 0x15954, 0x153D0, 0x171E4, 0x15BA0, 0x247F0,
-        28, 0xCD0, 0xCD4, 0xCD5, 0x5E9, 0x1088, 0x1200, 0x1120,
+        30, 0xCD0, 0xCD4, 0xCD5, 0x5E9, 0x1088, 0x1200, 0x1120,
         {0x1220, 0x1280}, {0x12E0, 0x1340}, {0x10A0, 0x1100}, {0x10A0, 0}, {0x1060, 0}, {0x1B60, 0},
         0x1219590, 0xFED680,
         {0xFED7A4, 0xFEFDD9}, 0xD60830,

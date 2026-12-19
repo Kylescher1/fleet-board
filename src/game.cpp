@@ -83,7 +83,8 @@ bool WriteRaw(uintptr_t a, const void* in, size_t n) {
 bool CallPos(uintptr_t m, double c[4]) {
     __try {   // (only ever a function of the game itself)
         uintptr_t fn = (*(uintptr_t**)m)[build->posSlot]; if (imageHi && (fn < imageLo || fn >= imageHi)) return false;
-        ((void* (*)(double*, uintptr_t))fn)(c, m); return true;
+        // into a buffer of its own, far bigger than a place: a wrong slot (a new build) must not write over this stack
+        alignas(32) double t[16] = {}; ((void* (*)(double*, uintptr_t))fn)(t, m); memcpy(c, t, 4 * sizeof(double)); return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 #else
@@ -111,7 +112,7 @@ bool WriteRaw(uintptr_t a, const void* in, size_t n) { if (!Usable(a, n, true)) 
 bool CallPos(uintptr_t m, double c[4]) {
     uintptr_t vt = 0, fn = 0;
     if (!ReadRaw(m, &vt, 8) || !ReadRaw(vt + 8 * build->posSlot, &fn, 8) || (imageHi && (fn < imageLo || fn >= imageHi))) return false;
-    ((void* (*)(double*, uintptr_t))fn)(c, m); return true;
+    alignas(32) double t[16] = {}; ((void* (*)(double*, uintptr_t))fn)(t, m); memcpy(c, t, 4 * sizeof(double)); return true;
 }
 #endif
 template <class T> bool Rd(uintptr_t a, T& v) { return ReadRaw(a, &v, sizeof v); }

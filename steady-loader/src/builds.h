@@ -30,7 +30,7 @@ struct Build {
             if (!v) return false;
         return true;
     }
-    uintptr_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : !strcmp(id, "6b14b4017d86") ? 0x1F3F6A0 : 0; }   // the class of machines that mods bring (0: not known in that build)
+    uintptr_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : !strcmp(id, "6b14b4017d86") ? 0x1F3F690 : 0; }   // the class of machines that mods bring (0: not known in that build)
 };
 
 inline const Build BUILDS[] = {
@@ -66,7 +66,7 @@ inline const Build BUILDS[] = {
      0x154A0, 0x15698, 0x1589C, 0x15954, 0x153D0, 0x15BA0,
      0x39F0, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x130, 0xE4,
      0x4, 0x8, 0xC, 0x10,
-     28, 0x1120,
+     30, 0x1120,
      0x1220, 0x1280, 0x10A0, 0x1088, 0x6DC,
      0x12E0, 0x1340, 0x1200,
      0x1219590, 0xFED680, {0xFED7A4, 0xFEFDD9}, 0xD60830},
