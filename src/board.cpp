@@ -808,7 +808,7 @@ bool Board::LineUp(TruckRun& r, const MachineView& m, const std::string& to, boo
 // the dump with most of the load still in), as long as each raise still gets some out; it gives up only after TIP_STALE raises in a
 // row that get nothing out, TIP_RAISES raises or TIP_ALL s, and then goes on all the same and says so on its card. One not weighed
 // gets a second raise when its body says it may not have emptied. It never goes round tipping again for what is stuck in its body (LoadedNow leaves that out), the loop #28 took away.
-static constexpr int TIP_SHAKES = 3, TIP_RAISES = 8, TIP_STALE = 2, TIP_DOWN = 2; static constexpr double TIP_ALL = 300;
+static constexpr int TIP_SHAKES = 4, TIP_SHAKES_ALL = 6, TIP_RAISES = 8, TIP_STALE = 2, TIP_DOWN = 2; static constexpr double TIP_ALL = 150;
 bool Board::TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const {
     plant = false; if (!GoalOf(r, gp)) return false;
     if (gp.kind == PlaceKind::Dump) { std::string into; Place e = gp; TipEdge(m, e, &into); plant = !into.empty(); if (gp.entry.size() < 2 || OwnWayIn(gp, m.o)) gp = e; }   // (a drawn way in ends where the user put the mark; one too tight for it: its own way, as AskRoute planned it)
@@ -832,12 +832,12 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     KeepTurn(r);
     const double cap = set.tipSeconds * 2.5 + 40;   // one raise: no longer than this
     if (r.st == Run::Tipping && r.tipT0 < 0) {      // a new tip
-        r.tipT0 = now; r.tipPh = 0; r.tipCreeps = r.tipRaises = r.tipMisses = 0; r.tipStale = 0; r.tipKgRaise = -1; r.kgDown = -1; r.downRaises = 0; r.jerkKg0 = -1; r.downAt = -1; r.creepAt = -1; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.t0 = now;
+        r.tipT0 = now; r.tipPh = 0; r.tipCreeps = r.tipRaises = r.tipMisses = 0; r.tipStale = 0; r.tipKgRaise = -1; r.kgDown = -1; r.downRaises = 0; r.jerkKg0 = -1; r.shakesAll = 0; r.rollDown = false; r.downAt = -1; r.creepAt = -1; r.upAt = -1; r.jerkAt = -1; r.jerks = 0; r.t0 = now;
         r.tipKgKnown = m.o.kgKnown && r.kgLive && std::isfinite(m.o.kg);
         r.tipCarried = r.tipKgKnown ? m.o.kg : r.estKg; r.kgTop = r.kgLow = m.o.kg; r.kgFellAt = now; T = 0;
     }
     const bool kg = r.tipKgKnown && m.o.kgKnown && std::isfinite(m.o.kg);
-    const double emptyAt = std::max(300.0, 0.05 * r.tipCarried);
+    const double emptyAt = std::max(set.tipLeftKg, 0.01 * r.tipCarried);
     auto tonnes = [](double k) { char b[24]; snprintf(b, sizeof b, "%.1f t", std::max(0.0, k) / 1000); return std::string(b); };
     if (r.st == Run::Tipping && r.tipPh == 0) {   // where it stands
         Place gp; bool plant = false;
@@ -895,20 +895,31 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
         if (up && r.upAt < 0) { r.upAt = now; r.tipRaises++; r.kgFellAt = std::max(r.kgFellAt, now); r.riseS = T; }
         if (kg && m.o.kg < r.kgLow - 60) { r.kgLow = m.o.kg; r.kgFellAt = now; }
         c.tip = 1; const bool empty = kg && m.o.kg < emptyAt, drop = r.intoPlant || r.onEdge; bool done = false;
-        if (r.jerkAt >= 0) {   // a shake (live 18 Dec: "a little shake sequence for the bed and front/back movement"): the body
-            // pulsed down and up three times, then the truck rocked forward and back to where it tipped from, then a pause for what came loose.
-            // Into a feeder or over an edge the rock is short (the tail stays over the hopper); on the flat a metre
-            const double t = now - r.jerkT, ahead = Dot(m.o.p - r.tipP0, Dir(m.o.h)), reach = drop ? 0.4 : 1.0;
-            if (r.jerkPh == 0) { c.tip = std::fmod(t, 0.6) < 0.3 ? -1 : 1; if (t > 1.8) { r.jerkPh = 1; r.jerkT = now; } }
-            // (slowing as it nears each end, and on if it stalls: an apron or the heap it tipped. Back no further than 0.15 m short of
-            // where it tipped from, which stays where the raise began: a rock never walks it toward the drop)
-            else if (r.jerkPh == 1) { const bool stall = t > 1.5 && std::fabs(m.o.v) < 0.05; if (ahead < reach && t < 3 && !stall) { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, std::min(0.8, 0.2 + 0.8 * (reach - ahead)), c); } else { r.jerkPh = 2; r.jerkT = now; r.iv = 0; } }
-            else if (r.jerkPh == 2) { const bool stall = t > 1.5 && std::fabs(m.o.v) < 0.05; if (ahead > 0.15 && t < 4 && !stall) { c.brake = 0; c.park = 0; BackTo(r, m.o.v, std::min(0.6, 0.15 + 0.6 * (ahead - 0.15)), 0.6, c); } else { r.jerkPh = 3; r.jerkT = now; r.iv = 0; } }
-            else if (t > 2.5 && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; if (kg && r.jerkKg0 - m.o.kg < 60) r.jerks = TIP_SHAKES; }   // (a shake that shook nothing loose: no more this raise)
+        if (r.jerkAt >= 0) {   // a shake, hard (live 18 Dec: "more aggressive shaking"; what stuck came out only to jolts, as the autopilot
+            // mod's "tip roll" does it): the body snapped down and up twice, then it rolls forward fast off its heap and stops hard, backs
+            // half a metre and stops hard, a little further forward each shake. The truck never backs past where it tipped from.
+            // Into a feeder or over an edge the rolls stay short (the tail stays over the hopper)
+            const double t = now - r.jerkT, ahead = Dot(m.o.p - r.tipP0, Dir(m.o.h));
+            const double rollMax = drop ? std::min(1.0, set.tipRoll) : set.tipRoll, reach = std::max(0.5, rollMax * std::min(1.0, r.jerks / (double)TIP_SHAKES));
+            auto nose = [&] { V2 n = m.o.p + Dir(m.o.h) * 1.6; for (auto& kv : mach) { if (kv.first == r.name || now - kv.second.seen > 1 || Ignored(kv.first, kv.second)) continue; V2 d = kv.second.o.p - n; double a = Dot(d, Dir(m.o.h)); if (a > -1 && a < reach + 6 && std::fabs(Dot(d, Left(m.o.h))) < 3.5) return false; } return true; };
+            if (r.jerkPh == 0) { c.tip = std::fmod(t, 0.4) < 0.2 ? -1 : 1; if (t > 0.8) { r.jerkPh = 1; r.jerkT = now; if (!nose()) r.jerkPh = 4; } }
+            else if (r.jerkPh == 1) {   // forward, fast
+                const bool stall = t > 1.2 && std::fabs(m.o.v) < 0.05;
+                if (ahead < reach - 0.15 && t < 4 && !stall) { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, drop ? 1.0 : 2.0, c); c.drive = std::max(c.drive, 0.8); }
+                else { r.jerkPh = 2; r.jerkT = now; r.iv = 0; }
+            }
+            else if (r.jerkPh == 2) { c.drive = 0; c.brake = 1; c.park = 1; if (std::fabs(m.o.v) < 0.05 || t > 1.5) { r.jerkPh = 3; r.jerkT = now; } }   // stop hard
+            else if (r.jerkPh == 3) {   // back half a metre, quick, never past where it tipped from
+                const double to = std::max(0.15, ahead - 0.5); const bool stall = t > 1 && std::fabs(m.o.v) < 0.05;
+                if (ahead > to + 0.05 && ahead > 0.2 && t < 2.5 && !stall) { c.brake = 0; c.park = 0; BackTo(r, m.o.v, 1.0, 0.6, c); c.drive = std::min(c.drive, -0.7); }
+                else { r.jerkPh = 4; r.jerkT = now; r.iv = 0; }
+            }
+            else { c.drive = 0; c.brake = 1; c.park = 1;   // stop hard, and a moment for what came loose
+                if (t > 1.0 && std::fabs(m.o.v) < 0.1) { r.jerkAt = -1; r.kgFellAt = now; if (kg && r.jerks >= 2 && r.jerkKg0 - m.o.kg < 30) r.jerks = TIP_SHAKES; } }   // (two shakes that shook nothing loose: no more this raise)
         } else if (r.upAt >= 0) {
             if (empty) done = now - r.kgFellAt > 1.5;
             else if (now - r.upAt > 3 && now - r.kgFellAt > (kg ? 2.5 : r.jerks ? 4 : 8)) {   // (not weighed: longer up, a heavy load of ore slides slowly; 4 s more after the shake)
-                if (r.jerks < (kg ? TIP_SHAKES : 2)) { r.jerks++; r.jerkAt = r.jerkT = now; r.jerkPh = 0; r.iv = 0; r.jerkKg0 = m.o.kg; } else done = true;
+                if (r.jerks < (kg ? TIP_SHAKES : 2) && r.shakesAll < TIP_SHAKES_ALL) { r.jerks++; r.shakesAll++; r.jerkAt = r.jerkT = now; r.jerkPh = 0; r.iv = 0; r.jerkKg0 = m.o.kg; } else done = true;
             }
         }
         if (done || T > cap) {
@@ -925,7 +936,7 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
                 if (kg) Log(1, "%s: %s still in the body: down a little and up again (raise %d)", r.name.c_str(), tonnes(m.o.kg).c_str(), r.tipRaises + 1); else Log(0, "%s: not weighed%s%s: down a little and up again, for what sticks", r.name.c_str(), why ? ", and " : "", why ? why : "");
                 r.tipPh = 2; r.t0 = now; c.tip = -1; return;
             }
-            r.st = Run::Lowering; r.t0 = now; r.upAt = -1; c.tip = -1;
+            r.st = Run::Lowering; r.t0 = now; r.upAt = -1; c.tip = -1; r.rollDown = r.shakesAll > 0; r.lowerP0x = m.o.p.x; r.lowerP0z = m.o.p.z;
         }
         r.why = r.jerkAt >= 0 ? "tipping: shaking the rest out" : r.tipRaises > 1 ? "tipping again" : "tipping"; if (kg) r.why += ", " + tonnes(m.o.kg) + " left";
         return;
@@ -937,6 +948,13 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     }
     // down, and never off with it up
     c.tip = -1; r.why = "lowering the body";
+    // after shaking it lowers the body rolling forward (as the autopilot mod does): what hangs at the tailgate goes off the back
+    // instead of sliding back in as the body comes down. A metre or two, slowly, with nothing in front of it
+    if (r.rollDown && m.o.bedKnown && m.o.bedDeg > 12 && T < 6) {
+        const double went = Dot(m.o.p - V2{r.lowerP0x, r.lowerP0z}, Dir(m.o.h)), lim = (r.intoPlant || r.onEdge) ? 1.0 : 2.5;
+        bool clear = true; { V2 n = m.o.p + Dir(m.o.h) * 1.6; for (auto& kv : mach) { if (kv.first == r.name || now - kv.second.seen > 1 || Ignored(kv.first, kv.second)) continue; V2 d = kv.second.o.p - n; double a = Dot(d, Dir(m.o.h)); if (a > -1 && a < 8 && std::fabs(Dot(d, Left(m.o.h))) < 3.5) clear = false; } }
+        if (clear && went < lim) { c.brake = 0; c.park = 0; SpeedTo(r, m.o.v, 0.8, c); r.why = "lowering the body, rolling forward"; return; }
+    }
     // with the angle known it goes on once the body is under 6 deg: the rest comes down as it starts off (the body-down rule in Tick
     // keeps lowering it, and holds it still while it is above 6 deg). Not known: by time, all the way down
     bool down = m.o.bedKnown ? m.o.bedDeg < 6 : T > set.tipSeconds;
@@ -984,7 +1002,7 @@ void Board::TipDone(TruckRun& r, const MachineView& m, const Job* j) {
         s.lip = it->second; if (!r.tipTouched && (it->second -= 0.05) <= 0.05) lipShort.erase(it);
     }
     r.tipTouched = false;
-    const double emptyAt = std::max(300.0, 0.05 * r.tipCarried); char b[160];
+    const double emptyAt = std::max(set.tipLeftKg, 0.01 * r.tipCarried); char b[160];
     if (s.left >= emptyAt) {
         s.flagged = true; r.stuckKg = s.left;
         snprintf(b, sizeof b, "tipped, but %.1f t stayed in the body", s.left / 1000); r.tipFlag = b;
@@ -2036,7 +2054,7 @@ Json Board::SettingsJ() const {
     Json o = Json::Obj();
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
-    o.Set("tipDeg", set.tipDeg); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("lineSide", set.lineSide); o.Set("lineDeg", set.lineDeg); o.Set("driveWhileSeated", set.driveWhileSeated); o.Set("oreFirst", set.oreFirst);
+    o.Set("tipDeg", set.tipDeg); o.Set("tipLeftKg", set.tipLeftKg); o.Set("tipRoll", set.tipRoll); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("lineSide", set.lineSide); o.Set("lineDeg", set.lineDeg); o.Set("driveWhileSeated", set.driveWhileSeated); o.Set("oreFirst", set.oreFirst);
     o.Set("honkSend", set.honkSend);
     o.Set("gradeSpeed", set.gradeSpeed); o.Set("bladeSeconds", set.bladeSeconds); o.Set("bladeWidth", set.bladeWidth); o.Set("gradeEveryTrips", set.gradeEveryTrips); o.Set("feedBelow", set.feedBelow);
     o.Set("vibInput", set.vibInput); o.Set("vibValue", set.vibValue); o.Set("rollYield", set.rollYield);
@@ -2048,7 +2066,7 @@ void Board::ReadSettings(const Json& j) {
     auto num = [&](const char* k, double& v, double lo, double hi) { if (j.Has(k) && j[k].t == Json::NUM) v = Cl(j[k].n, lo, hi); };
     num("maxSpeed", set.maxSpeed, 3, 50); num("laneSpeed", set.laneSpeed, 3, 50); num("keepDist", set.keepDist, 3, 40);
     num("holdDist", set.holdDist, 6, 60); num("waitDist", set.waitDist, 12, 120); num("tipSeconds", set.tipSeconds, 2, 60);
-    num("tipDeg", set.tipDeg, 10, 70); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5); num("lineSide", set.lineSide, 0.05, 1.5); num("lineDeg", set.lineDeg, 0.5, 15);
+    num("tipDeg", set.tipDeg, 10, 70); num("tipLeftKg", set.tipLeftKg, 10, 1000); num("tipRoll", set.tipRoll, 0.5, 6); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5); num("lineSide", set.lineSide, 0.05, 1.5); num("lineDeg", set.lineDeg, 0.5, 15);
     num("gradeSpeed", set.gradeSpeed, 1, 12); num("bladeSeconds", set.bladeSeconds, 0.5, 10); num("bladeWidth", set.bladeWidth, 1.5, 8); num("gradeEveryTrips", set.gradeEveryTrips, 5, 500); num("feedBelow", set.feedBelow, 0.3, 8);
     num("bladeRate", set.bladeRate, 0.05, 2); if (j.Has("bladeOk") && j["bladeOk"].t == Json::NUM) set.bladeOk = (int)Cl(j["bladeOk"].n, -1, 0xE0);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();

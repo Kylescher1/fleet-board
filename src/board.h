@@ -222,6 +222,8 @@ struct Settings {
     double holdDist = 12;            // m: where a truck waits before a one-lane section that is taken the other way
     double waitDist = 28;            // m: where a truck waits for a busy load or dump place
     double tipSeconds = 9;           // when the body angle is unknown: how long to tip and to lower
+    double tipLeftKg = 100;          // a weighed body with less than this left is empty
+    double tipRoll = 4;              // shaking with the body up: how far it rolls forward at most (m); into a hopper or over an edge 1 m at most
     double tipDeg = 48;              // body angle that counts as tipped
     double laneOffset = 2.2;         // m: keep right of the road's line on two-lane roads
     double lineSide = 0.2;           // m: a truck backed in to a feeder or crusher with its tail further than this off the mark's line pulls forward and backs in again (a dump spot: 2.5 times)
@@ -362,7 +364,7 @@ struct TruckRun {
     // up until the load is out; a load that will not come out gets two more raises at most, then the truck goes on and says so
     int tipPh = 0;                   // 0: checking where it stands, 1: body up and emptying
     double tipT0 = -1;               // when this tip began (one clock over all its raises)
-    int tipCreeps = 0, tipRaises = 0, tipMisses = 0, creepDir = 0, tipStale = 0; double tipKgRaise = -1, kgDown = -1, downAt = -1, jerkKg0 = -1; int downRaises = 0; double creepAt = -1, creepPushT = -1, kgFirst = -1; V2 tipP0;
+    int tipCreeps = 0, tipRaises = 0, tipMisses = 0, creepDir = 0, tipStale = 0; double tipKgRaise = -1, kgDown = -1, downAt = -1, jerkKg0 = -1, lowerP0x = 0, lowerP0z = 0; int downRaises = 0, shakesAll = 0; bool rollDown = false; double creepAt = -1, creepPushT = -1, kgFirst = -1; V2 tipP0;
     bool intoPlant = false;          // it tips into a feeder or crusher: no forward shakes, the tail stays over the hopper
     double tipCarried = 0; bool tipKgKnown = false;   // what it came with (weight, or the loader's buckets) and whether that was weighed
     double estKg = 0;                // what the loader put in: its buckets' weights (the body's weight is often not known)
