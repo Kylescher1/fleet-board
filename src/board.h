@@ -355,7 +355,7 @@ struct TruckRun {
     // up until the load is out; a load that will not come out gets two more raises at most, then the truck goes on and says so
     int tipPh = 0;                   // 0: checking where it stands, 1: body up and emptying
     double tipT0 = -1;               // when this tip began (one clock over all its raises)
-    int tipCreeps = 0, tipRaises = 0, tipMisses = 0, creepDir = 0, tipStale = 0; double tipKgRaise = -1, kgDown = -1, downAt = -1; double creepAt = -1, creepPushT = -1, kgFirst = -1; V2 tipP0;
+    int tipCreeps = 0, tipRaises = 0, tipMisses = 0, creepDir = 0, tipStale = 0; double tipKgRaise = -1, kgDown = -1, downAt = -1, jerkKg0 = -1; int downRaises = 0; double creepAt = -1, creepPushT = -1, kgFirst = -1; V2 tipP0;
     bool intoPlant = false;          // it tips into a feeder or crusher: no forward shakes, the tail stays over the hopper
     double tipCarried = 0; bool tipKgKnown = false;   // what it came with (weight, or the loader's buckets) and whether that was weighed
     double estKg = 0;                // what the loader put in: its buckets' weights (the body's weight is often not known)
@@ -573,6 +573,7 @@ private:
     // tipping (TipStep): the place the body should hang over, and how far off it the truck stands (+: ahead of it, it must go back)
     bool TipTarget(const TruckRun& r, const MachineView& m, Place& gp, bool& plant) const;
     void TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c);
+    void KeepTurn(TruckRun& r);
     void TipDone(TruckRun& r, const MachineView& m, const Job* j);
     void KpiTruck(TruckRun& r, const MachineView& m, double dt); void KpiTick(Job& j, double dt); Json KpiJ(const Job& j) const; void KpiReset(Job& j);   // operator KPIs (board.cpp)
     bool PullForward(TruckRun& r, const MachineView& m, const std::string& to, bool lineup = false, bool* blocked = nullptr);
