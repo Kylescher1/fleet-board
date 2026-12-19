@@ -2346,6 +2346,7 @@ function hitTest(px, py) {
     const [sx, sy] = toS(p.x, p.z), [dx, dy] = dirS(p.h), L = handleLen();
     if (Math.hypot(px - sx - dx * L, py - sy - dy * L) < 10) return { type: "place", id: p.id, part: "turn" };
   }
+  { const wh = waitHit(px, py, true); if (wh) return wh; }   // the selected place's waiting spots: their turn handles and bodies
   { const c = koHit(px, py, true); if (c) return c; }   // the selected keep-out zone's corners
   const b = sellBox;
   if (b && layers.sell && px > b.x && px < b.x + b.w && py > b.y && py < b.y + b.h) return { type: "machine", id: b.id };
@@ -2366,6 +2367,7 @@ function hitTest(px, py) {
     if (d < bd) { bd = d; best = { type: "place", id: p.id, part: "body" }; }
   }
   if (best) return best;
+  { const wh = waitHit(px, py, false); if (wh) return wh; }   // any waiting spot
   if (ui.sel && ui.sel.type === "road") {
     const r = roadById(ui.sel.id);
     if (r && !isStaked(r)) for (let i = 0; i < r.pts.length; i++) { const [sx, sy] = toS(...r.pts[i]); if (Math.hypot(px - sx, py - sy) < 9) return { type: "road", id: r.id, part: "pt", i }; }
@@ -2417,6 +2419,7 @@ cv.addEventListener("pointerdown", (e) => {
   if (manualDown(px, py, w)) return;   // a waypoint, or a point of a place's drawn way
   const hit = hitTest(px, py);
   if (hit && (hit.type === "place" || (hit.type === "road" && hit.part === "pt")) && !iManage()) { select(hit); drag = { kind: "pan", px, py, cx: view.cx, cz: view.cz, moved: false }; return; }   // a watcher looks, and moves only the map
+  if (hit && hit.type === "wait") { select({ type: "place", id: hit.id }); if (!iManage()) { drag = { kind: "pan", px, py, cx: view.cx, cz: view.cz, moved: false }; return; } const p = placeById(hit.id); drag = { kind: hit.part === "turn" ? "wturn" : "wmove", id: hit.id, i: hit.i, w0: w, was: (p.waits || []).map((q) => q.slice()), moved: false }; return; }
   if (hit && hit.type === "place") { select(hit); const p = placeById(hit.id); drag = { kind: hit.part === "turn" ? "turn" : "move", id: p.id, px, py, ox: p.x, oz: p.z, w0: w, moved: false }; return; }
   if (hit && hit.type === "keepout" && hit.part === "pt" && iManage()) { drag = { kind: "kopt", id: hit.id, i: hit.i, moved: false }; return; }
   if (hit && hit.type === "road" && hit.part === "pt") { drag = { kind: "roadpt", id: hit.id, i: hit.i, moved: false }; return; }
@@ -2437,6 +2440,7 @@ cv.addEventListener("pointermove", (e) => {
     if (drag.kind === "kobox") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 8) drag.moved = true; markDirty(); return; }
     if (drag.kind === "kopt") { koMovePt(drag); return; }
     if (drag.kind === "fillbox") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 8) drag.moved = true; markDirty(); return; }
+    if (drag.kind === "wturn" || drag.kind === "wmove") { waitDragMove(drag, e); return; }
     const p = placeById(drag.id);
     if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; markDirty(); return; }
     if (drag.kind === "turn" && p) { drag.moved = true; p.h = headingFrom(mouse.w[0] - p.x, mouse.w[1] - p.z); if (e.shiftKey) p.h = Math.round(p.h / 15) * 15; markDirty(); return; }
@@ -2446,7 +2450,7 @@ cv.addEventListener("pointermove", (e) => {
   const hoverChanged = (hit?.type !== ui.hover?.type) || (hit?.id !== ui.hover?.id) || (hit?.part !== ui.hover?.part);
   ui.hover = hit;
   if (hoverChanged || ui.tool !== "select") markDirty();
-  cv.className = ui.tool !== "select" ? "crosshair" : hit ? (hit.type === "place" ? "move" : "pointer") : "";
+  cv.className = ui.tool !== "select" ? "crosshair" : hit ? (hit.type === "place" || hit.type === "wait" ? "move" : "pointer") : "";
   showTip(hit, px, py); if (!hit) groundTip(px, py, e.pointerType);
 });
 cv.addEventListener("pointerup", async (e) => {
@@ -2460,6 +2464,7 @@ cv.addEventListener("pointerup", async (e) => {
   if (d.kind === "kobox") { if (!d.moved) { ui.koPts.push([d.w0[0], d.w0[1]]); setHint(); return; } const [a, b] = [d.w0, d.w1]; await koCreate([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]); return; }
   if (d.kind === "kopt") { await koDropPt(d); return; }
   if (d.kind === "fillbox") { if (!d.moved) { ui.fillPts.push([d.w0[0], d.w0[1]]); setHint(); return; } const [a, b] = [d.w0, d.w1]; await createFill([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]); return; }
+  if ((d.kind === "wturn" || d.kind === "wmove") && d.moved) { await waitDragUp(d); return; }
   if (d.kind === "move" && d.moved) { const p = placeById(d.id); await api("place.set", { id: d.id, x: p.x, z: p.z }); return; }
   if (d.kind === "turn" && d.moved) { const p = placeById(d.id); await api("place.set", { id: d.id, h: p.h }); return; }
   if (d.kind === "roadpt" && d.moved) { const rd = S.roads.find((x) => x.id === d.id); const pts = rd.pts; if (d.sp) await joinAt(d.sp); await api("road.set", { id: d.id, pts }); return; }
@@ -2589,6 +2594,9 @@ function showTip(hit, px, py) {
     html = `<b>${esc(p.name)}</b> · ${p.kind === "fill" ? "fill site" : p.kind + " place"}<br>${p.kind === "fill" && p.fill ? `${p.fill.tipped} of ${(p.spots || []).length} spots tipped${p.fill.full ? " · full" : ""}<br>` : ""}${hit.part === "turn" ? "drag to turn it" : "drag to move it"}`;
     const users = S.jobs.filter((j) => j.dig === p.id || j.load === p.id || j.dump === p.id).map((j) => j.name);
     if (users.length) html += "<br>used by " + esc(users.join(", "));
+  } else if (hit.type === "wait") {
+    const p = placeById(hit.id), q = p && (p.waits || [])[hit.i]; if (!q) return;
+    html = `<b>Waiting spot${p.waits.length > 1 ? " " + (hit.i + 1) : ""}</b> for ${esc(p.name)}<br>faces ${facing(q[2])}<br>${hit.part === "turn" ? "drag to turn it (Shift: 15° steps)" : "drag to move it; select its place for the turn handle"}`;
   } else if (hit.type === "keepout") {
     const k = koById(hit.id); if (!k) return; html = `<b>${esc(k.name)}</b> · keep-out zone${k.on === false ? " (off)" : ""}<br>${Math.round(polyArea(k.pts)).toLocaleString()} m²${hit.part === "pt" ? "<br>drag the corner to move it" : ""}`;
   } else if (hit.type === "site") {
@@ -3221,6 +3229,10 @@ function openMapMenu(x, y, w) {
     items.push("-", { text: "Open it", fn: () => select(hit) }); if (s.job && s.cur >= 0 && s.cur < s.cells.length) items.push({ text: "Next point", fn: () => api("site.skip", { id: s.id }) });
     items.push({ text: "Delete", fn: () => deleteItem(hit) });
     openMenu(x, y, items); return;
+  }
+  if (hit && hit.type === "wait" && placeById(hit.id) && iManage()) {   // a waiting spot: turn, move or clear it
+    const p = placeById(hit.id), i = hit.i; select({ type: "place", id: p.id });
+    openMenu(x, y, [{ text: "Turn 15° left", fn: () => waitTurn(p, i, -15) }, { text: "Turn 15° right", fn: () => waitTurn(p, i, 15) }, { text: "Turn around", fn: () => waitTurn(p, i, 180) }, { text: "Move…", fn: () => waitStart(p, i) }, { text: "Clear this waiting spot", fn: () => waitClear(p, i) }]); return;
   }
   if (hit && hit.type === "keepout" && koById(hit.id)) { const cr = cv.getBoundingClientRect(); openMenu(x, y, koMenuItems(koById(hit.id), w, x - cr.left, y - cr.top)); return; }
   items.push({ head: `x ${w[0].toFixed(0)}  z ${w[1].toFixed(0)}` }); sendItem("here", here, w); if (items.length > 1) items.push("-");
@@ -4993,6 +5005,35 @@ async function waitDrop(w, h) {   // let go on the map: the spot is set
   const l = (p.waits || []).map((q) => q.slice()), moved = ws.slot < l.length; l[ws.slot] = [Math.round(w[0] * 10) / 10, Math.round(w[1] * 10) / 10, Math.round(h)];
   await waitSet(p, l, moved ? "Waiting spot moved" : `Trucks wait their turn for ${p.name} here`);
 }
+// on the map: a spot's body moves it, the handle in front of it turns it (shown while its place is selected)
+function waitHit(px, py, selOnly) {
+  if (ui.tool !== "select") return null;
+  for (const p of S.places || []) {
+    if (!waitOk(p) || !(p.waits || []).length) continue;
+    const sel = ui.sel && ui.sel.type === "place" && ui.sel.id === p.id; if (selOnly !== sel) continue;
+    for (let i = p.waits.length - 1; i >= 0; i--) {
+      const [x, z, h] = p.waits[i], [sx, sy] = toS(x, z), [dx, dy] = dirS(h);
+      if (sel && view.s >= PLACE_FAR) { const L = handleLen(); if (Math.hypot(px - sx - dx * L, py - sy - dy * L) < 10) return { type: "wait", id: p.id, i, part: "turn" }; }
+      const a = (px - sx) * dx + (py - sy) * dy, b = Math.abs((px - sx) * -dy + (py - sy) * dx), len = Math.max(10.5 * view.s, 14), wd = Math.max(1.6 * view.s, 7);
+      if (view.s < PLACE_FAR ? Math.hypot(px - sx, py - sy) < 8 : a > -len && a < Math.max(1.5 * view.s, 4) && b < wd) return { type: "wait", id: p.id, i, part: "move" };
+    }
+  }
+  return null;
+}
+function waitDragMove(d, e) {
+  const p = placeById(d.id), q = p && p.waits && p.waits[d.i]; if (!q) return; d.moved = true;
+  if (d.kind === "wturn") { let h = headingFrom(mouse.w[0] - q[0], mouse.w[1] - q[1]); if (e.shiftKey) h = Math.round(h / 15) * 15; q[2] = Math.round(h); }
+  else { const o = d.was[d.i]; q[0] = Math.round((o[0] + mouse.w[0] - d.w0[0]) * 10) / 10; q[1] = Math.round((o[1] + mouse.w[1] - d.w0[1]) * 10) / 10; }
+  markDirty();
+}
+async function waitDragUp(d) {
+  const p = placeById(d.id); if (!p) return;
+  const r = await api("place.set", { id: p.id, waits: p.waits.map((q) => q.slice()) });
+  if (!r.ok) { p.waits = d.was; markDirty(); return; }
+  (r.warnings || []).forEach((t) => toast(t, true));
+  offerUndo(d.kind === "wturn" ? "Waiting spot turned" : "Waiting spot moved", () => api("place.set", { id: p.id, waits: d.was }));
+}
+const waitTurn = (p, i, by) => { const l = (p.waits || []).map((q) => q.slice()); if (!l[i]) return; l[i][2] = ((Math.round(l[i][2] + by) % 360) + 360) % 360; return waitSet(p, l, by === 180 ? "Waiting spot turned around" : "Waiting spot turned"); };
 const waitClear = (p, i) => waitSet(p, (p.waits || []).filter((_, k) => k !== i), "Waiting spot cleared");
 function waitDraw() {
   const placing = ui.tool === "wait" && ui.wait ? ui.wait : null;
@@ -5006,6 +5047,11 @@ function waitDraw() {
       link(x, z, c);
       if (view.s < PLACE_FAR) { cx.beginPath(); cx.arc(sx, sy, 4, 0, 7); cx.fillStyle = "rgba(255,252,243,.95)"; cx.fill(); cx.setLineDash([2, 2]); cx.strokeStyle = c; cx.lineWidth = 1.8; cx.stroke(); cx.setLineDash([]); return; }
       const [, , dx, dy] = ghostTruck(x, z, h, c, true); arrow(sx, sy, dx, dy, 8, c, 2);
+      if (sel && iManage()) {   // its turn handle, as a place has
+        const L = handleLen(), hx = sx + dx * L, hy = sy + dy * L, stem = () => { cx.beginPath(); cx.moveTo(sx, sy); cx.lineTo(hx, hy); cx.stroke(); };
+        cx.strokeStyle = "rgba(255,255,255,.8)"; cx.lineWidth = 4; stem(); cx.strokeStyle = "#2f6fb3"; cx.lineWidth = 1.5; cx.setLineDash([3, 3]); stem(); cx.setLineDash([]);
+        cx.lineWidth = 2; cx.fillStyle = "#fff"; cx.beginPath(); cx.arc(hx, hy, 6, 0, 7); cx.fill(); cx.stroke();
+      }
       const who = (p.waitWho || [])[i], n = p.waits.length > 1 ? " " + (i + 1) : "";
       mapLabels.push({ k: "w" + p.id + "." + i, t: bad ? `wait${n}: not used` : sel || who ? `wait${n} · ${sel ? p.name : nice(who)}` : `wait${n}`, s: "wait" + n, x: sx - dx * 5 * view.s, y: sy - dy * 5 * view.s - Math.max(8, 2.2 * view.s), c: bad ? "#a02c20" : "#3b3f45", b: 1, pr: sel ? 2 : 7 });
     });
@@ -5025,7 +5071,7 @@ function waitPlaceHtml(p) {
   if (!ws.length) h += `<span title="Where trucks wait their turn for this place">Waiting spot</span><span class="fx"><span class="muted">on the road behind</span> ${can ? `<button class="btn sm" data-wset="-1" title="Say where trucks wait their turn for ${esc(p.name)}: press where the truck's front stops, drag the way it faces">Set</button>` : ""}</span>`;
   ws.forEach(([x, z, hd], i) => {
     const who = (p.waitWho || [])[i], bad = (p.waitBad || [])[i];
-    h += `<span${i ? ' class="muted"' : ' title="Where trucks wait their turn for this place"'}>${i ? "then spot " + (i + 1) : "Waiting spot"}</span><span class="fx"><span style="color:${bad ? "#c0392b" : col}">&#x25A2;</span> x ${x.toFixed(0)} · z ${z.toFixed(0)}, faces ${facing(hd)}${who ? ` <span class="pil wait">${esc(nice(who))}</span>` : ""}${bad ? ` <span class="pil bad">not used</span>` : ""} <button class="btn sm" data-wshow="${i}" title="Show it on the map">Show</button>${can ? `<button class="btn sm" data-wset="${i}" title="Put it somewhere else">Move</button><button class="btn sm" data-wclr="${i}">Clear</button>` : ""}</span>`;
+    h += `<span${i ? ' class="muted"' : ' title="Where trucks wait their turn for this place"'}>${i ? "then spot " + (i + 1) : "Waiting spot"}</span><span class="fx"><span style="color:${bad ? "#c0392b" : col}">&#x25A2;</span> x ${x.toFixed(0)} · z ${z.toFixed(0)}, faces ${facing(hd)}${who ? ` <span class="pil wait">${esc(nice(who))}</span>` : ""}${bad ? ` <span class="pil bad">not used</span>` : ""} <button class="btn sm" data-wshow="${i}" title="Show it on the map">Show</button>${can ? `<button class="btn sm" data-wrot="${i}:-15" title="Turn it 15° to the left (or drag the round handle in front of it on the map)" aria-label="Turn left 15 degrees">&#x27F2;</button><button class="btn sm" data-wrot="${i}:15" title="Turn it 15° to the right" aria-label="Turn right 15 degrees">&#x27F3;</button><button class="btn sm" data-wrot="${i}:180" title="Turn it around">Turn around</button><button class="btn sm" data-wset="${i}" title="Put it somewhere else (or drag it on the map)">Move</button><button class="btn sm" data-wclr="${i}">Clear</button>` : ""}</span>`;
   });
   if (ws.length && ws.length < WAIT_MAX && can) h += `<span></span><span class="fx"><button class="btn sm" data-wset="-1" title="A second truck waits there while the first spot is taken">Add another</button></span>`;
   h += `</div>`;
@@ -5036,6 +5082,7 @@ function waitPlaceHtml(p) {
 function bindWait(P) {
   const sel = () => ui.sel && ui.sel.type === "place" && placeById(ui.sel.id);
   P.querySelectorAll("[data-wset]").forEach((el) => (el.onclick = () => { const p = sel(), i = +el.dataset.wset; if (p) waitStart(p, i < 0 ? null : i); }));
+  P.querySelectorAll("[data-wrot]").forEach((el) => (el.onclick = () => { const p = sel(), [i, by] = el.dataset.wrot.split(":").map(Number); if (p) waitTurn(p, i, by); }));
   P.querySelectorAll("[data-wclr]").forEach((el) => (el.onclick = () => { const p = sel(); if (p) waitClear(p, +el.dataset.wclr); }));
   P.querySelectorAll("[data-wshow]").forEach((el) => (el.onclick = () => { const p = sel(), q = p && (p.waits || [])[+el.dataset.wshow]; if (q) centerOn(q[0], q[1]); }));
 }
