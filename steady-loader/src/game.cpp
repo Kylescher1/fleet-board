@@ -240,7 +240,7 @@ bool ReadModHauler(uintptr_t m, const std::string& nm, Truck& k, Stance& st) {
     if (q.t.spec != spec) { q.t = ReadModTruck(m, spec); q.b = q.t.ok ? FindModBed(nm) : ModBed();
         if (q.t.ok) ml->Log(MOD, q.b.ok ? "%s: a mod's dump truck, rails %.2f m over the ground, %.2f m wide, body %.1f m long" : "%s: a mod's dump truck, but the size of its body was not found: it is not loaded", nm.c_str(), q.b.railY - q.b.ground, 2 * q.b.railX, q.b.front - q.b.back); }
     if (!q.t.ok || !q.b.ok || !Rd(m + MOD_BODIES, live) || !live) return false;
-    Frame f, r, b; auto at = [&](int i) { return live - m + 0xE0 * (uintptr_t)i + 0x20; }; if (!ReadFrame(m, at(q.t.front), f) || !ReadFrame(m, at(q.t.rear), r) || !ReadFrame(m, at(q.t.bed), b)) return false;
+    Frame f, r, b; auto at = [&](int i) { return live - m + MOD_BODY_EACH * (uintptr_t)i + 0x20; }; if (!ReadFrame(m, at(q.t.front), f) || !ReadFrame(m, at(q.t.rear), r) || !ReadFrame(m, at(q.t.bed), b)) return false;
     k.p = At(r); k.h = Yaw(r); k.kg = 0; k.y = r.P[1] + q.b.ground + 1.1013; k.railUp = q.b.railY - q.b.ground - 1.1013; k.railX = q.b.railX; k.Body(q.b.front, q.b.back, q.b.tail + 0.1);
     k.want = std::max(1, (int)lround(BucketsSetting() * Cl(q.b.volume / STOCK_BED, 0.3, 6)));
     double cut = q.b.front + 0.1, fl = 0.5 * (q.b.nose - cut), rl = 0.5 * (cut - q.b.tail); k.front = {At(f) + Dir(Yaw(f)) * (cut + fl), Yaw(f), q.b.half, fl}; k.rear = {k.p + Dir(k.h) * (q.b.tail + rl), k.h, q.b.half, rl};
