@@ -14,7 +14,7 @@ inline bool DigName(const std::string& n, std::initializer_list<const char*> l) 
 ModDigger ReadModDigger(uintptr_t m, uintptr_t spec) {
     ModDigger d; d.spec = spec; d.why = "it is a mod's machine, and not an excavator the loader can read";
     uintptr_t live = 0, hin = 0, con = 0, bod = 0, be = 0;
-    d.nBody = ListAt(m + MOD_BODIES, 0xE0, live, 64); int nh = ListAt(spec + 0x38, 0xE0, hin, 64), nc = ListAt(spec + 0x7F0, 0xB0, con, 64);
+    d.nBody = ListAt(m + MOD_BODIES, 0xE0, live, 64); int nh = ListAt(spec + 0x38, MOD_HINGE, hin, 64), nc = ListAt(spec + MOD_CTL, MOD_CTL_EACH, con, 64);
     if (d.nBody < 4 || nh < 3 || nc < 3 || !Rd(spec + 0x20, bod) || !Rd(spec + 0x28, be) || be <= bod || (be - bod) % d.nBody) return d;
     size_t bs = (be - bod) / d.nBody;
     for (int i = 0; i < d.nBody; i++) {
@@ -30,11 +30,11 @@ ModDigger ReadModDigger(uintptr_t m, uintptr_t spec) {
     d.why = "an excavator, but the pins of its boom, stick and bucket were not found";
     int got = 0;
     for (int k = 0; k < nh; k++) {
-        uintptr_t a = hin + 0xE0 * k; int ch = RdOr<int>(a + 0x28, -1); int which = ch == d.boom ? 0 : ch == d.stick ? 1 : ch == d.bucket ? 2 : -1; if (which < 0) continue;
+        uintptr_t a = hin + MOD_HINGE * k; int ch = RdOr<int>(a + 0x28, -1); int which = ch == d.boom ? 0 : ch == d.stick ? 1 : ch == d.bucket ? 2 : -1; if (which < 0) continue;
         float p[3]; if (!ReadRaw(a + 0x30, p, sizeof p) || !std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || std::fabs(p[1]) > 40 || std::fabs(p[2]) > 60) return d;
         memcpy(d.pin[which], p, sizeof p); got |= 1 << which;
     }
     if (got != 7) return d;
-    for (int k = 0; k < nc && k < 32; k++) d.ctl.push_back(TextAt(con + 0xB0 * k));
+    for (int k = 0; k < nc && k < 32; k++) d.ctl.push_back(TextAt(con + MOD_CTL_EACH * k));
     d.ok = true; d.why.clear(); return d;
 }

@@ -202,8 +202,8 @@ int HornInput(uintptr_t m, const std::string& nm) {
     if (!exeBase) exeBase = (uintptr_t)GetModuleHandleA(nullptr);
     uintptr_t vt = 0, spec = 0; if (!build->dataVtable() || !Rd(m, vt) || vt != exeBase + build->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return -1;
     Horn& h = horns[m]; if (h.spec == spec) return h.k;
-    h = Horn{}; h.spec = spec; uintptr_t con = 0; int nc = ListAt(spec + 0x7F0, 0xB0, con, 64);
-    for (int k = 0; k < nc && MOD_INPUTS / 4 + k < 57; k++) if (TextAt(con + 0xB0 * k).find("horn") != std::string::npos) { h.k = k; break; }
+    h = Horn{}; h.spec = spec; uintptr_t con = 0; int nc = ListAt(spec + MOD_CTL, MOD_CTL_EACH, con, 64);
+    for (int k = 0; k < nc && MOD_INPUTS / 4 + k < 57; k++) if (TextAt(con + MOD_CTL_EACH * k).find("horn") != std::string::npos) { h.k = k; break; }
     if (h.k >= 0) ml->Log(MOD, "%s: its horn is its input %d: honk from its seat to send off the truck you loaded", nm.c_str(), h.k);
     else ml->Log(MOD, "%s: no control named horn found (%d controls): the honk key sends off the truck you loaded", nm.c_str(), nc);
     return h.k;
@@ -683,7 +683,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID) {
             imageLo = (uintptr_t)ml->game; imageHi = imageLo + nt->OptionalHeader.SizeOfImage;
         }
         const char* id = ml->version >= 3 && ml->game_id ? ml->game_id : "?";
-        build = FindBuild(id); known = build != nullptr;
+        build = FindBuild(id); known = build != nullptr; SetModLayout(id);
         if (!known) ml->Log(MOD, "this version does not know game build %s: the board shows no machines, and it reads and changes nothing in the game", id);
         else {
             canStart = ml->HookCall && ml->HookCall(MOD, build->resetCall, build->resetFn, (void*)&AfterReset, (void**)&origReset) && origReset;

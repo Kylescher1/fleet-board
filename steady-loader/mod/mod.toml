@@ -9,7 +9,7 @@ loader = "2.0"
 enabled = true
 needs = ["steady_loader.dll"]
 events = ["tick"]
-game = ["5c25db8fe242", "3c3449b46d64", "25c710534b58"]
+game = ["5c25db8fe242", "3c3449b46d64", "25c710534b58", "6b14b4017d86"]
 
 [[setting]]
 name = "start or stop"

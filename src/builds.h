@@ -15,13 +15,13 @@ struct Build {
     int posSlot;                                                    // its vtable's "where are you"
     uint32_t rpm, engineState, engineWanted, parkReleased;          // only read, for the log
     uint32_t loaderKg, haulerBody, figurePos;
-    uint32_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : 0; }   // the class of machines that mods bring (0: not known in that build)
-    uint32_t haulerKg() const { return tick == 0x16D44 ? 0x13AC : 0; }   // a hauler's load, kg (0: not known in that build)
+    uint32_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : !strcmp(id, "6b14b4017d86") ? 0x1F3F6A0 : 0; }   // the class of machines that mods bring (0: not known in that build)
+    uint32_t haulerKg() const { return tick == 0x16D44 ? 0x13AC : tick == 0x171E4 ? 0x13EC : 0; }   // a hauler's load, kg (0: not known in that build)
     // a mod's truck (mod_load.h): in the machine its container's number (an int, -1: none) and, right behind it, what the game says it
     // carries, kg (a float: the same figure the game puts in its own hauler at haulerKg, written by the same code); in its record
     // whether its file has a [[container]] (a byte). kg 0: not known in that build
     struct ModLoad { uint32_t number, kg, has; };
-    ModLoad modLoad() const { return !strcmp(id, "25c710534b58") ? ModLoad{0x1458, 0x145C, 0x6F0} : ModLoad{0, 0, 0}; }
+    ModLoad modLoad() const { return !strcmp(id, "25c710534b58") ? ModLoad{0x1458, 0x145C, 0x6F0} : !strcmp(id, "6b14b4017d86") ? ModLoad{0x1CC0, 0x1CC4, 0xA00} : ModLoad{0, 0, 0}; }
     Frames largeLoader, hauler, compactor, truck, hooklift, dozer;
     // in the game's code: the step's one call of the function that resets `run`, and that function
     uint32_t resetCall, resetFn;
@@ -59,6 +59,17 @@ inline constexpr Build BUILDS[] = {
         0x116014D, 0xF51800,
         {0xF51919, 0xF53BE0}, 0xCDD0B0,
         0x3990, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x31D8, 0x1610, 0x10488,
+    },
+    {   // game staging, Steam build of 19 December 2026 (exe 34386712 bytes). Every number paired from 25c710534b58's code (89% of it
+        // pairs): the site moved +390..+750, machines' shared part +30, each type's frames +40 (+60 truck, compactor, people; dozer +760);
+        // grid, materials, trees, control rows unchanged inside. Each type's slot 28 reads the frame given here. Not yet seen live.
+        "6b14b4017d86",
+        0x154A0, 0x15698, 0x1589C, 0x15954, 0x153D0, 0x171E4, 0x15BA0, 0x247F0,
+        28, 0xCD0, 0xCD4, 0xCD5, 0x5E9, 0x1088, 0x1200, 0x1120,
+        {0x1220, 0x1280}, {0x12E0, 0x1340}, {0x10A0, 0x1100}, {0x10A0, 0}, {0x1060, 0}, {0x1B60, 0},
+        0x1219590, 0xFED680,
+        {0xFED7A4, 0xFEFDD9}, 0xD60830,
+        0x39F0, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x3238, 0x1650, 0x106A0,
     },
 };
 inline const Build* FindBuild(const char* id) {

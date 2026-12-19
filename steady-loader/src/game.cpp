@@ -686,7 +686,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD why, LPVOID) {
             }
         }
     }
-    B = ml->version >= 3 ? FindBuild(ml->game_id) : nullptr;
+    B = ml->version >= 3 ? FindBuild(ml->game_id) : nullptr; if (B) SetModLayout(B->id);
     if (!B) { ml->Log(MOD, "game build %s is not one this version knows: it does nothing", ml->version >= 3 && ml->game_id ? ml->game_id : "?"); return TRUE; }
     canStart = ml->HookCall && ml->HookCall(MOD, B->resetCall, B->resetFn, (void*)&AfterReset, (void**)&origReset) && origReset;
     if (!canStart) ml->Log(MOD, "could not hook the step at exe+0x%X: an empty loader's engine stays off, so it does nothing", B->resetCall);
