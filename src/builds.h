@@ -15,13 +15,13 @@ struct Build {
     int posSlot;                                                    // its vtable's "where are you"
     uint32_t rpm, engineState, engineWanted, parkReleased;          // only read, for the log
     uint32_t loaderKg, haulerBody, figurePos;
-    uint32_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : !strcmp(id, "6b14b4017d86") ? 0x1F3F690 : 0; }   // the class of machines that mods bring (0: not known in that build)
-    uint32_t haulerKg() const { return tick == 0x16D44 ? 0x13AC : tick == 0x171E4 ? 0x13EC : 0; }   // a hauler's load, kg (0: not known in that build)
+    uint32_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : !strcmp(id, "6b14b4017d86") ? 0x1F3F690 : !strcmp(id, "8bc760ee0dcf") ? 0x1F3F870 : 0; }   // the class of machines that mods bring (0: not known in that build)
+    uint32_t haulerKg() const { return tick == 0x16D44 ? 0x13AC : tick == 0x171E4 ? 0x13EC : tick == 0x174BC ? 0x140C : 0; }   // a hauler's load, kg (0: not known in that build)
     // a mod's truck (mod_load.h): in the machine its container's number (an int, -1: none) and, right behind it, what the game says it
     // carries, kg (a float: the same figure the game puts in its own hauler at haulerKg, written by the same code); in its record
     // whether its file has a [[container]] (a byte). kg 0: not known in that build
     struct ModLoad { uint32_t number, kg, has; };
-    ModLoad modLoad() const { return !strcmp(id, "25c710534b58") ? ModLoad{0x1458, 0x145C, 0x6F0} : !strcmp(id, "6b14b4017d86") ? ModLoad{0x1CC0, 0x1CC4, 0xA00} : ModLoad{0, 0, 0}; }
+    ModLoad modLoad() const { return !strcmp(id, "25c710534b58") ? ModLoad{0x1458, 0x145C, 0x6F0} : !strcmp(id, "6b14b4017d86") ? ModLoad{0x1CC0, 0x1CC4, 0xA00} : !strcmp(id, "8bc760ee0dcf") ? ModLoad{0x1F00, 0x1F04, 0xBE0} : ModLoad{0, 0, 0}; }
     Frames largeLoader, hauler, compactor, truck, hooklift, dozer;
     // in the game's code: the step's one call of the function that resets `run`, and that function
     uint32_t resetCall, resetFn;
@@ -70,6 +70,18 @@ inline constexpr Build BUILDS[] = {
         0x1219590, 0xFED680,
         {0xFED7A4, 0xFEFDD9}, 0xD60830,
         0x39F0, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x3238, 0x1650, 0x106A0,
+    },
+    {   // game staging, Steam build 27535554 of 19 December 2026 afternoon (exe 34397464 bytes). Paired from 6b14b4017d86's code (51% pairs:
+        // much was rebuilt); each number checked where its code pairs: the site +2C0 (tick +2D8, ground -78, materials -80); every
+        // machine type's frames +20 (each type's slot 30 reads the frame given here, +40); the step's calls as on 6b14 (same offsets
+        // in the step, same calls after them). Grid internals and control rows (E4) unchanged. Not yet seen live.
+        "8bc760ee0dcf",
+        0x15760, 0x15958, 0x15B5C, 0x15C14, 0x15690, 0x174BC, 0x15E60, 0x24E30,
+        30, 0xCD0, 0xCD4, 0xCD5, 0x5E9, 0x10A8, 0x1220, 0x1140,
+        {0x1240, 0x12A0}, {0x1300, 0x1360}, {0x10C0, 0x1120}, {0x10C0, 0}, {0x1080, 0}, {0x1B80, 0},
+        0x11B3F88, 0xFAC0E0,
+        {0xFAC204, 0xFAED43}, 0xD3DD70,
+        0x3978, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x31B8, 0x1650, 0x10960,
     },
 };
 inline const Build* FindBuild(const char* id) {

@@ -30,7 +30,7 @@ struct Build {
             if (!v) return false;
         return true;
     }
-    uintptr_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : !strcmp(id, "6b14b4017d86") ? 0x1F3F690 : 0; }   // the class of machines that mods bring (0: not known in that build)
+    uintptr_t dataVtable() const { return !strcmp(id, "25c710534b58") ? 0x1E434E0 : !strcmp(id, "6b14b4017d86") ? 0x1F3F690 : !strcmp(id, "8bc760ee0dcf") ? 0x1F3F870 : 0; }   // the class of machines that mods bring (0: not known in that build)
 };
 
 inline const Build BUILDS[] = {
@@ -70,6 +70,13 @@ inline const Build BUILDS[] = {
      0x1220, 0x1280, 0x10A0, 0x1088, 0x6DC,
      0x12E0, 0x1340, 0x1200,
      0x1219590, 0xFED680, {0xFED7A4, 0xFEFDD9}, 0xD60830},
+    {"8bc760ee0dcf",   // staging, 19 Dec afternoon: see Fleet Board's builds.h
+     0x15760, 0x15958, 0x15B5C, 0x15C14, 0x15690, 0x15E60,
+     0x3978, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x130, 0xE4,
+     0x4, 0x8, 0xC, 0x10,
+     30, 0x1140,
+     0x1240, 0x12A0, 0x10C0, 0x10A8, 0x6DC, 0x1300, 0x1360, 0x1220,
+     0x11B3F88, 0xFAC0E0, {0xFAC204, 0xFAED43}, 0xD3DD70},
 };
 
 inline const Build* FindBuild(const char* id) {

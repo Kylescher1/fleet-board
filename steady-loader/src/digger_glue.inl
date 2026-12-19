@@ -53,7 +53,7 @@ void DigCandidates(const std::vector<std::string>& c, std::array<std::vector<int
 // what the core sees: the house, the arm's three pins, the four angles
 bool ReadDigger(DigUnit& u, dig::DIn& in, std::string& bad) {
     uintptr_t live = 0; if (!Rd(u.m + MOD_BODIES, live) || !live) { bad = "its parts cannot be read"; return false; }
-    auto at = [&](int i) { return live - u.m + 0xE0 * (uintptr_t)i + 0x20; };
+    auto at = [&](int i) { return live - u.m + MOD_BODY_EACH * (uintptr_t)i + 0x20; };
     Frame base, house, boom, stick, bucket;
     if (!ReadFrame(u.m, at(u.md.base), base) || !ReadFrame(u.m, at(u.md.house), house) || !ReadFrame(u.m, at(u.md.boom), boom) || !ReadFrame(u.m, at(u.md.stick), stick) || !ReadFrame(u.m, at(u.md.bucket), bucket)) { bad = "its parts cannot be read"; return false; }
     // the angle of a part against the one it hangs on: how far its forward is turned up, seen in that one's frame (0 as in its file)

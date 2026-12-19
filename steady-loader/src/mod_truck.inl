@@ -9,9 +9,13 @@ constexpr uintptr_t MOD_INPUTS = 0x50;
 // The machine's and the record's numbers above are build 25c710534b58's. Build 6b14b4017d86 (staging, 19 December 2026) moved them: the
 // machine's record +1B30, its bodies +1B40; in the record hinges F0 each (same fields), articulations at +80, axles at +B68,
 // controls at +B00, D0 each (name first, as before). Found by pairing the two builds' code; SetModLayout picks them by the game's id.
+// 8bc760ee0dcf (staging, 19 Dec afternoon): record +1D70, bodies +1D80 now 0x100 each (frame still at +0x20); in the record hinges
+// 0x100 each (the same fields first), articulations +80, axles +D80, controls +D00, F8 each. Found as for 6b14b4017d86.
+uintptr_t MOD_BODY_EACH = 0xE0;
 uintptr_t MOD_SPEC = 0x12E8, MOD_BODIES = 0x12F8, MOD_HINGE = 0xE0, MOD_ART = 0x68, MOD_AXLE = 0x850, MOD_CTL = 0x7F0, MOD_CTL_EACH = 0xB0;
 void SetModLayout(const char* id) {
     if (id && !strcmp(id, "6b14b4017d86")) { MOD_SPEC = 0x1B30; MOD_BODIES = 0x1B40; MOD_HINGE = 0xF0; MOD_ART = 0x80; MOD_AXLE = 0xB68; MOD_CTL = 0xB00; MOD_CTL_EACH = 0xD0; }
+    if (id && !strcmp(id, "8bc760ee0dcf")) { MOD_SPEC = 0x1D70; MOD_BODIES = 0x1D80; MOD_BODY_EACH = 0x100; MOD_HINGE = 0x100; MOD_ART = 0x80; MOD_AXLE = 0xD80; MOD_CTL = 0xD00; MOD_CTL_EACH = 0xF8; }
 }
 enum { MT_HINGE, MT_WHEELS, MT_TRACKS };
 struct ModTruck {
@@ -23,7 +27,7 @@ std::string TextAt(uintptr_t a) { uintptr_t p = 0; uint64_t n = 0; char b[64]; i
 int ListAt(uintptr_t a, size_t stride, uintptr_t& first, int most) { uintptr_t e = 0; if (!Rd(a, first) || !Rd(a + 8, e) || e < first || (e - first) % stride || (e - first) / stride > (size_t)most) return -1; return (int)((e - first) / stride); }
 ModTruck ReadModTruck(uintptr_t m, uintptr_t spec) {
     ModTruck t; t.spec = spec; uintptr_t live, hin, art, axl, con, bod, be = 0; t.why = "it is a mod's machine, and not a dump truck the board can read";
-    t.nBody = ListAt(m + MOD_BODIES, 0xE0, live, 64); int nh = ListAt(spec + 0x38, MOD_HINGE, hin, 64), na = ListAt(spec + MOD_ART, 0x1C0, art, 32), nx = ListAt(spec + MOD_AXLE, 0xA0, axl, 16), nc = ListAt(spec + MOD_CTL, MOD_CTL_EACH, con, 64);
+    t.nBody = ListAt(m + MOD_BODIES, MOD_BODY_EACH, live, 64); int nh = ListAt(spec + 0x38, MOD_HINGE, hin, 64), na = ListAt(spec + MOD_ART, 0x1C0, art, 32), nx = ListAt(spec + MOD_AXLE, 0xA0, axl, 16), nc = ListAt(spec + MOD_CTL, MOD_CTL_EACH, con, 64);
     if (t.nBody < 2 || nh < 1 || na < 0 || nx < 0 || nc < 2 || !Rd(spec + 0x20, bod) || !Rd(spec + 0x28, be) || be <= bod || (be - bod) % t.nBody) return t;
     size_t bs = (be - bod) / t.nBody; auto is = [](const std::string& n, std::initializer_list<const char*> l) { for (const char* s : l) if (n == s) return true; return false; };
     auto has = [](const std::string& n, std::initializer_list<const char*> l) { for (const char* s : l) if (n.find(s) != std::string::npos) return true; return false; };

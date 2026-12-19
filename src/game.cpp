@@ -458,7 +458,7 @@ void OnTick(uintptr_t site) {
         bool atOk = CallPos(m, at) && std::isfinite(at[0]) && std::isfinite(at[2]);
         const Spec* sp = SpecOf(nm); ModTruck* mt = sp ? nullptr : ModTruckAt(m, nm);
         if (mt && mt->ok) {
-            Pose f, r, bd; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + 0xE0 * (uintptr_t)k + 0x20; };
+            Pose f, r, bd; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + MOD_BODY_EACH * (uintptr_t)k + 0x20; };
             if (Rd(m + MOD_BODIES, live) && live && ReadPose(m, at3(mt->front), f) && ReadPose(m, at3(mt->rear), r) && ReadPose(m, at3(mt->bed), bd)) {
                 o.kind = Kind::Hauler; o.p = {f.P[0] + f.R[2][0] * mt->ahead, f.P[2] + f.R[2][2] * mt->ahead}; o.y = f.P[1]; posOk = true; o.headingKnown = true; o.h = Yaw(f); o.g = mt->steer == MT_HINGE ? Wrap(Yaw(f) - Yaw(r)) : 0;
                 o.steer = mt->steer == MT_HINGE ? Obs::Steer::Hinge : mt->steer == MT_WHEELS ? Obs::Steer::Wheels : Obs::Steer::Tracks; o.bodySize = mt->size; o.geomKnown = true; o.lf = mt->lf; o.lr = mt->lr; o.maxSteer = mt->maxSteer; o.len = mt->len; o.axleBack = mt->axleBack; o.bedKnown = true; o.bedDeg = TurnBetween(r, bd); o.bedMax = mt->bedMax;
@@ -470,7 +470,7 @@ void OnTick(uintptr_t site) {
             } else o.whyNot = "its place in the game could not be read";
         } else if (mt && DiggerAt(m)) {
             // its place and heading: the house's (the swing's centre, and the way the arm points), as Steady Loader reads it (digger_glue.inl ReadDigger)
-            const ModDigger& dg = modDiggers[m]; Pose hs; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + 0xE0 * (uintptr_t)k + 0x20; };
+            const ModDigger& dg = modDiggers[m]; Pose hs; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + MOD_BODY_EACH * (uintptr_t)k + 0x20; };
             if (dg.house >= 0 && Rd(m + MOD_BODIES, live) && live && ReadPose(m, at3(dg.house), hs)) { o.p = {hs.P[0], hs.P[2]}; o.y = hs.P[1]; o.h = Yaw(hs); o.headingKnown = true; posOk = true; }
             o.kind = Kind::Excavator; o.whyNot = "an excavator: the board does not drive it, but Steady Loader works it as a job's loader (choose it as a job's loader; it sets itself up the first time)"; }
         else if (mt && !mt->why.empty() && mt->bed >= 0) o.whyNot = mt->why;
