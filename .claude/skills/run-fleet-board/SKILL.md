@@ -72,7 +72,8 @@ make -j8 build/tests
 FLEET_ONLY=goal ./build/tests       # one group: "13 checks, 0 failed" in ~20 s
 ```
 
-`./build/tests quick` runs every group but the long hauls; it took more than 10 minutes here. Groups for `FLEET_ONLY`
+`./build/tests quick` runs every group but the long hauls: 12.5 minutes here, "3461 checks, 8 failed". Those 8
+fail on main too; compare against main before blaming a change. Groups for `FLEET_ONLY`
 are in the README's developer section (team, soak, goal, fill, stuck, roller, ...).
 
 ## Gotchas
