@@ -100,7 +100,7 @@ void Survey::Loop() {
         if (!build || !s || !(page || board) || now < next + (page ? 0 : 7000)) continue;
         bool ok = false;
         try { Features(s); ok = Ground(s); Trees(s); if (ok && board && load == epoch) { try { Strips(s); } catch (...) { } MakeNav(load); } } catch (...) { ok = false; }   // (no memory for it: try again later)
-        if (ok && !told) { told = true; if (say) { char t[160]; snprintf(t, sizeof t, "survey: the ground read in %lld ms, %d x %d samples", NowMs() - now, sw, sh); say(t); } }
+        if (ok && !told) { told = true; if (say) { char t[160]; snprintf(t, sizeof t, "survey: the ground read in %lld ms, %d x %d samples, layers %s, water %s", NowMs() - now, sw, sh, cellsKnown ? "yes" : "no", waterKnown ? "yes" : "no"); say(t); } }
         next = NowMs() + (ok ? 3000 : page ? 1000 : -6000);
     }
 }
@@ -112,8 +112,11 @@ bool Survey::Ground(uint64_t s) {
     size_t n = (size_t)w * h; uint64_t cells[2], surf[2], wat[2];
     if (!Rd(g + build->gCells, cells) || !Rd(g + build->gSurface, surf) || !Rd(g + build->gWater, wat)) return false;
     ListEnds(cells, CELL); ListEnds(surf, 4); ListEnds(wat, 4);
-    if (cells[1] - cells[0] != n * CELL || surf[1] - surf[0] != n * 4) return false;
-    bool water = wat[1] - wat[0] == n * 4;
+    if (surf[1] - surf[0] != n * 4) return false;
+    // the heights are enough for the ground; the layers (what each cell is made of) and the water only where they read as a
+    // whole grid. Without the layers the ground shows as material 0 and the ore is not known (MakeNav)
+    bool layers = cells[1] - cells[0] == n * CELL, water = wat[1] - wat[0] == n * 4;
+    cellsKnown = layers; waterKnown = water;
 
     int nw = (int)(w / EVERY), nh = (int)(h / EVERY), ntw = (nw + T - 1) / T, nth = (nh + T - 1) / T;
     float st = cell * EVERY, nx0 = (ox + 0.5f) * cell, nz0 = (oz + 0.5f) * cell;
@@ -130,7 +133,8 @@ bool Survey::Ground(uint64_t s) {
         std::fill(bandBuf.begin(), bandBuf.end(), (uint8_t)0);
         for (int r = 0; r < T && ty * T + r < nh; r++) {
             size_t z = (size_t)(ty * T + r) * EVERY;
-            if (!Read(cells[0] + z * w * CELL, rowBuf.data(), rowBuf.size()) || !Read(surf[0] + z * w * 4, srBuf.data(), w * 4ull)) return false;
+            if ((layers && !Read(cells[0] + z * w * CELL, rowBuf.data(), rowBuf.size())) || !Read(surf[0] + z * w * 4, srBuf.data(), w * 4ull)) return false;
+            if (!layers) std::fill(rowBuf.begin(), rowBuf.end(), (uint8_t)0);
             if (water && !Read(wat[0] + z * w * 4, wrBuf.data(), w * 4ull)) return false;
             for (int x = 0; x < nw; x++) {
                 const uint8_t* c = rowBuf.data() + (size_t)x * EVERY * CELL; float t[4]; memcpy(t, c + CELL_THICK, 16);
@@ -234,7 +238,7 @@ void Survey::MakeNav(uint32_t load) {
     // Fast path: if no terrain tile, tree, or site generation changed since last NavGrid build, skip allocating & scanning the whole grid
     bool gridUnchanged = now.grid && gen == navGen && ver == navGroundVer && treeVer == navTreeVer;
     bool oreChanged = false;
-    if (matNames.empty()) { if (now.ore) { now.ore.reset(); oreChanged = true; } }   // (the materials not read: not known)
+    if (matNames.empty() || !cellsKnown) { if (now.ore) { now.ore.reset(); oreChanged = true; } }   // (the materials or the layers not read: not known)
     else if (!now.ore || !gridUnchanged || oreVer != navOreVer) {   // the ground's material, for ore first: at the same samples as the grid
         int k = std::max(1, (int)std::lround(1.0 / step)); auto o = std::make_shared<OreGrid>();
         o->w = sw / k; o->h = sh / k; o->step = step * k; o->x0 = x0; o->z0 = z0; o->mats = matNames; size_t n = (size_t)o->w * o->h;

@@ -41,6 +41,7 @@ private:
     void Loop(); void MakeNav(uint32_t load); bool Strips(uint64_t s);
     bool Ground(uint64_t s); bool Trees(uint64_t s); bool Features(uint64_t s); std::string Layers(const std::string& query) const;
     void* proc = nullptr; void (*say)(const char*) = nullptr; bool told = false;
+    bool cellsKnown = false, waterKnown = false;   // what the last ground read found besides the heights (only the survey thread)
     std::thread th; std::atomic<bool> run{false}; std::atomic<uintptr_t> site{0}; std::atomic<long long> askedAt{-1000000};
     std::mutex mu;                   // what follows is shared with the web server's thread
     uint32_t gen = 0, ver = 0, treeVer = 0;
