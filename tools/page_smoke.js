@@ -46,16 +46,19 @@ async function main() {
   await page.goto(base + "/");
   await until("the page to be connected", () => page.evaluate(() => connected && S.machines.length > 0));
   ok(true, "the page connects and lists " + (await page.evaluate(() => S.machines.length)) + " machines");
+  await sleep(500); if (await page.locator("#modal.show").count()) { await page.keyboard.press("Escape"); await sleep(200); }   // the welcome on a new site: away with it, as a player would
   // the view: the yard, the loader and the ground west of them, about 2 px a metre
   await page.evaluate(() => { view.cx = -10; view.cz = -50; view.s = 2.4; view.fitted = true; });
   await sleep(300);
   const at = async (x, z) => { const p = await page.evaluate(([x, z]) => { const r = document.getElementById("map").getBoundingClientRect(), s = toS(x, z); return [r.left + s[0], r.top + s[1]]; }, [x, z]); return { x: p[0], y: p[1] }; };
   const click = async (x, z) => { const p = await at(x, z); await page.mouse.click(p.x, p.y); await sleep(120); };
   const drag = async (a, b) => { const p = await at(a[0], a[1]), q = await at(b[0], b[1]); await page.mouse.move(p.x, p.y); await page.mouse.down(); for (let i = 1; i <= 8; i++) { await page.mouse.move(p.x + (q.x - p.x) * i / 8, p.y + (q.y - p.y) * i / 8); await sleep(20); } await page.mouse.up(); await sleep(300); };
-  // a tool's button; the place tools sit under Places (its menu opens first)
-  const tool = async (t) => { const b = page.locator(`[data-tool="${t}"]`).first(); if (!(await b.isVisible())) { await page.click("#placesBtn"); await sleep(120); } await b.click(); await sleep(150); };
+  // a tool's button: in Plan every tool has its own; in Run the place tools sit under Places (its menu opens first)
+  const ws = async (w) => { await page.click(`#ws [data-ws="${w}"]`); await sleep(200); };
+  const tool = async (t) => { const vis = () => page.locator(`[data-tool="${t}"]:visible`).first(); if (!(await vis().count())) { await page.click("#placesBtn"); await sleep(120); } await vis().click(); await sleep(150); };
 
-  // 1. a road: click along it, Enter to finish
+  // 1. a road, in Plan: click along it, Enter to finish
+  await ws("plan");
   await tool("road");
   for (const [x, z] of [[60, -45], [20, -50], [-20, -65], [-60, -85]]) await click(x, z);
   await page.keyboard.press("Enter");
@@ -70,8 +73,9 @@ async function main() {
   const job = s.jobs[0];
   ok(job.loader === "large_loader_2" && s.places.some((p) => p.kind === "load"), `dig here: ${job.name} for ${job.loader}, with a load spot`);
 
-  // 3. a dump spot, dragged the way the trucks drive in: with the Jobs tab open it becomes the job's dump
-  await page.click('[data-tab="jobs"]'); await sleep(200);
+  // 3. a dump spot, dragged the way the trucks drive in: with the job open in Run it becomes the job's dump
+  await ws("run");
+  await page.click(`#pane [data-tjob="${job.id}"]`); await sleep(200);
   await tool("dump");
   await drag([-70, -100], [-76, -110]);
   s = await until("the dump spot", async () => { const s = await state(); return s.places.some((p) => p.kind === "dump") ? s : null; });
@@ -81,7 +85,7 @@ async function main() {
 
   // 4. trucks on the job, and Start
   await tool("select");
-  await page.click('[data-tab="jobs"]'); await sleep(200);
+  await page.click(`#pane [data-tjob="${job.id}"]`); await sleep(200);
   for (const t of ["hauler_2", "hauler_3"]) { const b = page.locator(`[data-jtruck="${t}"]`).first(); await b.click(); await sleep(250); }
   j = await until("the trucks on the job", async () => { const j = (await state()).jobs.find((x) => x.id === job.id); return j.trucks.length >= 2 ? j : null; });
   ok(j.trucks.length === 2, "two haulers put on the job: " + j.trucks.join(", "));
@@ -102,11 +106,12 @@ async function main() {
   await page.click("#stopall"); await sleep(600);
   s = await state(); ok(s.jobs.every((x) => !x.active), "STOP ALL stops the job");
 
-  // 7. the dark theme, and Settings in its window
-  await page.evaluate(() => { setTheme("dark"); openSettings(); }); await sleep(400);
-  ok(await page.evaluate(() => document.documentElement.dataset.theme === "dark" && !!document.querySelector("#setBody .set-d")), "the dark theme, and Settings opens in its window");
+  // 7. the dark theme, and the Settings workspace
+  await page.click("#themeBtn"); if (await page.evaluate(() => document.documentElement.dataset.theme !== "dark")) await page.click("#themeBtn");
+  await page.keyboard.press("3"); await sleep(400);
+  ok(await page.evaluate(() => document.documentElement.dataset.theme === "dark" && !!document.querySelector("#setBody .set-d")), "the dark theme, and Settings opens as a workspace");
   if (arg("--dark")) await page.screenshot({ path: arg("--dark") });
-  await page.evaluate(() => { closeModal(); setTheme("auto"); }); await sleep(200);
+  await page.evaluate(() => { setWs("run"); setTheme("auto"); }); await sleep(200);
 
   if (arg("--shot")) await page.screenshot({ path: arg("--shot") });
   ok(errors.length === 0, "no console errors" + (errors.length ? ":\n      " + errors.join("\n      ") : ""));

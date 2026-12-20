@@ -17,622 +17,745 @@ function setTheme(t) { if (t) { if (t === "auto") delete localStorage.fbTheme; e
 themeDark.addEventListener("change", () => setTheme()); addEventListener("storage", (e) => { if (e.key === "fbTheme") setTheme(); }); setTheme();
 </script>
 <style>
-/* The look, in variables. New rules take every colour from here, so that they follow the light and the dark theme by themselves.
-   Backgrounds  --paper page · --panel side panel · --surface card, field, menu · --surface2 (= --paper2) inset box, hover · --press held down · --float card over the map
-   Text         --ink main · --ink2 second · --ink3 quiet (all read at 4.5:1 or better on the backgrounds above) · --link
-   Lines        --rule · --rule2 (stronger: fields, buttons)
-   Meaning      --ok --warn --bad (dots, icons, edges) · --ok-ink --warn-ink --bad-ink (words) · --ok-soft --warn-soft --bad-soft (backgrounds)
-                --ok-line --warn-line --bad-line (borders on soft) · --ok-fill --bad-fill (solid buttons: always with white words)
-   Picked       --accent (blue: focus, what is selected) · --accent2 (= --accent-soft) · --accent-line · --brand (orange, sparingly)
-   Solid button --ink behind --on-ink (never behind plain white: --ink turns light in the dark theme)
-   Dark bits    --bar --bar2 --bar3 --bar-ink --bar-ink2 (top bar, hint, tooltip and toasts: dark in both themes)
-   Sizes        --fs-xs 11 --fs-s 12 --fs-m 13 --fs-l 15 --fs-xl 20 · --r-s 6 --r-m 8 --r-l 12 --r-full · --sp1 4 --sp2 8 --sp3 12 --sp4 16 · --shadow-s --shadow --shadow-l · --ease
-   No transitions inside #pane: it is redrawn up to 4 times a second, and a fresh button under the pointer would fade in each time. */
+/* Fleet Board's look (06-build-plan.md). Neutral greys, one blue accent, light and dark. Colour on screen means a machine's
+   state or an alert. Panels are docked and split by 1 px rules; only what floats over the map has a shadow.
+   Backgrounds --paper window, map paper · --panel docked panels · --surface fields, buttons · --surface2 hover, inset · --press pressed · --float over the map · --bar app and status bars
+   Text       --ink value · --ink2 label · --ink3 caption (4.5:1 or better on the backgrounds above)
+   Lines      --rule between panels · --rule2 field and button borders
+   Meaning    --ok --warn --bad (dots, edges) · --*-ink (words) · --*-soft (backgrounds) · --*-line (borders on soft) · --bad-fill (STOP ALL)
+   Accent     --accent (selected, focus, active tool, primary button) · --accent-soft · --accent-line
+   States     --st-move --st-work --st-wait --st-stuck --st-idle (machines only), --st-on (glyph on a state colour)
+   No transitions inside the tree, the inspector or the dock: they are redrawn four times a second. */
 :root {
   color-scheme: light;
-  --paper: #f3efe6; --paper2: #ece7dc; --ink: #26231d; --ink2: #575044; --ink3: #696153; --rule: #ddd6c8; --rule2: #cbc2b0;
-  --panel: #fbf9f4; --surface: #fff; --surface2: var(--paper2); --press: #e0d9cb; --float: rgba(251,249,244,.96); --on-ink: #fff; --ink-hover: #413c32; --link: #1f5a99;
-  --accent: #2a67a8; --accent2: #e8eff7; --accent-soft: var(--accent2); --accent-line: #b5cde6; --brand: #e8702a; --focus: var(--accent);
-  --ok: #2e8b57; --ok-ink: #1d6840; --ok-soft: #e4f3ea; --ok-line: #b5dcc5; --ok-fill: #25774a; --ok-fill2: #1d6840;
-  --warn: #c98a12; --warn-ink: #6b4b00; --warn-soft: #fff5dd; --warn-line: #ecd59f;
-  --bad: #c0392b; --bad-ink: #a52d20; --bad-soft: #fcedea; --bad-line: #eab9b1; --bad-fill: #c0392b; --bad-fill2: #a52d20;
-  --dig: #8a5a2b; --load: #2f6fb3; --dump: #d0702a; --park: #6b6f76; --fill: #a8762e;
-  --loader: #f2b705; --hauler: #e8702a; --truck: #2a9d8f; --dozer: #8a9a1e; --excavator: #b5651d; --other: #9aa0a6; --person: #2b2b2b;
-  --bar: #26231d; --bar2: #3a362e; --bar3: #4b463c; --bar-line: #5a5447; --bar-ink: #f3efe6; --bar-ink2: #c9c0ae; --pop: rgba(38,35,29,.95); --pop-line: rgba(255,255,255,.12);
-  --idle: #a89f8d; --edge: rgba(0,0,0,.25); --scroll: #cbc2b0; --veil: rgba(30,25,15,.4);
-  --shadow-s: 0 1px 2px rgba(40,30,10,.06); --shadow: 0 1px 2px rgba(40,30,10,.08), 0 4px 14px rgba(40,30,10,.09); --shadow-l: 0 2px 6px rgba(40,30,10,.1), 0 12px 36px rgba(40,30,10,.2);
-  --fs-xs: 12px; --fs-s: 13px; --fs-m: 14px; --fs-l: 15.5px; --fs-xl: 20px; --r-s: 6px; --r-m: 8px; --r-l: 12px; --r-full: 99px;
-  --sp1: 4px; --sp2: 8px; --sp3: 12px; --sp4: 16px; --ease: .12s ease-out;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 14px; line-height: 1.35; color: var(--ink);
+  --paper: #eceeef; --paper2: #e9ebed; --panel: #f5f6f7; --surface: #ffffff; --surface2: #e9ebed; --press: #dcdfe3; --float: rgba(255,255,255,.97); --bar: #e2e4e7; --veil: rgba(20,24,30,.32);
+  --ink: #1c1e22; --ink2: #474c54; --ink3: #626871; --on-ink: #fff; --on-accent: #fff; --link: #0b5fb5;
+  --rule: #d8dbdf; --rule2: #b4b9c0;
+  --accent: #0b6bcb; --accent-hover: #095aab; --accent-soft: #dcebfa; --accent2: var(--accent-soft); --accent-line: #8fbdea; --focus: #0b6bcb;
+  --ok: #008a6e; --ok-ink: #00664f; --ok-soft: #dcf1ec; --ok-line: #9fd5c7; --ok-fill: #007a61; --ok-fill2: #00664f;
+  --warn: #c98500; --warn-ink: #6f4a00; --warn-soft: #fbf0d6; --warn-line: #e7cf94;
+  --bad: #d92b39; --bad-ink: #a81623; --bad-soft: #fbe3e5; --bad-line: #efb1b7; --bad-fill: #c81e2c; --bad-fill2: #a81623;
+  --st-move: #257de0; --st-work: #008a6e; --st-wait: #c98500; --st-stuck: #d92b39; --st-idle: #afb3b9; --st-on: #ffffff;
+  --dig: #8a5a2b; --load: #2f6fb3; --dump: #c4601c; --fill: #96691f; --park: #5d626a; --ore: #7d4bb3; --way: #c2306f; --keepout: #c62828;
+  --map: #eceeef; --map-grid: rgba(28,30,34,.07); --map-grid2: rgba(28,30,34,.14);
+  --idle: #afb3b9; --edge: rgba(0,0,0,.22); --scroll: #b4b9c0;
+  --fs-xs: 11px; --fs-s: 12px; --fs-m: 13px; --fs-l: 15px; --fs-xl: 20px;
+  --sp1: 4px; --sp2: 8px; --sp3: 12px; --sp4: 16px; --sp5: 24px;
+  --r-s: 3px; --r-m: 4px; --r-l: 6px; --r-full: 99px;
+  --h-ctl: 24px; --h-row: 24px; --h-app: 32px; --h-tool: 56px; --h-status: 22px; --w-browser: 248px; --w-insp: 320px; --h-dock: 112px;
+  --shadow-s: 0 1px 2px rgba(20,24,30,.10); --shadow: 0 1px 2px rgba(20,24,30,.10), 0 4px 12px rgba(20,24,30,.12); --shadow-l: 0 2px 6px rgba(20,24,30,.12), 0 12px 32px rgba(20,24,30,.20);
+  --ease: .1s ease-out;
+  --k1: #257de0; --k2: #e0732f; --k3: #00a383; --k4: #d69a00; --k5: #c8578c; --k6: #5d626a;
+  font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif; font-size: 12px; line-height: 16px; color: var(--ink);
 }
 :root[data-theme=dark] {
   color-scheme: dark;
-  --paper: #1b1915; --paper2: #353129; --ink: #f0eadd; --ink2: #c9c1b1; --ink3: #aca391; --rule: #3e3a31; --rule2: #575145;
-  --panel: #211f1a; --surface: #2a2721; --press: #423d33; --float: rgba(33,31,26,.95); --on-ink: #211f1a; --ink-hover: #d6cfbf; --link: #8fbdf0;
-  --accent: #7db0ea; --accent2: #26384c; --accent-line: #41607f; --brand: #f08a4b;
-  --ok: #4fbd80; --ok-ink: #8fdcb0; --ok-soft: #1f3a2b; --ok-line: #35634a;
-  --warn: #e0a63a; --warn-ink: #f3cf85; --warn-soft: #3d311a; --warn-line: #675228;
-  --bad: #ee7565; --bad-ink: #f7a296; --bad-soft: #452621; --bad-line: #77413a;
-  --bar: #15130f; --bar2: #2a2721; --bar3: #3d382f; --bar-line: #4a453a; --pop: rgba(21,19,15,.95);
-  --idle: #857d6e; --edge: rgba(255,255,255,.22); --scroll: #575145; --veil: rgba(0,0,0,.55);
-  --shadow-s: 0 1px 2px rgba(0,0,0,.25); --shadow: 0 1px 2px rgba(0,0,0,.3), 0 4px 14px rgba(0,0,0,.3); --shadow-l: 0 2px 6px rgba(0,0,0,.35), 0 12px 36px rgba(0,0,0,.5);
+  --paper: #1b1c1e; --paper2: #36383d; --panel: #26272b; --surface: #2e3034; --surface2: #36383d; --press: #42454b; --float: rgba(38,39,43,.97); --bar: #202124; --veil: rgba(0,0,0,.55);
+  --ink: #e7e8ea; --ink2: #b7bac0; --ink3: #979ba3; --on-ink: #1b1c1e; --link: #7db4f5;
+  --rule: #3a3c41; --rule2: #54575e;
+  --accent: #2870cf; --accent-hover: #3a82e0; --accent-soft: #1f3350; --accent-line: #3b659b; --focus: #6aa9f5;
+  --ok: #09aa9f; --ok-ink: #5fd4c9; --ok-soft: #173533; --ok-line: #24605b; --ok-fill: #0a8078; --ok-fill2: #086a63;
+  --warn: #c69609; --warn-ink: #ecc763; --warn-soft: #3a3013; --warn-line: #6b5717;
+  --bad: #f16b7d; --bad-ink: #f79aa6; --bad-soft: #43222a; --bad-line: #7a3a45; --bad-fill: #c9303f; --bad-fill2: #a82431;
+  --st-move: #3589fc; --st-work: #09aa9f; --st-wait: #c69609; --st-stuck: #f16b7d; --st-idle: #666b73; --st-on: #111214;
+  --dig: #c08a55; --load: #6aa5e6; --dump: #e68a4a; --fill: #c9984f; --park: #9a9fa7; --ore: #a985dc; --way: #e36a9d; --keepout: #ef6b6b;
+  --map: #1b1c1e; --map-grid: rgba(231,232,234,.06); --map-grid2: rgba(231,232,234,.12);
+  --idle: #666b73; --edge: rgba(255,255,255,.22); --scroll: #54575e;
+  --shadow-s: 0 1px 2px rgba(0,0,0,.4); --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 12px rgba(0,0,0,.4); --shadow-l: 0 2px 6px rgba(0,0,0,.45), 0 12px 32px rgba(0,0,0,.55);
+  --k1: #3589fc; --k2: #e68a4a; --k3: #09aa9f; --k4: #c69609; --k5: #e36a9d; --k6: #9a9fa7;
 }
+/* ---- base */
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); }
-button { font: inherit; color: inherit; }
-a { color: var(--link); text-underline-offset: 2px; text-decoration-thickness: 1px; } a:hover { text-decoration-thickness: 2px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--link); text-underline-offset: 2px; }
 code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .93em; overflow-wrap: anywhere; }
-input[type=checkbox] { accent-color: var(--ink); cursor: pointer; }
-:where(button, a, input, select, label, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+kbd { font: inherit; font-size: 10px; line-height: 12px; color: var(--ink3); border: 1px solid var(--rule2); border-radius: 2px; padding: 0 3px; white-space: nowrap; }
+input[type=checkbox] { accent-color: var(--accent); cursor: pointer; }
+:where(button, a, input, select, textarea, summary, label, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
-#app { display: grid; grid-template-columns: 340px 1fr; grid-template-rows: 52px 1fr; height: 100%; }
-/* top bar */
-#top { --focus: #ffd479; grid-column: 1 / 3; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: var(--bar); color: var(--bar-ink); }
-#brand { display: flex; align-items: baseline; gap: 8px; min-width: 316px; }
-#brand b { font-size: 17px; letter-spacing: .2px; }
-#brand span { color: var(--bar-ink2); font-size: var(--fs-s); }
-.conn { width: 9px; height: 9px; border-radius: 50%; background: #8a8373; display: inline-block; margin-right: 7px; vertical-align: 1px; }
-.conn.on { background: #46c37b; box-shadow: 0 0 0 3px rgba(70,195,123,.22); } .conn.off { background: #e8604f; box-shadow: 0 0 0 3px rgba(232,96,79,.25); }
-#tools { display: flex; gap: 2px; background: var(--bar2); border-radius: 10px; padding: 3px; }
-.tool { border: 0; background: transparent; color: #e9e3d6; padding: 6px 10px; border-radius: 7px; cursor: pointer; display: flex; gap: 6px; align-items: center; white-space: nowrap; transition: background var(--ease), color var(--ease); }
-.tool:hover { background: var(--bar3); color: #fff; } .tool:active { background: var(--bar-line); } .tool.on { background: #f3efe6; color: #26231d; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
-.tool kbd { font: 600 11px/1.4 system-ui, sans-serif; opacity: .75; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
-.sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-#tools .sw { box-shadow: 0 0 0 1px rgba(255,255,255,.2); }
-#topright { margin-left: auto; display: flex; gap: 8px; align-items: center; }
-.tbtn { border: 1px solid var(--bar-line); background: var(--bar2); color: var(--bar-ink); padding: 6px 10px; border-radius: var(--r-m); cursor: pointer; transition: background var(--ease); }
-.tbtn:hover { background: var(--bar3); } .tbtn:active { background: var(--bar-line); } .tbtn.on { background: #f3efe6; color: #26231d; }
-#stopall { background: var(--bad-fill); border: 0; color: #fff; font-weight: 700; padding: 8px 16px; border-radius: var(--r-m); cursor: pointer; letter-spacing: .5px; box-shadow: 0 0 0 1px rgba(255,255,255,.22) inset; transition: background var(--ease); }
-#stopall:hover { background: #d04535; } #stopall:active { background: #8f281c; }
-#status { font-size: var(--fs-s); color: #d6cfbf; white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* side panel */
-#side { background: var(--panel); border-right: 1px solid var(--rule); display: flex; flex-direction: column; min-height: 0; }
-#tabs { display: flex; border-bottom: 1px solid var(--rule); }
-.tab { flex: 1; border: 0; background: transparent; padding: 11px 4px 9px; cursor: pointer; color: var(--ink2); border-bottom: 2px solid transparent; margin-bottom: -1px; font-weight: 600; font-size: var(--fs-m); transition: color var(--ease), background var(--ease), border-color var(--ease); }
-.tab:hover { color: var(--ink); background: var(--paper2); } .tab:active { background: var(--press); } .tab.on { color: var(--ink); border-bottom-color: var(--brand); } .tab.on:hover { background: none; }
-.tab .n { font-weight: 500; color: var(--ink3); font-size: var(--fs-xs); margin-left: 4px; font-variant-numeric: tabular-nums; }
-#pane { overflow: auto; flex: 1; padding: 12px 12px 20px; }
-h3 { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .7px; color: var(--ink3); margin: 18px 2px 6px; font-weight: 700; }
-h3:first-child { margin-top: 2px; }
-.row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--r-m); cursor: pointer; }
-.row:hover { background: var(--paper2); } .row:active { background: var(--press); } .row.sel { background: var(--accent2); box-shadow: inset 0 0 0 1px var(--accent-line); }
-.row .nm { font-weight: 600; } .row .sub { font-size: var(--fs-s); color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .grow { flex: 1; min-width: 0; } .row .right { font-size: var(--fs-s); color: var(--ink3); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dot { width: 12px; height: 12px; border-radius: 4px; flex: none; border: 1px solid var(--edge); }
-.chip { display: inline-flex; align-items: center; gap: 5px; border-radius: var(--r-full); padding: 2px 9px; font-size: var(--fs-s); font-weight: 600; line-height: 1.4; background: var(--paper2); color: var(--ink2); border: 1px solid var(--rule); white-space: nowrap; }
-.chip.go { background: var(--ok-soft); border-color: var(--ok-line); color: var(--ok-ink); } .chip.wait { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn-ink); } .chip.bad { background: var(--bad-soft); border-color: var(--bad-line); color: var(--bad-ink); }
-.chip .x { cursor: pointer; opacity: .7; margin-left: 2px; } .chip .x:hover { opacity: 1; }
-.card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-l); padding: 12px; margin: 8px 0; box-shadow: var(--shadow-s); }
-.card.active { border-color: var(--ok-line); box-shadow: 0 0 0 2px var(--ok-soft), var(--shadow-s); }
-.card h4 { margin: 0 0 8px; font-size: var(--fs-l); line-height: 1.3; display: flex; align-items: center; gap: 8px; }
-.card h4 input, .card h4 input[type=text] { font: inherit; font-weight: 700; border: 1px solid transparent; background: transparent; padding: 1px 4px; border-radius: var(--r-s); width: 100%; min-height: 0; color: var(--ink); }
-.card h4 input:hover { border-color: var(--rule2); } .card h4 input:focus { border-color: var(--accent); outline: none; background: var(--surface); }
-.kv { display: grid; grid-template-columns: 82px 1fr; gap: 4px 8px; align-items: center; font-size: var(--fs-m); margin: 6px 0; font-variant-numeric: tabular-nums; }
-.kv > span:nth-child(odd) { color: var(--ink3); font-size: var(--fs-s); }
-.kv label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; min-height: 24px; } .kv label input { margin: 0; }
-/* buttons: .pri the one to press next · .go starts work · plain the rest · .danger takes something away */
-.btn { border: 1px solid var(--rule2); background: var(--surface); color: var(--ink); padding: 6px 12px; border-radius: var(--r-m); cursor: pointer; font-size: var(--fs-m); font-weight: 500; line-height: 1.35; }
-.btn:hover { background: var(--paper2); } .btn:active { background: var(--press); } a.btn, label.btn { text-decoration: none; color: var(--ink); display: inline-block; } .btn:disabled, .btn:disabled:hover { opacity: .5; cursor: not-allowed; }
-.btn.pri { background: var(--ink); color: var(--on-ink); border-color: var(--ink); font-weight: 600; } .btn.pri:hover { background: var(--ink-hover); border-color: var(--ink-hover); } .btn.pri:active { background: var(--ink2); }
-.btn.go { background: var(--ok-fill); color: #fff; border-color: var(--ok-fill); font-weight: 600; } .btn.go:hover { background: var(--ok-fill2); border-color: var(--ok-fill2); } .btn.go:active { background: #15502f; }
-.btn.danger { color: var(--bad-ink); } .btn.danger:hover { background: var(--bad-soft); border-color: var(--bad-line); } .btn.danger:active { background: var(--bad-line); color: var(--ink); } .btn.sm { padding: 3px 9px; font-size: var(--fs-s); } .btn.pick { padding: 3px 7px; }
-.btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
-select, input[type=number], input[type=text] { font: inherit; font-size: var(--fs-m); padding: 4px 7px; min-height: 28px; border: 1px solid var(--rule2); border-radius: var(--r-s); background: var(--surface); color: var(--ink); min-width: 0; font-variant-numeric: tabular-nums; }
-select:hover, input[type=number]:hover, input[type=text]:hover { border-color: var(--ink3); }
-select:focus, input[type=number]:focus, input[type=text]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-line); }
-select:disabled, input:disabled { opacity: .55; cursor: not-allowed; } ::placeholder { color: var(--ink3); opacity: 1; }
-select { max-width: 100%; cursor: pointer; }
-.field { display: flex; gap: 6px; align-items: center; }
-.field select { flex: 1; }
-.muted { color: var(--ink3); font-size: var(--fs-s); line-height: 1.45; } .small { font-size: var(--fs-s); }
-.loaderline.light { background: var(--warn-soft); } .loaderline .fl-bar { max-width: 220px; }
-.loaderline { font-size: var(--fs-s); color: var(--ink2); background: var(--paper); border-radius: var(--r-m); padding: 7px 9px; margin-top: 8px; }
-.empty { color: var(--ink3); text-align: center; padding: 28px 12px; line-height: 1.5; }
-.stat { display: flex; gap: 14px; margin-top: 6px; } .stat div { font-size: var(--fs-s); color: var(--ink3); } .stat b { display: block; font-size: 18px; color: var(--ink); font-variant-numeric: tabular-num)FBPAGE",
-    R"FBPAGE(s; }
-.trip { border: 1px solid var(--accent-line); background: var(--accent2); border-radius: var(--r-m); padding: 8px 10px; margin: 8px 0 2px; display: flex; align-items: center; gap: 10px; font-size: var(--fs-m); } .trip .grow { flex: 1; min-width: 0; } .trip b { display: block; overflow: hidden; text-overflow: ellipsis; } .trip .btn { flex: none; }
-.note { font-size: var(--fs-s); line-height: 1.45; color: var(--warn-ink); background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: var(--r-m); padding: 8px 10px; margin-top: 8px; }
-/* sidebar, second look */
-.sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 0 12px; }
-.sum div { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-m); padding: 7px 10px; font-size: var(--fs-s); color: var(--ink2); line-height: 1.25; }
-.sum b { display: block; font-size: var(--fs-xl); color: var(--ink); font-variant-numeric: tabular-nums; } .sum .hot { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn-ink); } .sum .hot b { color: var(--warn-ink); }
-.need { background: var(--warn-soft); border: 1px solid var(--warn-line); border-left: 4px solid var(--warn); border-radius: var(--r-m); padding: 9px 10px; margin: 8px 0; font-size: var(--fs-m); line-height: 1.4; }
-.need .for { font-weight: 400; color: var(--ink2); margin-left: 6px; font-size: var(--fs-s); }
-.need.bad { background: var(--bad-soft); border-color: var(--bad-line); border-left-color: var(--bad); } .need b { display: block; } .need .btns { margin-top: 8px; }
-.row { min-height: 46px; } .row .qs { opacity: 0; } .row:hover .qs, .row:focus-within .qs, .row.sel .qs { opacity: 1; } @media (hover: none) { .row .qs { opacity: 1; } }
-.row .pil, .tr .pil { font-size: var(--fs-s); color: var(--ink2); } .pil { display: inline-flex; align-items: baseline; gap: 6px; } .pil::before { content: ""; flex: none; position: relative; top: -1px; width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
-.row .sub .pil { display: block; overflow: hidden; text-overflow: ellipsis; } .row .sub .pil::before { display: inline-block; margin-right: 6px; }
-.pil.go::before { background: var(--ok); } .pil.wait::before { background: var(--warn); } .pil.bad::before { background: var(--bad); } .pil.you::before { background: var(--accent); }
-.fold { width: 100%; border: 0; background: none; text-align: left; cursor: pointer; padding: 9px 4px; margin-top: 10px; border-top: 1px solid var(--rule); color: var(--ink2); font-size: var(--fs-s); font-weight: 600; display: flex; gap: 6px; }
-.fold::before { content: "\25B8"; color: var(--ink3); } .fold[aria-expanded=true]::before { content: "\25BE"; } .fold .r { margin-left: auto; font-weight: 400; color: var(--ink3); font-variant-numeric: tabular-nums; } .fold:hover { color: var(--ink); }
-.card .fold { margin: 10px 0 0; padding: 8px 2px 4px; } .dim .nm { font-weight: 500; color: var(--ink2); }
-.say { font-size: 13.5px; line-height: 1.4; margin: 2px 0 8px; display: flex; gap: 8px; align-items: baseline; } .say .pil { flex: none; font-weight: 600; font-size: var(--fs-s); color: var(--ink); }
-.tiles { display: flex; gap: 6px; margin: 8px 0; } .tiles div { flex: 1; background: var(--paper); border-radius: var(--r-m); padding: 6px 9px; font-size: var(--fs-s); color: var(--ink2); } .tiles b { display: block; font-size: 16px; color: var(--ink); font-variant-numeric: tabular-nums; } .tiles b small { font-size: var(--fs-s); font-weight: 500; color: var(--ink2); }
-.flow { display: grid; grid-template-columns: 1fr 22px 1fr; align-items: stretch; margin: 10px 0; } .flow .arr { align-self: center; text-align: center; color: var(--ink3); }
-.flow .st { border: 1px solid var(--rule); border-top: 3px solid var(--c); border-radius: var(--r-m); padding: 7px 9px; min-width: 0; font-size: var(--fs-s); color: var(--ink2); } .flow .st b { display: block; font-size: 13.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .flow .st.none { border-style: dashed; border-color: var(--rule2); } .flow .st.none b { color: var(--ink3); font-weight: 500; }
-.tr { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--rule); font-size: var(--fs-m); } .tr .grow { flex: 1; min-width: 0; } .tr .sub { font-size: var(--fs-s); color: var(--ink2); } .tr .x { border: 0; background: none; cursor: pointer; color: var(--ink3); padding: 3px 8px; font-size: 15px; border-radius: var(--r-s); } .tr .x:hover { color: var(--bad-ink); background: var(--bad-soft); }
-.btn:focus-visible, .fold:focus-visible, .tab:focus-visible, .tool:focus-visible, .row:focus-visible, .tr .x:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; } .tab:focus-visible, .fold:focus-visible, .row:focus-visible { outline-offset: -2px; border-radius: var(--r-s); }
-/* map */
-#mapwrap { position: relative; min-width: 0; min-height: 0; }
-canvas#ground { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
-#layers { position: absolute; top: 12px; right: 12px; width: 206px; background: var(--float); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow); font-size: var(--fs-s); overflow: hidden; }
-#layerHead { width: 100%; border: 0; background: none; text-align: left; font-weight: 700; padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; transition: background var(--ease); } #layerHead:hover { background: var(--paper2); } #layerHead:focus-visible { outline-offset: -2px; } #layerHead::after { content: "\25B4"; color: var(--ink3); } .shut #layerHead::after { content: "\25BE"; }
-#layers.shut { width: 96px; } #layers.shut #layerList { display: none; }
-#layerList { padding: 2px 12px 10px; } #layerList label { display: flex; align-items: center; gap: 7px; padding: 3px 0; cursor: pointer; } #layerList input { margin: 0; accent-color: var(--ink); }
-#layerList em { margin-left: auto; font-style: normal; color: var(--ink3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
-.k { width: 16px; height: 11px; border-radius: 3px; flex: none; border: 1px solid var(--edge); } .k-relief { background: linear-gradient(135deg,#efe3c0,#8d7a63); } .k-contours { background: repeating-linear-gradient(0deg,#f3ead4 0 2px,#8a5c32 2px 3px); } .k-trees { background: #4d7547; } .k-water { background: #5c9dbf; }
-.k-ore { background: linear-gradient(90deg,#b8401c 50%,#1f5fc4 50%); } .k-built, .rd { background: #f6d27a; border-color: #4a2c10; } .rd { width: 16px; height: 9px; border-radius: 3px; flex: none; border: 1px solid #4a2c10; display: inline-block; position: relative; } .rd.two { height: 12px; } .rd.two::after { content: ""; position: absolute; left: 2px; right: 2px; top: 4.5px; border-top: 1px dashed #4a2c10; } .rd.exact::after { content: ""; position: absolute; left: 2px; right: 2px; top: 3px; border-top: 1.5px solid #4a2c10; } .k-sell { background: #1d7a46; }
-.lb3 { display: inline-block; font-size: 11px; font-weight: 600; line-height: 15px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--rule2); color: var(--ink2); background: var(--surface); white-space: nowrap; } .lb3.exact { border-color: var(--accent-line); color: var(--accent); } .lb3.two { border-style: dashed; }
-.btn.sm.on3 { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); } .k-keepout { background: repeating-linear-gradient(135deg,#c62828 0 2px,#f6d6d6 2px 5px); } .k-machines { background: #9aa0a6; } .k-grid { background: var(--surface); }
-.ores { border-top: 1px solid var(--rule); margin-top: 6px; padding-top: 6px; } .ores span { display: flex; align-items: center; gap: 7px; padding: 2px 0; } .ores i { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--edge); }
-.ramp { height: 8px; border-radius: 4px; margin-top: 8px; background: linear-gradient(90deg,#99b98b,#b8cc99,#dadcaa,#ead7a4,#debc8a,#c8a27c,#e8e0d6); } .rampt { display: flex; justify-content: space-between; color: var(--ink3); font-size: var(--fs-xs); margin-top: 3px; font-variant-numeric: tabular-nums; }
-#north { position: absolute; left: 14px; top: 14px; width: 38px; height: 38px; border-radius: 50%; background: var(--float); border: 1px solid var(--rule); box-shadow: var(--shadow); pointer-events: none; } #banner.show ~ #north, #banner.show ~ #layers { top: 70px; }
-canvas#map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
-canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbing; } canvas#map.pointer { cursor: pointer; } canvas#map.move { cursor: move; }
-#hint { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: var(--pop); color: var(--bar-ink); padding: 8px 14px; border-radius: var(--r-m); font-size: var(--fs-m); line-height: 1.45; pointer-events: none; box-shadow: var(--shadow), 0 0 0 1px var(--pop-line); max-width: 80%; text-align: center; }
-#hint:empty { display: none; }
-#hint b, #hint a { color: #ffd479; }
-#log { position: absolute; left: 12px; bottom: 12px; width: min(560px, calc(100% - 200px)); background: var(--float); border: 1px solid var(--rule); border-radius: var(--r-m); box-shadow: var(--shadow); font-size: var(--fs-s); overflow: hidden; }
-#log header { display: flex; align-items: center; padding: 6px 11px; cursor: pointer; color: var(--ink2); font-weight: 600; gap: 8px; transition: background var(--ease); } #log header:hover { background: var(--paper2); color: var(--ink); }
-#log header .last { font-weight: 400; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
-#log .lines { max-height: 170px; overflow: auto; padding: 2px 11px 8px; display: none; }
-#log.open .lines { display: block; } #log.open header .last { display: none; }
-#log .ln { padding: 1.5px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } #log .ln .t { color: var(--ink3); margin-right: 8px; font-weight: 400; font-variant-numeric: tabular-nums; }
-#log .l1 { color: var(--warn-ink); } #log .l2 { color: var(--bad-ink); font-weight: 600; }
-#mapctl { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
-#mapctl .grp { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-m); box-shadow: var(--shadow); overflow: hidden; }
-#mapctl .grp button { border: 0; background: var(--surface); color: var(--ink); width: 34px; height: 32px; cursor: pointer; font-size: 16px; transition: background var(--ease), color var(--ease); } #mapctl .grp button + button { border-top: 1px solid var(--rule); }
-#mapctl .grp button:hover { background: var(--paper2); } #mapctl .grp button:active { background: var(--press); } #mapctl .grp button.on { background: var(--accent2); color: var(--accent); } #mapctl .grp button:focus-visible { outline-offset: -2px; }
-#scale { font-size: var(--fs-xs); color: var(--ink2); background: var(--float); padding: 2px 7px; border-radius: var(--r-s); font-variant-numeric: tabular-nums; } #scale span { border-color: currentColor !important; }
-#coords:empty { display: none; }
-#coords { font-size: var(--fs-xs); color: var(--ink2); background: var(--float); padding: 2px 7px; border-radius: var(--r-s); font-variant-numeric: tabular-nums; }
-#banner { position: absolute; top: 12px; left: 12px; right: 12px; background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn-ink); padding: 10px 14px; border-radius: var(--r-m); display: none; box-shadow: var(--shadow); line-height: 1.45; }
-#banner.show { display: block; }
-#tip { position: absolute; pointer-events: none; background: var(--pop); color: var(--bar-ink); font-size: var(--fs-s); padding: 6px 10px; border-radius: var(--r-m); box-shadow: var(--shadow), 0 0 0 1px var(--pop-line); display: none; white-space: nowrap; z-index: 5; line-height: 1.45; font-variant-numeric: tabular-nums; }
-#tip b { color: #fff; }
-#toasts { position: fixed; top: 62px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 30; align-items: center; }
-.toast { background: var(--bar); color: #fff; padding: 9px 14px; border-radius: var(--r-m); box-shadow: var(--shadow-l), 0 0 0 1px var(--pop-line); font-size: var(--fs-m); animation: tin .18s ease-out; }
-.toast.err { background: var(--bad-fill); }
-@keyframes tin { from { opacity: 0; transform: translateY(-6px); } }
-#menu { position: fixed; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow-l); padding: 5px; z-index: 40; display: none; min-width: 210px; }
-#menu .mi { padding: 7px 10px; border-radius: var(--r-s); cursor: pointer; display: flex; align-items: center; gap: 8px; }
-#menu { max-height: calc(100vh - 16px); overflow: auto; max-width: min(340px, 94vw); } #menu .mi.pri { font-weight: 700; } #menu .mi .r { margin-left: auto; padding-left: 14px; color: var(--ink3); font-size: var(--fs-s); font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
-#menu .no { padding: 7px 10px; color: var(--ink2); font-size: var(--fs-s); line-height: 1.4; } #menu .mi:hover { background: var(--paper2); } #menu .mi:active { background: var(--press); } #menu .sep { height: 1px; background: var(--rule); margin: 5px 4px; } #menu .mh { font-size: var(--fs-xs); font-weight: 600; color: var(--ink3); padding: 5px 10px 3px; text-transform: uppercase; letter-spacing: .6px; }
-#modal { position: fixed; inset: 0; background: var(--veil); display: none; z-index: 50; align-items: center; justify-content: center; }
-#modal.show { display: flex; }
-#modal .box { background: var(--panel); border-radius: 14px; width: min(620px, 92vw); max-height: 86vh; overflow: auto; padding: 22px 26px; box-shadow: var(--shadow-l), 0 0 0 1px var(--pop-line); line-height: 1.5; }
-#modal h2 { margin: 0 0 10px; font-size: 21px; line-height: 1.25; } #modal p { margin: 10px 0; } #modal ol { padding-left: 20px; margin: 10px 0; } #modal li { margin: 5px 0; }
-.lab { display: grid; grid-template-columns: 34px 1fr 48px; gap: 3px 6px; align-items: center; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; margin-top: 6px; }
-.lab .bar { height: 8px; background: var(--paper2); border-radius: 4px; position: relative; overflow: hidden; }
-.lab .bar i { position: absolute; top: 0; bottom: 0; background: var(--accent); }
-.lab .hot { color: var(--bad-ink); font-weight: 700; }
-@media (max-width: 1320px) { .tool kbd { display: none; } #brand { min-width: 0; } .tool { padding: 6px 8px; } }
-@media (max-width: 1080px) { #brand span, #connText { display: none; } .tool .lbl { font-size: var(--fs-s); } }
-@media (max-width: 980px) { .tool .lbl { display: none; } .tool { padding: 6px 11px; } }
-@media (max-width: 860px) {
-  #app { grid-template-columns: 1fr; grid-template-rows: 52px 1fr 42%; }
-  #side { grid-row: 3; border-right: 0; border-top: 1px solid var(--r)FBPAGE",
-    R"FBPAGE(ule); }
-  #mapwrap { grid-row: 2; } #brand, .tool kbd, .tool .lbl, #status, #coords { display: none; }
-  #top { gap: 6px; padding: 0 6px; } .tool { padding: 6px 8px; } #stopall { padding: 8px 10px; } #hint { max-width: none; width: calc(100% - 180px); min-width: 190px; padding: 7px 9px; font-size: var(--fs-s); box-sizing: border-box; } #log { width: calc(100% - 70px); bottom: 40px; }
-}
-/* ---- area 7: first use, help, settings and special states */
-#banner { line-height: 1.45; } #banner.show { display: flex; gap: 12px; align-items: flex-start; } #banner .grow { flex: 1; min-width: 0; } #banner.lost { background: var(--bad-soft); border-color: var(--bad-line); color: var(--bad-ink); }
-#banner a { color: inherit; } #banner button { border: 0; background: none; color: inherit; cursor: pointer; font-size: 17px; line-height: 1; padding: 2px 4px; opacity: .65; } #banner button:hover { opacity: 1; }
-#banner.show ~ #north, #banner.show ~ #layers, #banner.show ~ #hint { top: var(--bannerend, 70px); }
-#guide { flex: none; display: none; border-top: 1px solid var(--rule); background: var(--surface); max-height: 60%; overflow: auto; } #guide.show { display: block; }
-#guide .gh { display: flex; align-items: center; gap: 4px; padding: 2px 6px 2px 0; } #guide .gt { flex: 1; min-width: 0; border: 0; background: none; text-align: left; cursor: pointer; padding: 9px 4px 9px 14px; font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-#guide .gt::before { content: "\25B8"; color: var(--ink3); font-weight: 400; } #guide .gt[aria-expanded=true]::before { content: "\25BE"; }
-#guide .gn { margin-left: auto; font-weight: 500; font-size: var(--fs-s); color: var(--ink2); overflow: hidden; text-overflow: ellipsis; } #guide .gx { border: 0; background: none; cursor: pointer; color: var(--ink2); font-size: 16px; padding: 5px 8px; border-radius: 6px; } #guide .gx:hover { background: var(--paper2); }
-#guide .gb { height: 3px; background: var(--paper2); } #guide .gb i { display: block; height: 100%; background: var(--ok); }
-#guide ol { list-style: none; margin: 0; padding: 5px 14px 12px; } #guide li { display: flex; gap: 9px; padding: 4px 0; font-size: 13px; line-height: 1.4; color: var(--ink2); }
-#guide li > i { flex: none; width: 18px; height: 18px; border: 1.5px solid var(--rule2); border-radius: 50%; font: 700 12px/15px system-ui, sans-serif; text-align: center; color: var(--ink2); }
-#guide li.ok > i { background: var(--ok); border-color: var(--ok); color: #fff; } #guide li.now { color: var(--ink); } #guide li.now > i { border-color: var(--ink); background: var(--ink); color: var(--on-ink); } #guide li.now b { display: block; } #guide li .btns { margin: 6px 0 2px; }
-#modal .box.hp { width: min(780px, 94vw); padding: 0; display: flex; flex-direction: column; overflow: hidden; max-height: 92%; line-height: 1.5; outline: none; } #modal .box.hp.wel { width: min(600px, 94vw); }
-.hp-top { display: flex; align-items: flex-start; gap: 12px; padding: 18px 16px 12px 24px; } #modal .hp-top h2 { margin: 0; font-size: 20px; line-height: 1.35; flex: 1; } .hp-x { border: 0; background: none; font-size: 22px; line-height: 1; cursor: pointer; color: var(--ink2); padding: 3px 8px; border-radius: 7px; } .hp-x:hover { background: var(--paper2); }
-.hp-body { display: grid; grid-template-columns: 178px 1fr; min-height: 0; border-top: 1px solid var(--rule); height: 480px; } .hp-nav { background: var(--paper); border-right: 1px solid var(--rule); padding: 10px 8px; overflow: auto; }
-.hp-nav button { display: block; width: 100%; border: 0; background: none; text-align: left; padding: 8px 11px; border-radius: 8px; cursor: pointer; font-size: 13.5px; color: var(--ink2); } .hp-nav button:hover { background: var(--paper2); } .hp-nav button.on { background: var(--ink); color: var(--on-ink); font-weight: 600; }
-.hp-main { overflow: auto; padding: 16px 24px 22px; min-width: 0; min-height: 0; outline: none; } #modal .hp-main h2 { font-size: 17px; margin: 0 0 8px; } .hp-main h4 { margin: 16px 0 4px; font-size: 14px; } .hp-main p { margin: 0 0 10px; } .hp-main dl { margin: 0; } .hp-main dt { font-weight: 700; margin-top: 12px; } .hp-main dt:first-child { margin-top: 0; } .hp-main dd { margin: 2px 0 0; color: var(--ink2); }
-.hp-keys { width: 100%; border-collapse: collapse; font-size: 13.5px; } .hp-keys th { text-align: left; font-size: var(--fs-s); text-transform: uppercase; letter-spacing: .8px; color: var(--ink2); padding: 16px 0 5px; } .hp-keys tr:first-child th { padding-top: 0; } .hp-keys td { padding: 5px 0; border-top: 1px solid var(--rule); vertical-align: top; } .hp-keys td:first-child { width: 178px; padding-right: 12px; }
-.hp kbd { font: 600 12px system-ui, sans-serif; background: var(--surface); border: 1px solid var(--rule2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; color: var(--ink); white-space: nowrap; }
-.wel-in { padding: 0 24px 20px; overflow: auto; } .wel-in > p { margin: 0 0 12px; } .wel-c { display: flex; width: 100%; gap: 14px; align-items: center; text-align: left; border: 1px solid var(--rule); background: var(--surface); border-radius: 11px; padding: 12px 14px; margin: 8px 0; cursor: pointer; line-height: 1.4; }
-.wel-c:hover:not(:disabled) { border-color: var(--ink); box-shadow: var(--shadow); } .wel-c:disabled { cursor: default; background: none; color: var(--ink2); } .wel-c > span:first-child { flex: none; width: 36px; height: 36px; border-radius: 9px; display: grid; place-items: center; font-size: 18px; color: #fff; background: var(--wc); } .wel-c:disabled > span:first-child { opacity: .4; }
-.wel-c b { display: block; font-size: 15px; } .wel-c small { font-size: 13px; color: var(--ink2); } .wel-c kbd { margin-left: auto; } .wel-f { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; font-size: 13px; color: var(--ink2); } .wel-f .grow { flex: 1; min-width: 200px; }
-.hp button:focus-visible, #guide button:focus-visible, #banner button:focus-visible, .set-g button:focus-visible, .set-g label:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.set-g { background: var(--surface); border: 1px solid var(--rule); border-radius: 11px; padding: 2px 12px; font-size: 13px; } .set-r { padding: 9px 0; } .set-r + .set-r { border-top: 1px solid var(--rule); } .set-l { display: flex; align-items: center; gap: 8px; min-height: 26px; } .set-l > label { flex: 1; font-weight: 600; }
-.set-l input[type=number] { width: 68px; text-align: right; font-variant-numeric: tabular-nums; } .set-l .u { width: 30px; color: var(--ink2); font-size: var(--fs-s); } .set-l input[type=checkbox] { width: 17px; height: 17px; margin: 0; accent-color: var(--ink); flex: none; }
-.set-r p { margin: 2px 0 0; font-size: var(--fs-s); line-height: 1.42; color: var(--ink2); } .set-r .rng { color: var(--ink3); } .set-r .lnk { border: 0; background: none; padding: 0; font-size: var(--fs-s); color: var(--accent); text-decoration: underline; cursor: pointer; } .set-r .btns { margin: 6px 0 4px; } .set-r.ch input[type=number] { border-color: var(--warn); background: var(--warn-soft); }
-@media (max-width: 860px) {
-  #guide { max-height: 70%; } .hp-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } .hp-nav { display: flex; gap: 4px; border-right: 0; border-bottom: 1px solid var(--rule); padding: 7px 8px; min-width: 0; } .hp-nav button { width: auto; flex: none; white-space: nowrap; padding: 7px 10px; }
-  .hp-main { padding: 14px 16px; } .hp-top { padding: 14px 10px 10px 16px; } .wel-in { padding: 0 16px 16px; } .hp-keys td:first-child { width: 128px; } .wel-c kbd { display: none; }
-}
-/* ---- area 5: map controls, layers and the ground */
-canvas#map { touch-action: none; }
-#layers { width: 212px; max-height: calc(100% - 24px); overflow: hidden auto; scrollbar-width: thin; z-index: 3; } #layerHead { position: sticky; top: 0; background: var(--panel); z-index: 1; }
-#layers.shut { width: 92px; } #layerHead:hover { background: var(--paper2); } #layerHead:focus-visible, .spots button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.spots { display: flex; gap: 4px; margin: 1px 0 7px; } .spots button { flex: 1 1 auto; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); border-radius: 7px; padding: 4px 5px; font-size: var(--fs-s); cursor: pointer; white-space: nowrap; } .spots button:hover { background: var(--paper2); }
-.k-slope { background: linear-gradient(90deg,#f0ad2e 50%,#cf3a22 50%); }
-.k-surface { background: linear-gradient(90deg,#3f9b4f,#e0b83a,#e57b2c,#c92f1c); }
-.rclist { padding: 2px 0 6px 23px; font-size: var(--fs-s); color: var(--ink2); } .rclist .rcn { padding: 2px 0 4px; } .rclist .rcs { display: flex; align-items: center; gap: 5px; padding: 2px 0; }
-.rclist .rcs i { width: 9px; height: 9px; border-radius: 50%; flex: none; border: 1px solid var(--edge); } .rclist .rcs span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rclist button { border: 1px solid var(--rule); background: var(--paper2, #f4f1ea); border-radius: 5px; font-size: var(--fs-s); padding: 1px 5px; cursor: pointer; } .rclist button:hover { background: var(--paper, #fff); } .rclist .rcs.on span { font-weight: 700; color: var(--ink); }
-.stkey { display: flex; gap: 12px; padding: 1px 0 4px 43px; font-size: var(--fs-s); color: var(--ink2); } .stkey span { display: flex; align-items: center; gap: 5px; } .stkey i { width: 10px; height: 10px; border-radius: 2px; } .stkey .s1 { background: #f0ad2e; } .stkey .s2 { background: repeating-linear-gradient(135deg,#c92f1c 0 2px,#ea6a4a 2px 4px); }
-.ramp { position: relative; } #rampAt { display: none; position: absolute; top: -3px; width: 3px; height: 14px; margin-left: -1.5px; border-radius: 2px; background: var(--ink); box-shadow: 0 0 0 1.5px #fff; pointer-events: none; }
-#mapctl { z-index: 2; pointer-events: none; } #mapctl .grp { overflow: visible; pointer-events: auto; }
-#mapctl .grp button { position: relative; width: 36px; height: 34px; display: grid; place-items: center; padding: 0; } #mapctl .grp button:first-child { border-radius: 8px 8px 0 0; } #mapctl .grp button:last-child { border-radius: 0 0 8px 8px; }
-#mapctl svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; } #mapctl .grp button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; } #mapctl .grp button:active { background: var(--rule); }
-#mapctl button::after { content: attr(data-tip) "\2002" attr(data-key); position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%); background: rgba(38,35,29,.94); color: #f3efe6; font: 12px system-ui, sans-serif; padding: 6px 9px; border-radius: 7px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s .15s; }
-#mapctl button:focus-visible::after { opacity: 1; } @media (hover: hover) { #mapctl button:hover::after { opacity: 1; } }
-#coords, #scale { background: var(--float); box-shadow: 0 1px 2px rgba(40,30,10,.12); padding: 3px 8px; border-radius: 6px; white-space: nowrap; } #coords:empty { display: block; visibility: hidden; } #coords:empty::before { content: "\200b"; } #coords b { color: var(--ink); } #coords .xz { color: var(--ink3); }
-.stp { font-weight: 700; } #coords .s1 { color: var(--warn-ink); } #coords .s2 { color: var(--bad); } #tip .s1 { color: #ffc95c; } #tip .s2 { color: #ff9c8a; } #tip .wet { color: #a9dcf2; }
-@media (min-width: 861px) { #layers { max-height: calc(100% - 212px); } #banner.show ~ #layers { max-height: calc(100% - 270px); } }   /* it ends above the zoom buttons */
-@media (max-width: 860px) { #coords, #coords:empty { display: none; } #layers:not(.shut) { right: 58px; } #layerList label { padding: 6px 0; } .spots button { padding: 8px 6px; } #mapctl .grp button { width: 40px; height: 38px; } }
-@media (hover: none) { #coords, #coords:empty { display: none; } }
-/* ---- area 6: header, alerts and log */
-#top #brand { min-width: 0; flex: 0 1 auto; overflow: hidden; white-space: nowrap; }  #topright { flex: none; } #top #tools { flex: none; }
-#status { display: flex; align-items: center; } #status .conn { flex: none; } .conn.late { background: #e6a52c; box-shadow: 0 0 0 3px rgba(230,165,44,.25); } #siteClock { color: #9d9482; margin-left: 6px; font-variant-numeric: tabular-nums; }
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-#stopall { position: relative; z-index: 60; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 126px; min-height: 36px; white-space: nowrap; font-weight: 800; box-shadow: 0 0 0 2px rgba(255,255,255,.3) inset, 0 0 0 3px rgba(192,57,43,.35); }
-#stopall i { flex: none; width: 13px; height: 13px; background: #fff; clip-path: polygon(30% 0,70% 0,100% 30%,100% 70%,70% 100%,30% 100%,0 70%,0 30%); }
-#stopall:active { transform: translateY(1px); } #stopall:focus-visible, #alertBtn:focus-visible, #helpBtn:focus-visible { outline: 2px solid #ffd479; outline-offset: 2px; }
-#stopall.busy { background: #7d2419; } #stopall.done { background: var(--ok); box-shadow: 0 0 0 2px rgba(255,255,255,.3) inset, 0 0 0 3px rgba(46,139,87,.45); } #stopall.fail { background: #fff; color: var(--bad); box-shadow: 0 0 0 3px var(--bad); } #stopall.fail i { background: var(--bad); }
-#alertBtn { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; white-space: nowrap; } #alertBtn svg { width: 16px; height: 16px; flex: none; } #alertBtn:not(.wait):not(.bad) { color: #b9b09f; }
-#alertBtn.wait { background: #ffd479; border-color: #ffd479; color: #3d2c00; font-weight: 700; } #alertBtn.bad { background: #fdeeeb; border-color: #fdeeeb; color: #a32a1d; font-weight: 700; } #alertText:empty { display: none; } #alertBtn b { font-variant-numeric: tabular-nums; }
-#alertBtn.new { animation: alnew .7s ease-in-out 4; } @keyframes alnew { 50% { box-shadow: 0 0 0 6px rgba(255,212,121,.4); } }
-#alerts { position: fixed; top: 56px; right: 12px; width: min(350px, calc(100vw - 16px)); max-height: calc(100vh - 80px); overflow: auto; z-index: 45; display: none; background: var(--panel); color: var(--ink); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.22); padding: 10px; }
-#alerts.show { display: block; } #alerts h2 { font-size: 14px; margin: 2px 4px 8px; } #alerts .none { color: var(--ink2); font-size: 13px; margin: 0 4px 10px; line-height: 1.45; }
-.al { display: flex; align-items: flex-start; gap: 4px; background: var(--warn-soft); border: 1px solid var(--warn-line); border-left: 4px solid var(--warn); border-radius: 10px; margin: 0 0 6px; } .al.bad { background: var(--bad-soft); border-color: var(--bad-line); border-left-color: var(--bad); }
-.al .go { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 9px 8px; cursor: pointer; font-size:)FBPAGE",
-    R"FBPAGE( 13px; line-height: 1.4; border-radius: 8px; } .al .go:hover b { text-decoration: underline; } .al .go b { display: block; } .al .go em { white-space: nowrap; font-style: normal; color: var(--ink2); font-size: var(--fs-s); }
-.al .btn { flex: none; margin: 9px 8px 0 0; } .al .x { flex: none; border: 0; background: none; cursor: pointer; color: var(--ink2); font-size: 17px; line-height: 1; width: 30px; height: 30px; margin: 3px 3px 0 0; border-radius: 7px; } .al .x:hover { background: var(--press); }
-.al button:focus-visible, #alerts input:focus-visible, #log button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-#alerts .snd { display: flex; align-items: center; gap: 7px; font-size: var(--fs-s); color: var(--ink2); padding: 8px 4px 2px; border-top: 1px solid var(--rule); cursor: pointer; } #alerts .snd input { margin: 0; accent-color: var(--ink); }
-#toasts { z-index: 55; pointer-events: none; width: max-content; }
-.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: 100%; padding: 4px 4px 4px 14px; line-height: 1.4; overflow-wrap: anywhere; } .toast > span { padding: 5px 0; }
-.toast.ok { background: #24734a; font-weight: 600; } .toast .act { flex: none; border: 1px solid rgba(255,255,255,.6); background: none; color: #fff; font-weight: 600; border-radius: 7px; padding: 4px 9px; cursor: pointer; white-space: nowrap; } .toast .act:hover { background: rgba(255,255,255,.16); }
-.toast .n { flex: none; background: rgba(255,255,255,.22); border-radius: 20px; padding: 1px 7px; font-size: var(--fs-s); font-weight: 700; } .toast .x { flex: none; align-self: flex-start; border: 0; background: none; color: #fff; opacity: .75; cursor: pointer; font-size: 18px; line-height: 1; width: 30px; height: 30px; border-radius: 7px; } .toast .x:hover { opacity: 1; background: rgba(255,255,255,.16); } .toast button:focus-visible { outline: 2px solid #ffd479; }
-#log header { min-height: 30px; user-select: none; } #log header .last.prob { color: var(--bad); } #logArrow { border: 0; background: none; cursor: pointer; padding: 2px 6px; margin-left: auto; color: inherit; } #log:not(.open) #logArrow { margin-left: 0; }
-#logFilter { display: none; gap: 3px; } #log.open #logFilter { display: flex; } #logFilter button { border: 1px solid transparent; background: none; border-radius: 20px; padding: 1px 9px; font-size: var(--fs-s); font-weight: 500; cursor: pointer; color: var(--ink2); } #logFilter button:hover { background: var(--paper2); } #logFilter button[aria-pressed=true] { background: var(--ink); color: var(--on-ink); }
-#log .lines { max-height: min(240px, 34vh); overscroll-behavior: contain; } #log .ln { display: grid; grid-template-columns: 66px 1fr auto; gap: 0 8px; white-space: normal; padding: 2.5px 0; line-height: 1.4; border-top: 1px solid var(--rule); } #log .ln:first-child { border-top: 0; } #log .ln .t { margin: 0; text-align: right; white-space: nowrap; }
-#log .l1 { color: var(--ink); font-weight: 600; } #log .ln.prob { color: var(--warn-ink); } #log .ln.prob.l2 { color: var(--bad); } #log .ln .n { align-self: start; background: var(--paper2); color: var(--ink2); border-radius: 20px; padding: 0 7px; font-size: var(--fs-s); font-weight: 700; }
-#log .ln .who { border: 0; background: none; padding: 0; color: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule2); text-underline-offset: 2px; } #log .ln .who:hover { text-decoration-color: currentColor; }
-@media (max-width: 1500px) { #siteClock { display: none; } } @media (max-width: 1180px) { #alertBtn .w { display: none; } }
-@media (max-width: 860px) { #top { grid-column: 1; min-width: 0; } #app { grid-template-columns: minmax(0, 1fr); } #topright { gap: 5px; } #stopall { min-width: 0; padding: 8px 9px; } #stopall i { display: none; } #alerts { right: 8px; } #log .ln { grid-template-columns: 50px 1fr auto; } }
-@media (max-width: 480px) { #top #helpBtn { display: none; } #top .tool { padding: 6px 6px; } #alertBtn { padding: 6px 7px; gap: 4px; } }
-@media (prefers-reduced-motion: reduce) { #alertBtn.new, .toast { animation: none; } }
-/* ---- area 3: places, roads and the map tools */
-@media (min-width: 861px) { #hint:has(.st3) { width: max-content; max-width: min(640px, calc(100% - 470px)); } }
-.st3 { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 3px 8px; line-height: 1.4; } .st3 .s { opacity: .6; } .st3 .s.on { opacity: 1; } .st3 .s.on i { background: #ffd479; color: #26231d; }
-.st3 .s i { font-style: normal; font-weight: 700; font-size: var(--fs-s); display: inline-block; width: 17px; line-height: 17px; text-align: center; border-radius: 50%; background: #5a5447; margin-right: 5px; }
-.hb3 { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 7px; } .hb3:empty { display: none; }
-.hb3 button { pointer-events: auto; border: 1px solid #6b6455; background: #3a362e; color: #f3efe6; border-radius: 7px; padding: 4px 10px; font-size: var(--fs-s); cursor: pointer; } .hb3 button:hover { background: #4b463c; } .hb3 button:disabled { opacity: .4; cursor: default; }
-.hb3 .sg3 { display: inline-flex; align-items: center; pointer-events: auto; } .hb3 .sg3 button { border-radius: 0; margin-left: -1px; } .hb3 .sg3 button:first-child { border-radius: 7px 0 0 7px; margin-left: 0; } .hb3 .sg3 button:nth-last-of-type(1) { border-radius: 0 7px 7px 0; } .hb3 .sg3 button[aria-checked=true] { background: #f3efe6; border-color: #f3efe6; color: #26231d; font-weight: 700; } .hb3 .sg3 kbd { margin-left: 6px; }
-.hb3 button.pri { background: #ffd479; border-color: #ffd479; color: #26231d; font-weight: 700; } .hb3 button:focus-visible, .toast button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; } .hb3 kbd { font: inherit; font-size: var(--fs-s); opacity: .6; margin-left: 3px; }
-@media (max-width: 860px) { .st3 .s:not(.on), .hb3 kbd { display: none; } .hb3 button { padding: 6px 9px; } .hb3 { margin-top: 5px; gap: 5px; } }
-#draftTip { position: absolute; left: 0; top: 0; pointer-events: none; background: rgba(38,35,29,.94); color: #f3efe6; font-size: var(--fs-s); line-height: 1.5; padding: 6px 10px; border-radius: 8px; max-width: 250px; z-index: 4; display: none; box-shadow: var(--shadow); } #draftTip b { color: #fff; font-size: 13px; } #draftTip .pil { display: flex; align-items: baseline; } #draftTip .pil::before { align-self: center; } #draftTip .pil.bad { color: #ffb4a8; } #draftTip .pil.wait { color: #ffd479; }
-.addrow3 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin: 2px 0 8px; } .addrow3 button { border: 1px solid var(--rule); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 7px 2px 6px; cursor: pointer; font-size: var(--fs-s); display: flex; flex-direction: column; align-items: center; gap: 5px; } .addrow3 button:hover { background: var(--paper2); } .addrow3 button:focus-visible { outline: 2px solid var(--accent); }
-.start3 { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); border-radius: 10px; padding: 10px 11px; margin: 6px 0; cursor: pointer; } .start3:hover { background: var(--paper2); } .start3:focus-visible { outline: 2px solid var(--accent); } .start3 b { display: block; } .start3 span.t { font-size: var(--fs-s); color: var(--ink2); line-height: 1.35; }
-.fold.grp3 { margin-top: 6px; align-items: baseline; color: var(--ink); } .row.p3 { position: relative; } .row.p3 .qs { flex: none; } @media (hover: hover) { .row.p3 .qs { position: absolute; right: 6px; } .row.p3:has(.qs):hover .right, .row.p3:has(.qs):focus-within .right { visibility: hidden; } }
-.card.p3 { border-color: var(--accent-line); box-shadow: 0 0 0 2px var(--accent2), var(--shadow); } .card.p3 h4 input { border-color: var(--rule); } .card.p3 a { color: var(--accent); } .card.p3 .fx { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
-.toast.undo3 { display: flex; align-items: center; gap: 12px; padding: 7px 8px 7px 14px; max-width: min(480px, 92vw); } .toast.undo3 button { border: 0; background: #ffd479; color: #26231d; font-weight: 700; border-radius: 6px; padding: 5px 12px; cursor: pointer; flex: none; }
-/* ---- area 1: fleet tab */
-.fl-sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 2px 0 10px; }
-.fl-row { min-height: 52px; } .fl-sum button { text-align: left; cursor: pointer; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 7px 10px; font-size: var(--fs-s); color: var(--ink2); line-height: 1.25; }
-.fl-sum button:hover { background: var(--paper2); } .fl-sum b { display: block; font-size: 20px; color: var(--ink); font-variant-numeric: tabular-nums; }
-.fl-sum .hot, .fl-sum .hot:hover { background: var(--warn-soft); border-color: var(--warn-line); } .fl-sum .hot b { color: var(--warn-ink); } .fl-sum button[aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--ink); }
-.fl-find { width: 100%; font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); color: var(--ink); }
-.fl-sum button:focus-visible, .fl-find:focus-visible, .fl-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.fl-tag { font-weight: 400; font-size: var(--fs-s); color: var(--ink2); margin-left: 7px; } .fl-row .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fl-row .sub .pil { display: flex; } .fl-row { gap: 8px; padding: 6px 8px; }
-.row .fl-way { min-width: 54px; font-size: var(--fs-s); line-height: 1.35; color: var(--ink2); font-variant-numeric: tabular-nums; } .fl-way b { display: block; font-size: var(--fs-s); color: var(--ink); }
-.fl-bar { height: 4px; border-radius: 2px; background: var(--paper2); overflow: hidden; margin-top: 5px; } .fl-bar i { display: block; height: 100%; border-radius: 2px; background: var(--ok); transition: width .9s linear; }
-.fl-bar.bucket i { background: var(--dirt, #9a6b3c); } .fl-bar.bucket.wait i { background: var(--warn); }
-.fl-stood b { color: var(--warn-ink); } .fl-stood b::before { content: "\275A\275A"; font-size: 8px; letter-spacing: -1px; margin-right: 4px; position: relative; top: -1px; } .fl-stood.long b { font-size: 13px; }
-.fl-row .sub { white-space: normal; } .fl-row .sub .pil { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; } .fl-row .sub .pil::before { display: inline-block; margin-right: 6px; }
-.fl-bar.wait i { background: var(--warn); } .fl-bar.bad i { background: var(--bad); } .trip .fl-bar { background: var(--accent-line); height: 5px; margin-top: 6px; }
-.fl-send { color: var(--ink2); } .fl-row:hover .fl-send { color: var(--ink); } .fl-stop { color: var(--bad); } .fl-send, .fl-stop { min-width: 48px; text-align: center; }
-.fl-card { border-color: var(--accent-line); box-shadow: inset 3px 0 0 var(--accent), var(--shadow); } .fl-name { flex: 1; min-width: 0; overflow-wrap: anywhere; } .fl-card .say .pil { flex: 1; align-items: baseline; }
-.fl-x { border: 0; background: none; cursor: pointer; font-size: 19px; line-height: 1; width: 28px; height: 28px; margin: -5px -6px -5px 0; border-radius: 7px; color: var(--ink2); } .fl-x:hover { background: var(--paper2); color: var(--ink); }
-@media (hover: none) { .fl-row .btn { padding: 8px 10px; } .fl-x { width: 38px; height: 38px; } }
-@media (prefers-reduced-motion: reduce) { .fl-bar i { transition: none; } }
-/* ---- area 2: jobs tab */
-#mapwrap:has(#pickEnd)::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--accent); pointer-events: none; }
-.jg { list-style: none; margin: 4px 0 0; padding: 0; } .jg > li { display: flex; gap: 9px; position: relative; padding: 5px 0; }
-.jg > li:not(:last-child)::before { content: ""; position: absolute; left: 10.5px; top: 29px; bottom: -5px; width: 1px; background: var(--rule); }
-.jg .n { flex: none; width: 22px; height: 22px; margin-top: 2px; border-radius: 50%; display: grid; place-items: center; font-size: var(--fs-s); font-weight: 700; background: var(--paper2); color: var(--ink2); border: 1px solid var(--rule); }
-.jg .done > .n { background: var(--ok); border-color: var(--ok); color: #fff; } .jg .now > .n { background: var(--ink); border-color: var(--ink); color: var(--on-ink); } .jg .picking > .n { background: var(--accent); border-color: var(--accent); color: #fff; }
-.jg .b { flex: 1; min-width: 0; } .jg .hd { display: flex; align-items: center; gap: 7px; min-height: 26px; } .jg .hd b { white-space: nowrap; } .jg li:not(.done):not(.now) .hd b { color: var(--ink2); font-weight: 600; }
-.jg .hd .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-s); color: var(--ink2); } .jg .bd { padding: 2px 0 6px; } .jg .bd .muted { color: var(--ink2); line-height: 1.4; } .jg .bd select { flex: 1; }
-.jpick { margin-top: 6px; padding: 8px 10px; border-radius: 9px; background: var(--accent2); border: 1px solid var(--accent-line); font-size: var(--fs-s); line-height: 1.4; }
-.jstart { width: 100%; padding: 9px 12px; font-size: 14px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
-.jchips { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 6px; }
-.jchip { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 40px; text-align: left; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 9px; background: var(--surface); color: var(--ink2); cursor: pointer; font-size: var(--fs-s); color: var(--ink2); line-height: 1.25; }
-.jchip:hover:not(:disabled) { background: var(--paper2); } .jchip .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .jchip b { display: block; font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
-.jchip[aria-pressed=true] { background: var(--ok-soft); border-color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); } .jchip.no:not([aria-pressed=true]) { opacity: .6; } .jchip:disabled { cursor: default; opacity: .5; }
-.jflow { display: grid; grid-template-columns: 1fr 14px 1fr 14px 1fr; align-items: stretch; margin: 8px 0; } .jflow.two { grid-template-columns: 1fr 22px 1fr; } .jflow .arr { align-self: center; text-align: center; color: var(--ink3); font-size: var(--fs-s); }
-.jflow .st { display: block; text-align: left; background: var(--surface); border: 1px solid var(--rule); border-top: 3px solid var(--c); border-radius: 9px; padding: 6px 7px; min-width: 0; font-size: var(--fs-s); line-height: 1.3; color: var(--ink2); overflow-wrap: break-word; }
-.jflow button.st { cursor: pointer; } .jflow button.st:hover { background: var(--paper); } .jflow .st b { display: block; font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .jflow .none { border-style: dashed; } .jflow .none b { co)FBPAGE",
-    R"FBPAGE(lor: var(--ink3); font-weight: 600; white-space: normal; }
-.jt .jgo { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: none; text-align: left; padding: 2px; border-radius: 6px; cursor: pointer; } .jt .jgo:hover { background: var(--paper2); } .jt .sub { display: block; } .jt .ld { flex: none; font-size: var(--fs-s); color: var(--ink2); font-variant-numeric: tabular-nums; }
-.legs { display: inline-flex; gap: 3px; margin-left: 8px; vertical-align: 2px; } .legs i { width: 13px; height: 5px; border-radius: 3px; background: var(--rule); } .legs .past { background: var(--ok-line); } .legs .on { background: var(--ok); } .legs .on.wait { background: var(--warn); } .legs .on.bad { background: var(--bad); }
-.jfirst p { margin: 0 0 8px; line-height: 1.45; color: var(--ink2); font-size: 13px; } .jfirst ol { list-style: none; margin: 0 0 12px; padding: 0; font-size: 13px; color: var(--ink2); } .jfirst li { border-left: 3px solid var(--c); padding: 3px 0 3px 9px; margin: 5px 0; } .jfirst li b { color: var(--ink); }
-.jchip:focus-visible, .jgo:focus-visible, .jflow button.st:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* several people on one board */
-#people { border: 0; background: var(--bar2); color: #e9e3d6; border-radius: 8px; padding: 4px 9px; cursor: pointer; font: inherit; font-size: var(--fs-s); display: none; align-items: center; gap: 4px; white-space: nowrap; }
-#people.show { display: flex; } #people:hover { background: var(--bar3); color: #fff; } #people .dot { width: 8px; height: 8px; border-radius: 50%; background: #6bbf59; } #people.watch .dot { background: #d9a400; }
-body.viewer #tools .tool:not([data-tool=select]) { opacity: .35; pointer-events: none; }
-.ppl { list-style: none; margin: 0; padding: 0; } .ppl li { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--rule); font-size: var(--fs-m); } .ppl li:last-child { border-bottom: 0; }
-.ppl .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .ppl .away { opacity: .55; } .ppl .tag { font-size: var(--fs-s); color: var(--ink2); } .ppl select { font: inherit; font-size: var(--fs-s); }
-.share code { user-select: all; font-size: 13px; } #log .by { color: var(--ink2); font-size: var(--fs-s); margin-left: 6px; white-space: nowrap; }
-#whoami { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 60; background: var(--surface); color: var(--ink); border: 1px solid var(--rule2); border-radius: var(--r-l); box-shadow: var(--shadow-s); padding: 10px 12px; display: none; gap: 8px; align-items: center; font-size: var(--fs-m); max-width: 94vw; flex-wrap: wrap; }
-#whoami.show { display: flex; } #whoami input { font: inherit; padding: 4px 6px; width: 12em; }
-#join { position: fixed; inset: 0; z-index: 90; background: rgba(30,28,24,.86); display: none; align-items: center; justify-content: center; }
-#join.show { display: flex; } #join .box { background: var(--surface); color: var(--ink); border-radius: var(--r-l); padding: 18px 20px; max-width: 360px; width: 92vw; } #join input { font: inherit; padding: 5px 7px; width: 100%; box-sizing: border-box; margin: 4px 0 10px; } #join .err { color: var(--bad-ink); min-height: 1.3em; font-size: var(--fs-m); }
-/* ---- the layout: top bar | panel (strip, tabs, list, Inspector), map with the log docked under it */
-:root { --side-w: 400px; --log-h: 34px; }
-#app { grid-template-columns: var(--side-w) minmax(0, 1fr); }
-@media (min-width: 1321px) { #top #brand { flex-basis: calc(var(--side-w) - 24px); } }
-.tool .ic { font-size: 15px; line-height: 1; } .tool .car { font-size: 11px; opacity: .7; margin-left: -2px; } .sw.dia { transform: rotate(45deg) scale(.86); border-radius: 2px; }
+.sr, .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+svg.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.num, .kv, .tiles, #statusbar, #coords, #scale { font-variant-numeric: tabular-nums; }
+
+/* ---- the skeleton */
+#app { display: grid; height: 100%; grid-template-columns: var(--w-browser) minmax(0, 1fr) var(--w-insp); grid-template-rows: var(--h-app) var(--h-tool) minmax(0, 1fr) auto var(--h-status);
+  grid-template-areas: "app app app" "tool tool tool" "browser canvas insp" "browser dock insp" "status status status"; }
+#side { display: contents; }
+.panel { background: var(--panel); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.phead { height: 28px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 var(--sp2) 0 var(--sp3); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink2); border-bottom: 1px solid var(--rule); white-space: nowrap; }
+.phead .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pbody { flex: 1; overflow: auto; min-height: 0; overscroll-behavior: contain; }
+
+/* ---- icon buttons (app bar, map controls, dock) */
+.ibtn { height: var(--h-ctl); min-width: var(--h-ctl); display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 5px; border: 1px solid transparent; background: none; border-radius: var(--r-m); color: var(--ink2); transition: background var(--ease), color var(--ease); }
+.ibtn:hover { background: var(--surface2); color: var(--ink); } .ibtn:active { background: var(--press); }
+.ibtn.on { background: var(--accent-soft); color: var(--ink); border-color: var(--accent-line); }
+.ibtn:disabled { opacity: .4; cursor: default; background: none; }
+
+/* ---- application bar */
+#top { grid-area: app; display: flex; align-items: center; gap: var(--sp2); padding: 0 var(--sp2) 0 var(--sp3); background: var(--bar); border-bottom: 1px solid var(--rule); min-width: 0; }
+#brand { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+#brand b { font-weight: 600; font-size: var(--fs-m); display: flex; align-items: center; gap: 6px; }
+#brand b::before { content: ""; width: 10px; height: 10px; background: var(--accent); border-radius: 2px; }
+#sitetime { color: var(--ink2); padding-left: var(--sp2); border-left: 1px solid var(--rule2); overflow: hidden; text-overflow: ellipsis; }
+#topright { margin-left: auto; display: flex; align-items: center; gap: 4px; flex: none; }
+#status { display: inline-flex; align-items: center; gap: 6px; color: var(--ink2); white-space: nowrap; margin-right: 6px; }
+.conn { width: 7px; height: 7px; border-radius: 50%; background: var(--ink3); display: inline-block; flex: none; }
+.conn.on { background: var(--ok); } .conn.off { background: var(--bad); } .conn.late { background: var(--warn); }
+#people { display: none; } #people.show { display: inline-flex; } #people .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); border: 0; } #people.watch .dot { background: var(--warn); }
+#alertBtn .n, #alertText b { font-weight: 600; } #alertText:empty { display: none; }
+#alertBtn.bad, #alertBtn.wait { color: var(--ink); }
+#alertText b { display: inline-block; min-width: 16px; padding: 0 5px; border-radius: var(--r-full); background: var(--bad-fill); color: #fff; font-size: var(--fs-xs); line-height: 15px; text-align: center; }
+#alertBtn.wait #alertText b { background: var(--warn); color: #1c1e22; }
+#alertText .w { margin-left: 4px; }
+#alertBtn.new { animation: alnew .7s ease-in-out 3; } @keyframes alnew { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--bad) 30%, transparent); } }
+#stopall { height: var(--h-ctl); padding: 0 10px; border: 0; border-radius: var(--r-m); background: var(--bad-fill); color: #fff; font-weight: 700; letter-spacing: .04em; font-size: var(--fs-xs); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin-left: 4px; }
+#stopall i { width: 8px; height: 8px; background: #fff; border-radius: 1px; flex: none; }
+#stopall:hover { background: var(--bad-fill2); } #stopall:active { transform: translateY(1px); }
+#stopall.busy { background: var(--bad-fill2); } #stopall.done { background: var(--ok-fill); } #stopall.fail { background: var(--surface); color: var(--bad-ink); box-shadow: 0 0 0 2px var(--bad); } #stopall.fail i { background: var(--bad); }
+
+/* ---- toolbar: workspace switch and the tool groups */
+#toolbar { grid-area: tool; display: flex; align-items: stretch; background: var(--panel); border-bottom: 1px solid var(--rule); min-width: 0; }
+#ws { flex: none; display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 0 var(--sp2); width: var(--w-browser); border-right: 1px solid var(--rule); }
+#ws .cap, .tgroup .cap { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink3); line-height: 12px; }
+#ws .seg { display: flex; background: var(--surface2); border-radius: var(--r-m); padding: 2px; }
+#ws .seg button { flex: 1; height: 26px; border: 0; background: none; border-radius: var(--r-s); font-size: var(--fs-m); font-weight: 600; color: var(--ink2); }
+#ws .seg button:hover { color: var(--ink); }
+#ws .seg button[aria-selected=true] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-s); }
+#tools { display: flex; align-items: stretch; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tgroup { display: flex; flex-direction: column; padding: 4px 6px 2px; border-right: 1px solid var(--rule); flex: none; }
+.tgroup .tg { display: flex; gap: 1px; flex: 1; align-items: center; }
+.tgroup .cap { text-align: center; }
+#app[data-ws=plan] .tgroup[data-for=run], #app[data-ws=run] .tgroup[data-for=plan], #app[data-ws=settings] .tgroup:not([data-for=all]) { display: none; }
+.tool { min-width: 48px; padding: 0 6px; height: 36px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 1px solid transparent; background: none; border-radius: var(--r-m); color: var(--ink2); font-size: var(--fs-xs); line-height: 12px; white-space: nowrap; position: relative; text-decoration: none; }
+.tool:hover { background: var(--surface2); color: var(--ink); } .tool:active { background: var(--press); }
+.tool.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--ink); }
+.tool:disabled { opacity: .4; cursor: default; background: none; }
+.tool kbd { position: absolute; top: 1px; right: 2px; border: 0; padding: 0; font-size: 9px; line-height: 10px; }
+.tool .sw { width: 14px; height: 14px; border-radius: 3px; border: 1.5px solid var(--c); color: var(--c); font-size: 9px; font-weight: 700; line-height: 11px; text-align: center; background: color-mix(in srgb, var(--c) 14%, transparent); display: inline-block; flex: none; }
+.tool .sw.dia { transform: rotate(45deg) scale(.82); }
+.tool .car { display: none; }
+.tool input[type=file] { display: none; }
+body.viewer #tools .tool:not([data-tool=select]):not([data-cmd=save]) { opacity: .35; pointer-events: none; }
 .tgrp { position: relative; display: flex; }
-#placeMenu { display: none; position: absolute; top: calc(100% + 7px); left: 0; z-index: 70; flex-direction: column; gap: 2px; min-width: 200px; padding: 5px; background: var(--bar); border: 1px solid var(--bar-line); border-radius: 11px; box-shadow: var(--shadow-l); }
-#placeMenu.show { display: flex; } #placeMenu .tool { justify-content: flex-start; padding: 8px 10px; } #placeMenu .tool .lbl { display: inline; } #placeMenu .tool kbd { margin-left: auto; }
+#placeMenu { display: none; position: absolute; top: calc(100% + 6px); left: 0; z-index: 70; flex-direction: column; gap: 1px; min-width: 190px; padding: 4px; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow-l); }
+#placeMenu.show { display: flex; }
+#placeMenu .tool { flex-direction: row; justify-content: flex-start; gap: 8px; height: 26px; padding: 0 8px; font-size: var(--fs-s); }
+#placeMenu .tool kbd { position: static; margin-left: auto; }
 #toolsBtn { display: none; }
-#setBtn, #helpBtn { min-width: 34px; min-height: 32px; display: inline-grid; place-items: center; padding: 0 8px; } #setBtn svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
-#setBtn:focus-visible { outline: 2px solid #ffd479; outline-offset: 2px; }
-#side { position: relative; min-width: 0; }
-#strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 10px 12px 8px; border-bottom: 1px solid var(--rule); }
-#strip:empty { display: none; }
-.st-t { display: flex; align-items: baseline; gap: 6px; min-width: 0; text-align: left; border: 1px solid var(--rule); background: var(--surface); color: var(--ink2); border-radius: 10px; padding: 5px 10px; cursor: pointer; font-size: var(--fs-s); white-space: nowrap; }
-.st-t span { overflow: hidden; text-overflow: ellipsis; } .st-t b { font-size: 19px; color: var(--ink); font-variant-numeric: tabular-nums; }
-.st-t:hover { background: var(--paper2); } .st-t.hot { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn-ink); } .st-t.hot b { color: var(--warn-ink); }
-.st-t[aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 -3px 0 var(--ink); }
-.st-tip { grid-column: 1 / -1; justify-self: start; border: 0; background: none; padding: 2px 2px 0; cursor: pointer; font-size: var(--fs-s); color: var(--ink2); }
-.st-tip .pil { font-size: var(--fs-s); } .st-tip:hover .pil { text-decoration: underline; } .st-tip.bad { color: var(--bad-ink); font-weight: 600; }
-.st-stood { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 3px; }
-.st-s { display: flex; align-items: baseline; gap: 7px; min-width: 0; text-align: left; border: 1px solid var(--warn-line); background: var(--warn-soft); color: var(--warn-ink); border-radius: 8px; padding: 3px 9px; cursor: pointer; font-size: var(--fs-s); white-space: nowrap; }
-.st-s b { flex: none; color: var(--ink); } .st-s .t { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; } .st-s .t::before { content: "\275A\275A"; font-size: 8px; letter-spacing: -1px; margin-right: 3px; position: relative; top: -1px; }
-.st-s .w { overflow: hidden; text-overflow: ellipsis; color: var(--ink2); } .st-s:hover { filter: brightness(.97); } .st-s.bad { border-color: var(--bad-line); background: var(--bad-soft); color: var(--bad-ink); }
-.st-s.more { justify-content: center; color: var(--ink2); }
-.st-t:focus-visible, .st-tip:focus-visible, .st-s:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-#tabs { padding: 0 6px; } .tab { white-space: nowrap; }
-#pane { flex: 1 1 auto; min-height: 120px; }
-#insp { display: none; position: relative; flex: 0 1 auto; max-height: 60%; overflow: auto; background: var(--surface); border-top: 2px solid var(--accent); box-shadow: 0 -8px 16px -8px rgba(40,30,10,.18); }
-#insp.show { display: block; } #side.insp-on #pane { flex-basis: 30%; }
-#insp > .card { margin: 0; border: 0; border-radius: 0; box-shadow: none; padding: 12px 14px 16px; background: none; }
-#insp > .card h4 { padding-right: 30px; }
-.insp-x { position: sticky; top: 6px; float: right; z-index: 3; margin: 6px 6px -40px 0; width: 32px; height: 32px; border: 0; border-radius: 8px; background: var(--surface); color: var(--ink2); font-size: 20px; line-height: 1; cursor: pointer; }
-.insp-x:hover { background: var(--paper2); color: var(--ink); } .insp-x:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-#sideGrip { position: absolute; top: 0; bottom: 0; right: -5px; width: 9px; cursor: col-resize; z-index: 6; touch-action: none; }
-#sideGrip:hover, #sideGrip.on, #sideGrip:focus-visible { outline: none; background: linear-gradient(90deg, transparent 3px, var(--accent) 3px 6px, transparent 6px); }
-h3 .hn { margin-left: 6px; color: var(--ink3); font-weight: 600; letter-spacing: 0; }
-.need.sel { box-shadow: inset 0 0 0 2px var(--accent-line); }
-.fl-only { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--accent2); border: 1px solid var(--accent-line); border-radius: 8px; padding: 5px 6px 5px 10px; margin: 0 0 8px; font-size: var(--fs-s); }
-.fl-find { margin-bottom: 8px; }
-/* Settings: a window of folding groups */
-#modal .box.setbox { width: min(720px, 94vw); }
-.set-in { overflow: auto; padding: 6px 22px 20px; border-top: 1px solid var(--rule); min-height: 0; }
-.set-d { border: 1px solid var(--rule); border-radius: 11px; background: var(--surface); margin: 10px 0; }
-.set-d > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 10px; padding: 10px 14px; border-radius: 11px; }
-.set-d > summary::-webkit-details-marker { display: none; } .set-d > summary::before { content: "\25B8"; color: var(--ink3); width: 10px; } .set-d[open] > summary::before { content: "\25BE"; }
-.set-d > summary:hover { background: var(--paper2); } .set-d > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.set-d > summary span { margin-left: auto; color: var(--ink3); font-size: var(--fs-s); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
-.set-d .set-g { border: 0; border-top: 1px solid var(--rule); border-radius: 0 0 11px 11px; margin: 0; }
-.set-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 16px; } .set-foot .muted { flex: 1 1 100%; }
-/* the log, docked under the map: one line, opens upwards */
-canvas#ground, canvas#map { inset: 0 0 var(--log-h) 0; height: calc(100% - var(--log-h)); }
-#log { left: 0; right: 0; bottom: 0; width: auto; border-width: 1px 0 0; border-radius: 0; box-shadow: none; background: var(--panel); font-size: var(--fs-m); z-index: 4; }
-#log.open { box-shadow: 0 -10px 24px rgba(40,30,10,.16); } #log header { min-height: var(--log-h); padding: 4px 12px; }
-#log .lines { max-height: min(300px, 38vh); padding: 2px 12px 10px; } #log .ln { line-height: 1.5; padding: 3px 0; }
-#mapctl { bottom: calc(var(--log-h) + 12px); }
-/* jobs: the buttons in fixed places under the name; truck rows in their own colour; how the tips went */
-.jacts { margin: 2px 0 10px; } .jacts .btn { min-width: 0; } .jacts .btn[disabled] { opacity: .45; }
-.jt .legs i.on { background: var(--hue); box-shadow: none; } .jt .legs i.past { background: color-mix(in srgb, var(--hue) 40%, transparent); }
-.jt .legs i.on.wait { background: repeating-linear-gradient(135deg, var(--hue) 0 4px, color-mix(in srgb, var(--hue) 45%, #fff) 4px 8px); } .jt .legs i.on.bad { background: var(--bad); }
-.tipl { display: block; font-size: var(--fs-s); color: var(--ink2); margin-top: 2px; white-space: normal; } .tipl.bad { color: var(--bad-ink); font-weight: 600; }
-div.tipl { margin: 6px 0; padding: 6px 10px; border-radius: 8px; background: var(--paper2); } div.tipl.bad { background: var(--bad-soft); }
-.bad-t { color: var(--bad-ink); }
+
+/* ---- browser: the tree */
+#browser { grid-area: browser; border-right: 1px solid var(--rule); }
+.find { margin: 6px var(--sp2); display: flex; align-items: center; gap: 5px; height: var(--h-ctl); padding: 0 6px; background: var(--surface); border: 1px solid var(--rule2); border-radius: var(--r-m); color: var(--ink3); flex: none; }
+.find:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.)FBPAGE",
+    R"FBPAGE(find input { border: 0; background: none; outline: 0; flex: 1; min-width: 0; color: var(--ink); padding: 0; height: 22px; }
+.find input::placeholder { color: var(--ink3); }
+#pane { padding-bottom: var(--sp2); }
+.trow { height: var(--h-row); display: flex; align-items: center; gap: 5px; padding: 0 4px 0 0; color: var(--ink); white-space: nowrap; cursor: pointer; position: relative; }
+.trow:hover { background: var(--surface2); }
+.trow.sel, .trow[aria-current=true] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.trow:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.trow .tw { width: 16px; height: 16px; flex: none; border: 0; background: none; padding: 0; color: var(--ink3); display: grid; place-items: center; }
+.trow .tw svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.5; } .trow .tw[aria-expanded=false] svg { transform: rotate(-90deg); }
+.trow .eye { width: 20px; height: 20px; flex: none; border: 0; background: none; padding: 0; color: var(--ink3); display: grid; place-items: center; border-radius: var(--r-s); opacity: .55; }
+.trow:hover .eye, .trow .eye:focus-visible, .trow.off .eye { opacity: 1; }
+.trow .eye:hover { background: var(--press); color: var(--ink); } .trow .eye svg { width: 14px; height: 14px; }
+.trow.off > .nm, .trow.off > .mk, .trow.off > .sd, .trow.off > .q { opacity: .45; }
+.trow .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.trow.grp .nm { font-weight: 600; }
+.trow .ct, .trow .q { color: var(--ink3); font-size: var(--fs-xs); flex: none; } .trow .q { max-width: 104px; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.trow.sub { padding-left: 18px; } .trow.sub2 { padding-left: 34px; }
+.trow.note { color: var(--ink3); cursor: default; font-size: var(--fs-xs); } .trow.note:hover { background: none; }
+.tnone { padding: 2px 12px 6px 38px; color: var(--ink3); font-size: var(--fs-xs); line-height: 15px; white-space: normal; }
+.tnone .btn { margin-top: 4px; }
+.tonly { display: flex; align-items: center; gap: 6px; margin: 0 var(--sp2) 6px; padding: 2px 2px 2px 8px; border-radius: var(--r-m); background: var(--accent-soft); font-size: var(--fs-xs); }
+.tonly span { flex: 1; }
+.mk { width: 14px; height: 14px; flex: none; border-radius: 3px; border: 1.5px solid var(--c); color: var(--c); font-size: 9px; font-weight: 700; line-height: 11px; text-align: center; background: color-mix(in srgb, var(--c) 14%, transparent); font-style: normal; }
+.mk.line { height: 0; border-width: 0 0 3px; border-radius: 0; background: none; } .mk.line.two { border-bottom-style: double; border-bottom-width: 4px; } .mk.dia { transform: rotate(45deg) scale(.78); }
+.mk.ko { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 40%, transparent) 0 2px, transparent 2px 4px); }
+/* the state dot: colour family + glyph + shape (hollow: empty body; square: parked) */
+.sd { width: 14px; height: 14px; flex: none; border-radius: 50%; background: var(--c, var(--st-idle)); color: var(--st-on); font: 800 9px/14px system-ui, sans-serif; text-align: center; font-style: normal; }
+.sd.sq { border-radius: 3px; } .sd.hollow { background: var(--surface); box-shadow: inset 0 0 0 2px var(--c); color: var(--ink2); }
+.sd.move { --c: var(--st-move); } .sd.work { --c: var(--st-work); } .sd.wait { --c: var(--st-wait); } .sd.stuck { --c: var(--st-stuck); } .sd.idle { --c: var(--st-idle); } .sd.you { --c: var(--accent); }
+.sd.idle:not(.hollow) { box-shadow: inset 0 0 0 1.5px var(--ink3); }
+/* map layers, under the tree */
+#layers { border-top: 1px solid var(--rule); margin-top: 4px; padding-bottom: var(--sp3); }
+#layerHead { width: 100%; height: var(--h-row); border: 0; background: none; text-align: left; font-weight: 600; padding: 0 8px 0 4px; display: flex; align-items: center; gap: 5px; color: var(--ink); }
+#layerHead:hover { background: var(--surface2); }
+#layerHead::before { content: ""; width: 16px; height: 16px; flex: none; background: var(--ink3); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5l3 3 3-3' fill='none' stroke='black' stroke-width='1.5'/%3E%3C/svg%3E") center / 10px no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5l3 3 3-3' fill='none' stroke='black' stroke-width='1.5'/%3E%3C/svg%3E") center / 10px no-repeat; }
+#layers.shut #layerHead::before { transform: rotate(-90deg); }
+#layers.shut #layerList { display: none; }
+#layerList { padding: 0 8px 0 20px; }
+#layerList > label { height: var(--h-row); display: flex; align-items: center; gap: 6px; cursor: pointer; padding-right: 2px; }
+#layerList > label:hover { background: var(--surface2); }
+#layerList > label > input { appearance: none; -webkit-appearance: none; order: 9; width: 20px; height: 20px; margin: 0 0 0 auto; border-radius: var(--r-s); flex: none; background: var(--ink3); cursor: pointer;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M3 3l10 10M6.2 4a6 6 0 0 1 1.8-.5c4 0 6.5 4.5 6.5 4.5a11 11 0 0 1-2 2.4M9.8 12a6 6 0 0 1-1.8.5C4 12.5 1.5 8 1.5 8a11 11 0 0 1 2-2.4'/%3E%3C/svg%3E") center / 14px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M3 3l10 10M6.2 4a6 6 0 0 1 1.8-.5c4 0 6.5 4.5 6.5 4.5a11 11 0 0 1-2 2.4M9.8 12a6 6 0 0 1-1.8.5C4 12.5 1.5 8 1.5 8a11 11 0 0 1 2-2.4'/%3E%3C/svg%3E") center / 14px no-repeat; }
+#layerList > label > input:checked { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5'%3E%3Cpath d='M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z'/%3E%3Ccircle cx='8' cy='8' r='2'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5'%3E%3Cpath d='M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z'/%3E%3Ccircle cx='8' cy='8' r='2'/%3E%3C/svg%3E"); }
+#layerList > label > input:focus-visible { outline: 2px solid var(--focus); }
+#layerList > label:has(input:not(:checked)) > :not(input) { opacity: .45; }
+#layerList em { margin-left: auto; font-style: normal; color: var(--ink3); font-size: var(--fs-xs); }
+.k { width: 14px; height: 10px; border-radius: 2px; flex: none; border: 1px solid var(--edge); }
+.k-relief { background: linear-gradient(135deg,#e6dcc0,#8d7a63); } .k-contours { background: repeating-linear-gradient(0deg,var(--surface) 0 2px,#8a5c32 2px 3px); } .k-trees { background: #4d7547; } .k-water { background: #5c9dbf; }
+.k-ore { background: linear-gradient(90deg,#b8401c 50%,#1f5fc4 50%); } .k-built { background: #f6d27a; border-color: #4a2c10; } .k-sell { background: #1d7a46; }
+.k-slope { background: linear-gradient(90deg,#f0ad2e 50%,#cf3a22 50%); } .k-surface { background: linear-gradient(90deg,#3f9b4f,#e0b83a,#e57b2c,#c92f1c); }
+.k-keepout { background: repeating-linear-gradient(135deg,var(--keepout) 0 2px,transparent 2px 5px); } .k-machines { background: var(--st-idle); } .k-grid { background: var(--surface); }
+.k-routes { background: linear-gradient(#1c7ed6, #1c7ed6) center / 100% 3px no-repeat; border-color: #1c7ed6; } .k-plans { background: repeating-linear-gradient(90deg, #6b4a2a 0 3px, transparent 3px 6px) center / 100% 3px no-repeat; border-color: #e8702a; }
+.spots { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 6px; }
+.spots button, .rclist button { height: 22px; border: 1px solid var(--rule2); background: var(--surface); color: var(--ink); border-radius: var(--r-m); padding: 0 7px; font-size: var(--fs-xs); white-space: nowrap; }
+.spots button:hover, .rclist button:hover { background: var(--surface2); }
+.stkey { display: flex; gap: 10px; padding: 0 0 4px 20px; font-size: var(--fs-xs); color: var(--ink2); } .stkey span { display: flex; align-items: center; gap: 4px; } .stkey i { width: 10px; height: 10px; border-radius: 2px; } .stkey .s1 { background: #f0ad2e; } .stkey .s2 { background: repeating-linear-gradient(135deg,#c92f1c 0 2px,#ea6a4a 2px 4px); }
+.rclist { padding: 0 0 6px 20px; font-size: var(--fs-xs); color: var(--ink2); } .rclist .rcn { padding: 2px 0 4px; } .rclist .rcs { display: flex; align-items: center; gap: 5px; padding: 1px 0; }
+.rclist .rcs i { width: 9px; height: 9px; border-radius: 50%; flex: none; border: 1px solid var(--edge); } .rclist .rcs span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .rclist .rcs.on span { font-weight: 600; color: var(--ink); }
+.lkey { margin: 8px 0 4px; font-size: var(--fs-xs); } .lkey summary { cursor: pointer; font-weight: 600; color: var(--ink2); padding: 2px 0; }
+.lk { display: grid; grid-template-columns: auto 1fr; gap: 6px 8px; margin-top: 6px; align-items: baseline; color: var(--ink2); } .lk > b { font-weight: 600; }
+.lk i { display: inline-block; vertical-align: -1px; margin: 0 3px 0 0; } .lk .sq { width: 10px; height: 10px; border-radius: 2px; }
+.lk .mk { width: 13px; height: 13px; border-radius: 50%; color: #fff; font: 700 8px/13px system-ui; text-align: center; border: 0; } .lk .mk.ring { background: none; border: 2px solid var(--accent); }
+.lk .ln { width: 20px; height: 0; vertical-align: 3px; } .lk .ln.band { height: 7px; vertical-align: 0; background: #e8702a8c; border-radius: 2px; }
+.ores { border-top: 1px solid var(--rule); margin-top: 6px; padding-top: 6px; font-size: var(--fs-xs); } .ores span { display: flex; align-items: center; gap: 6px; padding: 1px 0; } .ores i { width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--edge); } .ores em { margin-left: auto; font-style: normal; color: var(--ink3); }
+.ramp { position: relative; height: 7px; border-radius: 3px; margin-top: 8px; background: linear-gradient(90deg,#99b98b,#b8cc99,#dadcaa,#ead7a4,#debc8a,#c8a27c,#e8e0d6); } .rampt { display: flex; justify-content: space-between; color: var(--ink3); font-size: var(--fs-xs); margin-top: 3px; }
+#rampAt { display: none; position: absolute; top: -3px; width: 3px; height: 13px; margin-left: -1.5px; border-radius: 2px; background: var(--ink); box-shadow: 0 0 0 1.5px var(--surface); pointer-events: none; }
+
+/* ---- the inspector */
+#inspector { grid-area: insp; border-left: 1px solid var(--rule); }
+#insp { flex: 1; overflow: auto; min-height: 0; overscroll-behavior: contain; position: relative; }
+.insp-x { position: absolute; top: 8px; right: 8px; z-index: 3; width: var(--h-ctl); height: var(--h-ctl); border: 0; border-radius: var(--r-m); background: none; color: var(--ink3); font-size: 17px; line-height: 1; }
+.insp-x:hover { background: var(--surface2); color: var(--ink); }
+#insp > .card { margin: 0; border: 0; border-radius: 0; box-shadow: none; padding: var(--sp3) var(--sp3) var(--sp4); background: none; }
+#insp > .card > h4 { padding-right: 28px; }
+#insp > .card > .btns:last-child { position: sticky; bottom: calc(-1 * var(--sp4)); z-index: 2; margin: 10px calc(-1 * var(--sp3)) calc(-1 * var(--sp4)); padding: 8px var(--sp3) 10px; background: var(--panel); border-top: 1px solid var(--rule); }
+/* section heads inside a card: the caps captions of the mockup's NOW / JOB / DO */
+.sec, .card .fold, .tips3 h5, .rw h5, .kpi h5, .ln3 .lh3 b, .ihead { font-size: var(--fs-xs); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink3); }
+h5.sec { margin: var(--sp3) calc(-1 * var(--sp3)) 6px; padding: 8px var(--sp3) 0; border-top: 1px solid var(--rule); display: flex; align-items: baseline; gap: 6px; }
+h5.sec span { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
+.ihome { padding: 0 0 var(--sp4); }
+.ihome > h5.sec { margin: 0 0 4px; padding: 8px var(--sp3) 0; }
+.ihome > h5.sec:first-child { border-top: 0; }
+.ihome > :not(h5):not(.trow):not(.need):not(.al) { margin-left: var(--sp3); margin-right: var(--sp3); }
+.ihome > .need { margin: 0 0 1px; border-radius: 0; border-width: 0 0 1px; }
+.ihome .trow { padding: 0 var(--sp3); }
+.ihome .pt { padding: 2px var(--sp3) 6px; } .ihome .pt b { font-size: var(--fs-l); font-weight: 600; display: block; line-height: 20px; } .ihome .pt small { color: var(--ink3); font-size: var(--fs-xs); }
+.stkeys { display: flex; flex-wrap: wrap; gap: 4px 6px; padding: 0 var(--sp3); }
+.stchip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px 0 0; color: var(--ink2); white-space: nowrap; }
+#guide { flex: none; display: none; border-top: 1px solid var(--rule); background: var(--panel); max-height: 46%; overflow: auto; } #guide.show { display: block; }
+#guide .gh { display: flex; align-items: center; gap: 4px; padding: 0 6px 0 0; } #guide .gt { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 7px 4px 7px var(--sp3); font-weight: 600; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+#guide .gt::before { content: "\25BE"; color: var(--ink3); font-weight: 400; } #guide .gt[aria-expanded=false]::before { content: "\25B8"; }
+#guide .gn { margin-left: auto; font-weight: 400; font-size: var(--fs-xs); color: var(--ink3); overflow: hidden; text-overflow: ellipsis; } #guide .gx { border: 0; background: none; color: var(--ink3); font-size: 16px; width: 24px; height: 24px; border-radius: var(--r-m); } #guide .gx:hover { background: var(--surface2); color: var(--ink); }
+#guide .gb { height: 2px; background: var(--rule); } #guide .gb i { display: block; height: 100%; background: var(--accent); }
+#guide ol { list-style: none; margin: 0; padding: 4px var(--sp3) 10px; } #guide li { display: flex; gap: 8px; padding: 3px 0; line-height: 16px; color: var(--ink2); }
+#guide li > i { flex: none; width: 16px; height: 16px; border: 1.5px solid var(--rule2); border-radius: 50%; font: 700 10px/13px system-ui, sans-serif; text-align: center; font-style: normal; color: var(--ink2); }
+#guide li.ok > i { background: var(--ok); border-color: var(--ok); color: #fff; } #guide li.now { color: var(--ink); } #guide li.now > i { border-color: var(--accent); background: var(--accent); color: #fff; } #guide li.now b { display: block; } #guide li .btns { margin: 6px 0 2px; }
+
+/* ---- inside cards and lists (the content the board writes) */
+.card { background: none; border: 0; padding: 0; margin: 0 0 var(--sp2); }
+.card.active { box-shadow: none; }
+.card h4 { margin: 0 0 6px; font-size: var(--fs-l); line-height: 20px; font-weight: 600; display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.card h4 input, .card h4 input[type=text] { font: inherit; font-weight: 600; border: 1px solid transparent; background: transparent; padding: 0 4px; margin-left: -4px; border-radius: var(--r-s); width: 100%; height: 24px; min-height: 0; color: var(--ink))FBPAGE",
+    R"FBPAGE(; box-shadow: none; }
+.card h4 input:hover { border-color: var(--rule2); } .card h4 input:focus { border-color: var(--focus); outline: none; background: var(--surface); box-shadow: 0 0 0 1px var(--focus); }
+.card h4 .chip { flex: none; }
+.card .card { margin: var(--sp2) 0; padding: var(--sp2); border: 1px solid var(--rule); border-radius: var(--r-l); background: var(--surface); }
+.kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 2px var(--sp2); align-items: center; margin: 4px 0; }
+.kv > span { min-height: var(--h-ctl); display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.kv > span:nth-child(odd) { color: var(--ink2); }
+.kv label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; } .kv label input { margin: 0; }
+.fx { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.btn { height: var(--h-ctl); padding: 0 9px; border: 1px solid var(--rule2); background: var(--surface); border-radius: var(--r-m); display: inline-flex; align-items: center; justify-content: center; gap: 5px; color: var(--ink); font-size: var(--fs-s); font-weight: 400; white-space: nowrap; text-decoration: none; line-height: 1; }
+.btn:hover { background: var(--surface2); } .btn:active { background: var(--press); }
+a.btn, label.btn { color: var(--ink); }
+.btn:disabled, .btn:disabled:hover { opacity: .45; cursor: not-allowed; background: var(--surface); }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; } .btn.pri:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.go { background: var(--surface); border-color: var(--ok); color: var(--ok-ink); font-weight: 600; } .btn.go:hover { background: var(--ok-soft); }
+.btn.danger { color: var(--bad-ink); } .btn.danger:hover { background: var(--bad-soft); border-color: var(--bad-line); }
+.btn.sm { height: 22px; padding: 0 7px; } .btn.pick { padding: 0 6px; }
+.btn.sm.on3 { border-color: var(--accent); background: var(--accent-soft); }
+.btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: var(--sp2); align-items: center; }
+select, input[type=number], input[type=text], input[type=search], input:not([type]) { font: inherit; height: var(--h-ctl); padding: 0 6px; border: 1px solid var(--rule2); border-radius: var(--r-m); background: var(--surface); color: var(--ink); min-width: 0; font-variant-numeric: tabular-nums; }
+.find input { border: 0; height: 22px; padding: 0; }
+select:hover, input[type=number]:hover, input[type=text]:hover { border-color: var(--ink3); }
+select:focus, input[type=number]:focus, input[type=text]:focus, input:not([type]):focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+select:disabled, input:disabled { opacity: .55; cursor: not-allowed; } ::placeholder { color: var(--ink3); opacity: 1; }
+select { max-width: 100%; cursor: pointer; padding-right: 2px; }
+.field { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; } .field select { flex: 1; }
+.muted { color: var(--ink3); font-size: var(--fs-s); line-height: 16px; } .small { font-size: var(--fs-s); } .bad-t { color: var(--bad-ink); }
+.card > .muted, .card > .small { margin: 4px 0; }
+.empty { color: var(--ink3); padding: var(--sp4) var(--sp3); line-height: 16px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; border-radius: var(--r-full); padding: 0 8px; font-size: var(--fs-xs); font-weight: 600; background: var(--surface2); color: var(--ink2); white-space: nowrap; border: 0; }
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ink3); }
+.chip.go { background: var(--ok-soft); color: var(--ok-ink); } .chip.go::before { background: var(--ok); }
+.chip.wait { background: var(--warn-soft); color: var(--warn-ink); } .chip.wait::before { background: var(--warn); }
+.chip.bad { background: var(--bad-soft); color: var(--bad-ink); } .chip.bad::before { background: var(--bad); }
+.chip .x { cursor: pointer; opacity: .7; margin-left: 2px; }
+.dot { width: 10px; height: 10px; border-radius: 3px; flex: none; border: 1px solid var(--edge); display: inline-block; }
+.pil { display: inline-flex; align-items: baseline; gap: 6px; } .pil::before { content: ""; flex: none; position: relative; top: -1px; width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
+.pil.go::before { background: var(--st-work); } .pil.wait::before { background: var(--warn); } .pil.bad::before { background: var(--bad); } .pil.you::before { background: var(--accent); }
+.say { margin: 2px 0 8px; display: flex; gap: 8px; align-items: baseline; line-height: 16px; } .say .pil { flex: 1; font-weight: 600; color: var(--ink); align-items: baseline; }
+.note { line-height: 16px; color: var(--ink); background: var(--warn-soft); border-left: 3px solid var(--warn); border-radius: 0 var(--r-m) var(--r-m) 0; padding: 6px 8px; margin: 6px 0; }
+.need { background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--warn); border-radius: 0 var(--r-m) var(--r-m) 0; padding: 7px 9px; margin: 6px 0; line-height: 16px; color: var(--ink2); }
+.need > b:first-child { display: block; color: var(--ink); font-weight: 600; } .need.bad { border-left-color: var(--bad); } .need .btns { margin-top: 6px; } .need.sel { box-shadow: inset 0 0 0 1px var(--accent-line); background: var(--accent-soft); }
+.need .for { font-weight: 400; color: var(--ink3); margin-left: 6px; font-size: var(--fs-xs); }
+.loaderline { color: var(--ink2); background: var(--surface2); border-radius: var(--r-m); padding: 6px 8px; margin-top: 6px; line-height: 16px; } .loaderline.light { background: var(--warn-soft); } .loaderline .fl-bar { max-width: 220px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 1px; margin: 8px 0; background: var(--rule); border: 1px solid var(--rule); border-radius: var(--r-m); overflow: hidden; }
+.tiles div { background: var(--surface); padding: 5px 8px; font-size: var(--fs-xs); color: var(--ink3); line-height: 14px; } .tiles b { display: block; font-size: var(--fs-l); line-height: 20px; color: var(--ink); font-weight: 600; } .tiles b small { font-size: var(--fs-xs); font-weight: 400; color: var(--ink3); }
+.trip { border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: var(--r-m); padding: 6px 8px; margin: 6px 0 2px; display: flex; align-items: center; gap: 8px; line-height: 16px; } .trip .grow { flex: 1; min-width: 0; } .trip b { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 600; } .trip .btn { flex: none; }
+.fold { width: 100%; border: 0; background: none; text-align: left; padding: 8px 0 4px; margin: var(--sp2) 0 0; border-top: 1px solid var(--rule); color: var(--ink2); font-size: var(--fs-s); font-weight: 600; display: flex; gap: 6px; align-items: baseline; }
+.fold::before { content: "\25B8"; color: var(--ink3); width: 9px; flex: none; } .fold[aria-expanded=true]::before { content: "\25BE"; }
+.fold .r { margin-left: auto; font-weight: 400; color: var(--ink3); text-transform: none; letter-spacing: 0; font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .fold:hover { color: var(--ink); }
+#insp .card .fold { margin: var(--sp3) calc(-1 * var(--sp3)) 4px; padding: 8px var(--sp3) 2px; width: calc(100% + 2 * var(--sp3)); }
+.row { display: flex; align-items: center; gap: 8px; padding: 4px var(--sp3); min-height: 28px; cursor: pointer; }
+.row:hover { background: var(--surface2); } .row.sel { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.row .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .row .sub { font-size: var(--fs-xs); color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .grow { flex: 1; min-width: 0; } .row .right { font-size: var(--fs-xs); color: var(--ink3); text-align: right; white-space: nowrap; }
+.row .qs { opacity: 0; } .row:hover .qs, .row:focus-within .qs, .row.sel .qs { opacity: 1; } @media (hover: none) { .row .qs { opacity: 1; } }
+.row .sub .pil { display: block; overflow: hidden; text-overflow: ellipsis; } .row .sub .pil::before { display: inline-block; margin-right: 6px; }
+.dim .nm { font-weight: 400; color: var(--ink2); }
+.fl-tag { font-weight: 400; font-size: var(--fs-xs); color: var(--ink3); margin-left: 6px; }
+.fl-way { min-width: 54px; font-size: var(--fs-xs); color: var(--ink2); } .fl-way b { display: block; color: var(--ink); }
+.fl-bar { height: 3px; border-radius: 2px; background: var(--rule); overflow: hidden; margin-top: 4px; } .fl-bar i { display: block; height: 100%; background: var(--st-work); transition: width .9s linear; }
+.fl-bar.bucket i { background: var(--dig); } .fl-bar.wait i, .fl-bar.bucket.wait i { background: var(--warn); } .fl-bar.bad i { background: var(--bad); } .trip .fl-bar { background: var(--accent-line); margin-top: 5px; } .trip .fl-bar i { background: var(--accent); }
+.fl-stood b { color: var(--warn-ink); } .fl-stood b::before { content: "\275A\275A"; font-size: 8px; letter-spacing: -1px; margin-right: 4px; position: relative; top: -1px; }
+.fl-stop { color: var(--bad-ink); } .fl-send, .fl-stop { min-width: 44px; }
+.fl-name { flex: 1; min-width: 0; overflow-wrap: anywhere; } .fl-card .say .pil { flex: 1; }
+.fl-row { gap: 8px; } .fl-row.fl-c { min-height: 24px; }
+.fl-find { width: 100%; }
+.tipl { display: block; font-size: var(--fs-xs); color: var(--ink2); margin-top: 2px; } .tipl.bad { color: var(--bad-ink); font-weight: 600; }
+div.tipl { margin: 6px 0; padding: 5px 8px; border-radius: var(--r-m); background: var(--surface2); font-size: var(--fs-s); } div.tipl.bad { background: var(--bad-soft); }
+.legs { display: inline-flex; gap: 2px; margin-left: 6px; vertical-align: 1px; } .legs i { width: 12px; height: 4px; border-radius: 2px; background: var(--rule); } .legs .past { background: var(--ok-line); } .legs .on { background: var(--st-work); } .legs .on.wait { background: var(--warn); } .legs .on.bad { background: var(--bad); }
+.jt .legs i.on { background: var(--st-move); } .jt .legs i.past { background: color-mix(in srgb, var(--st-move) 35%, transparent); } .jt .legs i.on.wait { background: var(--warn); } .jt .legs i.on.bad { background: var(--bad); }
+.tr { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px solid var(--rule); } .tr .grow { flex: 1; min-width: 0; } .tr .sub { font-size: var(--fs-xs); color: var(--ink2); }
+.tr .x { border: 0; background: none; color: var(--ink3); width: 22px; height: 22px; font-size: 15px; border-radius: var(--r-m); flex: none; } .tr .x:hover { color: var(--bad-ink); background: var(--bad-soft); }
+.jt .jgo { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: none; text-align: left; padding: 2px; border-radius: var(--r-m); } .jt .jgo:hover { background: var(--surface2); } .jt .sub { display: block; } .jt .ld { flex: none; font-size: var(--fs-xs); color: var(--ink2); }
+.jt.sel .jgo { background: var(--accent-soft); }
+.jacts { margin: 0 0 8px; }
+.flow, .jflow { display: grid; grid-template-columns: 1fr 14px 1fr 14px 1fr; align-items: stretch; margin: 8px 0; } .jflow.two, .flow { grid-template-columns: 1fr 18px 1fr; }
+.flow .arr, .jflow .arr { align-self: center; text-align: center; color: var(--ink3); font-size: var(--fs-xs); }
+.flow .st, .jflow .st { display: block; text-align: left; background: var(--surface); border: 1px solid var(--rule); border-top: 2px solid var(--c); border-radius: var(--r-m); padding: 5px 6px; min-width: 0; font-size: var(--fs-xs); line-height: 14px; color: var(--ink2); overflow-wrap: break-word; }
+.jflow button.st:hover { background: var(--surface2); } .flow .st b, .jflow .st b { display: block; font-size: var(--fs-s); color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .jflow .none, .flow .st.none { border-style: dashed; border-top-style: dashed; } .jflow .none b, .flow .st.none b { color: var(--ink3); white-space: normal; }
+.jg { list-style: none; margin: 4px 0 0; padding: 0; } .jg > li { display: flex; gap: 8px; position: relative; padding: 4px 0; }
+.jg > li:not(:last-child)::before { content: ""; position: absolute; left: 9.5px; top: 26px; bottom: -4px; width: 1px; background: var(--rule); }
+.jg .n { flex: none; width: 20px; height: 20px; margin-top: 2px; border-radius: 50%; display: grid; place-items: center; font-size: var(--fs-xs); font-weight: 700; background: var(--surface2); color: var(--ink2); border: 1px solid var(--rule2); }
+.jg .done > .n { background: var(--ok); border-color: var(--ok); color: #fff; } .jg .now > .n, .jg .picking > .n { background: var(--accent); border-color: var(--accent); color: #fff; }
+.jg .b { flex: 1; min-width: 0; } .jg .hd { display: flex; align-items: center; gap: 6px; min-height: 24px; } .jg .hd b { white-space: nowrap; font-weight: 600; } .jg li:not(.done):not(.now) .hd b { color: var(--ink2); }
+.jg .hd .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--ink2); } .jg .bd { padding: 2px 0 6px; } .jg .bd .muted { color: var(--ink2); } .jg .bd select { flex: 1; }
+.jpick { margin-top: 6px; padding: 6px 8px; border-radius: var(--r-m); background: var(--accent-soft); border: 1px solid var(--accent-line); line-height: 16px; }
+.jstart { width: 100%; height: 28px; font-weight: 600; }
+.jchips { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 6px; }
+.jchip { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 34px; text-align: left; padding: 3px 7px; border: 1px solid var(--rule2); border-radius: var(--r-m); background: var(--surface); color: var(--ink2); font-size: var(--fs-xs); line-height: 14px; }
+.jchip:hover:not(:disabled) { background: var(--surface2); } .jchip .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .jchip b { display: block; font-size: var(--fs-s); color: var(--ink); overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.jchip[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); } .jchip.no:not([aria-pressed=true]) { opacity: .6; } .jchip:disabled { cursor: default; opacity: .5; }
+.jfirst p { margin: 0 0 8px; line-height: 16px; color: var(--ink2); } .jfirst ol { list-style: none; margin: 0 0 10px; padding: 0; color: var(--ink2); } .jfirst li { border-left: 3px solid var(--c); padding: 2px 0 2px 8px; margin: 4px 0; } .jfirst li b { color: var(--ink); }
 .jtips { margin-top: 6px; }
 .flash { animation: flash 1.2s ease-out; } @keyframes flash { 0% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 0 transparent; } }
-/* a dump spot's tips */
-.tips3, .rw { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
-.tips3 h5, .rw h5 { margin: 0 0 6px; font-size: var(--fs-m); display: flex; align-items: center; gap: 8px; }
-.tipt { width: 100%; border-collapse: collapse; font-size: var(--fs-s); font-variant-numeric: tabular-nums; margin: 4px 0 6px; }
-.tipt th { text-align: left; font-weight: 600; color: var(--ink3); padding: 3px 4px; border-bottom: 1px solid var(--rule); } .tipt td { padding: 4px; border-bottom: 1px solid var(--rule2); vertical-align: top; }
-.tipt tr.bad td { background: var(--bad-soft); } .tipt .dot { width: 9px; height: 9px; margin-right: 5px; display: inline-block; vertical-align: 0; }
-/* road work on a road's card */
-.rw-c { margin-left: auto; font-weight: 600; font-size: var(--fs-s); color: var(--ink2); display: inline-flex; align-items: center; gap: 6px; }
-.rw-c i { width: 60px; height: 7px; border-radius: 4px; background: linear-gradient(90deg, var(--c) var(--w), var(--rule) var(--w)); }
-.rw-j { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 9px; margin-bottom: 6px; font-size: var(--fs-s); } .rw-j.on { border-color: var(--ok-line); background: var(--ok-soft); }
-.rw-j .grow { min-width: 0; } .rw-j .dot { flex: none; }
-.seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--rule); border-radius: 9px; overflow: hidden; margin: 6px 0; }
-.seg button { border: 0; border-left: 1px solid var(--rule); background: var(--surface); padding: 7px 4px; font: inherit; font-size: var(--fs-s); font-weight: 600; color: var(--ink2); cursor: pointer; } .seg button:first-child { border-left: 0; }
-.seg.n2 { grid-template-columns: repeat(2, 1fr); } .seg.n3 { grid-template-columns: repeat(3, 1fr); } .seg small { display: block; font-size: 11px; font-weight: 400; opacity: .8; } .seg button:disabled { cursor: default; opacity: .55; }
-.ln3 { margin: 6px 0 8px; } .ln3 .lh3 { display: flex; justify-content: space-between; align-items: baseline; font-size: var(--fs-s); } .ln3 .seg { margin: 4px 0 5px; }
-.seg button[aria-checked=true] { background: var(--ink); color: var(--on-ink); } .seg button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-/* fields in the Inspector: the name above, the field across the width */
+.tips3, .rw { margin: var(--sp3) calc(-1 * var(--sp3)) 0; padding: 8px var(--sp3) 0; border-top: 1px solid var(--rule); }
+.tips3 h5, .rw h5 {)FBPAGE",
+    R"FBPAGE( margin: 0 0 6px; display: flex; align-items: center; gap: 8px; }
+.tipt { width: 100%; border-collapse: collapse; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; margin: 4px 0 6px; }
+.tipt th { text-align: left; font-weight: 600; color: var(--ink3); padding: 2px 4px; border-bottom: 1px solid var(--rule2); } .tipt td { padding: 3px 4px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+.tipt tr.bad td { background: var(--bad-soft); } .tipt .dot { width: 8px; height: 8px; margin-right: 5px; vertical-align: 0; }
+.rw-c { margin-left: auto; font-weight: 600; font-size: var(--fs-xs); color: var(--ink2); display: inline-flex; align-items: center; gap: 6px; text-transform: none; letter-spacing: 0; }
+.rw-c i { width: 56px; height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--c) var(--w), var(--rule) var(--w)); }
+.rw-j { display: flex; align-items: center; gap: 8px; padding: 5px 7px; border: 1px solid var(--rule); border-radius: var(--r-m); margin-bottom: 6px; } .rw-j.on { border-color: var(--ok-line); background: var(--ok-soft); } .rw-j .grow { min-width: 0; }
+.seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--rule2); border-radius: var(--r-m); overflow: hidden; margin: 6px 0; }
+.seg button { border: 0; border-left: 1px solid var(--rule2); background: var(--surface); padding: 4px; font-size: var(--fs-s); font-weight: 600; color: var(--ink2); line-height: 14px; } .seg button:first-child { border-left: 0; }
+.seg.n2 { grid-template-columns: repeat(2, 1fr); } .seg.n3 { grid-template-columns: repeat(3, 1fr); } .seg small { display: block; font-size: 10px; font-weight: 400; color: var(--ink3); } .seg button:disabled { cursor: default; opacity: .55; }
+.seg button[aria-checked=true] { background: var(--accent-soft); color: var(--ink); box-shadow: inset 0 0 0 1px var(--accent); } .seg button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ln3 { margin: 6px 0 8px; } .ln3 .lh3 { display: flex; justify-content: space-between; align-items: baseline; } .ln3 .seg { margin: 4px 0 5px; }
+.lb3 { display: inline-block; font-size: var(--fs-xs); font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: var(--r-full); border: 1px solid var(--rule2); color: var(--ink2); background: var(--surface); white-space: nowrap; } .lb3.exact { border-color: var(--accent-line); color: var(--accent); } .lb3.two { border-style: dashed; }
+.rd { width: 16px; height: 8px; border-radius: 2px; flex: none; border: 1px solid var(--rule2); background: var(--surface2); display: inline-block; position: relative; } .rd.two::after, .rd.exact::after { content: ""; position: absolute; left: 2px; right: 2px; top: 3px; border-top: 1px dashed var(--ink3); } .rd.exact::after { border-top-style: solid; border-color: var(--accent); }
 .fields { display: grid; gap: 8px; margin: 8px 0; }
-.fields > label { display: grid; gap: 3px; font-size: var(--fs-s); font-weight: 600; color: var(--ink2); }
+.fields > label { display: grid; gap: 3px; font-size: var(--fs-xs); font-weight: 600; color: var(--ink2); }
 .fields > label > select, .fields > label > input:not([type=checkbox]) { width: 100%; }
-.fields > label .in { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 400; color: var(--ink); }
-.fields > label.chk { display: flex; align-items: center; gap: 8px; font-weight: 400; color: var(--ink); }
-#insp .kv { grid-template-columns: minmax(96px, auto) 1fr; }
-#insp .kv select, #insp .fx select { max-width: 100%; }
-.k-routes { background: linear-gradient(#1c7ed6, #1c7ed6) center / 100% 3px no-repeat, #1c7ed622; border-color: #1c7ed6; }
-.k-plans { background: repeating-linear-gradient(90deg, #6b4a2a 0 3px, transparent 3px 6px) center / 100% 3px no-repeat, #e8702a33; border-color: #e8702a; }
-.lkey { margin: 8px 0 4px; font-size: var(--fs-s); } .lkey summary { cursor: pointer; font-weight: 600; color: var(--ink2); padding: 3px 0; }
-.lk { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin-top: 6px; align-items: baseline; } .lk > b { font-weight: 600; color: var(--ink2); }
-.lk i { display: inline-block; vertical-align: -1px; margin: 0 4px 0 0; } .lk .sq {)FBPAGE",
-    R"FBPAGE( width: 10px; height: 10px; border-radius: 3px; }
-.lk .mk { width: 14px; height: 14px; border-radius: 50%; color: #fff; font: 700 8px/14px system-ui; text-align: center; font-style: normal; } .lk .mk.ring { background: none; border: 2px solid var(--accent); }
-.lk .ln { width: 22px; height: 0; vertical-align: 3px; } .lk .ln.band { height: 8px; vertical-align: 0; background: #e8702a8c; border-radius: 2px; }
-.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-canvas#map:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
-#sheetGrip { display: none; }
-/* ---- a phone: the map on top, the panel a sheet from the bottom, the tools a labelled sheet, STOP ALL a round button over the map */
-@media (max-width: 860px) {
-  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 52px minmax(0, 1fr) auto; }
-  #side { grid-row: 3; height: 46vh; border-top: 1px solid var(--rule); box-shadow: 0 -8px 20px rgba(40,30,10,.12); border-radius: 14px 14px 0 0; }
-  #side.min { height: auto; } #side.min > :not(#strip):not(#tabs):not(#sheetGrip) { display: none !important; }
-  #sheetGrip { display: block; width: 100%; height: 18px; border: 0; background: none; cursor: pointer; flex: none; position: relative; }
-  #sheetGrip::before { content: ""; position: absolute; left: 50%; top: 7px; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--rule2); }
-  #sideGrip { display: none; }
-  #strip { padding: 2px 10px 6px; gap: 5px; } .st-t { padding: 4px 8px; } .st-t b { font-size: 16px; }
-  #insp { max-height: 70%; } #side.insp-on #pane { flex-basis: 0; min-height: 70px; }
-  #tools { display: none; } #toolsBtn { display: inline-flex; align-items: center; gap: 6px; }
-  #tools.sheet { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; position: fixed; left: 8px; right: 8px; bottom: 8px; top: auto; z-index: 80; padding: 12px; background: var(--bar); border: 1px solid var(--bar-line); border-radius: 16px; box-shadow: var(--shadow-l); }
-  #tools.sheet .tool { flex-direction: column; gap: 4px; padding: 10px 4px; min-height: 58px; justify-content: center; } #tools.sheet .tool .lbl { display: block !important; font-size: var(--fs-s); }
-  #tools.sheet .tgrp { display: contents; } #tools.sheet #placesBtn { display: none; } #tools.sheet #placeMenu { display: contents; } #tools.sheet #placeMenu .tool { justify-content: center; } #tools.sheet kbd { display: none; }
-  #stopall { position: fixed; left: 12px; bottom: calc(46vh + var(--log-h) + 14px); z-index: 60; width: 66px; height: 66px; min-width: 0; padding: 0; border-radius: 50%; font-size: 12px; line-height: 1.1; box-shadow: 0 6px 18px rgba(140,20,10,.45); white-space: normal; text-align: center; }
-  #side.min ~ #mapwrap #stopall, body:has(#side.min) #stopall { bottom: calc(118px + var(--log-h)); }
-  #banner.show { white-space: nowrap; padding: 6px 10px; font-size: var(--fs-s); align-items: center; } #banner .grow { overflow: hidden; text-overflow: ellipsis; } #banner .grow br, #banner .grow + * + * { display: none; }
-  #log { width: auto; bottom: 0; left: 0; right: 0; } #mapctl { bottom: calc(var(--log-h) + 10px); }
-  #hint { width: calc(100% - 100px); }
-}
-#menu .mi .lt { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; } #menu .mi .lt small { color: var(--ink2); font-size: var(--fs-s); white-space: normal; } #menu .mi .lt b { font-weight: 600; white-space: normal; }
-/* ---- the haul line: each running job's trucks along one line, the load at the left end, the tip at the right; loaded (filled) going right, empty (outlined) coming back */
-#haul { grid-column: 1 / -1; grid-row: 2; background: var(--bar); color: var(--bar-ink); border-top: 1px solid var(--bar-line); display: flex; flex-direction: column; font-size: var(--fs-s); font-variant-numeric: tabular-nums; min-width: 0; }
-#haul:empty { display: none; }
-#app { grid-template-rows: 52px auto minmax(0, 1fr); }
-#side, #mapwrap { grid-row: 3; }
-.hl-row { display: grid; grid-template-columns: 230px minmax(0, 1fr) 180px; align-items: center; gap: 14px; padding: 2px 12px; min-height: 40px; }
-.hl-row + .hl-row { border-top: 1px solid var(--bar-line); }
-.hl-end { min-width: 0; line-height: 1.3; } .hl-end.r { text-align: right; }
+.fields > label .in { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 400; color: var(--ink); font-size: var(--fs-s); }
+.fields > label.chk { display: flex; align-items: center; gap: 8px; font-weight: 400; color: var(--ink); font-size: var(--fs-s); }
+.lab { display: grid; grid-template-columns: 34px 1fr 48px; gap: 3px 6px; align-items: center; font-size: var(--fs-xs); margin-top: 6px; font-variant-numeric: tabular-nums; }
+.lab .bar { height: 7px; background: var(--surface2); border-radius: 3px; position: relative; overflow: hidden; } .lab .bar i { position: absolute; top: 0; bottom: 0; background: var(--accent); } .lab .hot { color: var(--bad-ink); font-weight: 700; }
+.addrow3 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 2px 0 8px; } .addrow3 button { border: 1px solid var(--rule2); background: var(--surface); border-radius: var(--r-m); padding: 6px 2px 5px; font-size: var(--fs-xs); display: flex; flex-direction: column; align-items: center; gap: 4px; white-space: nowrap; } .addrow3 button:hover { background: var(--surface2); }
+.start3 { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; border: 1px solid var(--rule); background: var(--surface); border-radius: var(--r-m); padding: 8px 10px; margin: 4px 0; } .start3:hover { background: var(--surface2); } .start3 b { display: block; font-weight: 600; } .start3 span.t { font-size: var(--fs-xs); color: var(--ink2); line-height: 14px; }
+.fold.grp3 { border-top: 0; margin-top: 6px; padding: 4px 0 2px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--ink3); }
+.row.p3 { position: relative; }
+/* the job's KPIs (Performance): dumps an hour against the goal, where each truck's time goes */
+.kpi { margin: 6px 0 4px; font-size: var(--fs-xs); color: var(--ink2); }
+.kpi h5 { margin: 10px 0 4px; }
+.kpi .kr { display: grid; grid-template-columns: 84px 1fr 56px; align-items: center; gap: 6px; margin: 3px 0; }
+.kpi .kr > span:last-child { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+.kpi .kt { position: relative; height: 6px; background: var(--surface2); border-radius: 3px; }
+.kpi .kt > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--ink2); } .kpi .kt > i.met { background: var(--ink); }
+.kpi .kgoal { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 2px dashed var(--ink); }
+.kpi .ks { display: flex; gap: 1px; height: 8px; border-radius: 3px; overflow: hidden; background: var(--surface2); } .kpi .ks > i { display: block; height: 100%; min-width: 2px; }
+.kpi .kl { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 4px 0; } .kpi .kl span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; background: var(--c); }
+.kpi .kn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); } .kpi .kr > span.kw { grid-column: 2 / 4; text-align: left; color: var(--ink3); margin: -1px 0 3px; }
+.kpi .khint { margin: 8px 0 2px; padding: 6px 8px; border-left: 3px solid var(--warn); background: var(--warn-soft); color: var(--ink); border-radius: 0 var(--r-m) var(--r-m) 0; }
+
+/* ---- the map */
+#mapwrap { grid-area: canvas; position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--map); }
+canvas#ground { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
+canvas#map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+canvas#map.crosshair { cursor: crosshair; } canvas#map.grabbing { cursor: grabbing; } canvas#map.pointer { cursor: pointer; } canvas#map.move { cursor: move; }
+canvas#map:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.float { position: absolute; background: var(--float); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow); }
+#north { top: var(--sp2); right: var(--sp2); width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; pointer-events: none; z-index: 2; }
+#north svg { width: 26px; height: 26px; }
+#banner { position: absolute; top: var(--sp2); left: var(--sp2); right: 56px; z-index: 3; background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--ink); padding: 8px 12px; border-radius: var(--r-l); display: none; box-shadow: var(--shadow); line-height: 16px; }
+#banner.show { display: flex; gap: 12px; align-items: flex-start; } #banner .grow { flex: 1; min-width: 0; } #banner.lost { background: var(--bad-soft); border-color: var(--bad-line); }
+#banner a { color: inherit; } #banner button { border: 0; background: none; color: inherit; font-size: 16px; line-height: 1; padding: 2px 4px; opacity: .65; } #banner button:hover { opacity: 1; }
+/* KPI strip: Run only */
+#strip { top: var(--sp2); left: 50%; transform: translateX(-50%); display: flex; align-items: stretch; white-space: nowrap; z-index: 2; max-width: calc(100% - 120px); overflow: hidden; }
+#strip:empty, #app:not([data-ws=run]) #strip { display: none; }
+#banner.show ~ #strip { top: var(--bannerend, 64px); }
+.kp { padding: 5px 12px 6px; min-width: 74px; background: none; border: 0; border-right: 1px solid var(--rule); text-align: left; color: var(--ink); position: relative; }
+.kp:last-child { border-right: 0; } button.kp:hover { background: var(--surface2); }
+.kp b { display: block; font-size: var(--fs-xl); line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums; } .kp b small { font-size: var(--fs-xs); font-weight: 400; color: var(--ink3); margin-left: 3px; }
+.kp > span { color: var(--ink2); font-size: var(--fs-xs); display: flex; align-items: center; gap: 5px; }
+.kp .kd { width: 7px; height: 7px; border-radius: 50%; background: var(--c); flex: none; }
+.kp.hot { box-shadow: inset 0 -3px 0 var(--bad); } .kp.warm { box-shadow: inset 0 -3px 0 var(--warn); }
+.kp[aria-pressed=true] { background: var(--accent-soft); }
+.kp.rate { min-width: 180px; } .kp .meter { margin-top: 4px; height: 5px; background: var(--surface2); border-radius: 3px; position: relative; } .kp .meter i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--ink2); } .kp .meter u { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 2px dashed var(--ink); }
+/* view controls, bottom centre */
+#mapctl { bottom: var(--sp2); left: 50%; transform: translateX(-50%); display: flex; padding: 2px; gap: 1px; z-index: 2; align-items: center; }
+#mapctl .sep { width: 1px; align-self: stretch; background: var(--rule); margin: 3px; }
+#mapctl .ibtn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+/* the command panel: what the active tool does next, with its buttons */
+#hint { top: var(--sp2); left: var(--sp2); width: 272px; z-index: 4; box-shadow: var(--shadow-l); line-height: 16px; overflow: hidden; }
+#hint:empty { display: none; }
+#banner.show ~ #hint { top: var(--bannerend, 64px); }
+#hint > :not(.st3):not(.hb3) { display: block; padding: 8px 10px; }
+#hint b { font-weight: 600; } #hint a { color: var(--link); }
+.st3 { display: flex; flex-direction: column; } .st3 > b { height: 28px; display: flex; align-items: center; padding: 0 10px; background: var(--surface2); border-bottom: 1px solid var(--rule); font-size: var(--fs-xs); letter-spacing: .06em; text-transform: uppercase; }
+.st3 .s { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px 0; color: var(--ink3); } .st3 .s:last-of-type { padding-bottom: 2px; } .st3 .s.on { color: var(--ink); }
+.st3 .s i { font-style: normal; font-weight: 700; font-size: 10px; flex: none; width: 16px; height: 16px; line-height: 16px; text-align: center; border-radius: 50%; background: var(--surface2); color: var(--ink2); } .st3 .s.on i { background: var(--accent); color: #fff; }
+.st3 > span:not(.s) { padding: 6px 10px 2px; color: var(--ink2); font-size: var(--fs-xs); }
+.hb3 { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding: 8px 10px; margin-top: 6px; border-top: 1px solid var(--rule); }
+.hb3:empty { display: none; }
+.hb3 button { height: var(--h-ctl); border: 1px solid var(--rule2); background: var(--surface); color: var(--ink); border-radius: var(--r-m); padding: 0 8px; font-size: var(--fs-s); display: inline-flex; align-items: center; gap: 4px; } .hb3 button:hover { background: var(--surface2); } .hb3 button:disabled { opacity: .45; cursor: default; }
+.hb3 button.pri { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; } .hb3 button.pri:hover { background: var(--accent-hover); } .hb3 button.pri kbd { color: rgba(255,255,255,.8); border-color: rgba(255,255,255,.5); }
+.hb3 .sg3 { display: inline-flex; align-items: center; margin-right: auto; } .hb3 .sg3 button { border-radius: 0; margin-left: -1px; } .hb3 .sg3 button:first-child { border-radius: var(--r-m) 0 0 var(--r-m); margin-left: 0; } .hb3 .sg3 button:nth-last-of-type(1) { border-radius: 0 var(--r-m) var(--r-m) 0; } .hb3 .sg3 button[aria-checked=true] { background: var(--accent-soft); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent); position: relative; } .hb3 .sg3 kbd { margin-left: 5px; }
+#mapwrap:has(#pickEnd)::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--accent); pointer-events: none; }
+#tip, #draftTip { position: absolute; pointer-events: none; background: var(--surface); color: var(--ink); font-size: var(--fs-s); padding: 5px 8px; border-radius: var(--r-m); border: 1px solid var(--rule); box-shadow: var(--shadow); display: none; z-index: 5; line-height: 16px; font-variant-numeric: tabular-nums; }
+#tip { white-space: nowrap; } #tip b { color: var(--ink); } #tip .s1 { color: var(--warn-ink); } #tip .s2 { color: var(--bad-ink); } #tip .wet { color: var(--load); }
+#draftTip { left: 0; top: 0; max-width: 250px; z-index: 4; } #draftTip b { font-weight: 600; } #draftTip .pil { display: flex; align-items: baseline; } #draftTip .pil.bad { color: var(--bad-ink); } #draftTip .pil.wait { color: var(--warn-ink); }
+.stp { font-weight: 700; } #coords .s1 { color: var(--warn-ink); } #coords .s2 { color: var(--bad); } #coords b { color: var(--ink); font-weight: 600; }
+
+/* ---- the dock: haul line and log */
+#dock { grid-area: dock; background: var(--panel); border-top: 1px solid var(--rule); display: flex; flex-direction: column; height: var(--h-dock); min-width: 0; }
+#dock.shut { height: 29px; } #dock.shut .dbody { display: none; }
+#app[data-ws=settings] #dock, #app[data-ws=settings] #mapwrap { display: none; }
+.dtabs { display: flex; align-items: center; height: 28px; flex: none; padding: 0 4px 0 var(--sp2); gap: 2px; border-bottom: 1px solid var(--rule); min-width: 0; }
+.dtabs .dtab { height: 28px; border: 0; background: none; padding: 0 10px; color: var(--ink2); border-bottom: 2px solid transparent; font-weight: 600; font-size: var(--fs-xs); letter-spacing: .06em; text-transform: uppercase; flex: none; }
+.dtabs .dtab:hover { color: var(--ink); } .dtabs .dtab[aria-selected=true] { color: var(--ink); border-bottom-color: var(--accent); }
+#logLast { flex: 1; min-width: 0; color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 8px; font-size: var(--fs-xs); cursor: pointer; } #logLast.prob { color: var(--bad-ink); }
+#dock[data-tab=log]:not(.shut) #logLast { visibility: hidden; }
+#logFilter { display: none; height: 20px; border: 1px solid var(--rule2); border-radius: var(--r-m); overflow: hidden; flex: none; } #dock[data-tab=log]:not(.shut) #logFilter { display: flex; }
+#logFilter button { border: 0; background: var(--surface); color: var(--ink2); padding: 0 8px; font-size: var(--fs-xs); } #logFilter button + button { border-left: 1px solid var(--rule2); } #logFilte)FBPAGE",
+    R"FBPAGE(r button[aria-pressed=true] { background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+#logArrow svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.5; } #dock.shut #logArrow svg { transform: rotate(180deg); }
+.dbody { flex: 1; overflow: auto; min-height: 0; overscroll-behavior: contain; }
+#dock[data-tab=haul] #log, #dock[data-tab=log] #haul { display: none; }
+#log { min-height: 100%; } #logLines { padding: 2px 0 4px; }
+#log .ln { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 0 8px; padding: 2px var(--sp3); line-height: 16px; } #log .ln:hover { background: var(--surface2); }
+#log .ln .t { color: var(--ink3); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#log .l1 { font-weight: 600; } #log .ln.prob { color: var(--warn-ink); } #log .ln.prob.l2 { color: var(--bad-ink); }
+#log .ln .n { align-self: start; background: var(--surface2); color: var(--ink2); border-radius: var(--r-full); padding: 0 6px; font-size: var(--fs-xs); font-weight: 600; }
+#log .ln .who { border: 0; background: none; padding: 0; color: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: var(--rule2); text-underline-offset: 2px; } #log .ln .who:hover { text-decoration-color: currentColor; }
+#log .by { color: var(--ink3); font-size: var(--fs-xs); margin-left: 6px; white-space: nowrap; }
+/* the haul line: one row a running job, load at the left, tip at the right; loaded trucks on the upper lane going right, empty ones on the lower lane coming back */
+#haul { display: flex; flex-direction: column; font-variant-numeric: tabular-nums; min-width: 0; }
+.hl-row { display: grid; grid-template-columns: 180px minmax(0, 1fr) 170px; align-items: center; gap: var(--sp3); padding: 0 var(--sp3); min-height: 40px; border-bottom: 1px solid var(--rule); }
+.hl-end { min-width: 0; line-height: 16px; } .hl-end.r { text-align: right; }
 .hl-end .hl-a { display: flex; gap: 6px; align-items: baseline; white-space: nowrap; overflow: hidden; } .hl-end.r .hl-a { justify-content: flex-end; }
-.hl-end .hl-a b { font-weight: 650; overflow: hidden; text-overflow: ellipsis; } .hl-end .hl-a i { font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .6px; padding: 0 4px; border-radius: 3px; color: #fff; flex: none; }
-.hl-end .hl-k { display: block; color: var(--bar-ink2); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hl-end .hl-k.wait { color: #f3cf85; } .hl-end .hl-k.bad { color: #f7a296; } .hl-end .hl-rate { color: #fff; font-weight: 700; }
-.hl-track { position: relative; height: 36px; min-width: 0; }
-.hl-track::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; background: var(--bar-line); }
-.hl-cap { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 2px; } .hl-cap.l { left: 0; background: var(--load); } .hl-cap.r { left: 100%; background: var(--dump); }
-.hl-lane { position: absolute; top: 50%; height: 6px; margin-top: -3px; background: #e8702a8c; border-radius: 2px; transition: left .5s, width .5s; }
-.hl-t { --c: #e8702a; position: absolute; left: 0; top: 0; height: 16px; min-width: 30px; padding: 0 4px; border-radius: 4px; border: 2px solid var(--c); background: var(--bar); color: var(--bar-ink); font: 700 10px/12px system-ui, sans-serif; display: flex; align-items: center; justify-content: center; gap: 2px; white-space: nowrap; cursor: pointer; transition: left .3s linear, top .3s ease-out, opacity .3s; }
-.hl-t.up { top: 0; } .hl-t.dn { top: 20px; }
-.hl-t.full { background: var(--c); color: #15130f; }
-.hl-t.idle { opacity: .45; }
-.hl-t.wait::after { content: "❚❚"; position: absolute; top: -7px; right: -8px; font-size: 7px; line-height: 11px; letter-spacing: -1px; padding: 0 2px 0 1px; border-radius: 6px; background: #e0a63a; color: #15130f; }
-.hl-t.bad { border-color: #ee7565; background: #c0392b; color: #fff; box-shadow: 0 0 0 2px rgba(238,117,101,.4); }
-.hl-t.bad::after { content: "!"; position: absolute; top: -7px; right: -7px; width: 11px; height: 11px; font-size: 9px; line-height: 11px; text-align: center; border-radius: 50%; background: #fff; color: #c0392b; }
-@keyframes hlBad { 50% { box-shadow: 0 0 0 4px rgba(238,117,101,.15); } } .hl-t.bad { animation: hlBad 1.2s ease-in-out infinite; }
-.hl-none { padding: 0 12px; color: var(--bar-ink2); display: flex; align-items: center; min-height: 40px; }
-@media (max-width: 860px) { #app { grid-template-rows: 52px auto minmax(0, 1fr) auto; } #mapwrap { grid-row: 3; } #side { grid-row: 4; } .hl-row { grid-template-columns: 96px minmax(0, 1fr) 90px; gap: 10px; padding: 2px 8px; } }
-@media (prefers-reduced-motion: reduce) { .hl-t, .hl-lane { transition: none; } }
-/* the haul line alone (/?strip=1): nothing else on the page */
-.strip-only, .strip-only body { background: var(--bar); }
+.hl-end .hl-a b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; } .hl-end .hl-a i { display: none; }
+.hl-end .hl-k { display: block; color: var(--ink3); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hl-end .hl-k.wait { color: var(--warn-ink); } .hl-end .hl-k.bad { color: var(--bad-ink); } .hl-end .hl-rate { color: var(--ink); font-weight: 600; }
+.hl-track { position: relative; height: 32px; min-width: 0; }
+.hl-track::before, .hl-track::after { content: ""; position: absolute; left: 0; right: 0; height: 2px; background: var(--rule2); border-radius: 1px; } .hl-track::before { top: 7px; } .hl-track::after { bottom: 7px; }
+.hl-cap { position: absolute; top: 4px; bottom: 4px; width: 3px; border-radius: 1px; } .hl-cap.l { left: -3px; background: var(--load); } .hl-cap.r { right: -3px; background: var(--dump); }
+.hl-lane { position: absolute; top: 5px; height: 6px; background: color-mix(in srgb, var(--warn) 45%, transparent); border-radius: 2px; transition: left .5s, width .5s; }
+.hl-t { position: absolute; z-index: 1; left: 0; top: 0; height: 16px; display: flex; align-items: center; gap: 3px; padding: 0 4px 0 1px; border-radius: var(--r-full); background: var(--panel); color: var(--ink2); font-size: 10px; font-weight: 600; line-height: 16px; white-space: nowrap; cursor: pointer; transition: left .3s linear, top .3s ease-out, opacity .3s; }
+.hl-t.up { top: 0; } .hl-t.dn { top: 16px; } .hl-t.idle { opacity: .5; }
+.hl-t .sd { width: 13px; height: 13px; font-size: 8px; line-height: 13px; }
+.hl-t.sel { box-shadow: 0 0 0 2px var(--accent); }
+@keyframes hlBad { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-stuck) 35%, transparent); } } .hl-t.bad .sd { animation: hlBad 1.6s ease-in-out infinite; }
+.hl-none { padding: 0 var(--sp3); color: var(--ink3); display: flex; align-items: center; min-height: 40px; line-height: 16px; }
+.hl-none .btn { margin-left: 10px; }
+
+/* ---- status bar */
+#statusbar { grid-area: status; display: flex; align-items: center; gap: var(--sp3); padding: 0 var(--sp3); background: var(--bar); border-top: 1px solid var(--rule); font-size: var(--fs-xs); color: var(--ink2); white-space: nowrap; overflow: hidden; min-width: 0; }
+#statusbar .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#sbConn { display: inline-flex; align-items: center; gap: 5px; }
+#coords .xz { color: var(--ink2); }
+#scale { display: inline-flex; align-items: center; } #scale > span { border-color: var(--ink2) !important; height: 5px !important; border-width: 0 1px 1px !important; }
+
+/* ---- the Settings workspace: one sheet in the middle */
+#settings { grid-row: 3 / 5; grid-column: 2; background: var(--paper); overflow: auto; display: none; padding: var(--sp4) var(--sp5); min-width: 0; }
+#app[data-ws=settings] #settings { display: block; }
+.sheet { max-width: 760px; margin: 0 auto; }
+.sheet > h2 { font-size: var(--fs-l); font-weight: 600; margin: 0 0 var(--sp2); display: flex; align-items: center; gap: var(--sp2); }
+.sheet > h2 .find { margin: 0 0 0 auto; width: 260px; }
+.set-in { padding: 0; }
+.set-d { border: 1px solid var(--rule); border-radius: var(--r-l); background: var(--panel); margin: 0 0 var(--sp2); }
+.set-d > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 10px; padding: 0 var(--sp4); height: 34px; align-items: center; }
+.set-d > summary::-webkit-details-marker { display: none; } .set-d > summary::before { content: "\25B8"; color: var(--ink3); width: 10px; } .set-d[open] > summary::before { content: "\25BE"; }
+.set-d > summary b { font-size: var(--fs-m); font-weight: 600; } .set-d > summary:hover { background: var(--surface2); } .set-d > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.set-d > summary span { margin-left: auto; color: var(--ink3); font-size: var(--fs-xs); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.set-g { border-top: 1px solid var(--rule); } .set-d .set-g { border-radius: 0 0 var(--r-l) var(--r-l); }
+.set-r { padding: 6px var(--sp4); } .set-r + .set-r { border-top: 1px solid var(--rule); } .set-r:hover { background: color-mix(in srgb, var(--surface2) 50%, transparent); }
+.set-l { display: flex; align-items: center; gap: 8px; min-height: 24px; } .set-l > label { flex: 1; font-weight: 600; }
+.set-l input[type=number] { width: 76px; text-align: right; } .set-l .u { width: 34px; color: var(--ink3); font-size: var(--fs-xs); } .set-l input[type=checkbox] { width: 16px; height: 16px; margin: 0; flex: none; }
+.set-r p { margin: 2px 0 0; font-size: var(--fs-xs); line-height: 15px; color: var(--ink2); max-width: 64ch; } .set-r .rng { color: var(--ink3); }
+.set-r .lnk { border: 0; background: none; padding: 0; font-size: var(--fs-xs); color: var(--link); text-decoration: underline; }
+.set-r .btns { margin: 6px 0 4px; }
+.set-r.ch .set-l > label::after { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 6px; vertical-align: 2px; }
+.set-r.ch input[type=number] { border-color: var(--accent); }
+.set-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: var(--sp3); } .set-foot .muted { flex: 1 1 100%; }
+.set-in [hidden] { display: none !important; } .set-none { padding: 22px 4px; color: var(--ink3); text-align: center; }
+#setReset { margin: var(--sp2) 0; }
+.ppl { list-style: none; margin: 0; padding: 0; } .ppl li { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--rule); } .ppl li:last-child { border-bottom: 0; }
+.ppl .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .ppl .away { opacity: .55; } .ppl .tag { font-size: var(--fs-xs); color: var(--ink2); }
+.share code { user-select: all; }
+
+/* ---- floating things: alerts, menu, toasts, dialogs */
+#alerts { position: fixed; top: calc(var(--h-app) + 4px); right: 110px; width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 80px); overflow: auto; z-index: 45; display: none; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow-l); padding: 0 0 6px; }
+#alerts.show { display: block; } #alerts h2 { margin: 0; height: 28px; display: flex; align-items: center; padding: 0 var(--sp3); font-size: var(--fs-xs); font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink2); border-bottom: 1px solid var(--rule); }
+#alerts .none { color: var(--ink2); margin: 10px var(--sp3); line-height: 16px; }
+.al { display: flex; align-items: flex-start; gap: 4px; border-bottom: 1px solid var(--rule); box-shadow: inset 3px 0 0 var(--warn); } .al.bad { box-shadow: inset 3px 0 0 var(--bad); }
+.al .go { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 8px 6px 8px var(--sp3); line-height: 16px; color: var(--ink2); } .al .go:hover b { text-decoration: underline; } .al .go b { display: block; color: var(--ink); font-weight: 600; } .al .go em { white-space: nowrap; font-style: normal; color: var(--ink3); font-size: var(--fs-xs); }
+.al .btn { flex: none; margin: 8px 4px 0 0; } .al .x { flex: none; border: 0; background: none; color: var(--ink3); font-size: 16px; line-height: 1; width: 24px; height: 24px; margin: 6px 4px 0 0; border-radius: var(--r-m); } .al .x:hover { background: var(--surface2); color: var(--ink); }
+#alerts .snd { display: flex; align-items: center; gap: 7px; font-size: var(--fs-xs); color: var(--ink2); padding: 8px var(--sp3) 2px; cursor: pointer; } #alerts .snd input { margin: 0; }
+#menu { position: fixed; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow-l); padding: 4px; z-index: 40; display: none; min-width: 200px; max-height: calc(100vh - 16px); overflow: auto; max-width: min(340px, 94vw); }
+#menu .mi { min-height: 26px; padding: 4px 8px; border-radius: var(--r-s); cursor: pointer; display: flex; align-items: center; gap: 8px; } #menu .mi:hover { background: var(--surface2); } #menu .mi:active { background: var(--press); } #menu .mi.pri { font-weight: 600; }
+#menu .mi .r { margin-left: auto; padding-left: 14px; color: var(--ink3); font-size: var(--fs-xs); white-space: nowrap; }
+#menu .no { padding: 6px 8px; color: var(--ink2); font-size: var(--fs-xs); line-height: 15px; } #menu .sep { height: 1px; background: var(--rule); margin: 4px; } #menu .mh { font-size: 10px; font-weight: 600; color: var(--ink3); padding: 5px 8px 2px; text-transform: uppercase; letter-spacing: .06em; }
+#menu .mi .lt { display: flex; flex-direction: column; min-width: 0; line-height: 15px; } #menu .mi .lt small { color: var(--ink2); font-size: var(--fs-xs); white-space: normal; } #menu .mi .lt b { font-weight: 600; white-space: normal; }
+#toasts { position: fixed; top: calc(var(--h-app) + var(--h-tool) + 8px); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 55; align-items: center; pointer-events: none; width: max-content; max-width: 94vw; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: min(520px, 94vw); padding: 4px 4px 4px 12px; background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-left: 3px solid var(--accent); border-radius: var(--r-l); box-shadow: var(--shadow-l); line-height: 16px; overflow-wrap: anywhere; animation: tin .15s ease-out; } .toast > span { padding: 5px 0; }
+.toast.err { border-left-color: var(--bad); } .toast.ok { border-left-color: var(--ok); }
+@keyframes tin { from { opacity: 0; transform: translateY(-4px); } }
+.toast .act, .toast.undo3 button { flex: none; height: var(--h-ctl); border: 1px solid var(--rule2); background: var(--surface); color: var(--ink); font-weight: 600; border-radius: var(--r-m); padding: 0 9px; white-space: nowrap; } .toast .act:hover, .toast.undo3 button:hover { background: var(--surface2); }
+.toast .n { flex: none; background: var(--surface2); border-radius: var(--r-full); padding: 0 6px; font-size: var(--fs-xs); font-weight: 700; }
+.toast .x { flex: none; align-self: flex-start; border: 0; background: none; color: var(--ink3); font-size: 16px; line-height: 1; width: 24px; height: 24px; border-radius: var(--r-m); } .toast .x:hover { background: var(--surface2); color: var(--ink); }
+#modal { position: fixed; inset: 0; background: var(--veil); display: none; z-index: 50; align-items: center; justify-content: center; }
+#modal.show { display: flex; }
+#modal .box { background: var(--panel); border-radius: var(--r-l); border: 1px solid var(--rule); width: min(620px, 92vw); max-height: 86vh; overflow: auto; padding: 20px 24px; box-shadow: var(--shadow-l); line-height: 18px; font-size: var(--fs-m); }
+#modal h2 { margin: 0 0 10px; font-size: 18px; line-height: 24px; font-weight: 600; } #modal p { margin: 8px 0; } #modal ol { padding-left: 20px; margin: 8px 0; } #modal li { margin: 4px 0; }
+#modal .box.hp { width: min(780px, 94vw); padding: 0; display: flex; flex-direction: column; overflow: hidden; max-height: 92%; outline: none; } #modal .box.hp.wel { width: min(600px, 94vw); }
+.hp-top { display: flex; align-items: center; gap: 12px; padding: 12px 10px 10px 20px; } #modal .hp-top h2 { margin: 0; font-size: var(--fs-l); flex: 1; } .hp-x { border: 0; background: none; font-size: 18px; line-height: 1; color: var(--ink2); width: 28px; height: 28px; border-radius: var(--r-m); } .hp-x:hover { background: var(--surface2); }
+.hp-body { display: grid; grid-template-columns: 180px 1fr; min-height: 0; border-top: 1px solid var(--rule); height: 500px; } .hp-nav { background: var(--paper); border-right: 1px solid var(--rule); padding: 8px 6px; overflow: auto; }
+.hp-nav button { display: block; width: 100%; border: 0; background: none; text-align: left; height: 28px; padding: 0 10px; border-radius: var(--r-m); color: var(--ink2); } .hp-nav button:hover { background: var(--surface2); } .hp-nav button.on { background: var(--accent-soft); color: var(--ink); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
+.hp-main { overflow: auto; padding: 14px 22px 20px; min-width: 0; min-height: 0; outline: none; } #modal .hp-main h2 { font-size: var(--fs-l); margin: 0 0 8px; } .hp-main h4 { margin: 14px 0 4px; font-size: var(--fs-m); font-weight: 600; } .hp-main p { margin: 0 0 10px; max-width: 72ch; } .hp-main dl { margin: 0; } .hp-main dt { font-weight: 600; margin-top: 10px; } .hp-main dt:first-child { margin-top: 0; } .hp-main dd { margin: 2px 0 0; color: var(--ink2); }
+.hp-keys { width: 100%; border-collapse: collapse; } .hp-keys th { text-align: left; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--ink3); font-weight: 600; padding: 14px 0 4px; } .hp-keys tr:first-child th { padding-top: 0; } .hp-keys td { padding: 4px 0; bo)FBPAGE",
+    R"FBPAGE(rder-top: 1px solid var(--rule); vertical-align: top; } .hp-keys td:first-child { width: 180px; padding-right: 12px; }
+.hp kbd { font-size: var(--fs-xs); line-height: 16px; background: var(--surface); color: var(--ink); border-bottom-width: 2px; padding: 0 5px; border-radius: var(--r-s); }
+.wel-in { padding: 0 20px 18px; overflow: auto; } .wel-in > p { margin: 0 0 10px; }
+.wel-c { display: flex; width: 100%; gap: 12px; align-items: center; text-align: left; border: 1px solid var(--rule); background: var(--surface); border-radius: var(--r-l); padding: 10px 12px; margin: 6px 0; line-height: 16px; }
+.wel-c:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); } .wel-c:disabled { cursor: default; background: none; color: var(--ink2); }
+.wel-c > span:first-child { flex: none; width: 32px; height: 32px; border-radius: var(--r-l); display: grid; place-items: center; font-size: 16px; color: #fff; background: var(--wc); } .wel-c:disabled > span:first-child { opacity: .4; }
+.wel-c b { display: block; font-size: var(--fs-m); font-weight: 600; } .wel-c small { font-size: var(--fs-s); color: var(--ink2); } .wel-c kbd { margin-left: auto; }
+.wel-f { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; color: var(--ink2); } .wel-f .grow { flex: 1; min-width: 200px; }
+#whoami { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 60; background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow-l); padding: 8px 10px; display: none; gap: 8px; align-items: center; max-width: 94vw; flex-wrap: wrap; }
+#whoami.show { display: flex; } #whoami input { width: 12em; }
+#join { position: fixed; inset: 0; z-index: 90; background: var(--veil); display: none; align-items: center; justify-content: center; }
+#join.show { display: flex; } #join .box { background: var(--panel); color: var(--ink); border: 1px solid var(--rule); border-radius: var(--r-l); padding: 18px 20px; max-width: 360px; width: 92vw; box-shadow: var(--shadow-l); } #join h3 { font-size: var(--fs-l); font-weight: 600; } #join input { width: 100%; margin: 4px 0 10px; } #join label { color: var(--ink2); } #join .err { color: var(--bad-ink); min-height: 16px; }
+
+/* ---- narrower screens */
+@media (max-width: 1400px) { :root { --w-browser: 228px; --w-insp: 300px; } .tool { min-width: 42px; padding: 0 4px; } }
+@media (max-width: 1180px) { :root { --w-insp: 280px; } #brand #sitetime, #connText { display: none; } .tool kbd { display: none; } .tgroup .cap { display: none; } }
+@media (min-width: 2200px) { :root { --w-browser: 280px; --w-insp: 360px; --h-dock: 132px; } }
+.sheetx, #treeBtn { display: none; }
+/* ---- a phone or a narrow window: the map fills the screen, the browser and the inspector are sheets from the bottom */
+@media (max-width: 860px) {
+  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 40px 40px minmax(0, 1fr) auto; grid-template-areas: "app" "tool" "canvas" "dock"; }
+  #statusbar { display: none; }
+  #top { gap: 4px; padding: 0 4px 0 8px; } #brand b { font-size: var(--fs-s); } #status { margin-right: 0; } #helpBtn, #themeBtn, #undoBtn { display: none; }
+  #toolbar { padding: 0 4px; gap: 4px; align-items: center; }
+  #ws { width: auto; flex: 1; border: 0; padding: 0; } #ws .cap { display: none; } #ws .seg button { height: 28px; }
+  #tools { display: none; } #toolsBtn, #treeBtn { display: inline-flex; height: 30px; }
+  #tools.sheet { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; position: fixed; left: 6px; right: 6px; bottom: 6px; z-index: 80; padding: 10px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--r-l); box-shadow: var(--shadow-l); max-height: 70vh; overflow: auto; }
+  #tools.sheet .tgroup { display: contents; } #tools.sheet .tgroup .tg { display: contents; } #tools.sheet .cap { display: none; }
+  #tools.sheet .tool { height: 52px; font-size: var(--fs-xs); border-color: var(--rule); } #tools.sheet kbd { display: none; } #tools.sheet #placesBtn { display: none; } #tools.sheet #placeMenu { display: contents; } #tools.sheet #placeMenu .tool { flex-direction: column; justify-content: center; height: 52px; }
+  #app[data-ws=plan] #tools.sheet .tgroup[data-for=run], #app[data-ws=run] #tools.sheet .tgroup[data-for=plan] { display: none; }
+  #browser, #inspector { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; height: 52vh; border: 1px solid var(--rule); border-radius: var(--r-l) var(--r-l) 0 0; box-shadow: var(--shadow-l); display: none; }
+  #app.tree-open #browser { display: flex; } #app.insp-open #inspector { display: flex; } #app.tree-open #inspector { display: none; }
+  .sheetx { display: inline-flex !important; margin-left: auto; }
+  #dock { height: auto; max-height: 34vh; } #dock.open .dbody { display: block; flex: 0 1 auto; } #dock:not(.open) .dbody { display: none; } #dock.shut { height: auto; }
+  #app.insp-open #dock, #app.tree-open #dock { display: none; }
+  #strip { top: 6px; max-width: calc(100% - 60px); } .kp { min-width: 0; padding: 3px 8px 4px; } .kp b { font-size: 16px; line-height: 18px; } .kp.rate { min-width: 110px; } .kp.opt { display: none; }
+  #hint { left: 6px; right: 6px; width: auto; top: 6px; } .st3 .s:not(.on) { display: none; } .hb3 kbd { display: none; }
+  #mapctl { bottom: 6px; } #mapctl .ibtn { width: 34px; height: 34px; }
+  #stopall { height: 30px; } #alertText .w { display: none; }
+  .hl-row { grid-template-columns: 84px minmax(0, 1fr) 84px; gap: 8px; padding: 0 8px; }
+  #settings { grid-area: canvas; grid-row: 3 / 5; padding: var(--sp2); } .sheet > h2 { flex-wrap: wrap; } .sheet > h2 .find { width: 100%; margin: 4px 0 0; }
+  .hp-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } .hp-nav { display: flex; gap: 4px; border-right: 0; border-bottom: 1px solid var(--rule); padding: 6px; } .hp-nav button { width: auto; flex: none; white-space: nowrap; }
+  .hp-main { padding: 12px 14px; } .wel-in { padding: 0 14px 14px; } .hp-keys td:first-child { width: 120px; } .wel-c kbd { display: none; }
+  .trow, #layerList > label { height: 36px; } .btn { height: 32px; } .btn.sm { height: 30px; } .ibtn { min-width: 32px; height: 32px; }
+  #alerts { right: 6px; left: 6px; width: auto; }
+}
+@media (max-width: 480px) { #brand #sitetime { display: none; } #stopall { padding: 0 8px; } #status #connText { display: none; } }
+@media (hover: none) { #coords { display: none; } }
+
+/* ---- the haul line alone (/?strip=1), for a small window over the game */
+.strip-only, .strip-only body { background: var(--panel); }
 .strip-only body > :not(#app):not(#join):not(script) { display: none !important; }
 .strip-only #app { display: flex; flex-direction: column; height: 100%; }
-.strip-only #app > :not(#haul) { display: none !important; }
-.strip-only #haul, .strip-only #haul:empty { display: flex; flex: 1; border: 0; justify-content: center; }
+.strip-only #app > :not(#dock) { display: none !important; }
+.strip-only #dock { display: flex !important; flex: 1; height: auto; border: 0; }
+.strip-only #dock .dtabs, .strip-only #log { display: none !important; }
+.strip-only #dock .dbody { display: flex !important; flex-direction: column; overflow: hidden; }
+.strip-only #haul { display: flex !important; flex: 1; justify-content: center; }
 .strip-only .hl-row { flex: 1 1 0; min-height: 0; }
-/* ---- operator KPIs in a job's Performance (jobKpiHtml): dumps an hour against the target, each truck's cycle, the loader's time */
-:root { --k1: #257de0; --k2: #f47230; --k3: #00b894; --k4: #f2a600; --k5: #ee7fac; --k6: #008a17; }
-:root[data-theme=dark] { --k1: #338ced; --k2: #e76624; --k3: #00a888; --k4: #d28e05; --k5: #e24d8b; --k6: #0aac23; }
-.kpi { margin: 6px 0 4px; font-size: var(--fs-s); color: var(--ink2); }
-.kpi h5 { margin: 10px 0 4px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .6px; color: var(--ink3); font-weight: 700; }
-.kpi .kr { display: grid; grid-template-columns: 88px 1fr 64px; align-items: center; gap: 6px; margin: 3px 0; }
-.kpi .kr > span:last-child { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
-.kpi .kt { position: relative; height: 10px; background: var(--paper2); border-radius: 4px; }
-.kpi .kt > i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 4px 4px 0; background: var(--k1); }
-.kpi .kt > i.met { background: var(--k6); }
-.kpi .kgoal { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 2px dashed var(--ink); }
-.kpi .ks { display: flex; gap: 2px; height: 10px; border-radius: 4px; overflow: hidden; background: var(--paper2); }
-.kpi .ks > i { display: block; height: 100%; min-width: 2px; }
-.kpi .kl { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 4px 0; font-size: var(--fs-xs); }
-.kpi .kl span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; background: var(--c); vertical-align: 0; }
-.kpi .kn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
-.kpi .kr > span.kw { grid-column: 2 / 4; text-align: left; font-size: var(--fs-xs); color: var(--ink3); margin: -1px 0 3px; }
-.kpi .khint { margin: 8px 0 2px; padding: 6px 8px; border-radius: var(--r-m); background: var(--warn-soft); color: var(--ink); border: 1px solid var(--warn-line); }
-/* ---- the side panel, easier to scan: a head that stays (find, filter), group names that stay, short rows for machines with nothing to say */
-/* (what sticks in the list is measured from inside the list's 12px padding: -12px is its very top) */
-#pane { scroll-padding: calc(var(--head-h, 0px) + 6px) 0 10px; }
-.pane-head { position: sticky; top: -12px; z-index: 3; display: flex; flex-direction: column; gap: 6px; margin: -12px -12px 8px; padding: 10px 12px 8px; background: var(--panel); border-bottom: 1px solid var(--rule); }
-.pane-head .fl-only { margin: 0; }
-.fl-find::placeholder { color: var(--ink3); }
-.fl-row.fl-c { min-height: 36px; padding-top: 3px; padding-bottom: 3px; }
-.jt.sel .jgo { background: var(--accent2); box-shadow: inset 0 0 0 1px var(--accent-line); }
-.addrow3 { grid-template-columns: repeat(4, 1fr); } .addrow3 button { white-space: nowrap; }
-.fold.grp3 { border-top: 0; margin-top: 8px; padding: 6px 2px 4px; gap: 5px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .7px; font-weight: 700; color: var(--ink3); }
-.fold.grp3 .r { margin-left: 2px; font-weight: 600; letter-spacing: 0; } .fold.grp3:hover { color: var(--ink2); }
-#pane > .fold.more3 { margin-top: 12px; padding: 10px 4px; color: var(--ink); font-size: var(--fs-m); } #pane > .fold.more3 + .card { margin-top: 0; }
-@media (min-width: 861px) and (min-height: 900px) {
-  #pane > h3, #pane > .fold.grp3 { position: sticky; top: calc(var(--head-h, 0px) - 12px); z-index: 2; background: var(--panel); margin-left: -12px; margin-right: -12px; padding-left: 14px; padding-right: 14px; }
-  #pane { scroll-padding-top: calc(var(--head-h, 0px) + 36px); } #pane > .fold.grp3 { width: calc(100% + 24px); } #pane > h3 { margin-top: 10px; margin-bottom: 0; padding-top: 8px; padding-bottom: 6px; } #pane > h3:first-child { margin-top: -10px; } #pane > .pane-head + h3 { margin-top: -8px; }
-}
-/* what you do with the selected thing stays in reach while its card scrolls */
-#insp > .card > .btns:last-child { position: sticky; bottom: 0; z-index: 2; margin: 10px -14px -16px; padding: 9px 14px 11px; background: var(--surface); border-top: 1px solid var(--rule); }
-#setFind { display: block; width: auto; margin: 0 22px 12px; } .set-in [hidden] { display: none !important; } .set-none { padding: 22px 4px; color: var(--ink3); text-align: center; }
 </style>
 </head>
 <body>
-<div id="app">
+<div id="app" data-ws="run">
   <header id="top">
     <div id="brand"><b>Fleet Board</b><span id="sitetime">Dirt Town</span></div>
-    <div id="tools" role="toolbar" aria-label="Tools">
-      <button class="tool on" data-tool="select" title="Select and move (V)"><span class="ic" aria-hidden="true">&#x2196;</span><span class="lbl">Select</span> <kbd>V</kbd></button>
-      <button class="tool" data-tool="send" title="Send a machine to any point: click where, drag to set the way it faces (G)"><span class="ic" aria-hidden="true">&#x2691;</span><span class="lbl">Send</span> <kbd>G</kbd></button>
-      <div class="tgrp" id="placeGrp">
-        <button class="tool" id="placesBtn" aria-haspopup="true" aria-expanded="false" aria-controls="placeMenu" title="Put a place on the map: dig, load, dump, fill, park, ore site"><span class="sw" id="placesSw" style="background:var(--dump)"></span><span class="lbl" id="placesLbl">Places</span><span class="car" aria-hidden="true">&#x25BE;</span></button>
-        <div id="placeMenu" role="menu" aria-label="Places">
-          <button class="tool" role="menuitem" data-tool="dig" title="A loader digs here: drag towards the pile (D)"><span class="sw" style="background:var(--dig)"></span><span class="lbl">Dig here</span> <kbd>D</kbd></button>
-          <button class="tool" role="menuitem" data-tool="load" title="Where trucks stand to be loaded: drag the way they drive in (L)"><span class="sw" style="background:var(--load)"></span><span class="lbl">Load spot</span> <kbd>L</kbd></button>
-          <button class="tool" role="menuitem" data-tool="dump" title="Where trucks tip: drag the way they drive in (U)"><span class="sw" style="background:var(--dump)"></span><span class="lbl">Dump spot</span> <kbd>U</kbd></button>
-          <button class="tool" role="menuitem" data-tool="fill" title="A fill site: click its corners and double-click, or drag a box. Trucks tip over all of it, a spot at a time (I)"><span class="sw" style="background:var(--fill)"></span><span class="lbl">Fill site</span> <kbd>I</kbd></button>
-          <button class="tool" role="menuitem" data-tool="park" title="A place to park machines (P)"><span class="sw" style="background:var(--park)"></span><span class="lbl">Park</span> <kbd>P</kbd></button>
-          <button class="tool" role="menuitem" data-tool="site" title="An ore site: a loader digs out the whole area, point by point. Click its corners, or drag a rectangle (A)"><span class="sw" style="background:#7d4bb3"></span><span class="lbl">Ore site</span> <kbd>A</kbd></button>
-        </div>
-      </div>
-      <button class="tool" data-tool="road" title="Draw a road: click along it, double-click to finish (R)"><span class="ic" aria-hidden="true">&#x301C;</span><span class="lbl">Road</span> <kbd>R</kbd></button>
-      <button class="tool" data-tool="way" title="A waypoint: a point a job's trucks must pass, set in the job. Drag to set the way they face there (W)"><span class="sw dia" style="back)FBPAGE",
-    R"FBPAGE(ground:#c2306f"></span><span class="lbl">Waypoint</span> <kbd>W</kbd></button>
-      <button class="tool" data-tool="keepout" title="A keep-out zone: no machine the board drives goes in. Click its corners and double-click, or drag a box (K)"><span class="sw" style="background:#c62828"></span><span class="lbl">Keep out</span> <kbd>K</kbd></button>
-    </div>
-    <button class="tbtn" id="toolsBtn" aria-expanded="false" aria-controls="tools" title="Tools">Tools</button>
+    <button class="ibtn" id="undoBtn" title="Undo (Ctrl+Z)" aria-label="Undo" disabled><svg class="ic" aria-hidden="true"><use href="#i-undo"/></svg></button>
     <div id="topright">
-      <button class="tbtn" id="alertBtn" aria-haspopup="true" aria-expanded="false" aria-controls="alerts" aria-label="Nothing needs you"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 11.5c1-1 1.3-2.2 1.3-4.2a3.5 3.5 0 0 1 7 0c0 2 .3 3.2 1.3 4.2zM6.7 13.8a1.5 1.5 0 0 0 2.6 0"/></svg><span id="alertText"></span></button>
-      <button id="people" title="Who is on the board"><span class="dot"></span><span id="peopleText"></span></button>
-      <span id="status"><span class="conn" id="conn"></span><span id="connText">connecting…</span><span id="siteClock"></span></span>
-      <button class="tbtn" id="setBtn" title="Settings (4)" aria-label="Settings"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z"/><path d="M8.6 2.5h2.8l.5 2.2 1.6.9 2.1-.8 1.4 2.4-1.7 1.5v1.8l1.7 1.5-1.4 2.4-2.1-.8-1.6.9-.5 2.2H8.6l-.5-2.2-1.6-.9-2.1.8L3 12.5l1.7-1.5V9.2L3 7.7l1.4-2.4 2.1.8 1.6-.9z"/></svg></button>
-      <button class="tbtn" id="helpBtn" title="How it works (?)" aria-label="Help">?</button>
+      <span id="status" title="Connection to the game"><span class="conn" id="conn"></span><span id="connText">Connecting…</span></span>
+      <button class="ibtn" id="people" title="Who is on the board"><svg class="ic" aria-hidden="true"><use href="#i-people"/></svg><span class="dot"></span><span id="peopleText"></span></button>
+      <button class="ibtn" id="alertBtn" aria-haspopup="true" aria-expanded="false" aria-controls="alerts" aria-label="Nothing needs you"><svg class="ic" aria-hidden="true"><use href="#i-bell"/></svg><span id="alertText"></span></button>
+      <button class="ibtn" id="themeBtn" title="Light or dark (the choice is kept in this browser)" aria-label="Switch between light and dark"><svg class="ic" aria-hidden="true"><use href="#i-theme"/></svg></button>
+      <button class="ibtn" id="helpBtn" title="How it works (?)" aria-label="Help"><svg class="ic" aria-hidden="true"><use href="#i-help"/></svg></button>
       <button id="stopall" title="Stop every job and brake every machine the board drives (Shift+Esc)"><i aria-hidden="true"></i><span id="stopText">STOP ALL</span></button>
     </div>
   </header>
-  <div id="haul" role="group" aria-label="Haul line: each truck between the load and the tip"></div>
-  <aside id="side"><button id="sheetGrip" aria-label="Make the panel larger or smaller" aria-expanded="true"></button>
-    <div id="strip" role="group" aria-label="The fleet at a glance"></div>
-    <nav id="tabs" role="tablist">
-      <button class="tab on" role="tab" data-tab="fleet">Fleet<span class="n" id="nFleet"></span></button>
-      <button class="tab" role="tab" data-tab="jobs">Jobs<span class="n" id="nJobs"></span></button>
-      <button class="tab" role="tab" data-tab="places">Places &amp; Roads<span class="n" id="nPlaces"></span></button>
-    </nav>
-    <div id="pane" role="tabpanel"></div>
-    <section id="insp" aria-label="Selected"></section>
-    <div id="sideGrip" role="separator" aria-orientation="vertical" aria-label="Panel width" tabindex="0" title="Drag to make the panel wider or narrower"></div>
-  </aside>
+
+  <div id="toolbar">
+    <div id="ws"><span class="cap">Workspace</span>
+      <div class="seg" role="tablist" aria-label="Workspace">
+        <button role="tab" data-ws="plan" aria-selected="false" title="Draw the site: places, roads, keep-out zones (1)">Plan</button>
+        <button role="tab" data-ws="run" aria-selected="true" title="Run the jobs and watch the fleet (2)">Run</button>
+        <button role="tab" data-ws="settings" aria-selected="false" title="How machines drive, tip and keep apart (3)">Settings</button>
+      </div>
+    </div>
+    <button class="ibtn" id="treeBtn" aria-expanded="false" title="Jobs, fleet, places and map layers" aria-label="Browser"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg></button>
+    <button class="ibtn" id="toolsBtn" aria-expanded="false" aria-controls="tools" title="Tools"><svg class="ic" aria-hidden="true"><use href="#i-tools"/></svg>Tools</button>
+    <div id="tools" role="toolbar" aria-label="Tools">
+      <div class="tgroup" data-for="both"><div class="tg">
+        <button class="tool on" data-tool="select" title="Select and move (V)"><svg class="ic" aria-hidden="true"><use href="#i-select"/></svg><span class="lbl">Select</span><kbd>V</kbd></button>
+        <button class="tool" data-tool="send" title="Send a machine to any point: click where, drag to set the way it faces (G)"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg><span class="lbl">Send</span><kbd>G</kbd></button>
+      </div><span class="cap">Select</span></div>
+      <div class="tgroup" data-for="plan"><div class="tg">
+        <button class="tool" data-tool="dig" title="Dig here: a loader digs where you press; drag towards the pile (D)"><span class="sw" style="--c:var(--dig)">D</span><span class="lbl">Dig</span><kbd>D</kbd></button>
+        <button class="tool" data-tool="load" title="Load spot: where trucks stand to be loaded; drag the way they drive in (L)"><span class="sw" style="--c:var(--load)">L</span><span class="lbl">Load</span><kbd>L</kbd></button>
+        <button class="tool" data-tool="dump" title="Dump spot: where trucks tip; drag the way they drive in (U)"><span class="sw" style="--c:var(--dump)">U</span><span class="lbl">Dump</span><kbd>U</kbd></button>
+        <button class="tool" data-tool="fill" title="Fill site: click its corners and double-click, or drag a box. Trucks tip over all of it, a spot at a time (I)"><span class="sw" style="--c:var(--fill)">I</span><span class="lbl">Fill site</span><kbd>I</kbd></button>
+        <button class="tool" data-tool="park" title="Park: a place to park machines (P)"><span class="sw" style="--c:var(--park)">P</span><span class="lbl">Park</span><kbd>P</kbd></button>
+        <button class="tool" data-tool="site" title="Ore site: a loader digs out the whole area, point by point. Click its corners, or drag a rectangle (A)"><span class="sw" style="--c:var(--ore)">A</span><span class="lbl">Ore site</span><kbd>A</kbd></button>
+      </div><span class="cap">Places</span></div>
+      <div class="tgroup" data-for="plan"><div class="tg">
+        <button class="tool" data-tool="road" title="Road: click along it, double-click to finish (R)"><svg class="ic" aria-hidden="true"><use href="#i-road"/></svg><span class="lbl">Road</span><kbd>R</kbd></button>
+        <button class="tool" data-tool="way" title="Waypoint: a point a job's trucks must pass, set in the job. Drag to set the way they face there (W)"><span class="sw dia" style="--c:var(--way)"></span><span class="lbl">Waypoint</span><kbd>W</kbd></button>
+      </div><span class="cap">Roads</span></div>
+      <div class="tgroup" data-for="plan"><div class="tg">
+        <button class="tool" data-tool="keepout" title="Keep out: no machine the board drives goes in. Click its corners and double-click, or drag a box (K)"><span class="sw" style="--c:var(--keepout)">K</span><span class="lbl">Keep out</span><kbd>K</kbd></button>
+      </div><span class="cap">Zones</span></div>
+      <div class="tgroup" data-for="plan"><div class="tg">
+        <a class="tool" data-cmd="save" id="planSave" href="/api/plan" download="fleet_plan.json" title="Save a copy of the plan (places, roads, jobs, driving settings) as a file"><svg class="ic" aria-hidden="true"><use href="#i-save"/></svg><span class="lbl">Save copy</span></a>
+        <label class="tool" data-cmd="load" tabindex="0" role="button" title="Load a plan from a file: it takes the place of the plan you have now"><svg class="ic" aria-hidden="true"><use href="#i-open"/></svg><span class="lbl">Load</span><input type="file" accept=".json" data-import="1"></label>
+      </div><span class="cap">Plan file</span></div>
+      <div class="tgroup" data-for="run"><div class="tg">
+        <button class="tool" data-cmd="newjob" title="New haul job: trucks go round between a load spot and a dump spot"><svg class="ic" aria-hidden="true"><use href="#i-haul"/></svg><span class="lbl">Haul job</span></button>
+        <button class="tool" data-cmd="grade" title="Grading job: a dozer grades a road in passes"><svg class="ic" aria-hidden="true"><use href="#i-grade"/></svg><span class="lbl">Grading</span></button>
+        <button class="tool" data-cmd="feed" title="Feed a dig face: a dozer pushes material up to a loader's dig place"><svg class="ic" aria-hidden="true"><use href="#i-feed"/></svg><span class="lbl">Feed face</span></button>
+        <button class="tool" data-cmd="clear" title="Clear trees: a dozer knocks down the trees on and beside a road"><svg class="ic" aria-hidden="true"><use href="#i-tree"/></svg><span class="lbl">Clear trees</span></button>
+        <button class="tool" data-cmd="roll" title="Roll a road: a roller drives it in overlapping strips"><svg class="ic" aria-hidden="true"><use href="#i-roll"/></svg><span class="lbl">Roll road</span></button>
+        <div class="tgrp" id="placeGrp">
+          <button class="tool" id="placesBtn" aria-haspopup="true" aria-expanded="false" aria-controls="placeMenu" title="Put a place on the map: dig, load, dump, fill, park, ore site"><span class="sw" id="placesSw" style="--c:var(--dump)"></span><span class="lbl" id="placesLbl">Places</span><span class="car" aria-hidden="true">&#x25BE;</span></button>
+          <div id="placeMenu" role="menu" aria-label="Places">
+            )FBPAGE",
+    R"FBPAGE(<button class="tool" role="menuitem" data-tool="dig" title="A loader digs here: drag towards the pile (D)"><span class="sw" style="--c:var(--dig)">D</span><span class="lbl">Dig here</span><kbd>D</kbd></button>
+            <button class="tool" role="menuitem" data-tool="load" title="Where trucks stand to be loaded: drag the way they drive in (L)"><span class="sw" style="--c:var(--load)">L</span><span class="lbl">Load spot</span><kbd>L</kbd></button>
+            <button class="tool" role="menuitem" data-tool="dump" title="Where trucks tip: drag the way they drive in (U)"><span class="sw" style="--c:var(--dump)">U</span><span class="lbl">Dump spot</span><kbd>U</kbd></button>
+            <button class="tool" role="menuitem" data-tool="fill" title="A fill site: click its corners and double-click, or drag a box (I)"><span class="sw" style="--c:var(--fill)">I</span><span class="lbl">Fill site</span><kbd>I</kbd></button>
+            <button class="tool" role="menuitem" data-tool="park" title="A place to park machines (P)"><span class="sw" style="--c:var(--park)">P</span><span class="lbl">Park</span><kbd>P</kbd></button>
+            <button class="tool" role="menuitem" data-tool="site" title="An ore site: a loader digs out the whole area (A)"><span class="sw" style="--c:var(--ore)">A</span><span class="lbl">Ore site</span><kbd>A</kbd></button>
+          </div>
+        </div>
+      </div><span class="cap">Jobs</span></div>
+      <div class="tgroup" data-for="run"><div class="tg">
+        <button class="tool" data-cmd="startall" title="Start every haul job that is set up, and let paused ones go on"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg><span class="lbl">Start all</span></button>
+        <button class="tool" data-cmd="pauseall" title="Pause every running haul job (Space pauses the selected machine's job)"><svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg><span class="lbl">Pause all</span></button>
+      </div><span class="cap">All jobs</span></div>
+    </div>
+  </div>
+
+  <div id="side">
+    <aside id="browser" class="panel" aria-label="Browser">
+      <div class="phead"><span class="grow" id="browserTitle">Browser</span><button class="ibtn" id="foldAll" title="Fold every group" aria-label="Fold every group"><svg class="ic" aria-hidden="true"><use href="#i-fold"/></svg></button><button class="ibtn sheetx" data-sheetx="tree" aria-label="Close">&times;</button></div>
+      <label class="find"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="treeFind" placeholder="Find a machine, place or road" aria-label="Find a machine, place or road" title="Find (/)" autocomplete="off" spellcheck="false"></label>
+      <div class="pbody" id="browserBody">
+        <div id="pane" role="tree" aria-label="Jobs, fleet and the plan"></div>
+        <div id="layers"><button id="layerHead" aria-expanded="true">Map layers</button><div id="layerList"></div></div>
+      </div>
+    </aside>
+    <aside id="inspector" class="panel" aria-label="Selected">
+      <div class="phead"><span class="grow" id="inspHead">Inspector</span><button class="ibtn sheetx" data-sheetx="insp" aria-label="Close">&times;</button></div>
+      <section id="insp"></section>
+    </aside>
+  </div>
+
   <main id="mapwrap">
     <canvas id="ground" aria-hidden="true"></canvas><canvas id="map" tabindex="0" role="application" aria-roledescription="site map" aria-label="Site map. Arrow keys or [ and ] pick the machines one after another; ? lists the keys."></canvas><div id="sr" class="vh" aria-live="polite"></div>
     <div id="banner"></div>
-    <svg id="north" viewBox="0 0 38 38" aria-label="north is up"><path d="M19 5l6 15h-12z" fill="#c0392b"/><path d="M19 33l-5-11h10z" fill="#b9b09f"/><text x="19" y="18.5" text-anchor="middle" font-size="7.5" font-weight="800" fill="#fff" font-family="system-ui">N</text></svg>
-    <div id="layers"><button id="layerHead">Map</button><div id="layerList"></div></div>
-    <div id="hint"></div>
+    <div id="north" class="float" aria-label="north is up"><svg viewBox="0 0 26 26" aria-hidden="true"><path d="M13 3l5 12H8z" fill="var(--bad)"/><path d="M13 23l-4-8h8z" fill="var(--rule2)"/></svg></div>
+    <div id="strip" class="float" role="group" aria-label="The fleet at a glance"></div>
+    <div id="hint" class="float" role="status"></div>
     <div id="tip"></div>
-    <div id="log"><header><span>Log</span><span class="last" id="logLast"></span><span id="logFilter" role="group" aria-label="What the log shows"><button data-lf="all" aria-pressed="true">All</button><button data-lf="bad" aria-pressed="false">Problems</button></span><button id="logArrow" aria-label="Open the log" aria-expanded="false">&#x25B4;</button></header><div class="lines" id="logLines"></div></div>
-    <div id="mapctl">
-      <div class="grp">
-        <button id="zin" data-tip="Zoom in" data-key="+" aria-label="Zoom in"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button><button id="zout" data-tip="Zoom out" data-key="−" aria-label="Zoom out"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg></button><button id="zfit" data-tip="Whole site" data-key="0" aria-label="Show the whole site"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 7.5v-4h4M12.5 3.5h4v4M16.5 12.5v4h-4M7.5 16.5h-4v-4"/></svg></button>
-      </div>
-      <div class="grp">
-        <button id="bFollow" data-tip="Follow the selected machine" data-key="F" aria-label="Follow the selected machine"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="4.6"/><path d="M10 2.5v4M10 13.5v4M2.5 10h4M13.5 10h4"/></svg></button><button id="bTrails" data-tip="Where machines have driven" data-key="T" aria-label="Show where machines have driven"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16.5c0-4 4-3.5 6-6.500s1-6.500 6-6.500" stroke-dasharray="2.600 2.600"/></svg></button>
-      </div>
-      <span id="coords"></span>
-      <span id="scale"></span>
+    <div id="mapctl" class="float" role="toolbar" aria-label="Map view">
+      <button class="ibtn" id="zin" title="Zoom in (+)" aria-label="Zoom in"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button><button class="ibtn" id="zout" title="Zoom out (−)" aria-label="Zoom out"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8h10"/></svg></button><button class="ibtn" id="zfit" title="Whole site (0)" aria-label="Show the whole site"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
+      <span class="sep"></span>
+      <button class="ibtn" id="bFollow" title="Follow the selected machine (F)" aria-label="Follow the selected machine"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3.5"/><path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/></svg></button><button class="ibtn" id="bTrails" title="Where machines have driven (T)" aria-label="Show where machines have driven"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 13.5c0-3.5 3.5-3 5-5.5s1-5.5 5-5.5" stroke-dasharray="2 2.2"/></svg></button><button class="ibtn" id="bLabels" title="Names on the map" aria-label="Names on the map"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M2.5 4.5h7l4 3.5-4 3.5h-7z"/></svg></button>
     </div>
   </main>
+
+  <section id="settings" aria-label="Settings"><div class="sheet"><h2>Settings<label class="find"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="setFind" placeholder="Find a setting" aria-label="Find a setting" title="Find (/)" autocomplete="off" spellcheck="false"></label></h2><div class="set-in" id="setBody"></div></div></section>
+
+  <div id="dock" data-tab="haul">
+    <div class="dtabs" role="tablist" aria-label="Bottom panel">
+      <button class="dtab" role="tab" data-dock="haul" aria-selected="true">Haul line</button><button class="dtab" role="tab" data-dock="log" aria-selected="false">Log</button>
+      <span class="last" id="logLast" title="Open the log"></span>
+      <span id="logFilter" role="group" aria-label="What the log shows"><button data-lf="all" aria-pressed="true">All</button><button data-lf="bad" aria-pressed="false">Problems</button></span>
+      <button class="ibtn" id="logArrow" aria-label="Fold the bottom panel" aria-expanded="true"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg></button>
+    </div>
+    <div class="dbody"><div id="haul" role="group" aria-label="Haul line: each truck between the load and the tip"></div><div id="log"><div class="lines" id="logLines"></div></div></div>
+  </div>
+
+  <footer id="statusbar"><span id="sbConn"><span class="conn" id="conn2"></span><span id="sbConnText">Connecting…</span></span><span id="siteClock"></span><span class="grow" id="shint"></span><span id="coords"></span><span id="scale"></span><span id="zoomPct" title="Zoom: 100% shows the whole site"></span></footer>
 </div>
 <div id="alerts" role="dialog" aria-label="What needs you"></div>
 <div id="toasts"></div><div id="say" class="sr" role="status"></div><div id="sayNow" class="sr" role="alert"></div>
 <div id="menu"></div>
 <div id="modal"><div class="box" id="modalBox"></div></div>
 <div id="whoami" role="dialog" aria-label="Your name"><label for="whoName">Your name, so that the others see who does what:</label><input id="whoName" maxlength="24" autocomplete="nickname"><button class="btn sm pri" id="whoOk">OK</button><button class="btn sm" id="whoLater">Later</button></div>
-<div id="join" role="dialog" aria-label="Join the board"><form class="box" id="joinForm"><h3 style="margin-top:0">This board needs a PIN</h3><p class="muted">Ask the host for it: it is in the Settings of the board on the game's computer.</p><label for="joinName">Your name</label><input id="joinName" maxlength="24" autocomplete="nickname"><label for="joinPin">PIN</label><input id="joinPin" autocomplete="off" inputmode="text"><div class="err" id="joinErr"></div><button class="btn pri" type="submit">Join</button></form></div>
+<div id="join" role="dialog" aria-label="Join the board"><form class="box" id="joinForm"><h3 style="margin-top:0">This board needs a PIN</h3><p class="muted">Ask the host for it: it is in Settings, Sharing, on the game's computer.</p><label for="joinName">Your name</label><input id="joinName" maxlength="24" autocomplete="nickname"><label for="joinPin">PIN</label><input id="joinPin" autocomplete="off" inputmode="text"><div class="err" id="joinErr"></div><button class="btn pri" type="submit">Join</button></form></div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-select" viewBox="0 0 16 16"><path d="M3.5 2.5l8.5 4.5-3.7 1 2.2 4.3-1.5.8L6.8 8.8 4 11.5z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 16 16"><path d="M4 14V2.5M4 3h8l-2 2.5 2 2.5H4"/></symbol>
+  <symbol id="i-road" viewBox="0 0 16 16"><path d="M4.5 14L6.5 2M11.5 14L9.5 2M8 3.5v2M8 7.5v2M8 11.5v2"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 16 16"><path d="M3.2 11.5c1-1 1.3-2.2 1.3-4.2a3.5 3.5 0 0 1 7 0c0 2 .3 3.2 1.3 4.2zM6.7 13.8a1.5 1.5 0 0 0 2.6 0"/></symbol>
+  <symbol id="i-people" viewBox="0 0 16 16"><circle cx="6" cy="5.5" r="2.3"/><path d="M1.8 13c.4-2.4 2-3.6 4.2-3.6s3.8 1.2 4.2 3.6M11 3.5a2.2 2.2 0 0 1 0 4.2M12.3 9.8c1.1.5 1.8 1.6 2 3.2"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 0 0 0-11z" fill="currentColor"/></symbol>
+  <symbol id="i-help" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.3a1.8 1.8 0 1 1 2.6 1.6c-.6.3-.9.7-.9 1.3M8 11.3v.2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></symbol>
+  <symbol id="i-eyeoff" viewBox="0 0 16 16"><path d="M3 3l10 10M6.2 4a6 6 0 0 1 1.8-.5c4 0 6.5 4.5 6.5 4.5a11 11 0 0 1-2 2.4M9.8 12a6 6 0 0 1-1.8.5C4 12.5 1.5 8 1.5 8a11 11 0 0 1 2-2.4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3"/></symbol>
+  <symbol id="i-fold" viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h10"/></symbol>
+  <symbol id="i-list" viewBox="0 0 16 16"><path d="M2.5 4h1M2.5 8h1M2.5 12h1M6 4h7.5M6 8h7.5M6 12h7.5"/></symbol>
+  <symbol id="i-tools" viewBox="0 0 16 16"><path d="M3 13l5.5-5.5M8.5 7.5a3 3 0 1 1 3 3M3 3h4v4H3z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3.5l7 4.5-7 4.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9"/></symbol>
+  <symbol id="i-haul" viewBox="0 0 16 16"><path d="M1.5 10.5V6l6-1.5v6M7.5 6.5H11l2.5 2.5v1.5h-12"/><circle cx="4.5" cy="11.5" r="1.5"/><circle cx="11" cy="11.5" r="1.5"/></symbol>
+  <symbol id="i-grade" viewBox="0 0 16 16"><path d="M2 12.5h12M3.5 12.5v-5h5l2 2.5v2.5M10.5 7l3 5.5"/></symbol>
+  <symbol id="i-feed" viewBox="0 0 16 16"><path d="M2 13h12M9 13l2.5-6 2.5 6M2.5 9h5M5.5 7l2 2-2 2"/></symbol>
+  <symbol id="i-tree" viewBox="0 0 16 16"><path d="M8 2l4 5.5H9.8l3 4H3.2l3-4H4zM8 11.5V14"/></symbol>
+  <symbol id="i-roll" viewBox="0 0 16 16"><circle cx="5" cy="10.5" r="3"/><path d="M8 10.5h5.5v-4H9L8 8M2 13.5h12"/></symbol>
+  <symbol id="i-save" viewBox="0 0 16 16"><path d="M8 2.5v8M5 7.5l3 3 3-3M3 13.5h10"/></symbol>
+  <symbol id="i-open" viewBox="0 0 16 16"><path d="M8 10.5v-8M5 5.5l3-3 3 3M3 13.5h10"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.5 3L2.5 6l3 3M2.5 6h7a3.5 3.5 0 0 1 0 7H6"/></symbol>
+</defs></svg>
 
 <script>
 // several people on one board: every request of this page carries its token (who it is) and what it is doing right now
@@ -645,11 +768,11 @@ const prev = new Map();          // machine name -> {x,z,h,at} for smooth moveme
 let trails = {};
 let connected = false, lastOk = 0, fullAt = 0, needFull = true, everConnected = false;
 const ui = {
-  tab: "fleet", tool: "select", sel: null,   // sel: {type:'machine'|'place'|'road', id}
+  tab: "fleet", ws: /^(plan|run)$/.test(localStorage.fbWs || "") ? localStorage.fbWs : "run", tool: "select", sel: null,   // sel: {type:'machine'|'place'|'road', id}
   oneLane: true, roadPts: [], split: null, fillPts: [], pick: null,     // pick: {job, field} — the next place made or clicked goes into that job
   sendWho: null,                              // the machine the Send tool sends
   digLoader: null, follow: false, trails: localStorage.fbTrails !== "0", flip: localStorage.fbFlip === "1",
-  labels: localStorage.fbLabels !== "0", lab: null, hover: null, logOpen: false,
+  labels: localStorage.fbLabels !== "0", lab: null, hover: null, logOpen: false, dock: localStorage.fbDock === "log" ? "log" : "haul", dockShut: localStorage.fbDockShut === "1",
 };
 const view = { cx: 0, cz: 0, s: 2.2, fitted: false };
 const KIND_COLOR = { roller: "#7b6fd0", loader: "#f2b705", hauler: "#e8702a", truck: "#2a9d8f", dozer: "#8a9a1e", excavator: "#b5651d", other: "#9aa0a6", person: "#2b2b2b" };
@@ -675,7 +798,8 @@ function hslHex(h, s, l) {
 const PLACE_COLOR = { dig: "#8a5a2b", load: "#2f6fb3", dump: "#d0702a", park: "#6b6f76", fill: "#a8762e" };
 const GEO = { loader: { lf: 1.76, lr: 1.76, w: 2.6, nose: 3.6, tail: 3.0 }, hauler: { lf: 1.9, lr: 3.0, w: 2.9, nose: 1.6, tail: 4.6 },
               truck: { lf: 4.2, lr: 0, w: 2.5, nose: 1.5, tail: 3.8 }, dozer: { lf: 0, lr: 0, w: 3.6, nose: 3.2, tail: 3.2 },
-              excavator: { lf: 0, lr: 0, w: 3.4, nose: 3.0, tail: 3.0 }, roller: { lf: 1.51, lr: 1.48, w: 2.3, nose: 1.4, tail: 1.6 }, other: { lf: 0, lr: 0, w: 2.4, nose: 2.0, tail: 2.0 } };
+ )FBPAGE",
+    R"FBPAGE(             excavator: { lf: 0, lr: 0, w: 3.4, nose: 3.0, tail: 3.0 }, roller: { lf: 1.51, lr: 1.48, w: 2.3, nose: 1.4, tail: 1.6 }, other: { lf: 0, lr: 0, w: 2.4, nose: 2.0, tail: 2.0 } };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const DEG = Math.PI / 180;
@@ -696,7 +820,7 @@ const isTruck = (m) => m && (m.kind === "hauler" || m.kind === "truck");
 let roadList = [], roadsOf = null, builtOf = null;
 const isStaked = (r) => r.src === "game" || r.id < 0;
 function allRoads() {
-  if (roadsOf === S.roads && builtOf === ground.built) return roadList;
+  if (roadsOf === S.roads && builtOf === ground.built) return mapHide ? hideRoads(roadList) : roadList;
   roadsOf = S.roads; builtOf = ground.built;
   const copied = new Set(S.roads.filter((r) => !isStaked(r) && r.from != null).map((r) => String(r.from)));   // a game road copied to the board: the copy stands for it
   roadList = S.roads.filter((r) => !(isStaked(r) && r.key != null && copied.has(String(r.key))));
@@ -705,7 +829,19 @@ function allRoads() {
   const used = new Set(); let n = 1;
   for (const r of roadList) { if (r.name && !used.has(r.name)) { r.label = r.name; used.add(r.name); } else r.label = null; }
   for (const r of roadList) if (!r.label) { while (used.has("Road " + n)) n++; r.label = "Road " + n; used.add(r.label); }
-  return roadList;
+  return mapHide ? hideRoads(roadList) : roadList;
+}
+// things hidden with the eyes of the browser leave the map: while it is drawn, and while a click looks for what is under it
+let mapHide = false, hideOf = null, hideList = null, hideRev = 0, hideAt = -1;
+function hideRoads(list) { const at = hideRev + "|" + inspKey(); if (hideOf !== list || hideAt !== at) { hideOf = list; hideAt = at; hideList = list.filter((r) => shownOrSel("road", r.id)); } return hideList; }
+const shownOrSel = (type, id) => shown(type, id) || !!(ui.sel && ui.sel.type === type && ui.sel.id === id);
+function withHidden(fn) {
+  if (!hiddenOn.size || mapHide) return fn();
+  const keep = { machines: S.machines, places: S.places, keepOuts: S.keepOuts, sites: S.sites };
+  S.machines = keep.machines.filter((m) => shownOrSel("machine", m.name)); S.places = keep.places.filter((p) => shownOrSel("place", p.id));
+  if (keep.keepOuts) S.keepOuts = keep.keepOuts.filter((k) => shownOrSel("keepout", k.id)); if (keep.sites) S.sites = keep.sites.filter((x) => shownOrSel("site", x.id));
+  mapHide = true;
+  try { return fn(); } finally { mapHide = false; Object.assign(S, keep); }
 }
 
 // ---- editing roads: each has a designation (one lane, two lanes, exact line) and comes from somewhere
@@ -726,8 +862,7 @@ async function setLanes(r, to) {
   if (r.exact) { toast("An exact line is always one lane: untick exact line on its card first", true); return; }
   const was = lanesOf(r), id = r.id, label = r.label; if (was === to) return;
   const q = await api("road.set", { id, oneLane: lanesVal(to) }); if (!q.ok) return;
-  o)FBPAGE",
-    R"FBPAGE(fferUndo(`${label}: ${LANES_NOW[to]}`, () => api("road.set", { id, oneLane: lanesVal(was) }));
+  offerUndo(`${label}: ${LANES_NOW[to]}`, () => api("road.set", { id, oneLane: lanesVal(was) }));
 }
 // a passing place on a one-lane road: two lanes for 36 m around the point of the road nearest to w
 async function passingPlace(r, w) {
@@ -833,7 +968,8 @@ async function adoptRoad(id) {
   offerUndo(`${label} copied to the board, ${mixed ? "one lane all along (its passing places are not copied: split it, or right-click it for a passing place)" : (roadOne(r) ? "one lane" : "two lanes") + ": reshape it, split it and name its parts here"}`, async () => {
     // the copy may have been split since: every part of it goes, and the staked road shows again
     const parts = S.roads.filter((x) => !isStaked(x) && x.from != null && String(x.from) === key); let n = 0;
-    for (const x of parts.length ? parts : [{ id: q.id }]) if ((await api("road.del", { id: x.id })).ok) n++;
+    for (const x of parts.length ? par)FBPAGE",
+    R"FBPAGE(ts : [{ id: q.id }]) if ((await api("road.del", { id: x.id })).ok) n++;
     if (!n) return;
     const back = await untilRoads(() => allRoads().some((x) => x.id === id));
     select(back ? { type: "road", id } : null); toast(`${label} is the staked road again${n > 1 ? `: its ${n} parts on the board are gone` : ""}`);
@@ -917,8 +1053,7 @@ setInterval(poll, 250); setInterval(pollTrails, 4000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { needFull = true; lastPollAt = 0; poll(); markDirty(300); } });
 poll();
 
-// =====)FBPAGE",
-    R"FBPAGE(=================================================================================================== people
+// ======================================================================================================== people
 // Every open page is a person: a name (asked once, kept in this browser) and a token from the board. The browser on the
 // game's own computer is the host and always manages; others watch or manage as the host sets it in Settings.
 const teamOf = () => S.team || null, iManage = () => !teamOf() || teamOf().me.manager !== false;
@@ -1001,7 +1136,8 @@ function peopleHtml() {
 function bindPeople(P) {
   P.querySelectorAll("[data-prole]").forEach((el) => (el.onchange = async () => { const r = await (await fetch("/api/team", { method: "POST", headers: { "Content-Type": "application/json", "X-Fleet-Board": "1" }, body: JSON.stringify({ op: "role", id: el.dataset.prole, role: el.value }) })).json(); if (!r.ok) toast(r.error, true); needFull = true; poll(); }));
   P.querySelectorAll("[data-acc]").forEach((el) => (el.onchange = async () => {
-    const r = await (await fetch("/api/team", { method: "POST", headers: { "Content-Type": "application/json", "X-Fleet-Board": "1" }, body: JSON.stringify({ op: "access", [el.dataset.acc]: el.value.trim() }) })).json();
+    const r = await ()FBPAGE",
+    R"FBPAGE(await fetch("/api/team", { method: "POST", headers: { "Content-Type": "application/json", "X-Fleet-Board": "1" }, body: JSON.stringify({ op: "access", [el.dataset.acc]: el.value.trim() }) })).json();
     if (!r.ok) toast(r.error, true); else if (el.dataset.acc === "pin") toast(el.value.trim() ? "Other devices need the PIN now" : "No PIN now");
     needFull = true; poll();
   }));
@@ -1011,8 +1147,9 @@ function bindPeople(P) {
 function setConn() {
   const quiet = connected ? Math.round((performance.now() - lastOk) / 1000) : 0, late = quiet >= 3;   // the game has not answered for a while, though nothing failed
   $("conn").className = "conn " + (!connected ? "off" : late ? "late" : "on");
-  $("connText").textContent = !connected ? (everConnected ? "Lost the game" : "Not connected") : late ? `No answer for ${quiet} s` : S.host ? "Live" : "Watching only";
-  $("siteClock").textContent = connected ? "site " + fmtT(S.t) : "";
+  const ct = !connected ? (everConnected ? "Lost the game" : "Not connected") : late ? `No answer for ${quiet} s` : S.host ? "Connected" : "Watching only";
+  $("connText").textContent = ct; $("conn2").className = $("conn").className; $("sbConnText").textContent = connected && !late ? (S.host ? "Game connected" : "Watching the host's game") : ct;
+  $("siteClock").textContent = connected ? "Site time " + fmtT(S.t) : "";
   $("status").title = !connected ? "This page reconnects by itself" : `${S.host ? "Connected to the game" : "Connected as a guest: only the host's game drives machines"} \u00b7 time on this site ${fmtT(S.t)}`;
   updateAlerts();
   bannerUpdate();
@@ -1066,8 +1203,7 @@ function placeToasts() {
 // err: true for something that went wrong (red, stays longer). opt: { ok (green), key (one message at a time with this key), act: { text, fn } (a button), ms (0: until it is closed), mute (not read out) }
 function toast(text, err, opt = {}) {
   const T = $("toasts"), key = opt.key || (err ? "e:" : "n:") + text, old = [...T.children].find((d) => d.dataset.key === key), same = old && old.dataset.text === text;
-  const n = same ? +old.d)FBPAGE",
-    R"FBPAGE(ataset.n + 1 : 1, d = document.createElement("div"); d.className = "toast" + (err ? " err" : opt.ok ? " ok" : "");
+  const n = same ? +old.dataset.n + 1 : 1, d = document.createElement("div"); d.className = "toast" + (err ? " err" : opt.ok ? " ok" : "");
   d.dataset.key = key; d.dataset.text = text; d.dataset.n = n;
   const add = (tag, cls, txt) => { const el = document.createElement(tag); el.className = cls; el.textContent = txt; d.appendChild(el); return el; };
   add("span", "", text); if (n > 1) add("small", "n", "×" + n);
@@ -1125,7 +1261,7 @@ function tellAlerts(keys) {
 }
 function showAlert(key) {
   const a = alerts.get(key), [t, id] = a ? [a.job ? "j" : "m", a.job || a.machine] : [key[0], key.slice(2)];
-  if (t === "j") { setTab("jobs"); const c = $("pane").querySelector(`[data-job="${+id}"]`); if (c) c.scrollIntoView({ block: "nearest" }); } else showMachine(id);
+  if (t === "j") openJob(+id); else showMachine(id);
 }
 function showMachine(name) { const m = machine(name); if (m) { select({ type: "machine", id: m.name }); centerOn(m.x, m.z); } }
 function renderAlerts() {
@@ -1141,7 +1277,7 @@ function renderAlerts() {
   const P = $("alerts"), f = P.contains(document.activeElement) ? document.activeElement : null, sel = f && (f.id ? "#" + f.id : ["al", "algo", "alx"].filter((k) => f.dataset[k]).map((k) => `[data-${k}="${CSS.escape(f.dataset[k])}"]`)[0]);
   P.innerHTML = html; if (f) { const g = sel && P.querySelector(sel); (g || b).focus(); }
 }
-function openAlerts(on) { alertsOpen = on; alertsHtml = ""; $("alerts").classList.toggle("show", on); $("alertBtn").setAttribute("aria-expanded", on); $("alertBtn").classList.remove("new"); if (on) for (const d of [...$("toasts").children]) if (d.dataset.key.startsWith("al:")) d.remove(); renderAlerts(); placeToasts(); }
+function openAlerts(on) { alertsOpen = on; alertsHtml = ""; $("alerts").classList.toggle("show", on); $("alertBtn").setAttribute("aria-expanded", on); $("alertBtn").classList.remove("new"); if (on) for (const d of [...$("toasts").children]) if ((d.dataset.key || "").startsWith("al:")) d.remove(); renderAlerts(); placeToasts(); }
 $("alertBtn").onclick = () => { openAlerts(!alertsOpen); if (alertsOpen && alerts.size === 1) showAlert([...alerts.keys()][0]); };   // a single one: straight to it
 $("alerts").addEventListener("pointerdown", () => { alertsHeld = true; }); for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => setTimeout(() => { alertsHeld = false; }, 0));
 $("alerts").onclick = (e) => {
@@ -1149,7 +1285,8 @@ $("alerts").onclick = (e) => {
   if (go) showAlert(go); else if (tip) api("truck.send", { name: tip }); else if (x) { alerts.delete(x); renderAlerts(); }
 };
 $("alerts").onchange = (e) => { if (e.target.id === "alertSnd") { localStorage.fbSound = e.target.checked ? "1" : "0"; if (e.target.checked) alertBeep(); } };
-document.addEventListener("pointerdown", (e) => { if (alertsOpen && !e.target.closest("#alerts, #alertBtn, #toasts, #stopall")) openAlerts(false); if (beepCtx === null && localStorage.fbSound === "1") beepReady(); }, true);
+document.addEventListener(")FBPAGE",
+    R"FBPAGE(pointerdown", (e) => { if (alertsOpen && !e.target.closest("#alerts, #alertBtn, #toasts, #stopall")) openAlerts(false); if (beepCtx === null && localStorage.fbSound === "1") beepReady(); }, true);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.shiftKey && alertsOpen) { e.stopImmediatePropagation(); const b = $("alerts").contains(document.activeElement); openAlerts(false); if (b) $("alertBtn").focus(); } }, true);
 function beepReady() { try { beepCtx = beepCtx || new AudioContext(); beepCtx.resume(); } catch (e) { beepCtx = undefined; } return beepCtx; }   // a browser lets a page make sound only after a click on it
 function alertBeep() {
@@ -1160,7 +1297,7 @@ let undo3 = null;   // what Undo would do right now: {fn, el}
 function offerUndo(text, fn) {   // a toast with an Undo button; Ctrl+Z does the same while it shows
   dropUndo();
   const d = document.createElement("div"), b = document.createElement("button"), s = document.createElement("span"); d.className = "toast undo3"; s.textContent = text; b.textContent = "Undo"; b.title = "Ctrl+Z"; d.append(s, b);
-  const u = { fn, el: d, until: performance.now() + 12000 }; undo3 = u; b.onclick = () => runUndo(u);
+  const u = { fn, el: d, text: text.split(".")[0].toLowerCase(), until: performance.now() + 12000 }; undo3 = u; b.onclick = () => runUndo(u);
   const tick = () => { if (undo3 !== u) return; if (performance.now() > u.until && !d.matches(":hover, :focus-within")) dropUndo(); else setTimeout(tick, 500); }; tick();
   placeToasts(); $("toasts").appendChild(d);
 }
@@ -1219,8 +1356,7 @@ function zoomAt(px, py, k, ms = 220) {
 function stepView() {   // once a frame, before anything is drawn
   const now = performance.now();
   if (glide) {
-    if (!ui.follow && viewWas !== viewKey()) { if (viewKey())FBPAGE",
-    R"FBPAGE(.startsWith(viewWas.slice(0, viewWas.lastIndexOf(",") + 1))) { view.cx = glide.b[0]; view.cz = glide.b[1]; } glide = null; }   // something else moved the view: that wins (a new scale alone: go there at once)
+    if (!ui.follow && viewWas !== viewKey()) { if (viewKey().startsWith(viewWas.slice(0, viewWas.lastIndexOf(",") + 1))) { view.cx = glide.b[0]; view.cz = glide.b[1]; } glide = null; }   // something else moved the view: that wins (a new scale alone: go there at once)
     else {
       const { a, b, t0, ms } = glide, t = Math.min(1, (now - t0) / ms), e = 1 - (1 - t) ** 3, s = t < 1 ? a[2] * (b[2] / a[2]) ** e : b[2];
       const w = t === 1 ? 1 : Math.abs(Math.log(b[2] / a[2])) < .02 ? e : (1 / a[2] - 1 / s) / (1 / a[2] - 1 / b[2]);   // the point zoomed at stays where it is on the screen
@@ -1319,7 +1455,8 @@ vec3 hgt(vec2 u, int L) {   // a smooth height and its slope: cubic B-spline ove
 vec4 soft(sampler2D s, vec2 u, int L) {   // ore and water with round edges instead of squares: the same spline in 4 reads
   float k = float(1 << L); vec2 n = vec2(textureSize(s, L)), q = (u + .5) / k - .5, f = floor(q), t = q - f; vec4 x = w3(t.x), y = w3(t.y);
   vec2 g = vec2(x.x + x.y, y.x + y.y), a = (f - .5 + vec2(x.y, y.y) / g) / n, b = (f + 1.5 + vec2(x.w, y.w) / (1. - g)) / n; float l = float(L);
-  return mix(mix(textureLod(s, b, l), textureLod(s, vec2(a.x, b.y), l), g.x), mix(textureLod(s, vec2(b.x, a.y), l), textureLod(s, a, l), g.x), g.y);
+  return mix(mix(textureLod(s, b, l), textur)FBPAGE",
+    R"FBPAGE(eLod(s, vec2(a.x, b.y), l), g.x), mix(textureLod(s, vec2(b.x, a.y), l), textureLod(s, a, l), g.x), g.y);
 }
 vec3 ramp(float t) {
   vec3 c[7] = vec3[7](vec3(.600,.725,.545), vec3(.722,.800,.600), vec3(.855,.863,.667), vec3(.918,.843,.643), vec3(.871,.737,.541), vec3(.784,.635,.486), vec3(.910,.878,.839));
@@ -1387,8 +1524,7 @@ function glReset() {   // new textures for a site of this size
 }
 function uploadColors(x0, y0, x1, y1) {
   const lut = ground.mats.map((m) => { const t = MAT_TINT[m.name]; return t ? [...hex3(t[0]), t[1]] : null; }), olut = ground.mats.map((m) => ORE[m.name] && hex3(ORE[m.name][1]));
-  const w = x1 - x0, h = y1 - y0, t)FBPAGE",
-    R"FBPAGE(int = new Uint8Array(w * h * 4), ore = new Uint8Array(w * h * 4), wat = new Uint8Array(w * h * 4);
+  const w = x1 - x0, h = y1 - y0, tint = new Uint8Array(w * h * 4), ore = new Uint8Array(w * h * 4), wat = new Uint8Array(w * h * 4);
   for (let y = 0, o = 0; y < h; y++) for (let x = 0, k = (y0 + y) * ground.w + x0; x < w; x++, k++, o += 4) {
     const m = ground.M[k], t = lut[m], q = olut[m], d = ground.D[k];
     if (t) { tint[o] = t[0] * t[3]; tint[o + 1] = t[1] * t[3]; tint[o + 2] = t[2] * t[3]; tint[o + 3] = 255 * t[3]; }
@@ -1512,7 +1648,8 @@ function takeTerrain(buf, matsNew = false) {
 // ore lying open on the surface, gathered into patches: cells of 4 m that touch or nearly touch
 let oreTimer;
 function findOre() {
-  ground.oreAt = performance.now(); const c = 8, cw = Math.ceil(ground.w / c), ch = Math.ceil(ground.h / c), by = {}; ground.ores = [];
+  ground.oreAt = performance.now(); const c = 8, cw = Math.ceil(grou)FBPAGE",
+    R"FBPAGE(nd.w / c), ch = Math.ceil(ground.h / c), by = {}; ground.ores = [];
   const names = ground.mats.map((m) => (ORE[m.name] ? ORE[m.name][0] : null));
   for (let j = 0, k = 0; j < ground.h; j++) for (let i = 0; i < ground.w; i++, k++) { const n = names[ground.M[k]]; if (n) { const g = by[n] || (by[n] = new Uint16Array(cw * ch)); g[((j / c) | 0) * cw + ((i / c) | 0)]++; } }
   for (const [name, g] of Object.entries(by)) for (let s = 0; s < g.length; s++) {
@@ -1580,8 +1717,7 @@ function drawRoads() {
     for (const r of all) { if (!roadOne(r)) continue; const n = roadNear(r, [w.x, w.z]); if (n.d < 18 && (!on || n.d < on.n.d)) on = { r, n }; }
     if (!on) continue;
     const L = runLen(on.r.pts), cut = roadCut(on.r.pts, Math.max(0, on.n.at - 18), Math.min(L, on.n.at + 18)), W2 = roadW({ oneLane: false });
-    cx.lineCap = "butt"; pathLin)FBPAGE",
-    R"FBPAGE(e(cut); cx.strokeStyle = "rgba(74,44,16,.9)"; cx.lineWidth = W2 + 2.6; cx.stroke(); cx.strokeStyle = "#f6d27a"; cx.lineWidth = W2; cx.stroke();
+    cx.lineCap = "butt"; pathLine(cut); cx.strokeStyle = "rgba(74,44,16,.9)"; cx.lineWidth = W2 + 2.6; cx.stroke(); cx.strokeStyle = "#f6d27a"; cx.lineWidth = W2; cx.stroke();
     cx.setLineDash([7, 7]); cx.lineWidth = Math.max(1, Math.min(2, view.s * .4)); cx.strokeStyle = "rgba(74,44,16,.6)"; cx.stroke(); cx.setLineDash([]);
   }
   // an exact line: one unbroken line down the middle, the line that is driven
@@ -1680,7 +1816,8 @@ function oreLabels() {
 //   k: what it belongs to, so it keeps its spot    chip: {bg, fg, line, dot} on a little plate    pr: 0 needs you, 1 selected, 2 a trip, 3 moving ... 8 roads
 let mapLabels = [], labelBoxes = [], machineBoxes = [], hudBoxes = [], hudAt = 0, spotOf = new Map();
 const textWs = new Map();
-function textW(font, t) { const k = font + t; let w = textWs.get(k); if (w == null) { if (textWs.size > 800) textWs.clear(); cx.font = font; w = cx.measureText(t).width; textWs.set(k, w); } return w; }
+function textW(font, t) { const k = font + t; let w = textWs.get(k);)FBPAGE",
+    R"FBPAGE( if (w == null) { if (textWs.size > 800) textWs.clear(); cx.font = font; w = cx.measureText(t).width; textWs.set(k, w); } return w; }
 const boxHit = (b, list, m) => list.some((o) => b[0] < o[0] + o[2] + m && o[0] < b[0] + b[2] + m && b[1] < o[1] + o[3] + m && o[1] < b[1] + b[3] + m);
 function placeNames() {
   const now = performance.now();
@@ -1747,8 +1884,7 @@ function surfaceList(all) {
   if (!all.length) h += `<div class="rcn">No bad spots on the roads</div>`;
   all.slice(0, 8).forEach((p, n) => {
     const fix = p.kind === "heap" || p.kind === "cross" || (p.kind === "ridge" && p.depth > .15) ? "Regrade" : "Roll";
-    h += `<div class="rcs${ui.rcSpot === p.key ? " on" : ""}" title="${esc(p.roadName)}, ${Math.round(p.s)} m along: ${esc(spotText(p))}"><i style="background:${(RC_KIND[p.kind] || [, "#888"])[1]}"></i><span>${esc((RC_KIND[p.kind] || [p.kind])[0])} ${p.kind === "cross" ? Math.round(Math.abs(p.depth) * 100) + "%" : Math.round(Math.abs(p.depth) * 100) + " cm")FBPAGE",
-    R"FBPAGE(} · ${esc(p.roadName)}</span><button type="button" data-rcgo="${n}">Show</button><button type="button" data-rcfix="${n}" title="${fix} this stretch">${fix}</button></div>`;
+    h += `<div class="rcs${ui.rcSpot === p.key ? " on" : ""}" title="${esc(p.roadName)}, ${Math.round(p.s)} m along: ${esc(spotText(p))}"><i style="background:${(RC_KIND[p.kind] || [, "#888"])[1]}"></i><span>${esc((RC_KIND[p.kind] || [p.kind])[0])} ${p.kind === "cross" ? Math.round(Math.abs(p.depth) * 100) + "%" : Math.round(Math.abs(p.depth) * 100) + " cm"} · ${esc(p.roadName)}</span><button type="button" data-rcgo="${n}">Show</button><button type="button" data-rcfix="${n}" title="${fix} this stretch">${fix}</button></div>`;
   });
   if (all.length > 8) h += `<div class="rcn">and ${all.length - 8} more</div>`;
   return h + `</div>`;
@@ -1835,9 +1971,15 @@ function drawFrame(now) {
     rafId = requestAnimationFrame(drawFrame);
   }
 }
-function draw() {
+// the map's paper, grid and quiet ink follow the theme (the rest of the map keeps its own colours: they mean something)
+const pal = {};
+function readPalette() { const)FBPAGE",
+    R"FBPAGE( cs = getComputedStyle(document.documentElement); for (const k of ["map", "map-grid", "map-grid2", "ink", "ink2", "ink3", "accent", "surface", "rule"]) pal[k] = cs.getPropertyValue("--" + k).trim(); }
+readPalette();
+function draw() { withHidden(drawMap); }
+function drawMap() {
   cx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  cx.clearRect(0, 0, W, H); if (!ground.ok || !G) { cx.fillStyle = "#f3efe6"; cx.fillRect(0, 0, W, H); }
+  cx.clearRect(0, 0, W, H); if (!ground.ok || !G) { cx.fillStyle = pal.map || "#eceeef"; cx.fillRect(0, 0, W, H); }
   stepView();
   if (ui.follow && ui.sel && ui.sel.type === "machine") {
     const m = machine(ui.sel.id);
@@ -1856,13 +1998,13 @@ function drawGrid() {
   let minor = steps.find((s) => s * view.s >= 18) || 1000, major = steps.find((s) => s >= minor * 5) || minor * 5;
   const [ax, az] = toW(0, H), [bx, bz] = toW(W, 0);
   const x0 = Math.min(ax, bx), x1 = Math.max(ax, bx), z0 = Math.min(az, bz), z1 = Math.max(az, bz);
-  for (const [step, col, lw] of [[minor, "#e7e1d4", 1], [major, "#d6cdb9", 1.2]]) {
+  for (const [step, col, lw] of [[minor, pal["map-grid"] || "#e1e4e7", 1], [major, pal["map-grid2"] || "#cfd3d8", 1.2]]) {
     cx.strokeStyle = col; cx.lineWidth = lw; cx.beginPath();
     for (let x = Math.floor(x0 / step) * step; x <= x1; x += step) { const [sx] = toS(x, 0); cx.moveTo(Math.round(sx) + .5, 0); cx.lineTo(Math.round(sx) + .5, H); }
     for (let z = Math.floor(z0 / step) * step; z <= z1; z += step) { const [, sy] = toS(0, z); cx.moveTo(0, Math.round(sy) + .5); cx.lineTo(W, Math.round(sy) + .5); }
     cx.stroke();
   }
-  cx.fillStyle = "#b3a993"; cx.font = "10px system-ui"; cx.textBaseline = "top";
+  cx.fillStyle = pal.ink3 || "#8a9099"; cx.font = "10px 'Segoe UI', system-ui"; cx.textBaseline = "top";
   for (let x = Math.floor(x0 / major) * major; x <= x1; x += major) { const [sx] = toS(x, 0); cx.fillText("x " + x, sx + 3, 4); }
   cx.textBaseline = "bottom";
   for (let z = Math.floor(z0 / major) * major; z <= z1; z += major) { const [, sy] = toS(0, z); cx.fillText("z " + z, 4, sy - 2); }
@@ -1911,8 +2053,7 @@ function placeGlyph(kind, x, y, r) {
   else if (kind === "load") {   // an arrow down into a truck
     cx.moveTo(x, y - r * .62); cx.lineTo(x, y - r * .1); cx.moveTo(x - r * .65, y + r * .2); cx.lineTo(x - r * .5, y + r * .58); cx.lineTo(x + r * .5, y + r * .58); cx.lineTo(x + r * .65, y + r * .2); cx.stroke();
     cx.beginPath(); cx.moveTo(x - r * .42, y - r * .16); cx.lineTo(x + r * .42, y - r * .16); cx.lineTo(x, y + r * .26); cx.fill();
-  } else if (kind === "dump") { cx.moveTo(x - r * .72, y + r * )FBPAGE",
-    R"FBPAGE(.55); cx.lineTo(x, y - r * .5); cx.lineTo(x + r * .72, y + r * .55); cx.fill(); }   // a heap
+  } else if (kind === "dump") { cx.moveTo(x - r * .72, y + r * .55); cx.lineTo(x, y - r * .5); cx.lineTo(x + r * .72, y + r * .55); cx.fill(); }   // a heap
   else { cx.moveTo(x - r * .6, y - r * .45); cx.lineTo(x - r * .5, y + r * .4); cx.lineTo(x + r * .65, y + r * .4); cx.lineTo(x + r * .2, y - r * .05); cx.closePath(); cx.fill(); }   // a bucket
 }
 // a small round mark that keeps its size: "!" for what needs the player, two bars for waiting
@@ -1990,7 +2131,8 @@ function drawPaths() {
     const trip = onTrip(m), sel = isSel(m) || m === f, col = hueOf(m), path = m.run && m.run.path;
     if (path && path.length > 1 && (layers.plans || sel || trip)) {
       const pose = drawnPose(m), pts = [[pose.x, pose.z], ...path.slice(1)], held = runColor(m) !== "#2e8b57", w = sel ? 4.6 : trip ? 3.6 : 3;
-      cx.globalAlpha = any && !sel ? .3 : 1; cx.lineCap = cx.lineJoin = "round"; pathLine(pts);
+      c)FBPAGE",
+    R"FBPAGE(x.globalAlpha = any && !sel ? .3 : 1; cx.lineCap = cx.lineJoin = "round"; pathLine(pts);
       cx.strokeStyle = sel ? "rgba(255,255,255,.95)" : "rgba(38,30,18,.72)"; cx.lineWidth = w + (sel ? 5 : 2.6); cx.stroke();
       if (sel) { cx.strokeStyle = "#26231d"; cx.lineWidth = w + 1.8; cx.stroke(); }
       if (held) { cx.setLineDash([7, 7]); cx.lineCap = "butt"; } cx.strokeStyle = col; cx.lineWidth = w; cx.stroke(); cx.setLineDash([]);
@@ -2070,8 +2212,7 @@ function drawMachines() {
   for (const m of S.machines) {
     if (isSell(m) && layers.sell) continue;
     const sel = is(ui.sel, m), hov = is(ui.hover, m); if (!layers.machines && m.kind === "other" && !sel) continue;
-    const pose = drawnPose(m), [sx,)FBPAGE",
-    R"FBPAGE( sy] = toS(pose.x, pose.z); if (sx < -450 || sy < -450 || sx > W + 450 || sy > H + 450) continue;
+    const pose = drawnPose(m), [sx, sy] = toS(pose.x, pose.z); if (sx < -450 || sy < -450 || sx > W + 450 || sy > H + 450) continue;
     const t = mapTell(m), pr = t.mark === "bad" || t.mark === "need" ? 0 : sel ? 1 : t.go || t.mark ? 3 : m.drivable || m.kind === "loader" ? 4 : 9;
     list.push({ m, pose, sx, sy, sel, hov, t, pr });
   }
@@ -2144,7 +2285,8 @@ function machineNear(m, hx, hy, f, r, col, t, s, bed) {
   const wheels = (w, l, ...xs) => { for (const x of xs) for (const y of [-w / 2, w / 2]) box(x - l / 2, x + l / 2, .68, .2, "#26231d", 0, y); };
   const heap = (a, b, w) => {   // ore or dirt, lumpy
     const pts = [], mx = (a + b) / 2, rx = (b - a) / 2; for (let i = 0; i < 14; i++) { const an = i / 14 * 6.2832, q = 1 - .07 * ((i * 7) % 3), c = Math.cos(an), e = Math.sin(an); pts.push([mx + rx * q * Math.pow(Math.abs(c), .6) * Math.sign(c), w / 2 * q * Math.pow(Math.abs(e), .6) * Math.sign(e)]); }
-    poly(pts, DIRT, true); cx.fillStyle = "#97663c"; for (const [u, v, q] of [[-.45, -.4, .11], [.1, .4, .14], [.5, -.35, .09], [-.15, -.1, .08]]) { cx.beginPath(); cx.arc(mx + u * rx, v * w / 2, q * w, 0, 7); cx.fill(); }
+    poly(pts, DIRT, true); cx.fillStyle = "#97663c"; for (const [u, v, q] of [[-.45, -.4, .11], [.1, .4, .14], [.5, -.35, .09], [-.15, -.1, .08]]) { cx.beginPat)FBPAGE",
+    R"FBPAGE(h(); cx.arc(mx + u * rx, v * w / 2, q * w, 0, 7); cx.fill(); }
   };
   const hinged = g.lr > 0, tail = hinged ? -(g.lr + g.tail - 1) : -g.tail, nose = g.lf + g.nose, parts = hinged ? [[r, tail, .4], [f, .2, nose]] : [[f, tail, nose]];
   // its shadow, and a light edge that lifts it off the ground
@@ -2213,8 +2355,7 @@ function standLook(kind, x, z, h) {   // {level 0 good, 1 poor, 2 bad, notes, sl
   }
   if (wet > .1) note(wet > .5 ? 2 : 1, `stands in ${wet.toFixed(1)} m of water`);
   let tree = 9; const T = ground.trees;
-  if (T) for (let i = 0; i < T.length; i += 2) { const ex = T[i] - x, ez = T[i + 1] - z; if (Math.abs(ex) > 20 || Math.abs(ez) > 20) continu)FBPAGE",
-    R"FBPAGE(e; const s = ex * fx + ez * fz, w = ex * fz - ez * fx; tree = Math.min(tree, Math.hypot(Math.max(s0 - s, 0, s - s1), Math.max(0, Math.abs(w) - hw))); }
+  if (T) for (let i = 0; i < T.length; i += 2) { const ex = T[i] - x, ez = T[i + 1] - z; if (Math.abs(ex) > 20 || Math.abs(ez) > 20) continue; const s = ex * fx + ez * fz, w = ex * fz - ez * fx; tree = Math.min(tree, Math.hypot(Math.max(s0 - s, 0, s - s1), Math.max(0, Math.abs(w) - hw))); }
   if (tree < 1.6) note(2, "a tree is in the way"); else if (tree < 2.6) note(1, `a tree stands ${tree.toFixed(1)} m away`);
   return o;
 }
@@ -2288,7 +2429,8 @@ function drawDraft() {
   if (drag && drag.moved && (drag.kind === "move" || drag.kind === "turn")) { const p = placeById(drag.id), look = p && standLook(p.kind, p.x, p.z, p.h); if (p) tip = `<b>${esc(p.name)}</b> facing ${facing(p.h)}${look && !look.level ? "<br>" : ""}${lookLine(look)}`; }
   if (ui.tool === "road" && ui.roadPts.length) {
     const pts = [...ui.roadPts]; if (mouse.w && mouse.over) pts.push(snapPoint(mouse.w));
-    if (pts.length > 1) { cx.lineCap = cx.lineJoin = "round"; smoothLine(pts); cx.strokeStyle = "rgba(47,111,179,.9)"; cx.lineWidth = roadW(ui) + 4; cx.stroke(); cx.strokeStyle = "rgba(246,210,122,.95)"; cx.lineWidth = roadW(ui); cx.stroke(); if (!ui.oneLane) { cx.setLineDash([7, 7]); cx.lineCap = "butt"; cx.strokeStyle = "rgba(74,44,16,.6)"; cx.lineWidth = 1.2; cx.stroke(); cx.setLineDash([]); } }
+    if (pts.length > 1) { cx.lineCap = cx.lineJoin = "round"; smoothLine(pts); cx.strokeStyle = ")FBPAGE",
+    R"FBPAGE(rgba(47,111,179,.9)"; cx.lineWidth = roadW(ui) + 4; cx.stroke(); cx.strokeStyle = "rgba(246,210,122,.95)"; cx.lineWidth = roadW(ui); cx.stroke(); if (!ui.oneLane) { cx.setLineDash([7, 7]); cx.lineCap = "butt"; cx.strokeStyle = "rgba(74,44,16,.6)"; cx.lineWidth = 1.2; cx.stroke(); cx.setLineDash([]); } }
     cx.lineCap = "butt"; cx.strokeStyle = "rgba(192,57,43,.85)"; cx.lineWidth = Math.max(3, roadW(ui) * .55);
     for (let i = 0; i + 1 < pts.length; i++) { const a = pts[i], b = pts[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, at = (s) => [a[0] + (b[0] - a[0]) * s / L, a[1] + (b[1] - a[1]) * s / L]; for (const [s, e] of stretchLook(a, b).bad) { pathLine([at(s), at(e)]); cx.stroke(); } }
     ui.roadPts.forEach(([x, z], i) => { const [a, b] = toS(x, z), last = i === ui.roadPts.length - 1; cx.fillStyle = last ? "#2f6fb3" : "#fff"; cx.strokeStyle = last ? "#fff" : "#2f6fb3"; cx.lineWidth = 2; cx.beginPath(); cx.arc(a, b, last ? 6 : 4.5, 0, 7); cx.fill(); cx.stroke(); });
@@ -2359,12 +2501,12 @@ function segDistPx(px, py, a, b) {
   const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
   return Math.hypot(px - ax - dx * t, py - ay - dy * t);
 }
-function hitTest(px, py) {
+function hitTest(px, py) { return withHidden(() => hitTestAll(px, py)); }
+function hitTestAll(px, py) {
   // place handles first (the selected or hovered place), then machines, places, road points, roads
   for (const p of S.places) {
     if (!((ui.sel && ui.sel.type === "place" && ui.sel.id === p.id) || (ui.hover && ui.hover.type === "place" && ui.hover.id === p.id))) continue;
-    const [sx, sy] = toS(p.x, p.z), [)FBPAGE",
-    R"FBPAGE(dx, dy] = dirS(p.h), L = handleLen();
+    const [sx, sy] = toS(p.x, p.z), [dx, dy] = dirS(p.h), L = handleLen();
     if (Math.hypot(px - sx - dx * L, py - sy - dy * L) < 10) return { type: "place", id: p.id, part: "turn" };
   }
   { const wh = waitHit(px, py, true); if (wh) return wh; }   // the selected place's waiting spots: their turn handles and bodies
@@ -2461,7 +2603,8 @@ cv.addEventListener("pointermove", (e) => {
     if (drag.kind === "kobox") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 8) drag.moved = true; markDirty(); return; }
     if (drag.kind === "kopt") { koMovePt(drag); return; }
     if (drag.kind === "fillbox") { drag.w1 = mouse.w; if (Math.hypot(px - drag.px, py - drag.py) > 8) drag.moved = true; markDirty(); return; }
-    if (drag.kind === "wturn" || drag.kind === "wmove") { waitDragMove(drag, e); return; }
+    if (drag.kind )FBPAGE",
+    R"FBPAGE(=== "wturn" || drag.kind === "wmove") { waitDragMove(drag, e); return; }
     const p = placeById(drag.id);
     if (drag.kind === "move" && p) { drag.moved = true; p.x = drag.ox + mouse.w[0] - drag.w0[0]; p.z = drag.oz + mouse.w[1] - drag.w0[1]; markDirty(); return; }
     if (drag.kind === "turn" && p) { drag.moved = true; p.h = headingFrom(mouse.w[0] - p.x, mouse.w[1] - p.z); if (e.shiftKey) p.h = Math.round(p.h / 15) * 15; markDirty(); return; }
@@ -2507,7 +2650,7 @@ const onScreen = (m) => { const [x, y] = toS(m.x, m.z); return x > 40 && y > 40 
 function nextNeed() {
   const all = machineOrder().filter((m) => stateOf(m).need); if (!all.length) { toast("Nothing needs you"); return; }
   const i = all.findIndex((m) => ui.sel && ui.sel.id === m.name), m = all[(i + 1) % all.length];
-  setTab("fleet"); select({ type: "machine", id: m.name }); glideTo(m.x, m.z, Math.max(view.s, 3), 500);
+  if (ui.ws === "settings") setWs("run"); select({ type: "machine", id: m.name }); glideTo(m.x, m.z, Math.max(view.s, 3), 500);
 }
 // the job the selection belongs to: the machine's, a place's first, a waypoint's
 function selJob() {
@@ -2531,8 +2674,7 @@ document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (manualKey(k, e)) return;   // E, X, W and drawing a way (B, Enter, Backspace, Esc)
   if (k === "escape") { if (ui.tool === "road" && ui.roadPts.length) { ui.roadPts = []; setHint(); markDirty(); return; } if (ui.pick) { cancelPick(); return; } const idle = ui.tool === "select" && $("menu").style.display !== "block" && !$("modal").classList.contains("show"); hideMenu(); closeModal(); setTool("select"); if (idle && ui.sel) select(null); return; }
-  if (k === "enter" && ui.tool === "road") { finishRoad(); return; })FBPAGE",
-    R"FBPAGE(
+  if (k === "enter" && ui.tool === "road") { finishRoad(); return; }
   if (k === "enter" && ui.tool === "fill") { finishFill(); markDirty(); return; }
   if (k === "enter" && ui.tool === "keepout") { koFinish(); markDirty(); return; }
   if (k === "backspace" && ui.tool === "keepout" && ui.koPts.length) { ui.koPts.pop(); setHint(); markDirty(); e.preventDefault(); return; }
@@ -2550,7 +2692,7 @@ document.addEventListener("keydown", (e) => {
   if (tools[k]) { setTool(tools[k]); return; }
   if (k === "f") toggleFollow(); else if (k === "t") toggleTrails(); else if (k === "0") fit(); else if (k === "+" || k === "=") zoomAt(W / 2, H / 2, 1.3); else if (k === "-") zoomAt(W / 2, H / 2, 1 / 1.3);
   else if ((k === "arrowright" || k === "arrowdown" || k === "arrowleft" || k === "arrowup") && e.target === cv) { e.preventDefault(); cycleMachine(k === "arrowright" || k === "arrowdown" ? 1 : -1); }
-  else if (k === "?") openHelp(); else if (k === "1") setTab("fleet"); else if (k === "2") setTab("jobs"); else if (k === "3") setTab("places"); else if (k === "4") setTab("settings");
+  else if (k === "?") openHelp(); else if (k === "1") setWs("plan"); else if (k === "2") setWs("run"); else if (k === "3" || k === "4") setWs("settings");
 });
 document.addEventListener("keyup", (e) => { if (e.key === " " && spaceDown) { spaceDown = false; if (!spaceUsed && performance.now() - spaceAt < 350 && !e.target.matches?.("input, select, textarea, button, a, summary, label")) spaceTap(); } });
 
@@ -2609,7 +2751,8 @@ function showTip(hit, px, py) {
     if (isSell(m)) { tip.style.display = "none"; return; }
     html = `<b>${esc(nice(m.name))}</b> · ${m.kind}<br>${kmh(m.v)} km/h${m.kg != null ? " · " + Math.round(m.kg) + " kg" : ""}${m.bed != null && m.bed > 1 ? " · body " + m.bed.toFixed(0) + "°" : ""}`;
     const q = stateOf(m), stood = stoodFor(m, q);
-    if (m.run || m.loaderRun) html += `<br>${esc(q.need ? q.need.title : fleetCap(q.full || q.text))}${stood >= 10 ? ` · <b>${q.code === "loader" ? "waiting" : "stopped"} ${fleetAgo(stood)}</b>` : ""}`;
+    if (m.run || m.loaderRun) html += `<br>${esc(q.need ? q.need.title : fleetCap(q.full || q.text))}${stood >= 10 ?)FBPAGE",
+    R"FBPAGE( ` · <b>${q.code === "loader" ? "waiting" : "stopped"} ${fleetAgo(stood)}</b>` : ""}`;
     if (onTrip(m) || (q.code === "drive" && m.run && m.run.path)) html += `<br>${wayText(m)}`;
   } else if (hit.type === "place") {
     const p = placeById(hit.id); if (!p) return;
@@ -2633,6 +2776,8 @@ function showTip(hit, px, py) {
 
 // ======================================================================================================== actions
 function setTool(t) {
+  if (t !== "select" && ui.ws === "settings") setWs(localStorage.fbWs === "plan" ? "plan" : "run", true);
+  if ((t === "road" || t === "way" || t === "keepout") && ui.ws === "run") setWs("plan", true);   // drawing tools of the plan: the Plan workspace has them
   if (ui.pick && t !== (ui.pick.field === "truck" ? "select" : ui.pick.field)) ui.pick = null;   // another tool: no longer picking for the job
   if (t !== "send") ui.sendWho = null;
   if ((t === "dig" || t === "site") && !ui.digLoader) {
@@ -2674,6 +2819,7 @@ const HINT3 = {   // what the buttons in the hint do
   cancel: () => setTool("select"), splitoff: () => endSplit(), finish: () => finishRoad(), ffinish: () => finishFill(), fback: () => { ui.fillPts.pop(); setHint(); markDirty(); }, back: () => { ui.roadPts.pop(); setHint(); markDirty(); }, laneone: () => { ui.oneLane = true; setHint(); markDirty(); }, lanetwo: () => { ui.oneLane = false; setHint(); markDirty(); },
   loader: (e) => { const r = e.currentTarget.getBoundingClientRect(); pickLoaderThen(r.left, r.bottom + 4, () => {}); },
 };
+const SBHINT = { run: "Click a machine to see it. Right-click the map for more. G sends, Space pauses its job.", plan: "Pick a tool above, or right-click the map. Drag a place to move it; its round handle turns it.", settings: "" };
 function setHint(extra) {
   const h = $("hint"); let s = "";
   const forJob = ui.pick && pickWants(ui.tool) ? ` for ${esc(jobById(ui.pick.job)?.name)}` : "";
@@ -2686,8 +2832,7 @@ function setHint(extra) {
   }
   else if (ui.tool === "fill") s = fillHint(forJob);
   else if (ui.tool === "keepout") s = koHint();
-  else if (ui.tool === "send") { const m = machine(ui.sendWho), j = m && jobOfTruck(m.name); s = m ? `Send <b>${esc(nice(m.name))}</b>: click where it should go, or press and drag to set the way it faces.${j ? ` This takes it )FBPAGE",
-    R"FBPAGE(off ${esc(j.name)}.` : ""} <a href="#" id="chgSend" style="color:#ffd479">other machine</a> · Esc to cancel` : "Pick the machine to send"; }
+  else if (ui.tool === "send") { const m = machine(ui.sendWho), j = m && jobOfTruck(m.name); s = m ? `Send <b>${esc(nice(m.name))}</b>: click where it should go, or press and drag to set the way it faces.${j ? ` This takes it off ${esc(j.name)}.` : ""} <a href="#" id="chgSend" style="color:#ffd479">other machine</a> · Esc to cancel` : "Pick the machine to send"; }
   else if (ui.tool === "road") {
     const n = ui.roadPts.length, lane = laneHint();
     s = stepHint(n ? `Road · ${n} point${n > 1 ? "s" : ""}` : "Road", ["Click where it starts", "click along it", "double-click the end"], n ? 1 : 0, n ? "" : "Start or end on another road, anywhere along it, to join them.")
@@ -2698,7 +2843,10 @@ function setHint(extra) {
   else if (ui.tool === "mpath" || ui.tool === "way") s = manualHint();
   else if (ui.tool === "jroute") s = jrHint();
   if (extra) s = extra;
+  if (s && !/^\s*<(div|span|p)\b/.test(s)) s = `<span>${s}</span>`;
   h.innerHTML = s; placeToasts();
+  const st = h.querySelector(".st3 .s.on"), title = h.querySelector(".st3 > b");
+  $("shint").textContent = s ? (title && st ? `${title.textContent}: ${st.textContent.replace(/^\d+/, "").trim()}` : h.textContent.split(/(?<=[.:])\s/)[0]) : SBHINT[ui.ws] || "";
   h.querySelectorAll("[data-h3]").forEach((el) => (el.onclick = HINT3[el.dataset.h3]));
   const b = document.getElementById("chgSend"); if (b) { b.style.pointerEvents = "auto"; b.onclick = (e) => { e.preventDefault(); const r = b.getBoundingClientRect(); pickSender(r.left, r.bottom + 4, (m) => startSend(m.name)); }; }
   const q = document.getElementById("pickEnd"); if (q) { q.style.pointerEvents = "auto"; q.onclick = (e) => { e.preventDefault(); cancelPick(); }; }
@@ -2739,7 +2887,7 @@ async function createPlace(kind, w, h) {
     const l = ui.digLoader, j = jobOfLoader(l), was = j && placeById(j.dig), old = was && { id: was.id, x: was.x, z: was.z, h: was.h }, had = new Set([...S.places, ...S.jobs].map((q) => q.id));
     const r = await api("dig.here", { loader: l, x: w[0], z: w[1], h });
     if (r.ok) {
-      select({ type: "place", id: r.dig }); setTab("jobs"); setTool("select");
+      setTool("select"); select(r.job ? { type: "job", id: r.job } : { type: "place", id: r.dig });
       offerUndo(`${nice(l)} digs here`, async () => {
         if (old) { await api("place.set", old); return; }
         await api("place.del", { id: r.dig }); if (!had.has(r.load)) await api("place.del", { id: r.load });
@@ -2755,7 +2903,7 @@ async function createPlace(kind, w, h) {
   offerUndo(`${KIND3[kind]} placed. Drag it to move it, its round handle to turn it`, async () => { if (job) await api("job.set", { id: job, [kind]: slot }); await api("place.del", { id: r.id }); if (ui.sel && ui.sel.id === r.id) select(null); });
   if (job) { await finishPick(r.id); setTool("select"); return; }
   if (await fillJobGap(kind, r.id)) return;
-  select({ type: "place", id: r.id }); setTool("select"); setTab("places");
+  select({ type: "place", id: r.id }); setTool("select");
 }
 const nearLast = () => Math.max(1, 7 / view.s);   // a click this close to the last point is on it: it ends the road
 function addRoadPoint(w, dbl) {
@@ -2777,7 +2925,8 @@ async function finishRoad() {
 // and sends each truck to the next one; it backs up to it facing the arrow, the load goes out behind.
 const FILL_STAND = 10;   // m from where a load lands to the truck's front (board_fill.cpp STAND)
 const FILL_COL = ["#fffdf7", "#7a4d22", "#2e8b57", "#2f6fb3", "#b9b09f"];   // a spot: open, tipped, next, a truck on it, left out
-function fillArea(p) { if (p.fx == null) { p.fx = p.x; p.fz = p.z; } const ox = p.x - p.fx, oz = p.z - p.fz; return (p.pts || []).map((q) => [q[0] + ox, q[1] + oz]); }   // (follows the place while it is dragged)
+function fillArea(p) { if (p.fx == null) { p.fx = p.x; p.fz = p.z; } const ox = p.x - p.fx, oz = p.z - p.fz; return (p.pts || []).map((q) => [q[0] +)FBPAGE",
+    R"FBPAGE( ox, q[1] + oz]); }   // (follows the place while it is dragged)
 function inPoly(a, w) { let k = false; for (let i = 0, j = a.length - 1; i < a.length; j = i++) if ((a[i][1] > w[1]) !== (a[j][1] > w[1]) && w[0] < a[j][0] + (a[i][0] - a[j][0]) * (w[1] - a[j][1]) / (a[i][1] - a[j][1])) k = !k; return k; }
 function polyArea(a) { let s = 0; for (let i = 0, j = a.length - 1; i < a.length; j = i++) s += a[j][0] * a[i][1] - a[i][0] * a[j][1]; return Math.abs(s / 2); }
 function drawFill(p, sel, hov) {
@@ -2838,15 +2987,14 @@ async function createFill(pts) {
   offerUndo(`Fill site marked: ${r.spots} tip spot${r.spots > 1 ? "s" : ""}`, async () => { if (job) await api("job.set", { id: job, dump: slot }); await api("place.del", { id: r.id }); if (ui.sel && ui.sel.id === r.id) select(null); });
   if (job) { await finishPick(r.id); setTool("select"); return; }
   if (await fillJobGap("dump", r.id)) return;
-  select({ type: "place", id: r.id }); setTool("select"); setTab("places");
+  select({ type: "place", id: r.id }); setTool("select");
 }
 function fillCard(p) {
   const users = jobsAt(p), free = S.jobs.filter((j) => !users.includes(j)), f = p.fill || {}, n = (p.spots || []).length, nx = f.next >= 0 ? f.next + 1 : 0;
   let h = `<div class="card p3" data-key3="p${p.id}"><h4>${MARK3("fill")}<input value="${esc(p.name)}" data-pname="${p.id}" maxlength="40" aria-label="name of this fill site" title="Click to rename it"></h4>`;
   h += koWarn("place", p.id);
   h += `<div class="muted">Trucks back up to one spot after another and tip there, the far side first${S.groundKnown ? " and the lowest ground first" : ""}. <b style="color:${FILL_COL[2]}">Green</b>: the next one; <b style="color:${FILL_COL[1]}">brown</b>: it has its load.</div><div class="kv">`;
-  h += `<span>Used by</span><span class="fx">${users.map((j) => `<a href="#" data-gojob="${j.id}">${esc(j.name)}</a>`).join(", ") || "<span class='muted'>no job</span>"}${!users.length && free.length ? `<select)FBPAGE",
-    R"FBPAGE( data-use3="1" aria-label="Use it in a job"><option value="0">use it in…</option>${free.map((j) => `<option value="${j.id}">${esc(j.name)}${j.dump && placeById(j.dump) ? ` (instead of ${esc(placeById(j.dump).name)})` : ""}</option>`).join("")}</select>` : ""}</span>`;
+  h += `<span>Used by</span><span class="fx">${users.map((j) => `<a href="#" data-gojob="${j.id}">${esc(j.name)}</a>`).join(", ") || "<span class='muted'>no job</span>"}${!users.length && free.length ? `<select data-use3="1" aria-label="Use it in a job"><option value="0">use it in…</option>${free.map((j) => `<option value="${j.id}">${esc(j.name)}${j.dump && placeById(j.dump) ? ` (instead of ${esc(placeById(j.dump).name)})` : ""}</option>`).join("")}</select>` : ""}</span>`;
   h += `<span>Spots</span><span>${f.tipped ?? 0} of ${n} tipped · ${f.loads ?? 0} load${f.loads === 1 ? "" : "s"}${nx ? ` · next: ${nx}` : ""}${(f.busy || []).length ? ` · ${f.busy.map((b) => `${esc(nice(b.truck))} at ${b.i + 1}`).join(", ")}` : ""}</span>`;
   h += `<span>Apart</span><span class="field"><input type="number" min="4" max="40" step="1" value="${p.step}" data-fspace="${p.id}" style="width:62px" aria-label="metres between spots"> <span class="muted">m between spots</span></span>`;
   h += `<span>Fill to</span><span class="field"><input type="number" step="0.1" placeholder="once" value="${p.target ?? ""}" data-ftarget="${p.id}" style="width:84px" aria-label="height to fill to"> <span class="muted">m height; empty: one load on each spot${p.target != null && !S.groundKnown ? " (the ground is not known yet: one load each)" : ""}</span></span>`;
@@ -2906,7 +3054,8 @@ function koHint() {
 Object.assign(HINT3, { kfinish: () => koFinish() });
 function koPress(w, px, py, dbl) {
   const n = ui.koPts.length; if (dbl) { koFinish(); return; }
-  if (n > 2) { const [a, b] = toS(...ui.koPts[0]); if (Math.hypot(px - a, py - b) < 10) { koFinish(); return; } }   // back on the first corner: closed
+  if (n > 2) { const [a, b] = toS(...ui.koPts[0]); if (Math.hypot(px - a, py - b) < 10) { koFinish(); r)FBPAGE",
+    R"FBPAGE(eturn; } }   // back on the first corner: closed
   const last = ui.koPts[n - 1]; if (last && Math.hypot(w[0] - last[0], w[1] - last[1]) < nearLast()) { if (n > 2) koFinish(); return; }
   if (!n) { drag = { kind: "kobox", w0: w, w1: w, px, py, moved: false }; return; }
   ui.koPts.push([w[0], w[1]]); setHint();
@@ -2920,7 +3069,7 @@ async function koCreate(pts, name) {
   const r = await api("keepout.set", { pts: pts.map((q) => [q[0], q[1]]), ...(name ? { name } : {}) });
   if (!r.ok) { if (ui.tool === "keepout" && pts.length > 2 && !ui.koPts.length) { ui.koPts = pts; setHint(); } return; }   // nothing is lost: try again
   offerUndo(`Keep-out zone marked: ${Math.round(polyArea(pts)).toLocaleString()} m²`, async () => { await api("keepout.del", { id: r.id }); if (ui.sel && ui.sel.type === "keepout" && ui.sel.id === r.id) select(null); });
-  select({ type: "keepout", id: r.id }); setTool("select"); setTab("places");
+  select({ type: "keepout", id: r.id }); setTool("select");
 }
 function koSquare(w, half = 10) { koCreate([[w[0] - half, w[1] - half], [w[0] + half, w[1] - half], [w[0] + half, w[1] + half], [w[0] - half, w[1] + half]]); }
 async function deleteKeepOut(id) {
@@ -2979,13 +3128,15 @@ function koMenuItems(k, w, px, py) {
   if (mine) items.push({ text: "Delete", fn: () => deleteKeepOut(k.id) });
   return items;
 }
-function select(hit) {   // its car)FBPAGE",
-    R"FBPAGE(d opens in the Inspector, under whichever list is open; the list marks it, and brings its row into sight
+function select(hit) {   // its card opens in the Inspector, under whichever list is open; the list marks it, and brings its row into sight
   const was = inspKey(); ui.sel = hit ? { type: hit.type, id: hit.id } : null;
   if (ui.split != null && !(hit && hit.type === "road" && hit.id === ui.split)) { ui.split = null; setHint(); }   // splitting is of the road that is open
   if (hit && hit.type === "machine" && was !== inspKey()) ui.lab = null;
+  if (hit && GROUP_OF[hit.type] && was !== inspKey()) { const g = GROUP_OF[hit.type]; if (treeFolds[ui.ws + g] === undefined) treeFolds[ui.ws + g] = true; }   // its group opens, unless it was folded on purpose
+  if (hit && hit.type === "job" && treeFolds[ui.ws + "jobs"] === undefined) treeFolds[ui.ws + "jobs"] = true;
+  if (narrow.matches) sheet(hit ? "insp" : "");
   renderSide(true); markDirty();
-  const row = hit && $("pane").querySelector(hit.type === "machine" ? `[data-m="${CSS.escape(hit.id)}"]` : hit.type === "place" ? `[data-p="${hit.id}"]` : hit.type === "road" ? `[data-r="${hit.id}"]` : hit.type === "keepout" ? `[data-ko="${hit.id}"]` : `[data-s="${hit.id}"]`);
+  const row = hit && $("pane").querySelector(hit.type === "machine" ? `[data-m="${CSS.escape(hit.id)}"]` : hit.type === "place" ? `[data-p="${hit.id}"]` : hit.type === "road" ? `[data-r="${hit.id}"]` : hit.type === "keepout" ? `[data-ko="${hit.id}"]` : hit.type === "job" ? `[data-tjob="${hit.id}"]` : hit.type === "site" ? `[data-s="${hit.id}"]` : `[data-s="${hit.id}"]`);
   if (row) row.scrollIntoView({ block: "nearest" });
 }
 function centerOn(x, z) { glideTo(x, z, view.s < 1.5 ? 2.5 : view.s); }
@@ -3060,7 +3211,8 @@ function sellSpot(m) {
   }
   return { x: best.x, z: best.z, h: best.h };
 }
-function sendSell(m) { const t = sellSpot(m); return t ? sendTo(m.name, t) : null; }
+function sendSell(m) { const t = sellSpot(m); return t ? s)FBPAGE",
+    R"FBPAGE(endTo(m.name, t) : null; }
 function sendMenu(x, y, m) {
   const far = (p) => Math.hypot(p.x - m.x, p.z - m.z), km = (d) => `<span class="r">${d < 1000 ? Math.round(d) + " m" : (d / 1000).toFixed(1) + " km"}</span>`, f = S.machines.find(isSell);
   const items = [{ head: `Send ${nice(m.name)} to` }, { html: '&#x2691; A point on the map…<span class="r">G</span>', fn: () => startSend(m.name) }];
@@ -3102,29 +3254,80 @@ document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#placeG
 // a phone: the tools in a sheet from the bottom, with their names
 function toolsSheet(on) { const t = $("tools"); if (on === undefined) on = !t.classList.contains("sheet"); t.classList.toggle("sheet", on); $("toolsBtn").setAttribute("aria-expanded", on); }
 $("toolsBtn").onclick = () => toolsSheet();
-$("sheetGrip").onclick = () => { const m = $("side").classList.toggle("min"); $("sheetGrip").setAttribute("aria-expanded", !m); resize(); };
-const toolRect = (t) => { const b = document.querySelector(`[data-tool="${t}"]`), r = b && b.getBoundingClientRect(); return r && r.width ? r : $(r && $("placeMenu").contains(b) ? "placesBtn" : "toolsBtn").getBoundingClientRect(); };
-// the panel's width: drag its edge (380 to 520 px), kept in this browser
-{
-  const g = $("sideGrip"), put = (w) => { w = Math.round(Math.max(380, Math.min(520, w))); document.documentElement.style.setProperty("--side-w", w + "px"); return w; };
-  if (+localStorage.fbSideW) put(+localStorage.fbSideW);
-  g.onpointerdown = (e) => { e.preventDefault(); g.setPointerCapture(e.pointerId); g.classList.add("on"); const x0 = e.clientX, w0 = $("side").offsetWidth;
-    g.onpointermove = (q) => put(w0 + q.clientX - x0);
-    g.onpointerup = g.onpointercancel = () => { g.onpointermove = null; g.classList.remove("on"); localStorage.fbSideW = $("side").offsetWidth; placeToasts(); }; };
-  g.onkeydown = (e) => { const d = { ArrowLeft: -20, ArrowRight: 20 }[e.key]; if (d) { e.preventDefault(); localStorage.fbSideW = put($("side").offsetWidth + d); } };
-  g.ondblclick = () => { delete localStorage.fbSideW; document.documentElement.style.removeProperty("--side-w"); };
-}
+const toolRect = (t) => { const b = [...document.querySelectorAll(`[data-tool="${t}"]`)].find((q) => q.getBoundingClientRect().width), r = b && b.getBoundingClientRect(); return r && r.width ? r : $(narrow.matches ? "toolsBtn" : "placesBtn").getBoundingClientRect(); };
 function toggleFollow() { ui.follow = !ui.follow; $("bFollow").classList.toggle("on", ui.follow); if (ui.follow && !(ui.sel && ui.sel.type === "machine")) toast("Select a machine to follow"); markDirty(150); }
 function toggleTrails() { ui.trails = !ui.trails; localStorage.fbTrails = ui.trails ? "1" : "0"; $("bTrails").classList.toggle("on", ui.trails); if (ui.trails) pollTrails(); markDirty(); }
-$("bFollow").onclick = toggleFollow; $("bTrails").onclick = toggleTrails; $("bTrails").classList.toggle("on", ui.trails);
+function toggleLabels() { ui.labels = !ui.labels; localStorage.fbLabels = ui.labels ? "1" : "0"; $("bLabels").classList.toggle("on", ui.labels); markDirty(); renderSettings(true); }
+$("bFollow").onclick = toggleFollow; $("bTrails").onclick = toggleTrails; $("bTrails").classList.toggle("on", ui.trails); $("bLabels").onclick = toggleLabels; $("bLabels").classList.toggle("on", ui.labels);
 $("zin").onclick = () => zoomAt(W / 2, H / 2, 1.3); $("zout").onclick = () => zoomAt(W / 2, H / 2, 1 / 1.3); $("zfit").onclick = fit;
-$("bFollow").addEventListener("pointerenter", () => { const m = ui.sel && ui.sel.type === "machine" && machine(ui.sel.id); $("bFollow").dataset.tip = m ? `${ui.follow ? "Stop following" : "Follow"} ${nice(m.name)}` : "Follow: select a machine first"; });
-$("helpBtn").onclick = openHelp; $("setBtn").onclick = () => (helpAt === "settings" ? closeModal() : openSettings());
-$("log").querySelector("header").onclick = (e) => {
-  const f = e.target.closest("[data-lf]"); if (f) { setLogFilter(f.dataset.lf); return; }
-  ui.logOpen = !ui.logOpen; $("log").classList.toggle("open", ui.logOpen); $("logArrow").innerHTML = ui.logOpen ? "&#x25BE;" : "&#x25B4;";
-  $("logArrow").setAttribute("aria-expanded", ui.logOpen); $("logArrow").setAttribute("aria-label", ui.logOpen ? "Close the log" : "Open the log"); renderLog(true);
+$("bFollow").addEventListener("pointerenter", () => { const m = ui.sel && ui.sel.type === "machine" && machine(ui.sel.id); $("bFollow").title = m ? `${ui.follow ? "Stop following" : "Follow"} ${nice(m.name)} (F)` : "Follow: select a machine first (F)"; });
+$("helpBtn").onclick = openHelp;
+// ---- the workspaces: Plan (draw the site), Run (the jobs and the fleet), Settings. Keys 1, 2, 3 (4 still opens Settings)
+function setWs(w, quiet) {
+  if (!/^(plan|run|settings)$/.test(w)) w = "run";
+  const was = ui.ws; ui.ws = w; if (w !== "settings") localStorage.fbWs = w;
+  $("app").dataset.ws = w; document.querySelectorAll("#ws [data-ws]").forEach((b) => b.setAttribute("aria-selected", b.dataset.ws === w));
+  if (w === "settings") { if (ui.tool !== "select") setTool("select"); setFind = $("setFind").value = ""; setDrawn = ""; renderSettings(true); }
+  else if (was === "settings") requestAnimationFrame(resize);
+  if (w === "plan" && ui.sel && ui.sel.type === "job" && !quiet) {}   // (a job stays open: its places are drawn in Plan)
+  placeMenu(false); toolsSheet(false); renderSide(true); setHint(); markDirty();
+}
+document.querySelectorAll("#ws [data-ws]").forEach((b) => (b.onclick = () => setWs(b.dataset.ws)));
+// the old tab names, as the rest of the page still says them
+function setTab(t) { if (t === "settings") setWs("settings"); else if (t === "places") setWs("plan"); else { if (ui.ws === "settings") setWs("run"); else renderSide(true); } }
+// ---- the dock under the map: the haul line, or the log
+function setDock(tab, shut) {
+  if (tab) { ui.dock = tab; localStorage.fbDock = tab; }
+  if (shut !== undefined) { ui.dockShut = shut; localStorage.fbDockShut = shut ? "1" : "0"; }
+  const d = $("dock"); d.dataset.tab = ui.dock; d.classList.toggle("shut", ui.dockShut); d.classList.toggle("open", !ui.dockShut);
+  d.querySelectorAll("[data-dock]").forEach((b) => b.setAttribute("aria-selected", b.dataset.dock === ui.dock));
+  $("logArrow").setAttribute("aria-expanded", !ui.dockShut); $("logArrow").setAttribute("aria-label", ui.dockShut ? "Open the bottom panel" : "Fold the bottom panel");
+  ui.logOpen = ui.dock === "log" && !ui.dockShut; renderLog(true); renderHaul(); requestAnimationFrame(resize);
+}
+$("dock").querySelectorAll("[data-dock]").forEach((b) => (b.onclick = () => setDock(b.dataset.dock, ui.dock === b.dataset.dock && !ui.dockShut && narrow.matches ? true : false)));
+$("logArrow").onclick = () => setDock(null, !ui.dockShut);
+$("logLast").onclick = () => setDock("log", false);
+$("logFilter").onclick = (e) => { const f = e.target.closest("[data-lf]"); if (f) setLogFilter(f.dataset.lf); };
+// ---- light or dark: the button flips it and keeps the choice; Settings can put it back to the computer's
+$("themeBtn").onclick = () => { setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); themeChanged(); };
+function themeChanged() { readPalette(); renderSettings(true); markDirty(); $("themeBtn").title = `${document.documentElement.dataset.theme === "dark" ? "Dark" : "Light"} now: click for ${document.documentElement.dataset.theme === "dark" ? "light" : "dark"}`; }
+themeDark.addEventListener("change", () => themeChanged());
+// ---- undo, in the application bar as well as on its toast
+$("undoBtn").onclick = () => { if (undo3) runUndo(undo3); };
+setInterval(() => { const b = $("undoBtn"), on = !!undo3; if (b.disabled === on) { b.disabled = !on; b.title = on ? `Undo: ${undo3.text || "the last change"} (Ctrl+Z)` : "Nothing to undo"; } }, 300);
+// ---- the commands in the Run tools that are not map tools
+const CMD = {
+  newjob: () => newJob(),
+  grade: () => worksNew(""), feed: () => worksNew("feed"), clear: () => worksNew("clear"), roll: () => newRoll(),
+  startall: async () => {
+    let n = 0; for (const j of S.jobs) { if (j.active && j.paused) { if ((await api("job.resume", { id: j.id })).ok) n++; } else if (!j.active && placeById(j.load) && placeById(j.dump) && (j.trucks.length || j.loader)) { if ((await api("job.start", { id: j.id })).ok) n++; } }
+    toast(n ? `Started ${n} job${n === 1 ? "" : "s"}` : S.jobs.length ? "No job is ready to start: each needs a load spot, a dump spot and trucks" : "No haul job yet. Make one with Haul job");
+  },
+  pauseall: async () => { let n = 0; for (const j of S.jobs) if (j.active && !j.paused && (await api("job.pause", { id: j.id })).ok) n++; toast(n ? `Paused ${n} job${n === 1 ? "" : "s"}` : "No job is running"); },
 };
+$("tools").addEventListener("click", (e) => { const b = e.target.closest("[data-cmd]"); if (!b || !CMD[b.dataset.cmd]) return; if (!fleetMine()) { toast("Only someone who manages the board can do that", true); return; } toolsSheet(false); CMD[b.dataset.cmd](); });
+$("planSave").addEventListener("click", () => { $("planSave").href = "/api/plan" + (team.token ? "?t=" + encodeURIComponent(team.token) : ""); toast("Saving a copy of the plan: fleet_plan.json"); });
+$("tools").querySelectorAll("label[role=button]").forEach((el) => (el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); el.click(); } }));
+// a dozer job of road works: grading, feeding a dig face or clearing trees. It opens under Road works in the inspector
+async function worksNew(kind) {
+  const W = S.works || {}, d = S.machines.find((m) => m.kind === "dozer"), dig = S.places.find((p) => p.kind === "dig");
+  if (!d) { toast("No dozer on this site: road works need one", true); return; }
+  if (kind === "feed" && !dig) { toast("Feeding a face needs a dig place first: put one with Dig (D)", true); return; }
+  const treed = kind === "clear" ? (W.roads || []).filter((r) => r.trees).sort((a, b) => b.trees - a.trees)[0] : null;
+  const r = await api("grade.set", { dozer: d.name, ...(kind === "feed" ? { feed: true, dig: dig.id } : {}), ...(kind === "clear" ? { clear: true, ...(treed ? { road: treed.road } : {}) } : {}) });
+  if (r.ok) { if (ui.ws === "settings") setWs("run"); select({ type: "works", id: "works" }); toast(kind === "feed" ? "Feeding job made: check its dig place, then Start" : kind === "clear" ? "Clearing job made: pick the road, then Start" : "Grading job made: pick the road, then Start"); }
+}
+// ---- the browser's find field: one for the whole tree
+$("treeFind").oninput = () => { treeFind = $("treeFind").value; fleetFind = placeFind = treeFind; renderSide(true); };
+$("treeFind").onkeydown = (e) => {
+  if (e.key === "Escape" && $("treeFind").value) { e.stopPropagation(); $("treeFind").value = ""; $("treeFind").oninput(); }
+  else if (e.key === "ArrowDown" || e.key === "Enter") { const rows = [...$("pane").querySelectorAll(".trow[tabindex]")]; if (rows.length) { e.preventDefault(); rows[0].focus(); if (e.key === "Enter" && rows.length === 1) rows[0].click(); } }
+};
+$("foldAll").onclick = () => { const anyOpen = TREE_GROUPS.some((g) => treeOpen(g)); for (const g of TREE_GROUPS) treeFolds[ui.ws + g] = !anyOpen; renderSide(true); };
+// ---- a phone: the browser and the inspector are sheets from the bottom
+$("treeBtn").onclick = () => sheet($("app").classList.contains("tree-open") ? "" : "tree");
+document.querySelectorAll("[data-sheetx]").forEach((b) => (b.onclick = () => { if (b.dataset.sheetx === "insp" && ui.sel) select(null); sheet(""); }));
+function sheet(which) { const a = $("app"); a.classList.toggle("tree-open", which === "tree"); a.classList.toggle("insp-open", which === "insp"); $("treeBtn").setAttribute("aria-expanded", which === "tree"); requestAnimationFrame(resize); }
 
 // picking a place or truck for a job's field
 function pickWants(kind) { return ui.pick && (ui.pick.field === kind || (ui.pick.field === "dump" && kind === "fill")); }   // (a fill site is a job's dump too)
@@ -3139,8 +3342,7 @@ function cancelPick() { ui.pick = null; setTool("select"); renderSide(true); }
 function pickHint() {
   const j = jobById(ui.pick.job), f = ui.pick.field, name = `<b>${esc(j ? j.name : "the job")}</b>`, end = (t) => `<a href="#" id="pickEnd" style="color:#ffd479">${t}</a> (Esc)`;
   if (f === "truck") return `Click trucks to put them on ${name}, click again to take one off · ${j ? j.trucks.length : 0} on it · ${end("Done")}`;
-  const how = { dig: "press where the bucket meets the pile, drag towards the pile", load: "press where the truck's front stops, drag the way it drives in", dump: "press where the truck's front stops, drag the way it dri)FBPAGE",
-    R"FBPAGE(ves in (the load goes out behind)" }[f];
+  const how = { dig: "press where the bucket meets the pile, drag towards the pile", load: "press where the truck's front stops, drag the way it drives in", dump: "press where the truck's front stops, drag the way it drives in (the load goes out behind)" }[f];
   return `<b>${PICK_NAME[f][0].toUpperCase() + PICK_NAME[f].slice(1)}</b> for ${name}: ${how}.${S.places.some((p) => p.kind === f) ? ` Or click one that is there.` : ""} ${end("Cancel")}`;
 }
 // the part of the map the pick is about, when it is out of sight or too small to aim at
@@ -3158,7 +3360,8 @@ function pickPress(px, py) {
     return true;
   }
   const p = hit && hit.type === "place" && placeById(hit.id);
-  if (p && pickWants(p.kind)) { finishPick(p.id); return true; }
+  if (p &&)FBPAGE",
+    R"FBPAGE( pickWants(p.kind)) { finishPick(p.id); return true; }
   return false;
 }
 cv.addEventListener("pointermove", () => {   // say what a click would do while picking
@@ -3183,10 +3386,11 @@ async function setJobTruck(id, name, on) {
 }
 // a load or dump spot drawn with the tools while the Jobs tab is open goes to the one stopped job that still lacks it
 async function fillJobGap(kind, placeId) {
-  if (ui.tab !== "jobs" || (kind !== "load" && kind !== "dump")) return false;
-  const want = S.jobs.filter((j) => !j.active && !placeById(j[kind])); if (want.length !== 1) return false;
+  if (kind !== "load" && kind !== "dump") return false;   // the job that is open in the inspector, or the one stopped job that lacks it
+  const sj = ui.sel && ui.sel.type === "job" ? jobById(ui.sel.id) : null, lacks = (j) => !j.active && !placeById(j[kind]);
+  const want = sj ? [sj].filter(lacks) : ui.ws === "run" ? S.jobs.filter(lacks) : []; if (want.length !== 1) return false;
   const r = await api("job.set", { id: want[0].id, [kind]: placeId }); if (!r.ok) return false;
-  setTool("select"); toast(`It is the ${PICK_NAME[kind]} of ${want[0].name} now`); return true;
+  setTool("select"); select({ type: "job", id: want[0].id }); toast(`It is the ${PICK_NAME[kind]} of ${want[0].name} now`); return true;
 }
 
 // menus
@@ -3314,44 +3518,163 @@ function machineActions(m) {
     if (m.kind !== "roller") A("roller", m.roller ? "Not a roller" : "Count it as a roller", () => api("machine.mark", { name: m.name, roller: !m.roller }), { grp: "more" });
   }
   if (m.kind !== "person") {
-    A("rec", m.rec ? "Stop rec)FBPAGE",
-    R"FBPAGE(ording: make it a road" : "Record a road as it drives", () => api(m.rec ? "record.stop" : "record.start", { name: m.name, oneLane: ui.oneLane }).then((r) => { if (!r.ok) return; if (!m.rec) { toast(`Recording ${nice(m.name)}: drive the road, then right-click it to stop. It will be ${ui.oneLane ? "one lane" : "two lanes"}`); return; } if (r.id) select({ type: "road", id: r.id }); toast("Road recorded: its lanes and name are on its card", false, { ok: true }); }), { grp: "more" });
+    A("rec", m.rec ? "Stop recording: make it a road" : "Record a road as it drives", () => api(m.rec ? "record.stop" : "record.start", { name: m.name, oneLane: ui.oneLane }).then((r) => { if (!r.ok) return; if (!m.rec) { toast(`Recording ${nice(m.name)}: drive the road, then right-click it to stop. It will be ${ui.oneLane ? "one lane" : "two lanes"}`); return; } if (r.id) select({ type: "road", id: r.id }); toast("Road recorded: its lanes and name are on its card", false, { ok: true }); }), { grp: "more" });
     if ((m.run && m.run.st !== "idle") || jobOfLoader(m.name)) A("stop", "Stop", () => api("machine.stop", { name: m.name }), { grp: onTrip(m) ? "menu" : "main", ...(onTrip(m) ? { text: "Stop here" } : {}) });
   }
   A("centre", "Centre the map on it", () => centerOn(m.x, m.z), { grp: "more" });
   return a;
 }
 
-// ======================================================================================================== side panel
+// ======================================================)FBPAGE",
+    R"FBPAGE(================================================== side panel
 // Three parts, top to bottom: the strip (how many need you, work, are ready; how the tipping goes), the list of the open
 // tab (#pane, it scrolls) and, pinned under the list, the Inspector (#insp): the card of what is selected, wherever it was
 // picked. Each is redrawn by changing in place what changed (sidePut): rows keep their element, a field keeps its focus.
-document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
-function setTab(t) {
-  if (t === "settings") { openSettings(); return; }   // (Settings is a window now; the old tab name still opens it)
-  if (!/^(fleet|jobs|places)$/.test(t)) t = "fleet";
-  ui.tab = t; document.querySelectorAll(".tab").forEach((b) => { const on = b.dataset.tab === t; b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
-  renderSide(true);
-}
 let sideFrozenUntil = 0, sideHeld = false;
 // a button pressed while the panel redraws itself would be swapped away under the finger: hold still until it is let go
 $("side").addEventListener("pointerdown", () => { sideHeld = true; }); for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => setTimeout(() => { sideHeld = false; }, 0));
-// while a field or list in the panel is in use, live updates would wipe it: hold them until it is done with
+// while a field or list in the panel is in use, live updates would wipe it: hold them until it is done with (not the find field: the tree follows it)
 const editing = (el) => el.matches && el.matches("input[type=text], input[type=number], input[type=search], input:not([type]), select");
-$("side").addEventListener("focusin", (e) => { if (editing(e.target)) sideFrozenUntil = Infinity; });
-$("side").addEventListener("focusout", (e) => { if (editing(e.target)) sideFrozenUntil = performance.now() + 300; });
-$("side").addEventListener("change", (e) => { if (editing(e.target) && !e.target.matches("[data-ffind], [data-pfind]")) { sideFrozenUntil = 0; setTimeout(() => e.target.blur(), 0); } }, true);
+$("side").addEventListener("focusin", (e) => { if (editing(e.target) && e.target.id !== "treeFind") sideFrozenUntil = Infinity; });
+$("side").addEventListener("focusout", (e) => { if (editing(e.target) && e.target.id !== "treeFind") sideFrozenUntil = performance.now() + 300; });
+$("side").addEventListener("change", (e) => { if (editing(e.target) && e.target.id !== "treeFind") { sideFrozenUntil = 0; setTimeout(() => e.target.blur(), 0); } }, true);
 function renderSide(force) {
-  $("nFleet").textContent = S.machines.filter((m) => m.kind !== "person").length || "";
-  $("nJobs").textContent = S.jobs.length + (S.works ? (S.works.jobs || []).length : 0) + (S.rolls || []).length || ""; $("nPlaces").textContent = S.places.length + allRoads().length || "";
   renderStrip();
   if (!force && (sideHeld || performance.now() < sideFrozenUntil)) return;   // the user is typing in the panel: leave it be
-  const P = $("pane"), I = $("insp"), card = inspHtml();
-  const a = sidePut(P, ui.tab, ui.tab === "jobs" ? jobsHtml() : ui.tab === "places" ? placesHtml() : fleetHtml(), force);
-  const b = sidePut(I, card ? inspKey() : "", card, force);
-  I.classList.toggle("show", !!card); $("side").classList.toggle("insp-on", !!card);
-  if (a) { const hd = P.querySelector(".pane-head"), hh = hd ? hd.offsetHeight : 0; if (P._hh !== hh) { P._hh = hh; P.style.setProperty("--head-h", hh + "px"); } }
+  const P = $("pane"), I = $("insp"), card = inspHtml(), key = ui.sel ? inspKey() : "home:" + ui.ws;
+  const a = sidePut(P, "tree:" + ui.ws, treeHtml(), force);
+  const b = sidePut(I, key, card || homeHtml(), force);
+  const head = { machine: "Machine", place: "Place", road: "Road", site: "Ore site", keepout: "Keep-out zone", job: "Haul job", works: "Road works", rolls: "Rolling roads" }[ui.sel && card ? ui.sel.type : ""] || { plan: "Plan", run: "Run", settings: "Settings" }[ui.ws];
+  if ($("inspHead").textContent !== head) $("inspHead").textContent = head;
   if (a || b) bindSide();
+  if (a) bindTree();
+}
+
+// ---- the browser: Jobs, Fleet, Places, Roads, Keep-out zones as a tree (Map layers are under it, in #layers)
+const TREE_GROUPS = ["jobs", "fleet", "places", "roads", "keepout"];
+let treeFind = "";
+const treeFolds = JSON.parse(localStorage.fbTree || "{}");
+function treeOpen(g) { if (treeFind.trim()) return true; const v = treeFolds[ui.ws + g]; if (v !== undefined) return v; return ui.ws === "plan" ? g !== "jobs" && g !== "fleet" : g !== "places" && g !== "roads" && g !== "keepout"; }
+// hidden on the map: whole groups ("g:fleet") or single things ("m:<name>", "p:<id>", "r:<id>", "k:<id>", "s:<id>")
+const hiddenOn = new Set(JSON.parse(localStorage.fbHidden || "[]"));
+const GROUP_OF = { machine: "fleet", place: "places", site: "places", road: "roads", keepout: "keepout" }, KEY_OF = { machine: "m", place: "p", site: "s", road: "r", keepout: "k" };
+function shown(type, id) { return !(hiddenOn.has("g:" + GROUP_OF[type]) || hiddenOn.has(KEY_OF[type] + ":" + id)); }
+function toggleHidden(k) { hideRev++; toggleHidden2(k); }
+function toggleHidden2(k) { if (k === "g:jobs") { layers.routes = !layers.routes; layersRev++; localStorage.fbLayers = JSON.stringify(layers); legendHtml = ""; renderLegend(); } else { hiddenOn.has(k) ? hiddenOn.delete(k) : hiddenOn.add(k); localStorage.fbHidden = JSON.stringify([...hiddenOn]); } renderSide(true); markDirty(); }
+const EYE = (k, off, what) => `<button class="eye" data-teye="${esc(k)}" aria-pressed="${!off}" title="${off ? "Show" : "Hide"} ${esc(what)} on the map" aria-label="${off ? "Show" : "Hide"} ${esc(what)} on the map"><svg class="ic" aria-hidden="true"><use href="#i-${off ? "eyeoff" : "eye"}"/></svg></button>`;
+const CHEV = `<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>`;
+// a machine's state as the mockup draws it: five colour families, a glyph, hollow for an empty body, square when parked
+function machState(m) {
+  if (S.seated === m.name) return { c: "you", g: "", h: true, w: "You drive" };
+  const q = stateOf(m), r = m.run;
+  if (q.cannot) return { c: "idle", g: "z", h: true, sq: true, w: "Resting" };
+  if ((q.need && q.need.bad) || q.code === "stuck" || q.cls === "bad") return { c: "stuck", g: "!", w: "Stuck" };
+  if (q.code === "load") return { c: "work", g: "↓", w: "Loading" };
+  if (q.code === "tip") return { c: "work", g: "↑", w: "Tipping" };
+  if (q.code === "loader") return q.cls === "go" ? { c: "work", g: "↓", w: "Loading trucks" } : { c: "wait", g: "Ⅱ", w: q.need ? "Needs you" : "Waiting" };
+  if (q.need || q.cls === "wait") return { c: "wait", g: "Ⅱ", w: q.need ? "Needs you" : q.code === "paused" ? "Paused" : "Waiting" };
+  if (q.working && r) { const full = /^to dump/.test(r.st || "") || (r.st === "blocked" && /^to dump/.test(r.resume || "")) || m.kg > 300; return { c: "move", g: "›", h: !full, w: /^to dump/.test(r.st || "") ? "To dump" : /^to load/.test(r.st || "") ? "To load" : "Driving" }; }
+  if (q.working) return { c: "work", g: "", w: "Working" };
+  return { c: "idle", g: "", sq: true, w: "Ready" };
+}
+const sdHtml = (s) => `<i class="sd ${s.c}${s.h ? " hollow" : ""}${s.sq ? " sq" : ""}" aria-hidden="true">${s.g}</i>`;
+function jobState(j) {
+  const holds = j.active ? jobHolds(j) : [], bad = holds.some((o) => o.bad), run = j.active && !j.paused;
+  if (run) return bad ? { c: "stuck", g: "!", w: "Held up" } : holds.length ? { c: "wait", g: "Ⅱ", w: "Held up" } : { c: "work", g: "›", w: "Running" };
+  if (j.paused) return { c: "wait", g: "Ⅱ", h: true, w: "Paused" };
+  if (j.settingUp) return { c: "wait", g: "", h: true, w: "Setting up" };
+  return { c: "idle", g: "", sq: true, w: placeById(j.load) && placeById(j.dump) && (j.trucks.length || j.loader) ? (j.loads ? "Stopped" : "Ready") : "Setting up" };
+}
+// dumps an hour: the mod's own figure over the last 15 minutes, else what this page has watched
+function jobPerHour(j) { const k = j.kpi, r = k && k.r ? (k.r[0] ?? k.r[1] ?? k.r[2]) : null; return r != null ? r : jobRate(j); }
+const kpiNow = (a) => (Array.isArray(a) ? a[0] ?? a[1] ?? a[2] : a);   // the KPIs come as [15 min, 60 min, since start]
+const fmtRate = (x) => (x == null ? "–" : x < 10 ? x.toFixed(1) : String(Math.round(x)));
+function treeHtml() {
+  const f = treeFind.trim().toLowerCase(), hit = (...t) => !f || t.some((x) => String(x || "").toLowerCase().includes(f)), sel = (type, id) => !!(ui.sel && ui.sel.type === type && ui.sel.id === id);
+  let h = "";
+  const group = (g, title, count, eyeKey, body) => {
+    if (f && !body) return;
+    const open = treeOpen(g), off = eyeKey && (eyeKey === "g:jobs" ? !layers.routes : hiddenOn.has(eyeKey));
+    h += `<div class="trow grp ${off ? "off" : ""}" role="treeitem" aria-expanded="${open}" tabindex="0" data-k="g:${g}" data-tgrp="${g}"><span class="tw" aria-hidden="true">${CHEV}</span><span class="nm">${title}</span><span class="ct">${count || ""}</span>${eyeKey ? EYE(eyeKey, off, eyeKey === "g:jobs" ? "the job routes" : title.toLowerCase()) : `<span class="eye"></span>`}</div>`;
+    if (open && body) h += body;
+  };
+  const row = (o) => `<div class="trow sub ${o.cls || ""} ${o.sel ? "sel" : ""} ${o.off ? "off" : ""}" role="treeitem" tabindex="0" aria-selected="${!!o.sel}" data-k="${esc(o.k)}" ${o.attrs || ""} title="${esc(o.title || "")}">${o.mark}<span class="nm">${o.name}</span><span class="q">${o.q || ""}</span>${o.eye || `<span class="eye"></span>`}</div>`;
+  // jobs
+  let b = "";
+  const rank = (j) => (j.active ? (j.paused ? 1 : 0) : 2);
+  for (const j of [...S.jobs].sort((a, c) => rank(a) - rank(c) || a.id - c.id)) {
+    if (!hit(j.name)) continue; const s = jobState(j), r = j.active && !j.paused ? jobPerHour(j) : null;
+    b += row({ k: "j:" + j.id, attrs: `data-tjob="${j.id}"`, sel: sel("job", j.id), mark: sdHtml(s), name: esc(j.name), q: r != null ? `${fmtRate(r)}/h` : s.w, title: `${j.name}: ${s.w}` });
+  }
+  const W = S.works || {}, wj = W.jobs || [], dozers = S.machines.some((m) => m.kind === "dozer"), rj = S.rolls || [];
+  if ((dozers || wj.length || (W.roads || []).length) && hit("road works", "grading")) { const on = wj.filter((x) => x.active).length; b += row({ k: "works", attrs: `data-tworks="1"`, sel: !!(ui.sel && ui.sel.type === "works"), mark: `<i class="sd ${on ? "work" : "idle sq"}" aria-hidden="true"></i>`, name: "Road works", q: wj.length ? `${wj.length} job${wj.length === 1 ? "" : "s"}${on ? `, ${on} on` : ""}` : "no job" }); }
+  if ((rollers().length || rj.length) && hit("rolling roads", "roller")) { const on = rj.filter((x) => x.active && !x.paused).length; b += row({ k: "rolls", attrs: `data-trolls="1"`, sel: !!(ui.sel && ui.sel.type === "rolls"), mark: `<i class="sd ${on ? "work" : "idle sq"}" aria-hidden="true"></i>`, name: "Rolling roads", q: rj.length ? `${rj.length} job${rj.length === 1 ? "" : "s"}` : "no job" }); }
+  if (!b && !f) b = `<div class="tnone" data-k="nojob">No haul job yet. A haul job keeps trucks going between a load spot and a dump spot.${fleetMine() && (connected || everConnected) ? `<br><button class="btn sm" data-newjob="1">New haul job</button>` : ""}</div>`;
+  group("jobs", "Jobs", S.jobs.length, "g:jobs", b);
+  // fleet
+  const { of, st } = fleetSort(), sell = S.machines.find(isSell), mrow = (m) => { const s = machState(m), job = isTruck(m) ? jobOfTruck(m.name) : jobOfLoader(m.name); return row({ k: "m:" + m.name, attrs: `data-m="${esc(m.name)}"`, sel: sel("machine", m.name), off: !shown("machine", m.name), mark: sdHtml(s), name: esc(nice(m.name)), q: esc(s.w), eye: EYE("m:" + m.name, hiddenOn.has("m:" + m.name), nice(m.name)), title: `${nice(m.name)}: ${(st.get(m) || {}).full || s.w}${job ? " · " + job.name : ""}` }); };
+  const mhit = (m) => { const j = isTruck(m) ? jobOfTruck(m.name) : jobOfLoader(m.name); return hit(nice(m.name), m.name, m.kind, j && j.name); };
+  b = "";
+  if (fleetOnly) b += `<div class="tonly" data-k="only"><span>Only <b>${{ need: "what needs you", work: "working", idle: "ready" }[fleetOnly]}</b></span><button class="btn sm" data-fall="1">Show all</button></div>`;
+  for (const k of ["need", "work", "idle"]) if (!fleetOnly || fleetOnly === k) for (const m of of[k]) if (mhit(m)) b += mrow(m);
+  if (sell && !fleetOnly && hit("sell site")) b += row({ k: "sell", attrs: `data-m="${esc(sell.name)}"`, sel: sel("machine", sell.name), mark: `<i class="mk" style="--c:var(--ok)">$</i>`, name: "Sell site", q: "tip ore here" });
+  const rest = fleetOnly ? [] : of.rest.filter(mhit);
+  if (rest.length) {
+    const open = f || folds.rest;
+    b += `<div class="trow sub grp" role="treeitem" aria-expanded="${!!open}" tabindex="0" data-k="g:rest" data-fold="rest"><span class="tw" aria-hidden="true">${CHEV}</span><span class="nm">Can't be driven by the board</span><span class="ct">${rest.length}</span><span class="eye"></span></div>`;
+    if (open) b += rest.map(mrow).join("").replace(/class="trow sub /g, 'class="trow sub2 ');
+  }
+  const people = S.machines.filter((m) => m.kind === "person").length;
+  if (people && !fleetOnly && !f) b += `<div class="tnone" data-k="ppl">${people} ${people === 1 ? "person" : "people"} on foot. Machines on jobs keep ${(S.settings.keepDist || 8) + 4} m away.</div>`;
+  if (!S.machines.length && !f) b = `<div class="tnone" data-k="none">${connected ? "No machines on this site yet." : "Waiting for the game…"}</div>`;
+  else if (fleetOnly && !of[fleetOnly].length) b += `<div class="tnone" data-k="none">${{ need: "Nothing needs you right now.", work: "Nothing is working right now.", idle: "No machine is free right now." }[fleetOnly]}</div>`;
+  group("fleet", "Fleet", S.machines.filter((m) => m.kind !== "person" && !isSell(m)).length, "g:fleet", b);
+  // places: by kind, then ore sites and waypoints
+  b = "";
+  const KL = { dig: "D", load: "L", dump: "U", fill: "I", park: "P" };
+  for (const [k] of GROUPS3) for (const p of S.places.filter((q) => q.kind === k).sort(byLabel((q) => q.name))) {
+    if (!hit(p.name, KIND3[k])) continue; const jobs = jobsAt(p), g = p.ground && p.ground.level;
+    b += row({ k: "p:" + p.id, attrs: `data-p="${p.id}"`, sel: sel("place", p.id), off: !shown("place", p.id), mark: `<i class="mk" style="--c:var(--${k})">${KL[k]}</i>`, name: esc(p.name), q: g ? (g > 1 ? "bad ground" : "poor ground") : esc(jobs.length ? jobs.map((j) => j.name).join(", ") : KIND3[k]), eye: EYE("p:" + p.id, hiddenOn.has("p:" + p.id), p.name) });
+  }
+  for (const x of [...(S.sites || [])].sort(byLabel((q) => q.name))) if (hit(x.name, "ore site")) b += row({ k: "s:" + x.id, attrs: `data-s="${x.id}"`, sel: sel("site", x.id), off: !shown("site", x.id), mark: `<i class="mk" style="--c:var(--ore)">A</i>`, name: esc(x.name), q: "Ore site", eye: EYE("s:" + x.id, hiddenOn.has("s:" + x.id), x.name) });
+  for (const w of mpWays()) if (hit(w.name, "waypoint")) b += row({ k: "w:" + w.id, attrs: `data-mpwshow="${w.id}"`, mark: `<i class="mk dia" style="--c:var(--way)"></i>`, name: esc(w.name), q: w.bay ? "Passing place" : "Waypoint", title: "Show it on the map. Rename or delete it in Plan, with nothing selected" });
+  if (!b && !f) b = `<div class="tnone" data-k="none">No places yet. Put one on the map with the Plan tools: Dig (D), Load (L), Dump (U).</div>`;
+  group("places", "Places", S.places.length + (S.sites || []).length + mpWays().length, "g:places", b);
+  // roads: drawn on the board, then staked in the game
+  b = "";
+  const roads = [...allRoads()].sort(byLabel((r) => r.label)), rrow = (r) => row({ k: "r:" + r.id, attrs: `data-r="${r.id}"`, sel: sel("road", r.id), off: !shown("road", r.id), mark: `<i class="mk line ${roadOne(r) ? "" : "two"}" style="--c:${r.exact ? "var(--accent)" : "var(--ink3)"}"></i>`, name: esc(r.label), q: r.old ? "shown only" : `${roadOne(r) ? "one lane" : "two lanes"}, ${Math.round(runLen(r.pts))} m`, eye: EYE("r:" + r.id, hiddenOn.has("r:" + r.id), r.label) });
+  for (const r of roads.filter((q) => !isStaked(q))) if (hit(r.label)) b += rrow(r);
+  const staked = roads.filter((q) => isStaked(q) && hit(q.label));
+  if (staked.length) { const open = f || folds.tstaked !== false; b += `<div class="trow sub grp" role="treeitem" aria-expanded="${!!open}" tabindex="0" data-k="g:staked" data-fold="tstaked" data-foldon="1"><span class="tw" aria-hidden="true">${CHEV}</span><span class="nm">Staked in the game</span><span class="ct">${staked.length}</span><span class="eye"></span></div>`; if (open) b += staked.map(rrow).join("").replace(/class="trow sub /g, 'class="trow sub2 '); }
+  if (!b && !f) b = `<div class="tnone" data-k="none">No roads yet. Draw one with Road (R) in Plan, or stake one in the game with grade sticks.</div>`;
+  group("roads", "Roads", roads.length, "g:roads", b);
+  // keep-out zones
+)FBPAGE",
+    R"FBPAGE(  b = "";
+  for (const k of [...keepOuts()].sort(byLabel((q) => q.name))) if (hit(k.name, "keep out")) b += row({ k: "k:" + k.id, attrs: `data-ko="${k.id}"`, sel: sel("keepout", k.id), off: !shown("keepout", k.id), mark: `<i class="mk ko" style="--c:var(--keepout)"></i>`, name: esc(k.name), q: k.on === false ? "off" : `${Math.round(polyArea(k.pts || []))} m²`, eye: EYE("k:" + k.id, hiddenOn.has("k:" + k.id), k.name) });
+  if (!b && !f) b = `<div class="tnone" data-k="none">None. Draw one with Keep out (K): no machine the board drives goes in.</div>`;
+  group("keepout", "Keep-out zones", keepOuts().length, "g:keepout", b);
+  if (f && !h) h = `<div class="tnone" data-k="nofind">Nothing matches “${esc(treeFind.trim())}”.</div>`;
+  return h;
+}
+function bindTree() {
+  const P = $("pane");
+  P.querySelectorAll("[data-tgrp]").forEach((el) => (el.onclick = () => { const g = el.dataset.tgrp; treeFolds[ui.ws + g] = !treeOpen(g); localStorage.fbTree = JSON.stringify(treeFolds); renderSide(true); const b = $("pane").querySelector(`[data-tgrp="${g}"]`); if (b) b.focus({ preventScroll: true }); }));
+  P.querySelectorAll(".trow[data-fold]").forEach((el) => (el.onclick = () => { const k = el.dataset.fold; folds[k] = el.dataset.foldon ? folds[k] === false : !folds[k]; renderSide(true); }));
+  P.querySelectorAll("[data-teye]").forEach((el) => (el.onclick = (e) => { e.stopPropagation(); toggleHidden(el.dataset.teye); }));
+  P.querySelectorAll("[data-tjob]").forEach((el) => (el.onclick = () => select({ type: "job", id: +el.dataset.tjob })));
+  P.querySelectorAll("[data-tworks]").forEach((el) => (el.onclick = () => select({ type: "works", id: "works" })));
+  P.querySelectorAll("[data-trolls]").forEach((el) => (el.onclick = () => select({ type: "rolls", id: "rolls" })));
+  P.querySelectorAll("[data-s]").forEach((el) => (el.onclick = () => { const x = siteById(+el.dataset.s); if (x) { select({ type: "site", id: x.id }); showSite(x); } }));
+  P.querySelectorAll("[data-ko]").forEach((el) => (el.onclick = () => { const k = koById(+el.dataset.ko); if (k) { select({ type: "keepout", id: k.id }); koShow(k); } }));
+  P.querySelectorAll("[data-mpwshow]").forEach((el) => (el.onclick = () => { const w = mpWays().find((q) => q.id === +el.dataset.mpwshow); if (w) { centerOn(w.x, w.z); if (ui.ws !== "plan") setWs("plan"); } }));
+  // the keys: up and down walk the rows, left and right fold a group, Enter opens
+  const rows = [...P.querySelectorAll(".trow[tabindex]")];
+  rows.forEach((el, i) => (el.onkeydown = (e) => {
+    if (e.target !== el) return; const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (d) { e.preventDefault(); const n = rows[i + d] || (d < 0 && $("treeFind")); if (n) n.focus(); }
+    else if (e.key === "Enter" || (el.dataset.tgrp && ((e.key === "ArrowLeft" && el.getAttribute("aria-expanded") === "true") || (e.key === "ArrowRight" && el.getAttribute("aria-expanded") === "false")))) { e.preventDefault(); el.click(); }
+  }));
 }
 // a list or card into its box: the whole of it when it is another one, else only what changed
 function sidePut(el, key, html, force) {
@@ -3401,34 +3724,77 @@ function inspHtml() {
   else if (s.type === "road") { const r = roadById(s.id); h = r ? roadCard(r) : ""; }
   else if (s.type === "site") { const x = siteById(s.id); h = x ? siteCard(x) : ""; }
   else if (s.type === "keepout") { const k = koById(s.id); h = k ? koCard(k) : ""; }
+  else if (s.type === "job") { const j = jobById(s.id); h = j ? jobCardHtml(j, S.machines.filter((m) => digsFor(m))) : ""; }
+  else if (s.type === "works") h = `<div class="card" data-k="works"><h4>Road works</h4>${worksHtml() || `<div class="muted">No dozer on this site. Grading, feeding a dig face and clearing trees each need one.</div>`}</div>`;
+  else if (s.type === "rolls") h = `<div class="card" data-k="rolls"><h4>Rolling roads</h4>${rollsHtml() || `<div class="muted">No roller on this site. Rolling a road needs one.</div>`}</div>`;
   return h && `<button class="insp-x" data-fclose="1" data-k="x" title="Close (Esc)" aria-label="Close">&times;</button>` + h;
 }
-// the strip: needs you, working, ready (each a filter of the Fleet list), and how the tipping goes
+// the inspector with nothing selected: what the workspace is for, and what to do next
+function homeHtml() {
+  if (!connected && !everConnected) return `<div class="empty" data-k="wait">Waiting for the game. Start Dirt Town and load a save: the board connects by itself.</div>`;
+  let h = `<div class="ihome" data-k="home:${ui.ws}">`;
+  if (ui.ws === "run") {
+    const { of, st } = fleetSort();
+    h += `<h5 class="sec" data-k="h:need">Needs you<span>${of.need.length || ""}</span></h5>`;
+    h += of.need.length ? of.need.map((m) => fleetNeed(m, st.get(m).need)).join("") : `<div class="muted" data-k="noneed">Nothing needs you right now. When a machine is stuck or waits for you, it shows here and on the bell.</div>`;
+    h += `<h5 class="sec" data-k="h:jobs">Haul jobs<span>${S.jobs.length ? `${S.jobs.filter((j) => j.active && !j.paused).length} of ${S.jobs.length} running` : ""}</span></h5>`;
+    if (!S.jobs.length) h += `<div class="jfirst" data-k="first"><p>A haul job keeps trucks going round by themselves: loaded at a load spot, tipped at a dump spot.</p><ol><li style="--c:${PLACE_COLOR.dig}"><b>Dig</b> where the loader takes from the pile</li><li style="--c:${PLACE_COLOR.load}"><b>Load spot</b> where trucks stand to be loaded</li><li style="--c:${PLACE_COLOR.dump}"><b>Dump spot</b> where they tip</li><li style="--c:var(--ink3)"><b>Trucks</b> to go round</li></ol>${fleetMine() ? `<button class="btn pri" data-newjob="1">New haul job</button><div class="muted" style="margin-top:6px">It takes you through it step by step. Nothing drives until you press Start.</div>` : ""}</div>`;
+    else {
+      for (const j of [...S.jobs].sort((a, b) => (b.active - a.active) || a.id - b.id)) {
+        const s = jobState(j), r = j.active && !j.paused ? jobPerHour(j) : null;
+        h += `<div class="trow" role="button" tabindex="0" data-k="hj:${j.id}" data-gojob="${j.id}">${sdHtml(s)}<span class="nm">${esc(j.name)}</span><span class="q">${r != null ? `${fmtRate(r)} dumps/h` : s.w}${j.trucks.length ? `, ${j.trucks.length} truck${j.trucks.length === 1 ? "" : "s"}` : ""}</span></div>`;
+      }
+      if (fleetMine()) h += `<div class="btns" data-k="nj"><button class="btn" data-newjob="1">New haul job</button></div>`;
+    }
+    const tip = tipHealth(); if (tip) h += `<h5 class="sec" data-k="h:tip">Tipping</h5><div class="pil ${tip.cls}" data-k="tip" title="${esc(tip.title)}">${esc(tip.text)}</div>`;
+    h += `<h5 class="sec" data-k="h:key">What the dots mean</h5><div class="stkeys" data-k="key">${[["move", "›", "Driving", true], ["move", "›", "Driving loaded"], ["work", "↓", "Loading or tipping"], ["wait", "Ⅱ", "Waiting"], ["stuck", "!", "Stuck"], ["idle", "", "Ready", false, true]].map(([c, g, w, ho, sq]) => `<span class="stchip" style="--c:var(--st-${c})">${sdHtml({ c, g, h: ho, sq })}${w}</span>`).join("")}</div>`;
+    h += `<div class="muted" data-k="khint" style="margin-top:8px">A hollow dot is an empty body. Click a machine on the map or in the tree to see it here.</div>`;
+  } else if (ui.ws === "plan") {
+    const n = S.places.length, rd = allRoads().length, ko = keepOuts().length, si = (S.sites || []).length;
+    h += `<h5 class="sec" data-k="h:plan">The plan</h5><div class="tiles" data-k="pt"><div><b>${n}</b>place${n === 1 ? "" : "s"}</div><div><b>${rd}</b>road${rd === 1 ? "" : "s"}</div><div><b>${ko}</b>keep-out</div><div><b>${si}</b>ore site${si === 1 ? "" : "s"}</div></div>`;
+    h += `<h5 class="sec" data-k="h:add">Add to the map</h5><div class="muted" data-k="addh">Pick a tool above, or right-click the map where you want it.</div>`;
+    const tools = [["dig", "Dig"], ["load", "Load"], ["dump", "Dump"], ["fill", "Fill"], ["park", "Park"], ["road", "Road"], ["site", "Ore site"]];
+    h += `<div class="addrow3" data-k="add3" role="group" aria-label="Add to the map">${tools.map(([k, t]) => `<button data-add3="${k}" aria-label="Add: ${t}">${MARK3(k)}${t}</button>`).join("")}<button data-add3="keepout" aria-label="Add: Keep-out zone"><span class="dot" style="background:${KO_COL}"></span>Keep out</button></div>`;
+    const mw = manualWaysHtml(); if (mw) h += `<h5 class="sec" data-k="h:way">Waypoints</h5>` + mw;
+    if (rd) h += `<div class="muted" data-k="rdh" style="margin-top:8px">Trucks find their own way along the roads, and across gaps between them (the lighter stretches on the map). To close a gap your own way, draw a road (R) across it.</div>`;
+  } else {
+    h += `<h5 class="sec" data-k="h:set">Settings</h5><div class="muted" data-k="seth">How machines drive, tip and keep apart, and who can use the board. A change goes to the game at once and is kept with the plan. A blue dot marks a value you changed.</div>`;
+    h += `<div class="btns" data-k="setb"><button class="btn" data-help="start">How it works</button><button class="btn" data-wsgo="run">Back to Run</button></div>`;
+  }
+  return h + `</div>`;
+}
+// the KPI strip over the map (Run): needs you, working, ready (each a filter of the tree), dumps an hour against the goal, tonnes an hour, the cycle
 function renderStrip() {
   const el = $("strip"); if (!connected && !everConnected) { if (el._html !== "") { el.innerHTML = ""; el._html = ""; } return; }
-  const { of, st } = fleetSort(), tip = tipHealth();
-  const tile = (k, n, text) => `<button class="st-t ${k === "need" && n ? "hot" : ""}" data-fonly="${k}" aria-pressed="${fleetOnly === k && ui.tab === "fleet"}" title="${fleetOnly === k ? "Show every machine" : "Show only these in Fleet"}"><b>${n}</b><span>${text}</span></button>`;
-  let h = tile("need", of.need.length, of.need.length === 1 ? "needs you" : "need you") + tile("work", of.work.length, "working") + tile("idle", of.idle.length, "ready");
-  // who has stood still on the job for a minute or more, longest first: what holds them, at a glance
-  const stood = [...of.need, ...of.work].map((m) => [m, st.get(m), stoodFor(m, st.get(m))]).filter((x) => x[2] >= 60).sort((a, b) => b[2] - a[2]);
-  if (stood.length) h += `<div class="st-stood" data-k="stood">` + stood.slice(0, 3).map(([m, q, t]) => `<button class="st-s ${q.need && q.need.bad ? "bad" : ""}" data-sshow="${esc(m.name)}" title="${esc(nice(m.name) + ": " + (q.need ? q.need.title : q.full || q.text))}"><b>${esc(nice(m.name))}</b><span class="t">${fleetAgo(t)}</span><span class="w">${esc(q.need ? q.need.title.replace(nice(m.name) + " ", "") : q.short || q.text)}</span></button>`).join("") + (stood.length > 3 ? `<button class="st-s more" data-fonly="work">+${stood.length - 3} more</button>` : "") + `</div>`;
-  if (tip) h += `<button class="st-tip ${tip.cls}" data-striptip="1" title="${esc(tip.title)}"><span class="pil ${tip.cls}">${esc(tip.text)}</span></button>`;
+  const { of } = fleetSort(), need = of.need.length;
+  const tile = (k, n, text, c) => `<button class="kp ${k === "need" && n ? (of.need.some((m) => fleetSort().st.get(m).need.bad) ? "hot" : "warm") : ""}" data-fonly="${k}" aria-pressed="${fleetOnly === k}" title="${k === "need" ? "Open what needs you" : fleetOnly === k ? "Show every machine" : "Show only these in the tree"}"><b>${n}</b><span><i class="kd" style="--c:${c}"></i>${text}</span></button>`;
+  let h = tile("need", need, need === 1 ? "needs you" : "need you", "var(--st-stuck)") + tile("work", of.work.length, "working", "var(--st-work)") + tile("idle", of.idle.length, "ready", "var(--st-idle)");
+  // the numbers come from the jobs that run: the mod's KPIs where it sends them
+  const run = S.jobs.filter((j) => j.active && !j.paused);
+  if (run.length) {
+    const rates = run.map(jobPerHour).filter((x) => x != null), goal = KPI_TARGET * run.length;
+    if (rates.length) { const r = rates.reduce((a, b) => a + b, 0), top = Math.max(goal * 1.5, r); h += `<div class="kp rate" title="Dumps an hour over the last 15 minutes, all running jobs, against the goal of ${KPI_TARGET} a job"><b>${fmtRate(r)}<small>/ ${goal} goal</small></b><span>dumps an hour</span><div class="meter"><i style="width:${Math.min(100, (100 * r) / top).toFixed(1)}%"></i><u style="left:${((100 * goal) / top).toFixed(1)}%"></u></div></div>`; }
+    const tph = run.map((j) => j.kpi && kpiNow(j.kpi.tph)).filter((x) => Number.isFinite(x));
+    if (tph.length) h += `<div class="kp opt" title="Tonnes an hour, all running jobs"><b>${fmtRate(tph.reduce((a, b) => a + b, 0))}</b><span>t an hour</span></div>`;
+    let cs = 0, cd = 0; for (const j of run) for (const t of (j.kpi && j.kpi.trucks) || []) if (t.d > 0 && t.ph) { cs += t.ph.reduce((a, b) => a + b, 0); cd += t.d; }
+    if (cd >= 2) h += `<div class="kp opt" title="A truck's round, load to load, on average over its dumps"><b>${kpiMin(cs / cd)}</b><span>cycle</span></div>`;
+  }
   if (el._html === h) return; el._html = h;
   const t = document.createElement("template"); t.innerHTML = h; if (el.childNodes.length && el.children.length === t.content.children.length) keyedPatch(el, t.content); else el.innerHTML = h;
 }
 $("strip").onclick = (e) => {
-  const b = e.target.closest("[data-fonly], [data-striptip], [data-sshow]"); if (!b) return;
-  if (b.dataset.striptip) { setTab("jobs"); return; }
-  if (b.dataset.sshow) { showMachine(b.dataset.sshow); return; }
-  const k = b.dataset.fonly; fleetOnly = fleetOnly === k && ui.tab === "fleet" ? "" : k; fleetFind = ""; setTab("fleet");
+  const b = e.target.closest("[data-fonly]"); if (!b) return;
+  const k = b.dataset.fonly; if (k === "need") { select(null); openAlerts(true); return; }
+  fleetOnly = fleetOnly === k ? "" : k; if (fleetOnly) { treeFolds[ui.ws + "fleet"] = true; } renderSide(true);
 };
-// tips over all jobs: how many, how many left load in the body; a truck that drove off still loaded counts at once
+// tips over all jobs: how)FBPAGE",
+    R"FBPAGE( many, how many left load in the body; a truck that drove off still loaded counts at once
 function tipHealth() {
   let n = 0, bad = 0; for (const j of S.jobs) if (j.tips) { n += j.tips.n || 0; bad += j.tips.flagged || 0; }
   const off = S.machines.filter(leftLoaded);
   if (!n && !off.length) return null;
   if (off.length) return { cls: "bad", text: `${off.length} left the dump loaded`, title: off.map((m) => `${nice(m.name)}: ${m.run.tipFlag}`).join("\n") };
-  return bad ? { cls: "wait", text: `${bad} of ${n} tips left load`, title: "Tips where some of the load stayed in the body. Open Jobs, Performance, for more." } : { cls: "go", text: `${n} tip${n === 1 ? "" : "s"}, all clean`, title: "Every tip so far emptied the body" };
+  return bad ? { cls: "wait", text: `${bad} of ${n} tips left load`, title: "Tips where some of the load stayed in the body. Open the job, Performance, for more." } : { cls: "go", text: `${n} tip${n === 1 ? "" : "s"}, all clean`, title: "Every tip so far emptied the body" };
 }
 // a truck on its way back to load with a load still in its body (its last tip flagged it)
 const leftLoaded = (m) => !!(m && m.run && m.run.tipFlag && /^to load|^loading|^blocked/.test(m.run.st || "") && legOf(m) !== 3);
@@ -3465,8 +3831,7 @@ function runStatus(m) {
     if ((q = w.match(/^in line for a one-lane road behind (.+)/))) return o("lane", "wait", `One-lane road: in line behind ${who(q[1])}`, `In line for a one-lane road, behind ${who(q[1])}`, "one-lane wait", q[1]);
     if (/one-lane road/.test(w)) return o("lane", "wait", "Waits for a one-lane road", fleetCap(fleetNames(w)), "one-lane wait");
     if ((q = w.match(/^giving way to (.+?) \(/))) return o("yield", "wait", `Lets ${who(q[1])} go first`, `Their ways cross: ${who(q[1])} goes first`, `lets ${who(q[1])} by`, q[1]);
-    if (r.waitFor || /in the way|^waiting: /.test(w)) { const s = fleetSay()FBPAGE",
-    R"FBPAGE(m); return o("held", "wait", s.short, s.full, "waiting", r.waitFor || personIn(w)); }
+    if (r.waitFor || /in the way|^waiting: /.test(w)) { const s = fleetSay(m); return o("held", "wait", s.short, s.full, "waiting", r.waitFor || personIn(w)); }
     if (r.planning || /^finding the way/.test(w)) return o("plan", "go", "Finding its way", fleetCap(fleetNames(w)) || "Finding its way", "planning");
     if (/^waiting|set off/.test(w)) return o("wait", "wait", fleetCap(fleetNames(w)), "", "waiting");
   }
@@ -3557,7 +3922,8 @@ const fleetBar = (m, cls) => { const g = fleetLogs[m.name], p = Math.round((g ? 
 const fleetMine = () => S.host !== false;   // a guest's board only watches
 // ---- the loader: how full its bucket really is, how long it has waited, and what holds it up (Steady Loader's words, in its status)
 // The bucket's size is not in the state (it is Steady Loader's setting, and an excavator's is another): the most this loader's
-// bucket has held, kept in this browser, stands for it. Under 1.5 t (Steady Loader's least full bucket) it is not known yet.
+// bucket has held, kept in this browser, stands for it. U)FBPAGE",
+    R"FBPAGE(nder 1.5 t (Steady Loader's least full bucket) it is not known yet.
 let bucketPeaks = {}; try { bucketPeaks = JSON.parse(localStorage.fbBucketPeak || "{}") || {}; } catch (e) {}
 function bucketOf(m) {   // {kg, cap (0: not known), pct (null: not known)}, or null: the game does not say
   const kg = m && m.loaderRun && m.loaderRun.bucketKg; if (kg == null || !isFinite(kg) || kg < 0 || kg > 1e5) return null;
@@ -3613,8 +3979,7 @@ function loaderNeed(m, j) {
 }
 // the board's words for a loader that waits, made true to what is seen: "next is hauler_2, 670 m off (waiting its turn at ...)"
 // says why that truck waits; once it drives again that is old news
-function loaderWords()FBPAGE",
-    R"FBPAGE(st) {
+function loaderWords(st) {
   return String(st || "").replace(/(next is (\w+)(?:, \d+ m off)?) \((.+)\)$/, (all, a, n, why) => (machine(n) && Math.abs(machine(n).v || 0) > 0.3 ? a : `${a} (${why})`));
 }
 // a loader on a job, as stateOf tells it
@@ -3688,13 +4053,14 @@ function fleetNeed(m, n) {   // a machine that needs you: its row, and under it 
   return `<div class="need ${n.bad ? "bad" : ""} ${ui.sel && ui.sel.type === "machine" && ui.sel.id === m.name ? "sel" : ""}" data-k="n:${a}"><b>${esc(n.title)}${t >= 30 ? `<span class="for">for ${fleetAgo(t)}</span>` : ""}</b>${esc(n.why)}<div class="btns">${b.join("")}</div></div>`;
 }
 function fleetBind(P) {
-  const on = (q, fn) => P.querySelectorAll(q).forEach((el) => (el.onclick = (e) => { e.stopPropagation(); fn(el); }));
+  const on = (q, fn) => P.querySelectorAll(q).forEach((el) => (el.onclick = (e) => { e.st)FBPAGE",
+    R"FBPAGE(opPropagation(); fn(el); }));
   on("[data-fall]", () => { fleetOnly = fleetFind = ""; renderSide(true); });
   on("[data-fstop]", (el) => api("machine.stop", { name: el.dataset.fstop }).then((r) => r.ok && toast(`${nice(el.dataset.fstop)} stopped`)));
   on("[data-fretry]", (el) => fleetRetry(el.dataset.fretry));
   on("[data-fforget]", (el) => { delete labSeen[el.dataset.fforget]; renderSide(true); });
   on("[data-fclose]", () => { const n = ui.sel && ui.sel.type === "machine" ? ui.sel.id : null; select(null); const r = n && $("pane").querySelector(`[data-m="${CSS.escape(n)}"]`); if (r) r.focus({ preventScroll: true }); });
-  if (P.id !== "pane" || ui.tab !== "fleet") return;
+  if (P.id !== "pane" || true) return;
   const rows = [...P.querySelectorAll(".fl-row")], go = (el, d) => { const n = rows[rows.indexOf(el) + d]; if (n) n.focus(); };
   rows.forEach((el) => (el.onkeydown = (e) => {   // Enter opens, up and down walk the list
     if (e.target !== el) return; const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
@@ -3705,9 +4071,9 @@ function fleetBind(P) {
 // the find field of the list that is open: / goes to it, Esc empties it, the down arrow goes on into the list
 let placeFind = "", findAsked = false;
 function focusFind() {
-  if ($("side").classList.contains("min") || ui.tool !== "select" || ui.pick) return;   // (not while placing or picking on the map: that goes on in the tab it began in)
-  findAsked = true; if (ui.tab === "jobs") setTab("fleet"); else renderSide(true);
-  const el = $("pane").querySelector("[data-ffind], [data-pfind]"); if (el) { el.focus(); el.select(); }
+  if (ui.ws === "settings") { $("setFind").focus(); $("setFind").select(); return; }
+  if (ui.tool !== "select" || ui.pick) return;   // (not while placing or picking on the map)
+  findAsked = true; if (narrow.matches) sheet("tree"); const el = $("treeFind"); el.focus(); el.select();
 }
 function bindFind(P) {
   P.querySelectorAll("[data-pfind]").forEach((el) => (el.oninput = () => { placeFind = el.value; sideFrozenUntil = 0; renderSide(); sideFrozenUntil = Infinity; }));
@@ -3732,13 +4098,13 @@ async function fleetRetry(name) {
 function machineCard(m) {
   const j = isTruck(m) ? jobOfTruck(m.name) : jobOfLoader(m.name), sell = isSell(m), q = sell ? null : stateOf(m), trip = onTrip(m);
   let h = `<div class="card fl-card" data-k="c:${esc(m.name)}"><h4><span class="dot" style="background:${sell ? "#1c7a4c" : hueOf(m)}"></span><span class="fl-name">${esc(sell ? "Sell site" : nice(m.name))} <span class="muted" style="font-weight:400">${sell ? "" : m.kind}</span></span></h4>`;
+  if (!sell) h += `<h5 class="sec" data-k="s:now">Now</h5>`;
   if (sell) h += `<div class="say">Tip ore into its hopper</div>`;
   else if (q.need && !q.need.go) h += `<div class="say"><span class="pil ${q.need.bad ? "bad" : "wait"}">${esc(q.need.title)}</span></div>`;   // (what to do about it: in the list above, and in the alerts)
   else if (!q.cannot) h += `<div class="say"><span class="pil ${q.cls}">${esc(q.full || q.text)}</span></div>`;
   { const st = q ? stoodFor(m, q) : 0; if (st >= 10 && !q.leg) h += `<div class="small fl-stood ${st >= 60 ? "long" : ""}"><b>${q.code === "loader" ? "Waiting" : "Stopped"} for ${fleetAgo(st)}</b></div>`; }
   if (q && q.leg) { const d = m.run.dest, w = !(m.run.path || trip) ? "" : q.code === "drive" ? wayText(m) : `${Math.round(wayLeft(m))} m to go · ${esc(q.short.toLowerCase())}`; h += `<div class="trip"><div class="grow"><b>&#x2691; ${d && d.name ? "To " + esc(d.name) : d ? `To x ${d.x.toFixed(0)} · z ${d.z.toFixed(0)}` : "On its way"}</b>${w}${fleetBar(m, q.cls)}</div>${trip && fleetMine() ? `<button class="btn danger" data-stop="1">&#x25A0; Stop</button>` : ""}</div>`; }
-  if (m.kind === "person") {   // )FBPAGE",
-    R"FBPAGE(who waits for them, and whether they may be a figure left behind
+  if (m.kind === "person") {   // who waits for them, and whether they may be a figure left behind
     const by = S.machines.filter((t) => t.run && personIn(t.run.why) === m.name).map((t) => nice(t.name));
     if (by.length) h += `<div class="small">${esc(by.join(", "))} ${by.length > 1 ? "wait" : "waits"} for this person</div>`;
     if (m.ignored) h += `<div class="note"><b>Trucks pass by it</b> for ${m.ignored} s more, as long as it does not move.</div>`;
@@ -3751,13 +4117,14 @@ function machineCard(m) {
   else if (m.kg != null) t.push(m.kg > 50 ? [(m.kg / 1000).toFixed(1) + " <small>t</small>", "load"] : ["0 <small>t</small>", "empty"]);
   if (j && m.run) t.push([m.run.loads, "loads done"]); if (j && m.run && m.run.cycle) t.push([fmtT(m.run.cycle), "last round"]);
   if (t.length > 1 || (t.length && canGo(m))) h += `<div class="tiles">${t.map(([v, l]) => `<div><b>${v}</b>${l}</div>`).join("")}</div>`;
+  if (j) h += `<h5 class="sec" data-k="s:job">Job</h5>`;
   { const tl = tipLine(m); if (tl) h += leftLoaded(m) ? `<div class="need bad"><b>Left the dump still loaded</b>${esc(fleetCap(m.run.tipFlag))}. Last tip: ${esc(tl.text)}</div>` : `<div class="tipl ${tl.cls}" data-k="tip"><b>Last tip</b> ${esc(tl.text)}${tl.ago != null ? ` <span class="muted">· ${fleetAgo(tl.ago)} ago</span>` : ""}</div>`; }
   if (j) h += `<div class="small">On <a href="#" data-gojob="${j.id}">${esc(j.name)}</a>${j.active ? (j.paused ? ", paused" : ", running") : ", stopped"}</div>`;
   if (m.loaderRun && noLoaderMod(m.loaderRun.status)) h += LOAD_YOURSELF("it for the job");
   else if (q && q.light && j) { const d = placeById(j.dig); h += `<div class="note"><b>Its bucket came up light</b> (${tons(q.bucket.kg)}${q.bucket.cap ? ` of about ${tons(q.bucket.cap)}` : ""}). The pile may be thin or used up at ${d ? esc(d.name) : "the dig"}: move the dig onto the pile, or dig out an area so it moves on by itself.</div>`; }
   const acts = machineActions(m).filter((a) => fleetMine() || /^(job|work|centre)$/.test(a.id)), more = (a) => a.grp === "more" && !sell;
   const tip = (a) => (!j || !/^(stop|send|sendto)$/.test(a.id) ? "" : isTruck(m) ? `This takes it off ${j.name}` : a.id === "stop" && j.active ? `This stops ${j.name} too` : ""), b = (a) => `<button class="btn sm ${a.pri ? "pri" : ""}" data-act="${esc(a.id)}" title="${esc(tip(a))}">${esc(a.text)}</button>`;
-  h += `<div class="btns">${acts.filter((a) => a.grp === "main" || (sell && a.grp !== "menu")).map(b).join("")}</div>`;
+  h += `<h5 class="sec" data-k="s:do">Do</h5><div class="btns" style="margin-top:0">${acts.filter((a) => a.grp === "main" || (sell && a.grp !== "menu")).map(b).join("")}</div>`;
   const lab = `<button class="btn sm" data-lab="1">${ui.lab === m.name ? "Close the controls lab" : "Controls lab"}</button>`;
   if (ui.lab === m.name) h += `<div class="btns">${lab}</div>` + diggerHtml(m) + labHtml(m);
   else if (m.digger && m.digger.cannot) h += `<div class="note"><b>Can't be a job's loader:</b> ${esc(m.digger.cannot)}.</div>`;
@@ -3817,7 +4184,8 @@ function diggerHtml(m) {
   const d = m.digger; if (!d) return "";
   const j = jobOfLoader(m.name), busy = S.seated === m.name ? "Get out of it first." : j && j.active && !j.paused ? `It is running ${j.name}: pause or stop that first.` : "";
   const say = { none: "Not set up yet: its job's Start sets it up first.", asked: "Asked for: get out, stand 15 m clear, and wait.", running: "Running: keep clear, it moves each control.", done: "Set up.", failed: "The setup failed." }[d.state] || d.state;
-  let h = `<div class="muted" style="margin-top:8px"><b>Excavator setup</b>. Steady Loader learns which control moves the boom, the stick, the bucket and the swing by moving each a little, and how far the arm reaches. A job's Start does this by itself the first time; here it can be run (or run again) by hand. Park it on flat open ground, get out, keep 15 m clear (it holds still while anyone is closer), and press the button. It takes a minute or two.</div>
+  let h = `<div class="muted" style="margin-top:8px"><b>Excavator setup</b>. Steady Loader learns which control moves the boom, the stick, the bucket and the swing by moving each a little, and how far the arm reaches. A job's Start does this by itself the first time; here it can be run (or run again) by hand. Park it on flat open ground, get out, keep 15 m clear (it holds still while any)FBPAGE",
+    R"FBPAGE(one is closer), and press the button. It takes a minute or two.</div>
     <div class="note"><b>${esc(say)}</b>${d.note ? " " + esc(d.note) : ""}</div>`;
   if (d.state === "done" && d.joints) h += `<div class="small">${d.joints.map((x) => `${esc(x.joint)}: input +${String(x.input).padStart(2, "0")}${x.sign < 0 ? " (reversed)" : ""}, ${x.degS}°/s`).join(" · ")} · reach ${(+d.reachMin).toFixed(1)} to ${(+d.reachMax).toFixed(1)} m${d.digFrom != null ? ` · it digs ${(+d.digFrom).toFixed(1)} to ${(+d.digTo).toFixed(1)} m out (Dig here puts the dig place there)` : ""}</div>`;
   if (fleetMine()) h += `<div class="btns"><button class="btn sm pri" data-digsetup="1" ${busy ? `disabled title="${esc(busy)}"` : ""}>${d.state === "done" ? "Set it up again" : "Set up the excavator"}</button>${d.state !== "none" ? `<button class="btn sm" data-digforget="1" ${busy ? "disabled" : ""}>Forget it</button>` : ""}</div>`;
@@ -3851,8 +4219,7 @@ function regradeHtml(m) {
     if (g.cond != null) h += `<span>Road</span><span>${Math.round(g.cond)}% condition</span>`;
     if (g.hi != null) h += `<span>Off the target</span><span>${cm(g.hi)} high, ${cm(g.lo)} low at worst (was ${cm(g.firstHi)}, ${cm(g.firstLo)})${g.lowered > 0.004 ? ` · line lowered ${cm(g.lowered)} for earth` : ""}</span>`;
     if (g.balance) h += `<span>Earth</span><span>${esc(g.balance)}</span>`;
-    h += `</div><div class="btns">${g.active ? `<button class="btn sm danger" data-rgstop="${g.id}">&#x25A0; Stop regrading</button>` : `<button class="btn sm" data-rgdel="${g.id}">F)FBPAGE",
-    R"FBPAGE(orget this regrade</button>`}${road ? `<button class="btn sm" data-rgroad="${road.id}">${g.active ? "Its road" : "Regrade again…"}</button>` : ""}</div>`;
+    h += `</div><div class="btns">${g.active ? `<button class="btn sm danger" data-rgstop="${g.id}">&#x25A0; Stop regrading</button>` : `<button class="btn sm" data-rgdel="${g.id}">Forget this regrade</button>`}${road ? `<button class="btn sm" data-rgroad="${road.id}">${g.active ? "Its road" : "Regrade again…"}</button>` : ""}</div>`;
   } else h += `<div class="muted">To grade, regrade, clear or roll a road, open the road (or right-click it): its card has <b>Road work</b>.</div>`;
   return h + `</div>`;
 }
@@ -3933,7 +4300,7 @@ const handLoad = new Set();   // jobs where the player said: I load the trucks m
 async function newJob() {
   const ls = S.machines.filter((m) => canLoad(m)), free = ls.filter((m) => !jobOfLoader(m.name));
   const r = await api("job.set", ls.length === 1 && free.length === 1 ? { loader: free[0].name } : {}); if (!r.ok) return;
-  freshJob = r.id; folds["setup" + r.id] = true; $("pane").scrollTop = 0;
+  freshJob = r.id; folds["setup" + r.id] = true; openJob(r.id);
 }
 async function jobAct(id, op) {
   const r = await api(op, { id }); if (!r.ok) return;
@@ -3952,7 +4319,8 @@ function truckChips(j) {
     h += `<button class="jchip ${no(m) ? "no" : ""}" data-jtruck="${esc(m.name)}" aria-pressed="${on(m)}" ${full && !on(m) ? "disabled" : ""} title="${esc(no(m) ? whyNot(m) : on(m) ? "Take it off the job" : o ? `Put it on this job (takes it off ${o.name})` : "Put it on this job")}"><span class="dot" style="background:${hueOf(m)}"></span><span class="t"><b>${esc(nice(m.name))}</b>${esc(sub)}</span></button>`;
   }
   h += `</div><div class="btns">${free.length > 1 && !full ? `<button class="btn sm" data-jall="1">+ All ${free.length} free haulers</button>` : ""}${picking ? `<button class="btn sm pri" data-jcancel="1">Done picking</button>` : `<button class="btn sm" data-pick="truck">&#x2316; Click them on the map</button>`}</div>`;
-  return h + (full ? `<div class="muted" style="margin-top:4px">8 trucks is the most a job can have.</div>` : "");
+  return h + (full ? `<div class="muted" style="margin-top:4px">8 trucks is t)FBPAGE",
+    R"FBPAGE(he most a job can have.</div>` : "");
 }
 // the way to a job that can start: loader, dig, load spot, dump spot, trucks, Start
 function jobSteps(j, loaders) {
@@ -3994,8 +4362,7 @@ function jobSetupHtml(j, loaders, missing) {
       else {
         const from = s.f === "load" ? pl("dig") : s.f === "dump" ? pl("load") : null, have = S.places.filter((p) => p.kind === s.f || (s.f === "dump" && p.kind === "fill")).length, sell = s.f === "dump" && S.machines.some(isSell);
         h += `<div class="muted">${s.f === "dig" && pl("load") ? "Press where the bucket meets the pile, then drag towards the pile." : STEP_HELP[s.f]}</div>`;
-        if (picking) h += `<div class="jpick"><b>Now on the map:</b> ${ui.tool === "fill" ? "drag a box, or click the corners of the area" : "press and drag"}${have ? ", or click a " + PICK_NAME[s.f] + " that is there" : ""}.<div class="btns"><button class="btn sm" data-jcance)FBPAGE",
-    R"FBPAGE(l="1">Cancel</button>${sell ? `<button class="btn sm" data-jsell="1">Show the sell site</button>` : ""}</div></div>`;
+        if (picking) h += `<div class="jpick"><b>Now on the map:</b> ${ui.tool === "fill" ? "drag a box, or click the corners of the area" : "press and drag"}${have ? ", or click a " + PICK_NAME[s.f] + " that is there" : ""}.<div class="btns"><button class="btn sm" data-jcancel="1">Cancel</button>${sell ? `<button class="btn sm" data-jsell="1">Show the sell site</button>` : ""}</div></div>`;
         else h += `<div class="btns"><button class="btn sm pri" data-pick="${s.f}">&#x2316; ${s.done ? "Pick another on the map" : "Place it on the map"}</button>${s.f === "dump" ? `<button class="btn sm" data-pickfill="1" title="An area: the loads are spread over it, a spot at a time">Mark a fill site</button>` : ""}${sell ? `<button class="btn sm" data-jsell="1">Show the sell site</button>` : ""}</div>${s.f === "dump" ? plantButtons() : ""}`;
         if (have) h += `<div class="field" style="margin-top:6px"><span class="muted">or use</span><select data-jf="${s.f}" aria-label="${s.name}">${placeOptions(s.f, j[s.f], from)}</select></div>`;
       }
@@ -4047,49 +4414,54 @@ function jobsHtml() {
     <button class="btn pri jstart" data-newjob="1">+ New job</button><div class="muted" style="margin-top:8px">It takes you through it step by step. Nothing drives until you press Start.</div></div>` : `<div class="empty">Waiting for the game…</div>`;
   let h = `<div class="btns" style="margin:2px 0 6px"><button class="btn pri" data-newjob="1">+ New job</button>${loaders.some(canLoad) ? `<button class="btn" data-digtool="1" title="Drag on the map towards the pile: the board makes the job and a load spot beside the dig">Dig here…</button>` : ""}</div>`;
   const rank = (j) => (j.active ? (j.paused ? 1 : 0) : j.id === freshJob ? -1 : 2);
-  for (const j of [...S.jobs].sort((a, b) => rank(a) - rank(b) || a.id - b.id)) {
-    const run = j.active && !j.paused, pl = (f) => S.places.find((p) => p.id === j[f]);
-    const missing = [!pl("load") && "a load spot", !pl("dump") && "a dump spot", j.loader && !pl("dig") && "a dig place", !j.trucks.length && !j.loader && "a truck"].filter(Boolean);
-    const key = "setup" + j.id; if (folds[key] === undefined && !j.active && (missing.length || !j.trucks.length)) folds[key] = true;   // and it stays open until Start, or until it is closed
-    const setup = !!folds[key], holds = jobHolds(j), bad = holds.some((o) => o.bad), steps = jobSteps(j, loaders), left = steps.filter((s) => !s.done).length;
-    const chip = `<span class="chip ${run ? (bad ? "bad" : holds.length ? "wait" : "go") : j.paused ? "wait" : ""}">${run ? (holds.length ? "held up" : "running") : j.settingUp ? "setting up the excavator" : j.paused ? "paused" : left ? "setting up" : j.loads ? "stopped" : "ready"}</span>`;
-    // its buttons stay where they are: first the one that starts or pauses it, then Finish & park, then Stop
-    const go = (a, t, cls = "", tt = "") => `<button class="btn sm ${cls}" data-jact="${a}" ${tt ? `title="${tt}"` : ""}>${t}</button>`, off = (t) => `<button class="btn sm" disabled>${t}</button>`;
-    const acts = !j.active ? (j.settingUp ? go("job.stop", "&#x25A0; Don't start", "", "Cancel the excavator's setup; the job does not start") : missing.length ? "" : go("job.start", digNeedsSetup(j) ? "&#x25B6; Set up, then start" : "&#x25B6; Start", "go", digNeedsSetup(j) ? `${nice(j.loader)} is set up first (about a minute), then the job starts by itself` : ""))
-      : j.paused ? go("job.resume", "&#x25B6; Go on", "go") + off("Finish &amp; park") + go("job.stop", "&#x25A0; Stop")
-      : j.draining ? go("job.start", "&#x25B6; Keep going", "go", "Keep running instead of parking") + off("Parking…") + go("job.stop", "&#x25A0; Stop now")
-      : go("job.pause", "&#x275A;&#x275A; Pause") + go("job.drain", "Finish &amp; park", "", "Let loaded trucks finish dumping, then park the fleet") + go("job.stop", "&#x25A0; Stop");
-    h += `<div class="card jcard ${run ? "active" : ""}" data-job="${j.id}" data-k="j:${j.id}"><h4><input value="${esc(j.name)}" data-jname="${j.id}" aria-label="job name">${chip}</h4>${acts ? `<div class="btns jacts" data-k="acts">${acts}</div>` : ""}` + (j.active && !j.paused ? "" : diggerJobHtml(j));
-    if (!setup || j.active) {
-      h += jobFlowHtml(j);
-      if (j.draining) h += `<div class="loaderline"><b>Finishing shift:</b> trucks are dumping their current loads and parking.</div>`;
-      for (const o of holds) h += `<div class="need ${o.bad ? "bad" : ""}"><b>${esc(o.title)}</b>${esc(o.why)}${o.trucks.length || o.show || o.add ? `<div class="btns">${o.add ? `<button class="btn sm pri" data-jadd="1">Add trucks</button>` : ""}${o.place && placeById(o.place) ? `<button class="btn sm pri" data-p="${o.place}">Show ${esc(placeById(o.place).name)}</button>` : ""}${o.trucks.length || o.show ? `<button class="btn sm" data-jshow="${esc(o.show || o.trucks[0])}">Show it</button>` : ""}${o.trucks.length === 1 ? `<button class="btn sm" data-rm="${esc(o.trucks[0])}">Take it off the job</button>` : ""}</div>` : ""}</div>`;
-      for (const t of j.trucks) h += jobTruckRow(j, t, holds);
-      if (j.loader && j.active && noLoaderMod(j.loaderStatus)) h += LOAD_YOURSELF(esc(nice(j.loader)));
-      else if (j.loader && j.active) { const lm = machine(j.loader), ls = lm && lm.loaderRun && digsFor(lm) ? stateOf(lm) : null, b = ls && ls.bucket; h += `<div class="loaderline ${ls && ls.light ? "light" : ""}"><b>${esc(nice(j.loader))}:</b> ${esc(ls && ls.full ? ls.full : jobWords(loaderWords(j.loaderStatus)))}${b && b.cap ? bucketBar(b, ls.light) : ""}</div>`; }
-      if ((j.oreNote || j.digMoved) && j.loader) h += `<div class="loaderline"><b>Dig place:</b> ${esc([j.oreNote, j.digMoved].filter(Boolean).map(oreWords).join("; "))}</div>`;   // ore first, and nothing to dig there (board_site.cpp)
-      if (!setup) for (const f of ["dig", "load", "dump"]) if (pl(f)) h += groundNote(pl(f));
-      if (missing.length && !j.active) h += `<div class="muted" style="margin-top:6px">Needs ${missing.join(", ")} before it can start.</div>`;
-      // how it goes: loads, the rate, where the time went, how the tips went, and the CSV
-      const w = jobSeen.get(j.id), rate = jobRate(j), st = j.stats && j.stats.totalS >= 15 ? j.stats : null, tp = j.tips && j.tips.n ? j.tips : null, pk = "perf" + j.id;
-      if (j.active || j.loads || st || tp) {
-        h += fold(pk, "Performance", `${j.loads} load${j.loads === 1 ? "" : "s"}${rate ? ` · ${rate < 10 ? rate.toFixed(1) : Math.round(rate)} an hour` : ""}${tp && tp.flagged ? ` · ${tp.flagged} tip${tp.flagged === 1 ? "" : "s"} to check` : ""}`);
-        if (folds[pk]) {
-          h += `<div class="tiles"><div><b>${j.loads}</b>load${j.loads === 1 ? "" : "s"} done</div><div title="${w ? `This page has watched the job run for ${fmtT(w.run)} and seen ${w.loads} load${w.loads === 1 ? "" : "s"}.` : ""}"><b>${rate ? (rate < 10 ? rate.toFixed(1) : Math.round(rate)) : "&ndash;"}</b>${rate ? "loads an hour" : "loads an hour, once a truck has tipped"}</div></div>`;
-          if (j.kpi) h += jobKpiHtml(j);
-          else if (st) { h += `<div class="muted small" style="margin:6px 0">Moving ${st.drivePct}% · Load ${st.loadPct}% · Dump ${st.dumpPct}%${st.lanePct ? ` · One-lane ${st.lanePct}%` : ""}${st.blockedPct ? ` · Blocked ${st.blockedPct}%` : ""}</div>`; if (st.advice) h += `<div class="loaderline">${esc(st.advice)}</div>`; }
-          if (tp) h += `<div class="kv jtips"><span>Tips</span><span>${tp.n}${tp.flagged ? ` · <b class="bad-t">${tp.flagged} to check</b>` : ""}${tp.retries ? ` · ${tp.retries} tipped again` : ""}${tp.misses ? ` · ${tp.misses} off the mark` : ""}</span>${tp.leftKg > 150 ? `<span>Stayed in</span><span>${(tp.leftKg / 1000).toFixed(1)} t in all</span>` : ""}${tp.sideAvg != null ? `<span>Off the line</span><span>${tp.sideAvg} m on average, ${tp.sideMax} m at most · ${tp.turnAvg}° crooked on average</span>` : ""}${tp.lineups ? `<span>Line-ups</span><span>${tp.lineups}</span>` : ""}</div>`;
-          h += `<div class="btns"><a class="btn sm" href="/api/stats.csv${team.token ? "?t=" + encodeURIComponent(team.token) : ""}" download="fleet_stats.csv">Times as a spreadsheet (CSV)</a></div>`;
-        }
-      }
-      if (!setup) { const tk = "trk" + j.id; h += fold(tk, "Add or take off trucks", `${j.trucks.length} on it`) + (folds[tk] ? truckChips(j) : ""); }
-    }
-    if ((pl("load") && pl("dump")) || (j.route && (j.route.toDump || j.route.toLoad))) { const rk = "route" + j.id, rt = j.route || {}; h += fold(rk, "Route", rt.toDump || rt.toLoad ? `drawn${(j.routeWarn || []).length ? " · check it" : ""}` : "the planner's way") + (folds[rk] ? jobRouteHtml(j) : ""); }
-    h += fold(key, j.active || !left ? "Setup" : "Setting it up", left ? `${steps.length - left} of ${steps.length} done` : "");
-    if (setup) h += jobSetupHtml(j, loaders, missing);
-    h += `</div>`;
-  }
+  for (const j of [...S.jobs].sort((a, b) => rank(a) - rank(b) || a.id - b.id)) h += jobCardHtml(j, loaders);
   return h + jobsMoreHtml();
+}
+// one haul job, whole: its name and state, its buttons, the flow, its trucks, what holds it, Performance, trucks, Route, Setup
+function jobCardHtml(j, loaders) {
+  let h = "";
+  const run = j.active && !j.paused, pl = (f) => S.places.find((p) => p.id === j[f]);
+  const missing = [!pl("load") && "a load spot", !pl("dump") && "a dump spot", j.loader && !pl("dig") && "a dig place", !j.trucks.length && !j.loader && "a truck"].filter(Boolean);
+  const key = "setup" + j.id; if (folds[key] === undefined && !j.active && (missing.length || !j.trucks.length)) folds[key] = true;   // and it stays open until Start, or until it is closed
+  const setup = !!folds[key], holds = jobHolds(j), bad = holds.some((o) => o.bad), steps = jobSteps(j, loaders), left = steps.filter((s) => !s.done).length;
+  const chip = `<span class="chip ${run ? (bad ? "bad" : holds.length ? "wait" : "go") : j.paused ? "wait" : ""}">${run ? (holds.length ? "held up" : "running") : j.settingUp ? "setting up the excavator" : j.paused ? "paused" : left ? "setting up" : j.loads ? "stopped" : "ready"}</span>`;
+  // its buttons stay where they are: first the one that starts or pauses it, then Finish & park, then Stop
+  const go = (a, t, cls = "", tt = "") => `<button class="btn sm ${cls}" data-jact="${a}" ${tt ? `title="${tt}"` : ""}>${t}</button>`, off = (t) => `<button class="btn sm" disabled>${t}</button>`;
+  const acts = !j.active ? (j.settingUp ? go("job.stop", "&#x25A0; Don't start", "", "Cancel the excavator's setup; the job does not start") : missing.length ? "" : go("job.start", digNeedsSetup(j) ? "&#x25B6; Set up, then start" : "&#x25B6; Start", "go", digNeedsSetup(j) ? `${nice(j.loader)} is set up first (about a minute), then the job starts by itself` : ""))
+    : j.paused ? go("job.resume", "&#x25B6; Go on", "go") + off("Finish &amp; park") + go("job.stop", "&#x25A0; Stop")
+    : j.draining ? go("job.start", "&#x25B6; Keep going", "go", "Keep running instead of parking") + off("Parking…") + go("job.stop", "&#x25A0; Stop now")
+    : go("job.pause", "&#x275A;&#x275A; Pause") + go("job.drain", "Finish &amp; park", "", "Let loaded trucks finish dumping, then park the fleet") + go("job.stop", "&#x25A0; Stop");
+  h += `<div class="card jcard ${run ? "active" : ""}" data-job="${j.id}" data-k="j:${j.id}"><h4><input value="${esc(j.name)}" data-jname="${j.id}" aria-label="job name">${chip}</h4>${acts ? `<div cl)FBPAGE",
+    R"FBPAGE(ass="btns jacts" data-k="acts">${acts}</div>` : ""}` + (j.active && !j.paused ? "" : diggerJobHtml(j));
+  if (!setup || j.active) {
+    h += jobFlowHtml(j);
+    if (j.draining) h += `<div class="loaderline"><b>Finishing shift:</b> trucks are dumping their current loads and parking.</div>`;
+    for (const o of holds) h += `<div class="need ${o.bad ? "bad" : ""}"><b>${esc(o.title)}</b>${esc(o.why)}${o.trucks.length || o.show || o.add ? `<div class="btns">${o.add ? `<button class="btn sm pri" data-jadd="1">Add trucks</button>` : ""}${o.place && placeById(o.place) ? `<button class="btn sm pri" data-p="${o.place}">Show ${esc(placeById(o.place).name)}</button>` : ""}${o.trucks.length || o.show ? `<button class="btn sm" data-jshow="${esc(o.show || o.trucks[0])}">Show it</button>` : ""}${o.trucks.length === 1 ? `<button class="btn sm" data-rm="${esc(o.trucks[0])}">Take it off the job</button>` : ""}</div>` : ""}</div>`;
+    for (const t of j.trucks) h += jobTruckRow(j, t, holds);
+    if (j.loader && j.active && noLoaderMod(j.loaderStatus)) h += LOAD_YOURSELF(esc(nice(j.loader)));
+    else if (j.loader && j.active) { const lm = machine(j.loader), ls = lm && lm.loaderRun && digsFor(lm) ? stateOf(lm) : null, b = ls && ls.bucket; h += `<div class="loaderline ${ls && ls.light ? "light" : ""}"><b>${esc(nice(j.loader))}:</b> ${esc(ls && ls.full ? ls.full : jobWords(loaderWords(j.loaderStatus)))}${b && b.cap ? bucketBar(b, ls.light) : ""}</div>`; }
+    if ((j.oreNote || j.digMoved) && j.loader) h += `<div class="loaderline"><b>Dig place:</b> ${esc([j.oreNote, j.digMoved].filter(Boolean).map(oreWords).join("; "))}</div>`;   // ore first, and nothing to dig there (board_site.cpp)
+    if (!setup) for (const f of ["dig", "load", "dump"]) if (pl(f)) h += groundNote(pl(f));
+    if (missing.length && !j.active) h += `<div class="muted" style="margin-top:6px">Needs ${missing.join(", ")} before it can start.</div>`;
+    // how it goes: loads, the rate, where the time went, how the tips went, and the CSV
+    const w = jobSeen.get(j.id), rate = jobRate(j), st = j.stats && j.stats.totalS >= 15 ? j.stats : null, tp = j.tips && j.tips.n ? j.tips : null, pk = "perf" + j.id;
+    if (j.active || j.loads || st || tp) {
+      h += fold(pk, "Performance", `${j.loads} load${j.loads === 1 ? "" : "s"}${rate ? ` · ${rate < 10 ? rate.toFixed(1) : Math.round(rate)} an hour` : ""}${tp && tp.flagged ? ` · ${tp.flagged} tip${tp.flagged === 1 ? "" : "s"} to check` : ""}`);
+      if (folds[pk]) {
+        h += `<div class="tiles"><div><b>${j.loads}</b>load${j.loads === 1 ? "" : "s"} done</div><div title="${w ? `This page has watched the job run for ${fmtT(w.run)} and seen ${w.loads} load${w.loads === 1 ? "" : "s"}.` : ""}"><b>${rate ? (rate < 10 ? rate.toFixed(1) : Math.round(rate)) : "&ndash;"}</b>${rate ? "loads an hour" : "loads an hour, once a truck has tipped"}</div></div>`;
+        if (j.kpi) h += jobKpiHtml(j);
+        else if (st) { h += `<div class="muted small" style="margin:6px 0">Moving ${st.drivePct}% · Load ${st.loadPct}% · Dump ${st.dumpPct}%${st.lanePct ? ` · One-lane ${st.lanePct}%` : ""}${st.blockedPct ? ` · Blocked ${st.blockedPct}%` : ""}</div>`; if (st.advice) h += `<div class="loaderline">${esc(st.advice)}</div>`; }
+        if (tp) h += `<div class="kv jtips"><span>Tips</span><span>${tp.n}${tp.flagged ? ` · <b class="bad-t">${tp.flagged} to check</b>` : ""}${tp.retries ? ` · ${tp.retries} tipped again` : ""}${tp.misses ? ` · ${tp.misses} off the mark` : ""}</span>${tp.leftKg > 150 ? `<span>Stayed in</span><span>${(tp.leftKg / 1000).toFixed(1)} t in all</span>` : ""}${tp.sideAvg != null ? `<span>Off the line</span><span>${tp.sideAvg} m on average, ${tp.sideMax} m at most · ${tp.turnAvg}° crooked on average</span>` : ""}${tp.lineups ? `<span>Line-ups</span><span>${tp.lineups}</span>` : ""}</div>`;
+        h += `<div class="btns"><a class="btn sm" href="/api/stats.csv${team.token ? "?t=" + encodeURIComponent(team.token) : ""}" download="fleet_stats.csv">Times as a spreadsheet (CSV)</a></div>`;
+      }
+    }
+    if (!setup) { const tk = "trk" + j.id; h += fold(tk, "Add or take off trucks", `${j.trucks.length} on it`) + (folds[tk] ? truckChips(j) : ""); }
+  }
+  if ((pl("load") && pl("dump")) || (j.route && (j.route.toDump || j.route.toLoad))) { const rk = "route" + j.id, rt = j.route || {}; h += fold(rk, "Route", rt.toDump || rt.toLoad ? `drawn${(j.routeWarn || []).length ? " · check it" : ""}` : "the planner's way") + (folds[rk] ? jobRouteHtml(j) : ""); }
+  h += fold(key, j.active || !left ? "Setup" : "Setting it up", left ? `${steps.length - left} of ${steps.length} done` : "");
+  if (setup) h += jobSetupHtml(j, loaders, missing);
+  h += `</div>`;
+  return h;
 }
 // under the jobs: road works and rolling, each folded to one line until there is a job of its kind (or it is opened)
 const moreSeen = {};
@@ -4100,8 +4472,7 @@ function jobsMoreHtml() {
     if (count > (moreSeen[key] || 0)) folds[key] = true; moreSeen[key] = count;
     return fold(key, title, right).replace('class="fold"', 'class="fold more3"') + (folds[key] ? html : "");
   };
-  const worst = wr.len)FBPAGE",
-    R"FBPAGE(gth ? Math.round(Math.min(...wr.map((r) => r.cond))) : null;
+  const worst = wr.length ? Math.round(Math.min(...wr.map((r) => r.cond))) : null;
   return part("works", "Road works", wj, [wj ? n(wj, "job") : "no job", worst != null ? `worst road ${worst}%` : ""].filter(Boolean).join(" · "), worksHtml())
     + part("rolls", "Rolling roads", rj, rj ? n(rj, "job") : "no job", rollsHtml());
 }
@@ -4171,7 +4542,8 @@ function worksHtml() {
     h += `<div class="btns">${run ? `<button class="btn" data-gact="grade.stop">&#x25A0; Stop</button>` : `<button class="btn go" data-gact="grade.start" ${j.dozer && (j.feed ? j.dig : j.road) ? "" : "disabled"}>&#x25B6; ${j.feed ? "Feed the face" : (j.clear ? "Clear trees on" : "Grade") + (road ? " " + esc(road.name) : "")}</button><button class="btn" data-gact="grade.delete">Delete</button>`}</div></div>`;
   }
   const hasDig = S.places.some((p) => p.kind === "dig");
-  h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button><button class="btn" data-gnew="feed" ${dozers.length && hasDig ? `title="A dozer pushes material up to a loader's dig face"` : `disabled title="Needs a dozer and a dig place"`}>+ Feed a dig face</button><button class="btn" data-gnew="clear" ${dozers.length ? `title="A dozer knocks down the trees standing on a road"` : `disabled title="No dozer on the site"`}>+ Clear trees</button></div>`;
+  h += `<div class="btns" style="margin-top:8px"><button class="btn" data-gnew="1" ${dozers.length ? "" : "disabled title='No dozer on the site'"}>+ Grading job</button><button class="btn" data-gnew="feed" ${dozers.length && hasDig ? `title="A dozer pushes material up to a loader's di)FBPAGE",
+    R"FBPAGE(g face"` : `disabled title="Needs a dozer and a dig place"`}>+ Feed a dig face</button><button class="btn" data-gnew="clear" ${dozers.length ? `title="A dozer knocks down the trees standing on a road"` : `disabled title="No dozer on the site"`}>+ Clear trees</button></div>`;
   h += `<div class="muted" style="margin-top:4px">A dozer grades the road in passes side by side, blade down going along and up between passes. Check its blade first in the controls lab (select it, Controls lab, Blade down).</div></div>`;
   return h;
 }
@@ -4179,7 +4551,7 @@ function worksHtml() {
 const rollers = () => S.machines.filter((m) => m.roller && m.kind !== "person");
 async function newRoll(roller, road) {
   const r = await api("roll.set", { roller: roller || (rollers()[0] || {}).name || "", road: road || 0 });
-  if (r.ok) { folds["roll" + r.id] = true; setTab("jobs"); }
+  if (r.ok) { folds["roll" + r.id] = true; openWorks("r" + r.id); }
 }
 function rollsHtml() {
   const list = S.rolls || [], roads = allRoads().filter((r) => !r.old && r.pts.length > 1).sort(byLabel((r) => r.label));
@@ -4208,8 +4580,7 @@ function rollsHtml() {
       h += `<span>Speed</span><span class="field">${num("speed", j.speed, 0.5, 1, 12, 50)} <span class="muted">km/h</span></span>`;
       h += `<span>Width</span><span class="field">${num("width", j.width || "", 0.5, 0, 20, 50)} <span class="muted">m; empty: 4.5 one lane, 8 two</span></span>`;
       h += `<span>Drum</span><span class="field">${num("drum", j.drum, 0.1, 0.8, 4, 50)} <span class="muted">m wide; overlap</span> ${num("overlap", j.overlap, 0.1, 0, 1, 46)} <span class="muted">m</span></span>`;
-      h += `<span>Pieces of</span><sp)FBPAGE",
-    R"FBPAGE(an class="field">${num("bayLen", j.bayLen, 5, 20, 300, 50)} <span class="muted">m: trucks wait one pass at most</span></span>`;
+      h += `<span>Pieces of</span><span class="field">${num("bayLen", j.bayLen, 5, 20, 300, 50)} <span class="muted">m: trucks wait one pass at most</span></span>`;
       const vib = (S.settings || {}).vibInput >= 0;
       h += `<span>Vibration</span><span class="field"><label><input type="checkbox" data-rf="vibrate" ${j.vibrate ? "checked" : ""} ${vib ? "" : "disabled"}> on during passes</label></span></div>`;
       if (!vib) h += `<div class="note">The drum vibration input of the game's compactor is <b>not known yet</b>, so nothing is written for it. Find it in the controls lab (sit in the compactor, switch vibration on and off, see which line turns red), then set it under Settings, Rollers.</div>`;
@@ -4295,7 +4666,8 @@ function placesHtml() {
     if (open) h += list.length ? list.map((o) => row(o).replace('class="row p3"', `class="row p3 ${isSel(type, o.id) ? "sel" : ""}"`)).join("") : `<div class="muted" style="padding:0 4px 4px">${none}</div>`;
   };
   for (const [k, title] of GROUPS3) group(k, title, S.places.filter((p) => p.kind === k).sort(byLabel((p) => p.name)), "place", placeRow3, placeCard);
-  group("sites", "Ore sites", [...(S.sites || [])].sort(byLabel((s) => s.name)), "site", siteRow3, siteCard);
+  group("sites", "Ore sites", [...(S.sit)FBPAGE",
+    R"FBPAGE(es || [])].sort(byLabel((s) => s.name)), "site", siteRow3, siteCard);
   group("keepout", "Keep-out zones", [...keepOuts()].sort(byLabel((k) => k.name)), "keepout", koRow, koCard);
   group("drawn", "Roads on the board", roads.filter((r) => !isStaked(r)), "road", roadRow3, roadCard, "None yet. Draw one (R), record one by driving it (right-click a machine), or copy a staked one to edit it.");
   group("staked", "Roads staked in the game", roads.filter(isStaked), "road", roadRow3, roadCard, "None yet. Stake one in the game with grade sticks.");
@@ -4335,8 +4707,7 @@ function bindPlaces3(P) {
   P.querySelectorAll("[data-fauto]").forEach((el) => (el.onclick = () => api("place.set", { id: +el.dataset.fauto, h: null })));
   if (ui.sel && ui.sel.type === "road" && P.querySelector(".rw")) { const r = roadById(ui.sel.id); if (r) bindRoadWork(P, r); }
   P.querySelectorAll("[data-showr3]").forEach((el) => (el.onclick = () => { const r = roadById(ui.sel.id); if (r) showRoad(r); }));
-  P.querySelectorAll(".card.p3 h4 input").forEach((el) => (el.onkeydown = (e) => { if (e.key === "Ent)FBPAGE",
-    R"FBPAGE(er") el.blur(); }));
+  P.querySelectorAll(".card.p3 h4 input").forEach((el) => (el.onkeydown = (e) => { if (e.key === "Enter") el.blur(); }));
 }
 // what the ground is like where a place stands (the mod looks: slope, water, trees, drops), and a button to a better spot
 function groundNote(p) {
@@ -4395,7 +4766,8 @@ function roadWorkList(r) {
 function roadWorkHtml(r) {
   if (r.old) return "";
   const list = roadWorkList(r), cond = ((S.works || {}).roads || []).find((x) => x.road === r.id), d = rwOf(r), mine = fleetMine();
-  let h = `<div class="rw" data-k="rw"><h5>Road work${cond ? ` <span class="rw-c" title="From haul traffic, trucks' speed and the road's surface"><i style="--w:${Math.round(cond.cond)}%;--c:${condColor(Math.round(cond.cond))}"></i>${Math.round(cond.cond)}%${cond.trees ? ` · ${cond.trees} tree${cond.trees === 1 ? "" : "s"}` : ""}</span>` : ""}</h5>`;
+  let h = `<div class="rw" data-k="rw"><h5>Road work${cond ? ` <span class="rw-c" title="From haul traffic, trucks' speed and the road's surface"><i style="--w:${Math.round(cond.cond)}%;--c:${condColor(Math.round(cond.cond))}"></i>${Math.round(cond.cond)}%${cond.trees ? ` · ${cond.trees} tree${cond.trees)FBPAGE",
+    R"FBPAGE( === 1 ? "" : "s"}` : ""}</span>` : ""}</h5>`;
   list.forEach((w, i) => { h += `<div class="rw-j ${w.on ? "on" : ""}"><span class="dot" style="background:${w.who && machine(w.who) ? hueOf(machine(w.who)) : "var(--ink3)"}"></span><span class="grow"><b>${esc(w.name)}</b> <span class="muted">${esc(w.who ? nice(w.who) + " · " : "")}${esc(fleetNames(w.what))}</span></span><button class="btn sm" data-rwopen="${i}">Open</button>${w.stop && mine ? `<button class="btn sm" data-rwstop="${i}">&#x25A0; Stop</button>` : ""}</div>`; });
   if (!mine) return h + `</div>`;
   const dozers = S.machines.filter((m) => m.kind === "dozer"), roll = rollers(), who = d.mode === "roll" ? roll : dozers;
@@ -4436,8 +4808,7 @@ async function startRoadWork(r, d) {
   }
   if (d.mode === "regrade") {
     const old = (S.regrades || []).find((g) => g.road === r.id && g.machine === d.who && !g.active);
-    const q = await api("regrade.set", { ...(old ? { id: old.id } : {}), machine: d.who, road: r.id, s0: d.s0 || 0, s1: d.s1 === "" ? -1 : +d.s1, gradeGroup: +d.group, depth: d.depth || 0, crown: !!d.crown, tol: (d.to)FBPAGE",
-    R"FBPAGE(l || 8) / 100, maxRounds: d.rounds || 5 }); if (!q.ok) return;
+    const q = await api("regrade.set", { ...(old ? { id: old.id } : {}), machine: d.who, road: r.id, s0: d.s0 || 0, s1: d.s1 === "" ? -1 : +d.s1, gradeGroup: +d.group, depth: d.depth || 0, crown: !!d.crown, tol: (d.tol || 8) / 100, maxRounds: d.rounds || 5 }); if (!q.ok) return;
     const id = old ? old.id : q.id; if ((await api("regrade.start", { id })).ok) toast("Regrading… the log says how it goes"); else if (!old) gone("regrade.del", id); return;
   }
   const clear = d.mode === "clear", old = ((S.works || {}).jobs || []).find((j) => !j.feed && j.road === r.id && !!j.clear === clear && !j.active);
@@ -4445,8 +4816,8 @@ async function startRoadWork(r, d) {
   const id = old ? old.id : q.id; if ((await api("grade.start", { id })).ok) toast(clear ? "Clearing started" : "Grading started"); else if (!old) gone("grade.delete", id);
 }
 // the road works' card in Jobs, opened at one of its jobs
-function openWorks(key) { folds[key[0] === "g" ? "works" : "rolls"] = true; setTab("jobs"); requestAnimationFrame(() => { const el = $("pane").querySelector(key[0] === "g" ? `[data-gjob="${key.slice(1)}"]` : `[data-roll="${key.slice(1)}"]`); if (el) { el.scrollIntoView({ block: "nearest" }); flashEl(el); } }); }
-function openJob(id) { setTab("jobs"); requestAnimationFrame(() => { const el = $("pane").querySelector(`[data-job="${id}"]`); if (el) { el.scrollIntoView({ block: "nearest" }); flashEl(el); } }); }
+function openWorks(key) { if (ui.ws !== "run") setWs("run"); select({ type: key[0] === "g" ? "works" : "rolls", id: key[0] === "g" ? "works" : "rolls" }); sheet("insp"); requestAnimationFrame(() => { const el = $("insp").querySelector(key[0] === "g" ? `[data-gjob="${key.slice(1)}"]` : `[data-roll="${key.slice(1)}"]`); if (el) { el.scrollIntoView({ block: "nearest" }); flashEl(el); } }); }
+function openJob(id) { if (ui.ws === "settings") setWs("run"); select({ type: "job", id }); sheet("insp"); requestAnimationFrame(() => { const el = $("insp").querySelector(`[data-job="${id}"]`); if (el) { el.scrollIntoView({ block: "nearest" }); flashEl(el); } }); }
 function openRoadWork(w) { if (w.road && roadById(w.road)) { const r = roadById(w.road); rwOf(r).mode = w.machine ? "regrade" : w.clear ? "clear" : "grade"; select({ type: "road", id: r.id }); } else openWorks("g" + w.id); }
 const flashEl = (el) => { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); };
 function roadCard(r) {
@@ -4503,7 +4874,8 @@ const SETTING_GROUPS = [
     ["tipRoll", "Shake roll", "m", 0.5, 0.5, 6, 4, "How far a truck rolls forward at most while it shakes its body empty, and lowers it rolling forward. Into a hopper or over an edge half a metre at most, so the tail stays over it."]]],
   ["Road works", [
     ["gradeSpeed", "Grading speed", "km/h", 0.5, 1, 12, 5, "A dozer's speed with its blade on the ground, grading or regrading."],
-    ["bladeWidth", "Blade width", "m", 0.1, 1.5, 8, 3.6, "How wide one pass is. A wider road takes more passes, each overlapping the last a little."],
+    ["bladeWidth", "Blade width", "m", 0.1, 1.5, 8, 3.6, "How wide one pass is. A wider road takes more p)FBPAGE",
+    R"FBPAGE(asses, each overlapping the last a little."],
     ["bladeSeconds", "Blade up or down in", "s", 0.5, 0.5, 10, 2.5, "How long the blade input is held to lift it fully. Lowering takes a little longer, so that it reaches the ground."],
     ["gradeEveryTrips", "Worn out after", "trips", 5, 5, 500, 40, "Haul trips over a road's whole length before it counts as worn out. Upkeep jobs come back before that."],
     ["feedBelow", "Feed the face below", "m", 0.1, 0.3, 8, 1.5, "A dozer feeding a dig face waits while the pile there already stands this high over the loader's ground."],
@@ -4550,8 +4922,7 @@ function settingsHtml() {
       let b = `<div class="set-g">`;
       for (const q of rows) {
         const [k, name, unit, step, lo, hi, def] = q;
-        b += `<div class="set-r ${settingOff(k, def) ? "ch" : ""}" data-k="s:${k}"><div class="set-l"><label for="set-${k}">${name}</label><input type="number" id="set-${k}" step="${step}" min="${lo}" max="${hi}" value="${+(+s[k]).toFixed(2)}" data-set="${k}"><span class="u">${unit}</span></div><p>${settingNote(q)}</p>)FBPAGE",
-    R"FBPAGE(</div>`;
+        b += `<div class="set-r ${settingOff(k, def) ? "ch" : ""}" data-k="s:${k}"><div class="set-l"><label for="set-${k}">${name}</label><input type="number" id="set-${k}" step="${step}" min="${lo}" max="${hi}" value="${+(+s[k]).toFixed(2)}" data-set="${k}"><span class="u">${unit}</span></div><p>${settingNote(q)}</p></div>`;
       }
       if (title === "Rollers" && s.vibInput != null) b += `<div class="set-r" data-k="s:vib"><div class="set-l"><label for="set-vib">Drum vibration input</label><select id="set-vib" data-vibin="1"><option value="-1">not known: nothing written</option>${Array.from({ length: 16 }, (_, i) => i).filter((i) => ![0, 1, 4, 5, 12, 13].includes(i)).map((i) => `<option value="${i}" ${s.vibInput === i ? "selected" : ""}>+${(i * 4).toString(16).toUpperCase().padStart(2, "0")}</option>`).join("")}</select></div><p>The game's compactor switches its drum vibration with an input nobody has found yet. Find it in the controls lab: sit in the compactor, switch vibration on and off, and note the line that turns red. Then pick that line here. <span class="rng">Normally: not known.</span></p></div>`;
       h += grp(title, title, off ? `${off} changed` : rows.map((q) => q[1]).slice(0, 2).join(", ").toLowerCase() + (rows.length > 2 ? "…" : ""), b + `</div>`);
@@ -4581,14 +4952,14 @@ function settingsFilter(B) {
   let none = B.querySelector(".set-none"); if (f && !n && !none) { none = document.createElement("div"); none.className = "set-none"; none.dataset.k = "none"; B.append(none); }
   if (none) { if (f && !n) none.textContent = `No setting matches “${setFind.trim()}”.`; else none.remove(); }
 }
-function openSettings(at) {
-  helpShow("settings", `${helpTop("Settings")}<input type="search" class="fl-find" id="setFind" placeholder="Find a setting" title="Find (/)" aria-label="Find a setting" autocomplete="off" spellcheck="false"><div class="set-in" id="setBody"></div>`, true); $("modalBox").classList.add("setbox");
-  setFind = ""; $("setFind").oninput = (e) => { setFind = e.target.value; renderSettings(true); };
-  setDrawn = ""; renderSettings(true);
+function openSettings(at) {   // Settings is a workspace now: key 3 (4 too, as before)
+  setWs("settings");
   if (at === "people") { setOpen.sharing = true; renderSettings(true); const el = $("peopleSec"); if (el) el.scrollIntoView({ block: "start" }); }
 }
+$("setFind").oninput = (e) => { setFind = e.target.value; renderSettings(true); };
+$("setFind").onkeydown = (e) => { if (e.key === "Escape" && e.target.value) { e.stopPropagation(); e.target.value = ""; setFind = ""; renderSettings(true); } };
 function renderSettings(force) {
-  const B = $("setBody"); if (helpAt !== "settings" || !B) return;
+  const B = $("setBody"); if (ui.ws !== "settings" || !B) return;
   if (!force && B.contains(document.activeElement) && editing(document.activeElement)) return;   // a number being typed stays
   const h = settingsHtml(); if (!force && h === setDrawn) return; setDrawn = h;
   if (!B.firstChild) B.innerHTML = h; else { const t = document.createElement("template"); t.innerHTML = h; keyedPatch(B, t.content); }
@@ -4600,12 +4971,13 @@ function bindSettings(P) {
   P.querySelectorAll("[data-setdef]").forEach((el) => (el.onclick = () => resetSettings(el.dataset.setdef)));
   P.querySelectorAll("[data-setreset]").forEach((el) => (el.onclick = () => resetSettings()));
   P.querySelectorAll("[data-setundo]").forEach((el) => (el.onclick = undoReset));
-  P.querySelectorAll("[data-guideshow]").forEach((el) => (el.onclick = () => { closeModal(); guideShow(); }));
+  P.querySelectorAll("[data-guideshow]").forEach((el) => (el.onclick = () => { setWs("run"); guideShow(); }));
   P.querySelectorAll("[data-sgrp]").forEach((el) => (el.ontoggle = () => { if (!setFind.trim()) setOpen[el.dataset.sgrp] = el.open; }));
-  P.querySelectorAll("[data-theme-pick]").forEach((el) => (el.onchange = () => { setTheme(el.value); renderSettings(true); markDirty(); }));
+  P.querySelectorAll("[data-theme-pick]").forEach((el) => (el.onchange = () => { setTheme(el.value); themeChanged(); }));
   P.querySelectorAll("[data-flip]").forEach((el) => (el.onchange = () => { ui.flip = el.checked; localStorage.fbFlip = ui.flip ? "1" : "0"; markDirty(); }));
-  P.querySelectorAll("[data-labels]").forEach((el) => (el.onchange = () => { ui.labels = el.checked; localStorage.fbLabels = ui.labels ? "1" : "0"; markDirty(); }));
+  P.querySelectorAll("[data-labels]").forEach((el) => (el.onchange = () => { ui.labels = el.checked; localStorage.fbLabels = ui.labels ? "1" : "0"; $("bLabels").classList.toggle("on", ui.labels); markDirty(); }));
   P.querySelectorAll("[data-help]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); openHelp(el.dataset.help); }));
+  P.querySelectorAll("[data-wsgo]").forEach((el) => (el.onclick = () => setWs(el.dataset.wsgo)));
   P.querySelectorAll("[data-clear]").forEach((el) => (el.onclick = () => { const n = planCount(); if (!n) { toast("The plan is empty already"); return; } if (confirm(`Clear ${n}? Running jobs stop. This can't be undone: save a copy first if you may want it back.`)) api("plan.clear").then((r) => r.ok && toast("The plan is cleared")); }));
   P.querySelectorAll("[data-import]").forEach((el) => (el.onchange = async () => {
     const f = el.files[0]; if (!f) return;
@@ -4613,7 +4985,8 @@ function bindSettings(P) {
     try { JSON.parse(text); } catch (e) { toast(`${f.name} is not a plan file`, true); return; }
     if (n && !confirm(`Load ${f.name}? It takes the place of the plan you have now (${n}) and of the driving settings.`)) return;
     try { r = await (await fetch("/api/plan", { method: "POST", headers: { "X-Fleet-Board": "1" }, body: text })).json(); } catch (e) { toast("Not connected to the game", true); return; }
-    toast(r.ok ? "Plan loaded" : "Could not load it: " + r.error, !r.ok); needFull = true; if (r.ok) view.fitted = false;
+    toast(r.ok ? "Plan loaded" : "Could not load it: " + r.error, !r.ok); needFull = true; if (r.ok) view.)FBPAGE",
+    R"FBPAGE(fitted = false;
   }));
   P.querySelectorAll("label[role=button]").forEach((el) => (el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); el.click(); } }));
   bindPeople(P);
@@ -4655,8 +5028,7 @@ function bindIn(P) {
     card.querySelectorAll("[data-jdel]").forEach((el) => (el.onclick = () => { if (confirm("Delete this job? Its trucks stop; its places stay.")) api("job.del", { id }); }));
   });
   P.querySelectorAll("[data-pname]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pname, name: el.value })));
-  P.querySelectorAll("[data-ph]").forEach((el) => (el.onchange = ())FBPAGE",
-    R"FBPAGE( => api("place.set", { id: +el.dataset.ph, h: +el.value })));
+  P.querySelectorAll("[data-ph]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.ph, h: +el.value })));
   bindPlaces3(P); bindSites(P);
   bindKeepOuts(P);   // keep-out zones' cards
   P.querySelectorAll("[data-better]").forEach((el) => (el.onclick = async () => { const p = placeById(+el.dataset.better), old = { id: p.id, x: p.x, z: p.z, h: p.h }, r = await api("place.better", { id: p.id }); if (r.ok) offerUndo(`${p.name} stands better now`, () => api("place.set", old)); }));
@@ -4729,8 +5101,9 @@ const HELP_KEYS = [
   ["Tools", [[KEY("V"), "Select and move"], [KEY("G"), "Send a machine to a point"], [KEY("D"), "Dig here"], [KEY("L"), "Load spot"], [KEY("U"), "Dump spot"], [KEY("P"), "Park place"], [KEY("R"), "Draw a road"], [KEY("A"), "Ore site: a loader digs out an area"], [KEY("O"), "One lane or two, for the road you draw or have selected"], [KEY("W"), "Waypoint: a point a job's trucks pass"], [KEY("E") + " " + KEY("X"), "Draw the selected place's way in, way out (" + KEY("B") + ": forwards or backing)"],
     [KEY("Enter"), "Finish the road"], [KEY("Backspace"), "Take the road's last point back"], [KEY("Esc"), "Cancel; pressed again, let go of what is selected"], [KEY("Del"), "Delete the selected place or road"]]],
   ["Map", [["Drag, or " + KEY("Space") + " and drag", "Move the map"], ["Wheel, or " + KEY("+") + " " + KEY("−"), "Zoom"], [KEY("0"), "Show everything"], [KEY("F"), "Follow the selected machine"], [KEY("T"), "Show where machines have driven"], ["Right-click", "Everything you can do at that spot, or with that machine"], [KEY("Shift") + " while turning", "Turn a place in steps of 15°"]]],
-  ["The selection", [[KEY("[") + " " + KEY("]"), "The machine before or after, as the Fleet list has them (on the map: the arrow keys)"], [KEY("S"), "Stop the selected machine"], [KEY("Space") + ", tapped", "Pause its job, or let it go on"], [KEY("N"), "The next machine that needs you"]]],
-  ["Panel", [[["1", "2", "3", "4"].map((k) => KEY(k)).join(" "), "Fleet, Jobs, Places & Roads, Settings"], [KEY("/"), "Find: a machine in Fleet, a place or road in Places & Roads, a setting in Settings"], [KEY("↑") + " " + KEY("↓"), "Walk the list, " + KEY("Enter") + " opens the row"], [KEY("?"), "This help"]]],
+  ["The selection", [[KEY("[") + " " + KEY("]"), "The machine before or after, as the Fleet list has)FBPAGE",
+    R"FBPAGE( them (on the map: the arrow keys)"], [KEY("S"), "Stop the selected machine"], [KEY("Space") + ", tapped", "Pause its job, or let it go on"], [KEY("N"), "The next machine that needs you"]]],
+  ["Workspaces and panels", [[["1", "2", "3"].map((k) => KEY(k)).join(" "), "Plan, Run, Settings"], [KEY("/"), "Find: a machine, place or road in the browser on the left, a setting in Settings"], [KEY("↑") + " " + KEY("↓"), "Walk the tree, " + KEY("Enter") + " opens the row, " + KEY("←") + " " + KEY("→") + " fold a group"], [KEY("?"), "This help"]]],
 ];
 const HELP = [
   ["start", "The short version", () => `<p>A live map of the site. Send machines where you want them, or set up a job: where to dig, where trucks load and tip, and which trucks run it.</p>
@@ -4757,8 +5130,7 @@ const HELP = [
     <p><b>Waypoints</b> ${KEY("W")}: points a job's trucks pass, in order, on the way to the load or the dump (set them in the job). Drag one to move it, drag its arrow to set the way trucks face there.</p>
     <p>A road marked <b>exact line</b> (its card, or right-click it) is driven exactly as drawn: no keeping right, no wandering. It is one lane.</p>`],
   ["safe", "Staying safe", () => `<p>Machines on jobs stop for people and for anything in their way.</p>
-    <p>Getting into a machine takes it ba)FBPAGE",
-    R"FBPAGE(ck from the board until you get out. (A setting lets the board go on driving it.)</p>
+    <p>Getting into a machine takes it back from the board until you get out. (A setting lets the board go on driving it.)</p>
     <p><b>STOP ALL</b> ${KEY("Shift", "Esc")} stops every job and brakes everything the board drives. It works at any moment, also while you type or read this.</p>
     <p>Machines move only when you send them or start a job. After a restart of the game your jobs are back, but stopped.</p>`],
   ["keys", "Keyboard and mouse", () => `<table class="hp-keys">${HELP_KEYS.map(([g, l]) => `<tr><th colspan="2">${g}</th></tr>` + l.map(([k, t]) => `<tr><td>${k}</td><td>${t}</td></tr>`).join("")).join("")}</table>`],
@@ -4842,7 +5214,8 @@ function guideSteps() {
   const loader = S.machines.some((m) => canLoad(m)), btn = (a, t, cls = "pri") => `<button class="btn sm ${cls}" data-g="${a}">${t}</button>`;
   return [
     { ok: !!guide.sent, t: "Send a machine somewhere", d: "Pick a machine, then click where it should go.", b: btn("send", "Pick a machine") },
-    { ok: dug, t: "Show a loader where to dig", d: loader ? "Press where the bucket should meet the pile and drag towards the pile. The board adds a job and a load spot." : "There is no loader on the site. A job can do without: make a load spot, and choose it in a new job's Setup.", b: loader ? btn("dig", "Dig here") : btn("load", "Make a load spot") + btn("newjob", "+ New job", "") },
+    { ok: dug, t: "Show a loader where to di)FBPAGE",
+    R"FBPAGE(g", d: loader ? "Press where the bucket should meet the pile and drag towards the pile. The board adds a job and a load spot." : "There is no loader on the site. A job can do without: make a load spot, and choose it in a new job's Setup.", b: loader ? btn("dig", "Dig here") : btn("load", "Make a load spot") + btn("newjob", "+ New job", "") },
     { ok: dump, t: "Make a dump spot", d: j ? `Press where a truck's front should stop to tip, and drag the way it drives in. It goes into ${jn}.` : "Where trucks tip. First the dig: that makes the job it goes into.", b: j ? btn("dump", "Make the dump spot") : "" },
     { ok: crew, t: "Put trucks on the job", d: j ? `They go round between the load spot and the dump spot of ${jn}.` : "First the dig: that makes the job.", b: j ? (free ? btn("add", `Add ${esc(nice(free.name))}`) : "") + btn("pick", "Pick on the map", free ? "" : "pri") : "" },
     { ok: !!guide.started, t: "Start the job", d: ready ? `The trucks of ${jn} set off as soon as you press it. STOP ALL stops them.` : "It needs a load spot, a dump spot and a truck first.", b: ready ? btn("start", `&#x25B6; Start ${jn}`, "go") + btn("jobs", "Open Jobs", "") : "" },
@@ -4888,8 +5261,7 @@ guideEl.onclick = (e) => {
   else if (j && a === "dump") { ui.pick = { job: j.id, field: "dump" }; setTool("dump"); setHint(`Press where the truck's front should stop to tip, drag the way it drives in. It goes into <b>${esc(j.name)}</b> · Esc to cancel`); }
   else if (j && a === "add") { const m = guideTruck(j); if (m) api("job.set", { id: j.id, addTruck: m.name }).then((r) => { if (r.ok) { toast(`${nice(m.name)} is on ${j.name}`); setTab("jobs"); } }); }
   else if (j && a === "pick") { setTab("jobs"); startPick(j.id, "truck"); }
-  else if (j && a === "start") api("job.start", { id: j.id }).then((r) => { if (r.ok) { toast(`${j)FBPAGE",
-    R"FBPAGE(.name} is running`); setTab("jobs"); } });
+  else if (j && a === "start") api("job.start", { id: j.id }).then((r) => { if (r.ok) { toast(`${j.name} is running`); setTab("jobs"); } });
   guideSave(); renderGuide();
 };
 setInterval(() => { if (!connected || document.hidden) renderGuide(); }, 1000);   // (with the game answering, each state renders it)
@@ -4982,7 +5354,8 @@ function siteCard(s) {
   let h = `<div class="card p3" data-key3="s${s.id}"><h4>${MARK3("site")}<input value="${esc(s.name)}" data-sname="${s.id}" maxlength="40" aria-label="name of this ore site" title="Click to rename it"></h4>`;
   h += `<div class="muted">The loader digs this area out point by point, the row nearest it first. A point is done when the ground over it has come down ${s.grade != null ? `to ${s.grade} m` : `${s.depth} m`}, or after ${s.loads} truckload${s.loads === 1 ? "" : "s"} from it.</div><div class="kv">`;
   h += `<span>Dug by</span><span class="fx"><select data-sjob="${s.id}" aria-label="the job that digs it" style="max-width:100%"><option value="0">no job</option>${S.jobs.map((q) => `<option value="j${q.id}" ${j && q.id === j.id ? "selected" : ""}>${esc(q.name)}${q.loader ? " · " + esc(nice(q.loader)) : ""}</option>`).join("")}${loaders.map((m) => `<option value="l${esc(m.name)}">${esc(nice(m.name))} (a new job)</option>`).join("")}</select></span>`;
-  h += `<span>Progress</span><span>${esc(siteProgress(s))}${s.down != null && s.cur >= 0 && s.cur < s.cells.length ? ` · ground ${s.down.toFixed(1)} m down` : ""}${s.cur >= 0 && s.cur < s.cells.length && s.loadsAt ? ` · ${s.loadsAt} load${s.loadsAt === 1 ? "" : "s"} from it` : ""}</span>`;
+  h += `<span>Progress</span><span>${esc(siteProgress(s))}${s.down != null && s.cur >= 0 && s.cur < s.cells.length ? ` · ground ${s.down.toFixed(1)} m down` : ""}${s.cur >= 0 && s.cur < s.cells.length && s.loadsAt ? ` · ${s.loadsAt} load${s.loadsAt ===)FBPAGE",
+    R"FBPAGE( 1 ? "" : "s"} from it` : ""}</span>`;
   h += `<span>Digs facing</span><span class="fx"><input type="number" step="5" value="${s.h.toFixed(0)}" data-sh="${s.id}" style="width:62px" aria-label="digs facing, degrees">° <span class="muted">${facing(s.h)}</span><button class="btn sm" data-sturn="90" title="Dig it the other way across">Turn 90°</button></span>`;
   h += `<span>Points</span><span class="field"><input type="number" min="2" max="50" step="1" value="${+s.step.toFixed(1)}" data-sf="step" style="width:62px" aria-label="metres between dig points"> <span class="muted">m apart · ${s.cells.length} points</span></span>`;
   h += `<span>Dig down</span><span class="field"><input type="number" min="0.2" max="20" step="0.1" value="${s.depth}" data-sf="depth" style="width:62px" aria-label="metres to dig down at each point"> <span class="muted">m at each point</span></span>`;
@@ -5028,8 +5401,7 @@ function waitStart(p, slot) {   // slot: the one to move; none: a new one
   if (!waitOk(p)) { toast("Waiting spots are for load and dump places: select one first", true); return; }
   if (!iManage()) return;
   const n = (p.waits || []).length; if (slot == null) slot = n;
-  if (slot >= WAIT_MAX) { toa)FBPAGE",
-    R"FBPAGE(st("A place has three waiting spots at most", true); return; }
+  if (slot >= WAIT_MAX) { toast("A place has three waiting spots at most", true); return; }
   select({ type: "place", id: p.id }); setTool("wait");
   ui.wait = { place: p.id, slot }; PLACE_COLOR.wait = PLACE_COLOR[p.kind]; KIND3.wait = `Waiting spot${slot ? " " + (slot + 1) : ""} for ${esc(p.name)}`;
   setHint(); markDirty();
@@ -5125,7 +5497,8 @@ function bindWait(P) {
   P.querySelectorAll("[data-wset]").forEach((el) => (el.onclick = () => { const p = sel(), i = +el.dataset.wset; if (p) waitStart(p, i < 0 ? null : i); }));
   P.querySelectorAll("[data-wrot]").forEach((el) => (el.onclick = () => { const p = sel(), [i, by] = el.dataset.wrot.split(":").map(Number); if (p) waitTurn(p, i, by); }));
   P.querySelectorAll("[data-wclr]").forEach((el) => (el.onclick = () => { const p = sel(); if (p) waitClear(p, +el.dataset.wclr); }));
-  P.querySelectorAll("[data-wshow]").forEach((el) => (el.onclick = () => { const p = sel(), q = p && (p.waits || [])[+el.dataset.wshow]; if (q) centerOn(q[0], q[1]); }));
+  P.querySelectorAll("[data-wshow]").forEach((el) => (el.onclick = () => { const p = sel(), q = p && (p.waits || [])[+el.dataset.wshow]; if (q) cent)FBPAGE",
+    R"FBPAGE(erOn(q[0], q[1]); }));
 }
 
 // ======================================================================================================== drawn ways (manual.cpp)
@@ -5197,8 +5570,7 @@ function manualKey(k, e) {   // true: taken
 function mpArrowsAlong(pts, col) {   // which way it is driven, every 40 px or so
   const q = pts.map((p) => toS(p[0], p[1])); let at = 20;
   for (let i = 1; i < q.length; i++) {
-    const [ax, ay] = q[i - 1], [bx, by] = q[i], d = Math.hypot(bx - ax, by -)FBPAGE",
-    R"FBPAGE( ay); if (!d) continue;
+    const [ax, ay] = q[i - 1], [bx, by] = q[i], d = Math.hypot(bx - ax, by - ay); if (!d) continue;
     for (; at < d; at += 46) { const x = ax + (bx - ax) * at / d, y = ay + (by - ay) * at / d, dx = (bx - ax) / d, dy = (by - ay) / d; cx.beginPath(); cx.moveTo(x + dx * 5, y + dy * 5); cx.lineTo(x - dx * 4 - dy * 4, y - dy * 4 + dx * 4); cx.lineTo(x - dx * 4 + dy * 4, y - dy * 4 - dx * 4); cx.closePath(); cx.fillStyle = col; cx.fill(); }
     at -= d;
   }
@@ -5261,7 +5633,7 @@ function manualMove(d, e) {
   markDirty();
 }
 async function manualUp(d) {
-  if (d.kind === "mp-new") { const r = await api("way.set", { x: d.w0[0], z: d.w0[1], ...(d.h != null ? { h: d.h } : {}) }); if (r.ok) toast("Waypoint placed: add it to a job's way in Jobs", false, { ok: true }); return; }
+  if (d.kind === "mp-new") { const r = await api("way.set", { x: d.w0[0], z: d.w0[1], ...(d.h != null ? { h: d.h } : {}) }); if (r.ok) toast("Waypoint placed: add it to a job's way in the job's Route", false, { ok: true }); return; }
   if (d.kind === "mp-jr") { const g = ui.jrDrag; if (d.moved && g) await jrSet(g.job, g.leg, g.pts); ui.jrDrag = null; markDirty(); return; }
   if (!d.moved) return;
   if (d.kind === "mp-way") { const x = mpWay(d.id); await api("way.set", { id: d.id, x: x.x, z: x.z }); return; }
@@ -5296,7 +5668,8 @@ function manualPlaceItems(p) {   // more lines for a place's right-click menu
 }
 function manualRoadItem(r) { return { text: r.exact ? "Let trucks keep right on it again" : "Drive it exactly on its line", fn: () => api("road.set", { id: r.id, exact: !r.exact }) }; }
 // ---- the side panel
-function manualPlaceHtml(p) {
+function manualPlaceHtm)FBPAGE",
+    R"FBPAGE(l(p) {
   if (!mpPlaceOk(p)) return "";
   const line = (k, label, key) => { const pts = p[k]; const len = pts ? Math.round(runLen(pts)) : 0;
     return `<span>${label}</span><span class="fx">${pts ? `<span style="color:${MP[k]}">&#x25CF;</span> ${len} m, ${p[k + "Rev"] ? "backing" : "forwards"} <button class="btn sm" data-mpre="${k}">Redraw</button><button class="btn sm" data-mprev="${k}" title="Forwards, or backing along it (the line is then the one the back of the truck goes along)">${p[k + "Rev"] ? "Forwards" : "Backing"}</button><button class="btn sm" data-mpclr="${k}">Remove</button>` : `<span class="muted">its own way</span> <button class="btn sm" data-mpre="${k}">Draw <kbd>${key}</kbd></button>`}</span>`; };
@@ -5342,8 +5715,7 @@ function bindManualJob(card, id) {
 // trucks drive the line as drawn; the planner takes them from near its ends into the places (their ways in, backing in to a tip).
 // One lane unless marked two-lane. The tool: click along the way, double-click or Enter to finish, Backspace a point back, Esc
 // cancels. Its points: drag them, right-click one to delete it. The routes show on the map in the job's colour (layer Job routes).
-const JR_HUE = ["#d9480f", "#1c7ed6")FBPAGE",
-    R"FBPAGE(, "#2b8a3e", "#ae3ec9", "#c2255c", "#0c8599", "#5f3dc4", "#e67700"];
+const JR_HUE = ["#d9480f", "#1c7ed6", "#2b8a3e", "#ae3ec9", "#c2255c", "#0c8599", "#5f3dc4", "#e67700"];
 const jrHue = (j) => JR_HUE[((j && j.id) || 0) % JR_HUE.length];
 const jrLegName = { toDump: "to the dump", toLoad: "back to the load" };
 function jrEnds(j, leg) {   // the places a leg goes from and to
@@ -5457,7 +5829,8 @@ function jobRouteHtml(j) {
   if (r.toDump || r.toLoad) h += `<div class="field small" style="margin-top:4px;flex-wrap:wrap;gap:10px"><label title="The trucks come back along the route to the dump"><input type="checkbox" data-jrboth="1" ${r.both ? "checked" : ""}> same way both ways</label><label title="One lane: one way at a time on it, the others wait at its ends. Two lanes: each way keeps right of the line, and they pass on it"><input type="checkbox" data-jrtwo="1" ${r.twoLane ? "checked" : ""}> two lanes (they pass on it)</label><button class="btn sm" data-jrshow="1">Show it</button></div>`;
   for (const t of j.routeWarn || []) h += `<div class="need" style="margin-top:4px">${esc(t)}</div>`;
   // the ends: the places' own ways in and out (E, X on a place)
-  const pb = (p, k, label) => (p && mpPlaceOk(p) ? `<button class="btn sm" data-jrpath="${p.id}:${k}" title="${p[k] ? "Draw it again" : "Draw it"} (select the place, then ${k === "entry" ? "E" : "X"})"><span style="color:${MP[k]}">&#x25CF;</span> ${label} ${esc(p.name)}${p[k] ? " &#x2713;" : ""}</button>` : "");
+  const pb = (p, k, label) => (p && mpPlaceOk(p) ? `<button class="btn sm" data-jrpath="${p.id)FBPAGE",
+    R"FBPAGE(}:${k}" title="${p[k] ? "Draw it again" : "Draw it"} (select the place, then ${k === "entry" ? "E" : "X"})"><span style="color:${MP[k]}">&#x25CF;</span> ${label} ${esc(p.name)}${p[k] ? " &#x2713;" : ""}</button>` : "");
   const ends = [pb(load, "exit", "Way out of"), pb(dump, "entry", "Way in at"), pb(dump, "exit", "Way out of"), pb(load, "entry", "Way in at")].filter(Boolean).join("");
   if (ends) h += `<div class="btns" style="margin-top:6px">${ends}</div>`;
   return h;
@@ -5513,15 +5886,16 @@ function haulEnds(j, ms) {
     + `<div class="hl-track"><span class="hl-cap l"></span><span class="hl-cap r"></span></div>`
     + `<div class="hl-end r" title="${esc(j.name)}: ${tipN} tipped${rate != null ? `, ${rate.toFixed(1)} an hour` : ""}${j.paused ? " (paused)" : ""}"><span class="hl-a"><b>${esc(dName)}</b><i style="background:var(--dump)">TIP</i></span><span class="hl-k">${esc(r2)} · <span class="hl-rate">${rate != null ? rate.toFixed(1) : "–"}</span>/h${j.paused ? " · paused" : ""}</span></div>`;
 }
+$("haul").addEventListener("click", (e) => { if (e.target.closest("[data-newjob]")) newJob(); else if (e.target.closest("[data-hlopen]")) { const j = S.jobs[0]; if (j) openJob(j.id); } });
 function renderHaul() {
   const box = $("haul"); if (!box) return;
-  if (!connected) { if (STRIP_ONLY) { haulKey = ""; box.innerHTML = `<div class="hl-none">${everConnected ? "Lost the board: trying again…" : ")FBPAGE",
-    R"FBPAGE(Connecting to the board…"}</div>`; } return; }
+  if (!connected) { if (STRIP_ONLY) { haulKey = ""; box.innerHTML = `<div class="hl-none">${everConnected ? "Lost the board: trying again…" : "Connecting to the board…"}</div>`; } return; }
   const jobs = S.jobs.filter((j) => j.active && j.trucks && j.trucks.length);
-  const key = jobs.map((j) => j.id + ":" + j.trucks.join(",")).join("|");
+  const key = jobs.map((j) => j.id + ":" + j.trucks.join(",")).join("|") + "|" + (S.jobs.length ? 1 : 0);
   if (key !== haulKey) {
     haulKey = key;
-    box.innerHTML = jobs.length ? jobs.map((j) => `<div class="hl-row" data-hl="${j.id}"></div>`).join("") : STRIP_ONLY ? `<div class="hl-none">No haul job running</div>` : "";
+    box.innerHTML = jobs.length ? jobs.map((j) => `<div class="hl-row" data-hl="${j.id}"></div>`).join("") : STRIP_ONLY ? `<div class="hl-none">No haul job running</div>`
+      : `<div class="hl-none">${S.jobs.length ? "No haul job is running. Each running job gets a line here: its trucks between the load and the tip." : "No haul job yet. A haul job keeps trucks going between a load spot and a dump spot; its trucks show here as they go round."}${fleetMine() ? S.jobs.length ? `<button class="btn sm" data-hlopen="1">Open the jobs</button>` : `<button class="btn sm" data-newjob="1">New haul job</button>` : ""}</div>`;
   }
   for (const j of jobs) {
     const row = box.querySelector(`[data-hl="${j.id}"]`); if (!row) continue;
@@ -5536,11 +5910,12 @@ function renderHaul() {
       const p = haulPos(m); if (!p) continue; seen.add(m.name);
       const s = stateOf(m), r = m.run;
       let el = tr.querySelector(`[data-n="${CSS.escape(m.name)}"]`);
-      if (!el) { el = document.createElement("span"); el.className = "hl-t"; el.dataset.n = m.name; el.style.left = (p.f * w - 15) + "px"; el.addEventListener("click", () => { if (!STRIP_ONLY) showMachine(m.name); }); tr.appendChild(el); }
+      if (!el) { el = document.createElement("span"); el.className = "hl-t"; el.dataset.n = m.name; el.style.left = (p.f * w - 15) + "px"; el.addEventListener("click", () => { if (!STRIP_ONLY) showMachine(m.name); }); el.tabIndex = STRIP_ONLY ? -1 : 0; el.setAttribute("role", "button"); el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); el.click(); } }; tr.appendChild(el); }
       const bad = s.cls === "bad", wait = !bad && (s.cls === "wait" || (r.st !== "loading" && r.st !== "tipping" && r.st !== "lowering" && !p.idle && Math.abs(m.v || 0) < 0.3));
-      el.className = "hl-t " + (p.full ? "full up" : "dn") + (bad ? " bad" : wait ? " wait" : "") + (p.idle ? " idle" : "");
-      el.style.setProperty("--c", hueOf(m));
-      el.textContent = p.idle ? haulShort(m.name) : p.full ? haulShort(m.name) + " ▸" : "◂ " + haulShort(m.name);
+      const ms3 = machState(m), cls = "hl-t " + (p.full ? "full up" : "dn") + (bad ? " bad" : wait ? " wait" : "") + (p.idle ? " idle" : "") + (ui.sel && ui.sel.type === "machine" && ui.sel.id === m.name ? " sel" : "");
+      if (el.className !== cls) el.className = cls;
+      const inner = sdHtml(bad ? { c: "stuck", g: "!" } : wait ? { c: "wait", g: "Ⅱ", h: !p.full } : { ...ms3, h: !p.full }) + esc(haulShort(m.name));
+      if (el._in !== inner) { el._in = inner; el.innerHTML = inner; }
       el.title = `${nice(m.name)} · ${p.full ? "loaded" : "empty"} · ${s.full || s.text || r.st}${(r.why && !(s.full || "").includes(r.why)) ? "\n" + fleetCap(fleetNames(r.why)) : ""}`;
       put.push({ el, x: p.f * w, up: p.full });
       if (r.lanes && p.L > 0) for (const [a, b] of r.lanes) {   // one-lane stretches of its route, placed the same way the truck is
@@ -5566,7 +5941,7 @@ function renderHaul() {
   }
 }
 new ResizeObserver(resize).observe(cv); resize();
-setTool("select"); renderSide(true);
+setDock(); setWs(ui.ws, true); setTool("select"); renderSide(true); themeChanged();
 </script>
 </body>
 </html>
