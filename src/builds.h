@@ -36,6 +36,9 @@ struct Build {
     // the ground (survey.cpp): the grid in the site; the rest of these within the grid
     uint32_t grid, gW, gH, gCell, gOX, gOZ, gCells, gSurface, gWater;
     uint32_t materials, sticks, trees;                              // in the site
+    // a material's record in the site's list (survey.cpp): its size. The name ({char*, length}) at +0 and the price (float) at +C4
+    // on every build; 6b14b4017d86 on made the record 8 bytes longer (the game's code steps it by 0x178 where 25c710534b58 used 0x170).
+    uint32_t material;
 };
 inline constexpr Build BUILDS[] = {
     {   // game 0.2.0, staging 10 December 2026
@@ -45,7 +48,7 @@ inline constexpr Build BUILDS[] = {
         {0x1100, 0x1160}, {0x1280, 0x12E0}, {0x1020, 0x1080}, {0x1040, 0}, {0x1000, 0}, {0x1380, 0},
         0x10F57E9, 0xEE84C0,
         {0, 0}, 0,
-        0x3990, 0x9C, 0xA0, 0xAC, 0xBC, 0xC0, 0xE8, 0x118, 0x1A0, 0x31D8, 0x1610, 0x10AE8,
+        0x3990, 0x9C, 0xA0, 0xAC, 0xBC, 0xC0, 0xE8, 0x118, 0x1A0, 0x31D8, 0x1610, 0x10AE8, 0x170,
     },
     {   // game 0.2.0, Steam build 27345207, 13 December 2026
         "3c3449b46d64",
@@ -54,7 +57,7 @@ inline constexpr Build BUILDS[] = {
         {0x11E0, 0x1240}, {0x12A0, 0x1300}, {0x1040, 0x10A0}, {0x1040, 0}, {0x1020, 0}, {0x1400, 0},
         0x116010D, 0xF517C0,
         {0xF518D9, 0xF53BA0}, 0xCDD070,
-        0x3990, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x31D8, 0x1610, 0x10488,
+        0x3990, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x31D8, 0x1610, 0x10488, 0x170,
     },
     {   // game 0.2.0, Steam build 27366926, 13 December 2026
         "25c710534b58",
@@ -63,11 +66,11 @@ inline constexpr Build BUILDS[] = {
         {0x11E0, 0x1240}, {0x12A0, 0x1300}, {0x1040, 0x10A0}, {0x1040, 0}, {0x1020, 0}, {0x1400, 0},
         0x116014D, 0xF51800,
         {0xF51919, 0xF53BE0}, 0xCDD0B0,
-        0x3990, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x31D8, 0x1610, 0x10488,
+        0x3990, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x31D8, 0x1610, 0x10488, 0x170,
     },
     {   // game staging, Steam build of 19 December 2026 (exe 34386712 bytes). Every number paired from 25c710534b58's code (89% of it
         // pairs): the site moved +390..+750, machines' shared part +30, each type's frames +40 (+60 truck, compactor, people; dozer +760);
-        // materials, trees, control rows unchanged inside. Each type's slot 28 reads the frame given here. Not yet seen live.
+        // trees, control rows unchanged inside; a material 0x178 long, not 0x170 (found 19 Dec). Each type's slot 28 reads the frame given here. Not yet seen live.
         // The grid inside changed (found 19 Dec, the same as on 8bc760ee0dcf): W, H, cell, origin -18 (the game's height at a point,
         // exe+0xD40AD0, reads site+3A8C..3AB0 and the heights at site+3B10), cells -10 (exe+0x9045B0 falls back to grid+F0 + 32 a cell),
         // water +28 (4 reads of it at grid+1E0 behind a test of grid+210, as 25c710534b58 reads grid+1B8 behind grid+1E8).
@@ -77,7 +80,7 @@ inline constexpr Build BUILDS[] = {
         {0x1220, 0x1280}, {0x12E0, 0x1340}, {0x10A0, 0x1100}, {0x10A0, 0}, {0x1060, 0}, {0x1B60, 0},
         0x1219590, 0xFED680,
         {0xFED7A4, 0xFEFDD9}, 0xD60830,
-        0x39F0, 0x9C, 0xA0, 0xAC, 0xBC, 0xC0, 0xF0, 0x120, 0x1E0, 0x3238, 0x1650, 0x106A0,
+        0x39F0, 0x9C, 0xA0, 0xAC, 0xBC, 0xC0, 0xF0, 0x120, 0x1E0, 0x3238, 0x1650, 0x106A0, 0x178,
     },
     {   // game staging, Steam build 27535554 of 19 December 2026 afternoon (exe 34397464 bytes). Paired from 6b14b4017d86's code (51% pairs:
         // much was rebuilt); each number checked where its code pairs: the site +2C0 (tick +2D8, ground -78, materials -80); every
@@ -92,7 +95,7 @@ inline constexpr Build BUILDS[] = {
         {0x1240, 0x12A0}, {0x1300, 0x1360}, {0x10C0, 0x1120}, {0x10C0, 0}, {0x1080, 0}, {0x1B80, 0},
         0x11B3F88, 0xFAC0E0,
         {0xFAC204, 0xFAED43}, 0xD3DD70,
-        0x3978, 0x9C, 0xA0, 0xAC, 0xBC, 0xC0, 0xF0, 0x120, 0x1E0, 0x31B8, 0x1650, 0x10960,
+        0x3978, 0x9C, 0xA0, 0xAC, 0xBC, 0xC0, 0xF0, 0x120, 0x1E0, 0x31B8, 0x1650, 0x10960, 0x178,
     },
 };
 inline const Build* FindBuild(const char* id) {

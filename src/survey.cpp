@@ -22,7 +22,7 @@ namespace {
 // ---- 5c25db8fe242, measured in Kyle's game (December 2026) against the game's own debug dump
 // (what moves from build to build is in builds.h; these are the same in both builds there)
 constexpr size_t CELL = 32, CELL_IDS = 0x0C, CELL_THICK = 0x10;         // 4 layers: ids (low 5 bits), thicknesses
-constexpr size_t MATERIAL = 0x170, MAT_PRICE = 0xC4;
+constexpr size_t MAT_PRICE = 0xC4;   // a material's price; its record's size is the build's (Build::material)
 constexpr int STICK_AREAS = 10; constexpr size_t STICK = 24;
 constexpr size_t TREE = 736, TREE_STATE = 0xA4, TREE_X = 192, TREE_Z = 208;
 
@@ -190,6 +190,7 @@ bool Survey::Trees(uint64_t s) {
 
 bool Survey::Features(uint64_t s) {
     Json o = Json::Obj(), mats = Json::Arr(), roads = Json::Arr(); uint64_t v[2]; std::vector<std::string> names;
+    const uint64_t MATERIAL = build->material;
     if (Rd(s + build->materials, v) && (ListEnds(v, MATERIAL), v[1] > v[0]) && (v[1] - v[0]) % MATERIAL == 0 && (v[1] - v[0]) / MATERIAL <= 64)
         for (uint64_t a = v[0]; a < v[1]; a += MATERIAL) {
             uint64_t str[2]; char nm[48] = {}; float price = 0; Json m = Json::Obj();
