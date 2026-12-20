@@ -67,26 +67,32 @@ inline constexpr Build BUILDS[] = {
     },
     {   // game staging, Steam build of 19 December 2026 (exe 34386712 bytes). Every number paired from 25c710534b58's code (89% of it
         // pairs): the site moved +390..+750, machines' shared part +30, each type's frames +40 (+60 truck, compactor, people; dozer +760);
-        // grid, materials, trees, control rows unchanged inside. Each type's slot 28 reads the frame given here. Not yet seen live.
+        // materials, trees, control rows unchanged inside. Each type's slot 28 reads the frame given here. Not yet seen live.
+        // The grid inside changed (found 19 Dec, the same as on 8bc760ee0dcf): W, H, cell, origin -18 (the game's height at a point,
+        // exe+0xD40AD0, reads site+3A8C..3AB0 and the heights at site+3B10), cells -10 (exe+0x9045B0 falls back to grid+F0 + 32 a cell),
+        // water +28 (4 reads of it at grid+1E0 behind a test of grid+210, as 25c710534b58 reads grid+1B8 behind grid+1E8).
         "6b14b4017d86",
         0x154A0, 0x15698, 0x1589C, 0x15954, 0x153D0, 0x171E4, 0x15BA0, 0x247F0,
         30, 0xCD0, 0xCD4, 0xCD5, 0x5E9, 0x1088, 0x1200, 0x1120,
         {0x1220, 0x1280}, {0x12E0, 0x1340}, {0x10A0, 0x1100}, {0x10A0, 0}, {0x1060, 0}, {0x1B60, 0},
         0x1219590, 0xFED680,
         {0xFED7A4, 0xFEFDD9}, 0xD60830,
-        0x39F0, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x3238, 0x1650, 0x106A0,
+        0x39F0, 0x9C, 0xA0, 0xAC, 0xBC, 0xC0, 0xF0, 0x120, 0x1E0, 0x3238, 0x1650, 0x106A0,
     },
     {   // game staging, Steam build 27535554 of 19 December 2026 afternoon (exe 34397464 bytes). Paired from 6b14b4017d86's code (51% pairs:
         // much was rebuilt); each number checked where its code pairs: the site +2C0 (tick +2D8, ground -78, materials -80); every
         // machine type's frames +20 (each type's slot 30 reads the frame given here, +40); the step's calls as on 6b14 (same offsets
-        // in the step, same calls after them). Grid internals and control rows (E4) unchanged. Not yet seen live.
+        // in the step, same calls after them). Control rows (E4) unchanged. The grid inside as on 6b14b4017d86 (not as on 25c710534b58):
+        // the game's height at a point (exe+0xD17430) reads cell size site+3A24, origin +3A34/+3A38, W +3A14, H +3A18 and the heights
+        // at +3A98, z*W+x; a cell is 32 bytes at grid+F0 (exe+0x8F9FB0's fallback; thicknesses at +10, ids at +C, read so at
+        // exe+0xF2401E); the water at grid+1E0 (exe+0xD3DEF2, behind a test of grid+210). Not yet seen live.
         "8bc760ee0dcf",
         0x15760, 0x15958, 0x15B5C, 0x15C14, 0x15690, 0x174BC, 0x15E60, 0x24E30,
         30, 0xCD0, 0xCD4, 0xCD5, 0x5E9, 0x10A8, 0x1220, 0x1140,
         {0x1240, 0x12A0}, {0x1300, 0x1360}, {0x10C0, 0x1120}, {0x10C0, 0}, {0x1080, 0}, {0x1B80, 0},
         0x11B3F88, 0xFAC0E0,
         {0xFAC204, 0xFAED43}, 0xD3DD70,
-        0x3978, 0xB4, 0xB8, 0xC4, 0xD4, 0xD8, 0x100, 0x130, 0x1B8, 0x31B8, 0x1650, 0x10960,
+        0x3978, 0x9C, 0xA0, 0xAC, 0xBC, 0xC0, 0xF0, 0x120, 0x1E0, 0x31B8, 0x1650, 0x10960,
     },
 };
 inline const Build* FindBuild(const char* id) {
