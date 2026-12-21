@@ -32,9 +32,11 @@ static int PlayerPos(uintptr_t, double xyz[3]) { memcpy(xyz, g_player, sizeof g_
 static bool g_ghost = getenv("FB_GHOST") != nullptr;
 // FB_MP=1: a multiplayer game this one hosts, where player 1's game runs hauler_9 (see Remote below)
 static bool g_mp = getenv("FB_MP") != nullptr; static uintptr_t g_remote = 0;
-static int Session(int* p) { if (p) *p = 0; return g_ghost || g_mp ? 1 : 0; }
+// FB_BLIND=1: a mod loader that does not know this build (2.4.0 on 8bc760ee0dcf): it says "no session" and -2 for every machine
+static bool g_blind = getenv("FB_BLIND") != nullptr;
+static int Session(int* p) { if (p) *p = 0; return !g_blind && (g_ghost || g_mp) ? 1 : 0; }
 int32_t* g_owner = nullptr; uintptr_t* g_list = nullptr; size_t g_n = 0;   // whose game runs each machine
-static int Simulator(uintptr_t, uintptr_t m) { if (g_mp) return m == g_remote ? 1 : 0; for (size_t i = 0; i < g_n; i++) if (g_list[i] == m) return g_owner[i]; return -2; }
+static int Simulator(uintptr_t, uintptr_t m) { if (g_blind) return -2; if (g_mp) return m == g_remote ? 1 : 0; for (size_t i = 0; i < g_n; i++) if (g_list[i] == m) return g_owner[i]; return -2; }
 // the step's one call of the function that resets the run flags (exe+0xEE84C0): ML_TICK first, then the reset
 static uint8_t g_run[64]; static void (*g_hook)(uintptr_t) = nullptr;
 static void ResetPart(uintptr_t site) { ((void (*)(uintptr_t))g_tick)(site); memset(g_run, 0, sizeof g_run); }
@@ -128,7 +130,7 @@ int main(int argc, char** argv) {
         memcpy(site + 0x173A4, &t, 4);
         if (g_ghost) {   // the guest: on foot in front of hauler_2 (0-3 s), in dozer_1 (3-60 s, the figure stays put), out again beside it
             double s = t / 60.0; Mach& w = ms[guest];
-            if (s < 3) Figure(w, 33 + 0.4 * sin(s * 3), -30);
+            if (s < 3) Figure(w, 33 + 1.0 * sin(s * 3), -30);   // walks about a little first (a figure that moved counts for good in single player)
             else if (s < 60) { if (phase == 0) { phase = 1; g_owner[dozer] = 1; printf("t=%.0f the guest gets into dozer_1; their figure stays at (%.1f, %.1f)\n", s, w.x, w.z); } }
             else { if (phase == 1) { phase = 2; g_owner[dozer] = 0; printf("t=%.0f the guest gets out beside dozer_1\n", s); } Figure(w, -27 + 0.5 * sin(s), 22); }
         }
