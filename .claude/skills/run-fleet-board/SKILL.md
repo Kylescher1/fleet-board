@@ -27,8 +27,9 @@ node .claude/skills/run-fleet-board/driver.mjs <<'EOF2'
 open
 key Escape
 shot overview
-click [data-quick=dozer_2]
-mouse 1265 470
+click [data-m=dozer_2]
+key g
+mouse 961 401
 sleep 1500
 state machines
 shot dozer-sent
@@ -36,8 +37,8 @@ errors
 EOF2
 ```
 
-That opens the quarry, closes the welcome dialog, presses Dozer 2's **Send** in the Fleet list, clicks the Yard on the
-map (at 1440×900), then prints the machines. Dozer 2's `run` reads `"st":"to park","why":"driving to the point you
+That opens the quarry, closes the welcome dialog, selects Dozer 2 in the browser tree (Fleet group), presses **G**
+(Send), clicks the Yard on the map (at 1440×900, Run workspace), then prints the machines. Dozer 2's `run` reads `"st":"to park","why":"driving to the point you
 picked"`. Screenshots land in `/tmp/fleet-board-shots/NAME.png` (change it with `SHOTS=`). The exit code is 1 if any
 command failed or the page logged an unexpected console error.
 
@@ -49,7 +50,7 @@ is already running instead of starting fleet_sim; `cmd` is refused then).
 |---|---|
 | `open [#hash]` | load the page, wait until it shows content |
 | `shot NAME` | screenshot to `$SHOTS/NAME.png` |
-| `click SEL` | Playwright selector: `[data-quick=hauler_3]`, `text=Jobs`, `button:has-text("Start")` |
+| `click SEL` | Playwright selector: `[data-m=hauler_3]` (a tree row), `#ws [data-ws=plan]`, `[data-cmd=newjob]`, `button:has-text("Start")` |
 | `key K` / `type TEXT` | keyboard: `Escape`, `r` (Road tool), `g` (Send), `Control+z` |
 | `mouse X Y` / `mouse dbl X Y` | click / double-click at page coordinates (the map is a canvas: use this) |
 | `wait-text T` / `sleep MS` | wait for text (15 s) / wait |
@@ -87,8 +88,9 @@ are in the README's developer section (team, soak, goal, fill, stuck, roller, ..
 - **playwright-core 1.66 wants Chromium build 1259**; the cache had 1217. The driver falls back to any Chromium in
   `~/.cache/ms-playwright` (or `CHROME=/path/to/chrome`).
 - **The map is a canvas**: machines and places on it are not DOM elements. Use `mouse X Y` at their screen position (take
-  a `shot` first to find it), or select from the side panel, where rows carry `data-m=<machine>` and Send buttons
-  `data-quick=<machine>`.
+  a `shot` first to find it, or `eval toS(x, z)` plus the map's offset), or select from the browser tree on the left,
+  where rows carry `data-m=<machine>`, `data-p=<place id>`, `data-r=<road id>`, `data-tjob=<job id>`; then press `g`
+  to send. Workspaces: keys `1` Plan, `2` Run, `3` Settings.
 - **`web/index.html` is the page source**; `src/web_page.cpp` is generated from it by `make` (tools/embed.py). Edit
   the HTML, then rebuild fleet_sim.
 
