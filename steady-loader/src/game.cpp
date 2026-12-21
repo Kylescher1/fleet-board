@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -170,7 +171,7 @@ struct Unit {
 std::map<std::string, std::unique_ptr<Unit>> units;
 bool ownTick = false, broken = false;              // the step comes from this mod's own hooks (a loader that does not know the build); a fault there
 uintptr_t lastSite = 0; bool canStart = false, saidLost = false;
-struct Figure { double x = 0, z = 0; bool moved = false; };
+struct Figure { double x = 0, z = 0; bool moved = false, seated = false; double sx = 0, sz = 0; };   // seated: its player drives a machine (sx, sz: where it stood then)
 std::map<uintptr_t, Figure> figures;
 struct Still { V2 p; int n = 0; };
 std::map<uintptr_t, Still> still;
@@ -550,9 +551,22 @@ void TickSite(uintptr_t site) {
     // own test before it writes a machine's controls is owners[machine] == player). A loader that does not know this build cannot say
     // (it answers -2). A list that is not one entry a machine is not what we think it is: then nothing is known
     int myPlayer = 0; bool session = false; if (ml->version >= 5 && ml->Session) { int p = 0; if (ml->Session(&p)) { myPlayer = p; session = true; } }
-    uintptr_t ob = 0, oe = 0; bool owners = session && ListAt2(site + B->player + 4, 4, ob, oe) && oe > ob && (oe - ob) == n * 4;
+    uintptr_t ob = 0, oe = 0; const bool ownersOk = ListAt2(site + B->player + 4, 4, ob, oe) && oe > ob && (oe - ob) == n * 4;
+    // a loader that does not know this build (2.4.0 on 8bc760ee0dcf) says "no session" in one: then the game's own numbers say. This
+    // game's player number not 0 (a guest), or another player's game running anything (a guest's runs at least their figure)
+    const bool loaderSays = session;
+    if (!session && ownersOk) {
+        int p = RdOr<int>(site + B->player, 0); bool other = p > 0 && p < 256;
+        for (size_t i = 0; i < n && !other; i++) { int o = RdOr<int>(ob + 4 * i, 0); other = o > 0 && o < 256; }
+        if (other) { session = true; myPlayer = p > 0 && p < 256 ? p : 0; }
+    }
+    static bool saidSession = false;
+    if (session && !saidSession) { saidSession = true; ml->Log(MOD, "multiplayer: you are %s (player %d)%s", myPlayer ? "a guest" : "the host", myPlayer, loaderSays ? "" : ", told by the game's own list of who runs each machine (the mod loader does not know this build)"); }
+    if (!session) saidSession = false;
+    const bool simOk = loaderSays && ml->version >= 5 && ml->Simulator;   // the loader's per-machine answer, only where it knows the build
+    bool owners = session && ownersOk;
     auto ownerOf = [&](size_t i, uintptr_t m) {   // -1: not known
-        int o = owners ? RdOr<int>(ob + 4 * i, -1) : -1, l = ml->version >= 5 && ml->Simulator ? ml->Simulator(site, m) : -1; if (o > 255) o = -1;
+        int o = owners ? RdOr<int>(ob + 4 * i, -1) : -1, l = simOk ? ml->Simulator(site, m) : -1; if (o > 255) o = -1;
         return o < 0 ? (l < 0 ? -1 : l) : l >= 0 && l != o ? -1 : o;   // both known: they must agree
     };
 
@@ -571,6 +585,14 @@ void TickSite(uintptr_t site) {
     sc.seat = RdOr<int>(site + B->seat, -1);
     int64_t me = RdOr<int64_t>(site + B->figures, -1); if (me >= 0) me += RdOr<int>(site + B->player, 0);
     sc.onFoot = sc.seat < 0 || sc.seat == me; sc.placed = false; sc.me = {};
+    const int64_t figs = RdOr<int64_t>(site + B->figures, -1);
+    // the other players who drive a machine now (its game is theirs): each one's figure only marks where they got in
+    std::set<int> driving;
+    if (session && myPlayer == 0) for (size_t i = 0; i < n; i++) {
+        uintptr_t m = 0; if (!Rd(b + 8 * i, m) || !m) continue;
+        std::string nm = NameOf(m); if (nm.empty() || Begins(nm, "walker")) continue;
+        int who = ownerOf(i, m); if (who > 0) driving.insert(who);
+    }
 
     auto scanNonLoader = [&](size_t i, uintptr_t m, const std::string& nm) {
         alignas(32) double at[4] = {}; if (!CallPos(m, at) || !std::isfinite(at[0]) || !std::isfinite(at[2])) return;
@@ -590,6 +612,11 @@ void TickSite(uintptr_t site) {
             if ((int64_t)i == me) { if (sc.onFoot) { sc.people.push_back(p); sc.placed = true; sc.me = p; } continue; }
             Figure& f = figures.emplace(m, Figure{p.x, p.z, false}).first->second;
             if (Dist2(p, {f.x, f.z}) > 0.25) f.moved = true;              // a figure nobody uses never moves
+            int64_t k = figs >= 0 ? (int64_t)i - figs : -1;              // its player drives a machine: nobody stands there, unless it moves
+            if (k > 0 && k < 256 && driving.count((int)k)) {
+                if (!f.seated) { f.seated = true; f.sx = p.x; f.sz = p.z; }
+                if (Dist2(p, {f.sx, f.sz}) < 0.25) continue;
+            } else f.seated = false;
             int who = session ? ownerOf(i, m) : -1;                       // (but one that another player's game runs is a person, standing still or not)
             if (f.moved || (session && who != myPlayer && who >= 0)) sc.people.push_back(p);
             continue;

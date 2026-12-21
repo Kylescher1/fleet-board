@@ -407,13 +407,24 @@ void OnTick(uintptr_t site) {
     // playing with others: whose game runs each machine. From the game's own list: a loader that does not know this build
     // cannot say (it answers -2 for every machine). Not exactly one entry a machine: not what we think it is, so no answer
     uintptr_t ob = 0, oe = 0; const uint32_t OW = build->player + OWNERS_AFTER_PLAYER;
-    bool owners = session && ListAt2(site + OW, 4, ob, oe) && oe > ob && (oe - ob) == n * 4;
+    const bool ownersOk = ListAt2(site + OW, 4, ob, oe) && oe > ob && (oe - ob) == n * 4;
+    // A loader that does not know this build (2.4.0 on 8bc760ee0dcf) says "no session" in one and answers -2 for every machine:
+    // then the game's own numbers say. This game's player number not 0 (a guest), or another player's game running anything
+    // (each guest's game runs at least their own figure): playing with others. In single player both are all 0.
+    const bool loaderSays = session;
+    if (!session && ownersOk) {
+        int p = RdOr<int>(site + build->player, 0); bool other = p > 0 && p < 256;
+        for (size_t i = 0; i < n && !other; i++) { int o = RdOr<int>(ob + 4 * i, 0); other = o > 0 && o < 256; }
+        if (other) { session = true; myPlayer = p > 0 && p < 256 ? p : 0; snap.host = myPlayer == 0; }
+    }
+    const bool simOk = loaderSays && ml->version >= 5 && ml->Simulator;   // the loader's per-machine answer, only where it knows the build
+    bool owners = session && ownersOk;
     auto ownerOf = [&](size_t i, uintptr_t m) {   // -1: not known
-        int o = owners ? RdOr<int>(ob + 4 * i, -1) : -1, l = ml->version >= 5 && ml->Simulator ? ml->Simulator(site, m) : -1;
+        int o = owners ? RdOr<int>(ob + 4 * i, -1) : -1, l = simOk ? ml->Simulator(site, m) : -1;
         if (o > 255) o = -1;
         return o < 0 ? (l < 0 ? -1 : l) : l >= 0 && l != o ? -1 : o;   // both known: they must agree
     };
-    if (session && !saidOwners) { saidOwners = true; ml->Log(MOD, myPlayer ? "multiplayer: you are a guest (player %d): the board only watches, the host's board drives" : owners ? "multiplayer: you are the host (player %d): the board drives every machine no other player is using" : ml->version >= 5 && ml->Simulator ? "multiplayer: you are the host (player %d): the mod loader says whose machine is whose; the board drives those it says are yours" : "multiplayer: you are the host (player %d), but this build does not say whose machine is whose: the board drives none", myPlayer); }
+    if (session && !saidOwners) { saidOwners = true; ml->Log(MOD, myPlayer ? "multiplayer: you are a guest (player %d): the board only watches, the host's board drives" : owners ? (loaderSays ? "multiplayer: you are the host (player %d): the board drives every machine no other player is using" : "multiplayer: you are the host (player %d), told by the game's own list of who runs each machine (the mod loader does not know this build): the board drives every machine no other player is using") : simOk ? "multiplayer: you are the host (player %d): the mod loader says whose machine is whose; the board drives those it says are yours" : "multiplayer: you are the host (player %d), but this build does not say whose machine is whose: the board drives none", myPlayer); }
     if (!session) saidOwners = false;
 
     // the other players who drive a machine now: its game is theirs (sdk: "its driver's, the host's when nobody drives it").
@@ -437,7 +448,7 @@ void OnTick(uintptr_t site) {
             if ((int64_t)i == me) { if (!onFoot) continue; o.name = "walker_you"; placed = true; }
             else {
                 // a figure the game says is not on the site (a player who left, say) is nobody, wherever it was last
-                if (session && ml->version >= 5 && ml->Simulator && ml->Simulator(site, m) == -2) { figuresSeen.erase(m); continue; }
+                if (session && simOk && ml->Simulator(site, m) == -2) { figuresSeen.erase(m); continue; }
                 auto r = figuresSeen.emplace(m, Figure{c[0], c[2], false}); Figure& f = r.first->second;
                 if (std::hypot(c[0] - f.x, c[2] - f.z) > 0.5) f.moved = true;
                 // its player drives a machine: the figure only marks where they got in. Should it move all the same, it is somebody
