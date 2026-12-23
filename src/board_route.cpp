@@ -106,6 +106,8 @@ void Board::PumpNav() {
         // (a waiting spot is stood on nose first: a way that ends backing onto it was never backed, the truck stood at the end of the
         // forward part, 19 m from its spot, and was counted as at it)
         // (this truck, from where it is now: the spot is as good as ever for the others, and for it next time)
+        // (moving up the line it asks again, a few times: the one ahead is still pulling off. It stands where it was meanwhile, in the line)
+        if (a.ok && r.queueFor && r.queueSlot >= 0 && !a.path.backIn.empty() && r.movesUp && r.movesUpTries++ < 6) { r.ask = true; r.path = Path(); r.s = 0; continue; }
         if (a.ok && r.queueFor && r.queueSlot >= 0 && !a.path.backIn.empty()) {
             const Place* qp = FindPlace(r.queueFor); Log(0, "%s: could only back onto %s of %s from where it is: waits on the way in", r.name.c_str(), qp ? WaitName(*qp, r.queueSlot).c_str() : "the waiting spot", to.c_str());
             r.waitAgainAt = now + 60; r.queueFor = 0; r.queueSlot = -1; r.ask = true; r.path = Path(); r.s = 0; r.legWhy = "no way onto its waiting spot nose first, on to"; ReleaseLocks(r, true); continue;

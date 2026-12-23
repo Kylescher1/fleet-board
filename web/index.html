@@ -4383,6 +4383,13 @@ function jobSetupHtml(j, loaders, missing) {
   h += `</ol>`;
   if (j.loader) h += `<div class="field small" style="margin-top:8px"><span>Fill each truck with</span><input type="number" min="1" max="20" value="${j.buckets}" data-jf="buckets" aria-label="Buckets per truck" style="width:56px"><span>buckets</span></div>`;
   h += manualJobHtml(j);
+  // several load points for one dump: each is a job of its own (its loader, dig and load place), and they share their trucks
+  const mates = j.group ? S.jobs.filter((x) => x.group === j.group && x !== j) : [];
+  h += `<div class="field small" style="margin-top:8px;flex-wrap:wrap">`;
+  if (mates.length) h += `<span>Shares its trucks with ${mates.map((x) => `<a href="#" data-jmate="${x.id}">${esc(x.name)}</a>`).join(", ")}. An empty truck goes to the load point with the fewest trucks.</span>`;
+  h += `<button class="btn sm" data-jpoint="1" title="A second loader with its own dig and load place, for the same dump. The trucks are shared: each empty truck goes to the load point with the fewest trucks">Add a load point</button>`;
+  if (mates.length) h += `<button class="btn sm" data-junshare="1">Stop sharing trucks</button>`;
+  h += `</div>`;
   return h + `<div class="btns"><button class="btn danger sm" data-jdel="1">Delete this job</button></div>`;
 }
 // dig, load, dump side by side, each with who is there or on the way
@@ -4969,6 +4976,9 @@ function bindIn(P) {
     bindJobCard(card, id);
     card.querySelectorAll("[data-send]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); api("truck.send", { name: el.dataset.send }); }));
     card.querySelectorAll("[data-jact]").forEach((el) => (el.onclick = () => jobAct(id, el.dataset.jact)));
+    card.querySelectorAll("[data-jpoint]").forEach((el) => (el.onclick = async () => { const j = jobById(id); if (!j) return; const n = j.group ? S.jobs.filter((x) => x.group === j.group).length + 1 : 2; const r = await api("job.set", { group: id, name: `${j.name.replace(/ point \d+$/, "")} point ${n}`.slice(0, 40) }); if (r.ok) { toast("Load point added: give it a loader, a dig place and a load place, then Start it"); openJob(r.id); } }));
+    card.querySelectorAll("[data-junshare]").forEach((el) => (el.onclick = () => api("job.set", { id, group: 0 })));
+    card.querySelectorAll("[data-jmate]").forEach((el) => (el.onclick = (e) => { e.preventDefault(); openJob(+el.dataset.jmate); }));
     card.querySelectorAll("[data-jdel]").forEach((el) => (el.onclick = () => { if (confirm("Delete this job? Its trucks stop; its places stay.")) api("job.del", { id }); }));
   });
   P.querySelectorAll("[data-pname]").forEach((el) => (el.onchange = () => api("place.set", { id: +el.dataset.pname, name: el.value })));
