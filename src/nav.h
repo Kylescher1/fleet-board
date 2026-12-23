@@ -99,7 +99,7 @@ struct RouteAsk {
     struct Flow { V2 p, d; double start = 0, clear = 0; int who = 0; std::string name; };
     std::vector<Flow> flow; double flowWeight = 1;
 };
-struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; std::string note; std::string traffic; };   // note: worth a line in the log (manual.cpp); traffic: it took another road than the cheapest for who comes the other way (for the log)
+struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; std::string note, entryNote; std::string traffic; };   // note: worth a line in the log (manual.cpp); traffic: it took another road than the cheapest for who comes the other way (for the log)
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& net, const CostGrid& g);   // drives in forward, or backs in when only that can be done
 double WanderOf(const std::string& truck, int trip);       // -1..1: spread evenly over the trips, and each truck from another start
 

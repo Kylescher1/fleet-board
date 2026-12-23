@@ -21,6 +21,9 @@ struct ManualAsk {
     std::vector<V2> entry; bool entryRev = false; std::string place;
     std::vector<V2> exit; bool exitRev = false; std::string exitPlace;
     std::vector<std::vector<V2>> exact;                    // the lines of the exact roads
+    // the place's own way in, as it was before the drawn one took its place: when the start of the drawn one cannot be got to from
+    // where the truck stands, it comes that way this time (ownOk: a load place; a tip lines up on its drawn mark, and stays refused)
+    bool ownOk = false; V2 ownTo; double ownToH = 0; bool ownHasH = true, ownBackFirst = false;
     std::string badEntry;                                  // the entry path cannot be used: why (the route is refused)
     std::string tight;                                     // a drawn way in or out too tight for this truck, left to the planner: why (said when the planner's way fails too)
     std::vector<V2> route; bool routeTwo = false; std::string routeName; V2 routeFrom{NAN, NAN};

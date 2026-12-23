@@ -851,7 +851,15 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
     std::vector<int> seq; for (int x = last; x >= 0; x = prev[x]) seq.push_back(x);
     std::reverse(seq.begin(), seq.end());
     if (anyPen) {   // (what it would wait is no reason to leave the roads: against the way over the open ground the road counts as it is)
-        std::reverse(plain.begin(), plain.end()); for (int x : seq) via -= pen[x];
+        std::reverse(plain.begin(), plain.end());
+        // Another road, or nothing: the way that keeps off the one-lane stretch must come onto the roads and leave them where the
+        // cheapest one does, no more over the open ground than that. With one road only, the cheapest way to "keep off" it was to
+        // come onto it further along, or leave it sooner, across the ground beside it: a loaded truck at a pit mouth and the one
+        // waiting to load there then each stood in the other's way for good (lanelayouts: loadmouth, brokenbay)
+        auto ground = [&](const std::vector<int>& w) { return w.empty() ? 0.0 : double(S.d[S.I(n.nodes[tail(w.front())].p)]) + double(G.d[G.I(n.nodes[head(w.back())].p)]); };
+        if (plain != seq && (plain.empty() || seq.empty() || ground(seq) > ground(plain) + 10)) {
+            search(false); seq.clear(); for (int x = last; x >= 0; x = prev[x]) seq.push_back(x); std::reverse(seq.begin(), seq.end());
+        } else for (int x : seq) via -= pen[x];
         if (plain != seq && !plain.empty() && !seq.empty()) { std::string who; for (int x : plain) if (pen[x] > 0 && !penWho[x].empty()) { who = penWho[x]; break; } if (!who.empty()) A.traffic = "takes another road: " + who + " comes the other way on the one-lane road"; }
     }
     Aim road; if (!seq.empty()) { std::vector<V2> p{n.nodes[tail(seq[0])].p}; for (int x : seq) p.push_back(n.nodes[head(x)].p); road.Set(p); }
