@@ -4757,7 +4757,7 @@ static void TestLoadPoints() {
             Do(w, "{\"op\":\"job.start\",\"id\":" + N(jB) + "}");
         }
         Do(w, "{\"op\":\"job.start\",\"id\":" + N(jA) + "}");
-        loadsA = loadsB = 0; worstIdle = 0; int idle = 0; std::map<std::string, bool> was; bool paused = false; int toBAfter = 0;
+        loadsA = loadsB = 0; worstIdle = 0; int idle = 0; std::map<std::string, bool> was; bool paused = false; int toBAfter = 0, pausedOut = 0, edits = 0;
         const int secs = 30 * 60;
         for (int i = 0; i < 60 * secs; i++) {
             w.Step(1.0 / 60);
@@ -4771,11 +4771,29 @@ static void TestLoadPoints() {
                 const bool coming = !r.loaded && (r.st == Run::ToLoad || r.st == Run::Loading);
                 if (coming && r.goal == loadA) atA++; if (coming && r.goal == loadB) atB++;
                 if (paused && w.t > 700 && r.st == Run::ToLoad && r.goal == loadB && !r.holdsGoal) toBAfter++;   // (the one whose turn it is there stays in the bay)
+                if (paused && w.t > 620 && r.why == "paused") if (auto* x = w.Find(r.name); x && Dist(x->p, V2{0, 120}) > 30) pausedOut++;
             }
             // a truck waits at one while nobody is at, or on the way to, the other
             if (two && !paused && ((atA >= 3 && atB == 0) || (atB >= 3 && atA == 0))) { idle++; worstIdle = std::max(worstIdle, idle); } else idle = 0;
+            // the trucks of a group, as the page edits them: put on a point it is on already (by way of the other), a truck goes on hauling
+            // with its figures; taken off by way of the other point, it is off both
+            if (two && !pauseB && !edits && w.t > 900) {
+                edits = 1; std::string onB, onA; Json st; Json::Parse(w.board.State(true), st);
+                for (size_t k = 0; k < st["jobs"].Size(); k++) { const Json& q = st["jobs"][k]; if (q["trucks"].Size()) ((int)q["id"].Num() == jB ? onB : onA) = q["trucks"][(size_t)0].Str(); }
+                if (!onB.empty()) {
+                    int loads0 = 0, st0 = 0; for (auto& kv : w.board.Runs()) if (kv.first == onB) { loads0 = kv.second.loads; st0 = (int)kv.second.st; }
+                    Do(w, "{\"op\":\"job.set\",\"id\":" + N(jA) + ",\"addTruck\":\"" + onB + "\"}");
+                    int loads1 = -1, st1 = -1, job1 = 0; for (auto& kv : w.board.Runs()) if (kv.first == onB) { loads1 = kv.second.loads; st1 = (int)kv.second.st; job1 = kv.second.job; }
+                    CHECK(job1 == jB && st1 == st0 && loads1 == loads0, "a truck put on a load point while it is on the other stays as it is (job %d, state %d then %d, loads %d then %d)", job1, st0, st1, loads0, loads1);
+                    Do(w, "{\"op\":\"job.set\",\"id\":" + N(jA) + ",\"removeTruck\":\"" + onB + "\"}");
+                    Json s2; Json::Parse(w.board.State(true), s2); int on = 0; for (size_t k = 0; k < s2["jobs"].Size(); k++) for (size_t t = 0; t < s2["jobs"][k]["trucks"].Size(); t++) on += s2["jobs"][k]["trucks"][t].Str() == onB;
+                    CHECK(on == 0, "taken off by way of the other load point, it is off both (still on %d)", on);
+                    Do(w, "{\"op\":\"job.set\",\"id\":" + N(jA) + ",\"addTruck\":\"" + onB + "\"}");
+                } else CHECK(false, "a truck is on the second load point after 15 min");
+            }
         }
         if (pauseB) CHECK(toBAfter == 0, "a paused load point gets no more trucks: %d truck-seconds on the way to it", toBAfter);
+        if (pauseB) CHECK(pausedOut == 0, "no truck stands paused out on the road: %d truck-seconds", pausedOut);
         plan = w.board.PlanJson();
         if (getenv("FLEET_DBG")) for (auto& kv : w.board.Runs()) printf("      %s job %d st %d why %s\n", kv.first.c_str(), kv.second.job, (int)kv.second.st, kv.second.why.c_str());
     };
@@ -4842,7 +4860,7 @@ static void TestSpotOrder() {
             CHECK(fwd && a.path.Length() < Dist(c.from, q.to) + 6 && end < 0.5 && a.entryNote.empty(), "%s: forwards onto the drawn way in and along it to the mark (%s, %.0f m, ends %.1f m off)", c.what, a.ok ? "a way" : a.why.c_str(), a.ok ? a.path.Length() : 0.0, end);
         }
     }
-    {   // 1b. the line moves up: three spots in a row, five trucks. When the front spot comes free those behind drive on to it, and a truck
+    for (double gap : {15.0, 12.0}) {   // 1b. the line moves up: three spots in a row (15 m apart, and 12), five trucks. When the front spot comes free those behind drive on to it, and a truck
         // that comes later takes the spot at the end: never one ahead of a truck that has waited longer
         static std::string log; log.clear(); static sim::World* W; sim::World w; W = &w; w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(500, Flat); w.board.SetNav(d);
         w.board.SetLog([](const char* l) { log += l; log += "\n"; if (getenv("FLEET_LOG")) printf("      [%.0f] %s\n", W->t, l); });
@@ -4850,15 +4868,16 @@ static void TestSpotOrder() {
         const char* T[5] = {"hauler_2", "hauler_3", "hauler_4", "hauler_5", "hauler_6"}; for (int i = 0; i < 5; i++) w.Add(T[i], {30.0 + 22 * i, -30}, -90);
         w.Step(1.0 / 60);
         Json dh = Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})"); const int job = (int)dh["job"].Num(), load = (int)dh["load"].Num();
-        const int dump = (int)Do(w, R"({"op":"place.set","kind":"dump","x":-90,"z":-60,"h":-90})")["id"].Num();
+        const int dump = (int)Do(w, R"({"op":"place.set","kind":"dump","x":150,"z":45,"h":90})")["id"].Num();
         Do(w, "{\"op\":\"job.set\",\"id\":" + N(job) + ",\"dump\":" + N(dump) + ",\"buckets\":3,\"trucks\":[\"hauler_2\",\"hauler_3\",\"hauler_4\",\"hauler_5\",\"hauler_6\"]}");
-        Do(w, "{\"op\":\"place.set\",\"id\":" + N(load) + ",\"waits\":[[42,-30,-90],[57,-30,-90],[72,-30,-90]]}");
+        Do(w, "{\"op\":\"place.set\",\"id\":" + N(load) + ",\"waits\":[[42,-30,-90],[" + N(42 + gap) + ",-30,-90],[" + N(42 + 2 * gap) + ",-30,-90]]}");
         Do(w, "{\"op\":\"job.start\",\"id\":" + N(job) + "}");
+        int empty = 0; double sentAt = -1;
         int ahead = 0, loads = 0; std::map<std::string, bool> was, held; std::map<std::string, int> slotWas; std::string who;
         for (int i = 0; i < 60 * 60 * 20; i++) {
             w.Step(1.0 / 60); if (i % 60) continue;
             std::vector<const TruckRun*> q; for (auto& kv : w.board.Runs()) { const auto& r = kv.second; if (r.queueFor == load && r.goal == load && r.queueSlot >= 0 && r.spotAt >= 0 && !r.holdsGoal) q.push_back(&r);
-                const bool ld = r.st == Run::Loading; if (ld && !was[r.name]) loads++; was[r.name] = ld; }
+                const bool ld = r.st == Run::Loading; if (ld && !was[r.name]) { loads++; if (sentAt >= 0) empty += (int)(w.t - sentAt); sentAt = -1; } if (!ld && was[r.name]) sentAt = w.t; was[r.name] = ld; }
             // a truck is given a spot ahead of one that stands waiting in the row; or the turn while one stands ahead of it
             for (auto& kv : w.board.Runs()) { const auto& r = kv.second; if (r.name.rfind("hauler", 0)) continue;
                 const int sl = r.queueFor == load && r.goal == load ? r.queueSlot : -1; const bool fresh = sl >= 0 && slotWas.count(r.name) && slotWas[r.name] < 0, turn = r.holdsGoal && r.goal == load && !held[r.name];
@@ -4866,8 +4885,8 @@ static void TestSpotOrder() {
                 if (!(r.holdsGoal && r.goal == load)) slotWas[r.name] = sl; held[r.name] = r.holdsGoal && r.goal == load; }
         }
         auto count = [&](const char* k) { int n = 0; for (size_t p = log.find(k); p != std::string::npos; p = log.find(k, p + 1)) n++; return n; };
-        printf("  the line at three spots in a row, 5 trucks, 20 min: %d loads, moved up %d times, %d times a truck was put or called ahead of one waiting in front of it%s%s, backed onto a spot or went on past it %d times\n", loads, count("moves up from"), ahead, who.empty() ? "" : ": ", who.c_str(), count("could only back onto"));
-        CHECK(count("moves up from") >= 3, "trucks at spots move up when the one ahead comes free (%d times)", count("moves up from"));
+        printf("  the line at three spots in a row %.0f m apart, 5 trucks, 20 min: %d loads, the bay empty %d s between trucks, moved up %d times, %d times a truck was put or called ahead of one waiting in front of it%s%s, backed onto a spot or went on past it %d times\n", gap, loads, empty, count("moves up from"), ahead, who.empty() ? "" : ": ", who.c_str(), count("could only back onto"));
+        if (gap > 13) CHECK(count("moves up from") >= 3, "trucks at spots move up when the one ahead comes free (%d times)", count("moves up from"));
         CHECK(ahead == 0, "no truck is put, or called, ahead of one that waits in front of it (%d times%s%s)", ahead, who.empty() ? "" : ": ", who.c_str());
         CHECK(count("could only back onto") == 0, "none is sent to a spot it can only back onto: %d", count("could only back onto"));
         CHECK(loads >= 8, "and they haul: %d loads in 20 min", loads);

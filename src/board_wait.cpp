@@ -193,7 +193,10 @@ bool Board::WaitStep(TruckRun& r, const MachineView& m, double sStop) {
             if (k >= 0 && k < r.queueSlot && RowAhead(gp->waits[r.queueSlot], gp->waits[k])) {
                 bool between = false; for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.controlling && t.queueFor == r.goal && t.queueSlot > k && t.queueSlot < r.queueSlot) between = true; }
                 // (the one that stood there well gone: asked while it was still pulling off, the way on to it went round its tail and backed in)
-                for (auto& kv : mach) { const MachineView& o = kv.second; if (kv.first != r.name && now - o.seen <= 1 && SegDist(gp->waits[k].p, gp->waits[k].p - Dir(gp->waits[k].h) * 10.5, o.o.p - Dir(o.o.h) * 4) < 9) between = true; }
+                // (not one that stands at a spot of its own: with spots 11 m apart the tail of the one ahead is that near, and nobody moved up behind it)
+                for (auto& kv : mach) { const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1) continue;
+                    if (auto ot = runs.find(kv.first); ot != runs.end() && ot->second.controlling && ot->second.queueFor == r.goal && ot->second.queueSlot >= 0 && ot->second.queueSlot != k && AtWaitSpot(ot->second)) continue;
+                    if (SegDist(gp->waits[k].p, gp->waits[k].p - Dir(gp->waits[k].h) * 10.5, o.o.p - Dir(o.o.h) * 4) < 9) between = true; }
                 if (!between) {
                     r.movesUpTries = 0;
                     Log(0, "%s: moves up from %s to %s of %s", r.name.c_str(), WaitName(*gp, r.queueSlot).c_str(), WaitName(*gp, k).c_str(), gp->name.c_str());
