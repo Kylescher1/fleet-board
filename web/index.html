@@ -4753,7 +4753,8 @@ const SETTING_GROUPS = [
     ["waitDist", "Queue at a busy spot", "m", 1, 12, 120, 28, "How far before a load or dump spot a truck waits while another one has its turn there."],
     ["holdDist", "Wait before one lane", "m", 1, 6, 60, 12, "How far before a one-lane road a truck waits for those coming the other way."],
     ["laneOffset", "Keep right by", "m", 0.1, 0, 5, 2.2, "On two-lane roads: how far right of the road's line trucks drive, so that they can pass each other."],
-    ["wander", "Vary the line by", "m", 0.1, 0, 1.5, 0.6, "Each trip drives a little to one side of the last where there is room, so that the wheels don't wear the same two ruts. Never on narrow one-lane roads, towards oncoming traffic, or in the last metres into a load or dump spot. 0: the same line every trip."]]],
+    ["wander", "Vary the line by", "m", 0.1, 0, 1.5, 0.6, "Each trip drives a little to one side of the last where there is room, so that the wheels don't wear the same two ruts. Never on narrow one-lane roads, towards oncoming traffic, or in the last metres into a load or dump spot. 0: the same line every trip."],
+    ["meetWeight", "Take the other road", "×", 0.25, 0, 3, 1, "Where two roads lead to the same place, a truck keeps off a one-lane road that another truck will be on the other way when it gets there, if the other road costs less than the wait. 1: by how long it would wait. More: it takes a longer way round rather than wait. 0: always the shortest road."]]],
   ["Tipping", [
     ["tipDeg", "Counts as tipped at", "°", 1, 10, 70, 48, "The body goes up to this angle, stays up a moment so that the load runs out, and comes down again."],
     ["lineSide", "Line up on a feeder within", "m", 0.05, 0.05, 1.5, 0.2, "Backed in to a feeder or crusher with its tail further than this from the mark's line, a truck pulls forward along the line and backs in again (three times at most). At a dump spot two and a half times this."],
@@ -5345,10 +5346,22 @@ function waitPlaceItems(p) {   // more lines for a place's right-click menu
   const a = [n < WAIT_MAX ? { html: `${dot}${n ? "Add another waiting spot…" : "Set waiting spot…"}`, fn: () => waitStart(p) } : null, n === 1 ? { text: "Move its waiting spot…", fn: () => waitStart(p, 0) } : null, n ? { text: n > 1 ? "Clear its waiting spots" : "Clear its waiting spot", fn: () => waitSet(p, [], n > 1 ? "Waiting spots cleared" : "Waiting spot cleared") } : null];
   return a.filter(Boolean);
 }
+// whose turn it is at a load or dump place and who is next, in the order the board gives the turn (the state's `queue`)
+function turnHtml(p) {
+  const q = p.queue || []; if (!q.length) return "";
+  const many = (p.waits || []).length > 1, took = (t) => { const d = Math.max(0, S.t - t); return d < 60 ? Math.round(d) + " s" : Math.floor(d / 60) + " min " + String(Math.round(d % 60)).padStart(2, "0") + " s"; };
+  const where = (e) => e.at === "here" ? (p.kind === "dump" ? "tipping" : "being loaded") : e.at === "turn" ? "its turn: on its way in" : e.at === "spot" ? `${e.short ? "just short of" : "at"} waiting spot${many ? " " + (e.slot + 1) : ""}` : e.at === "tospot" ? `on its way to waiting spot${many ? " " + (e.slot + 1) : ""}` : "on its way";
+  let n = 0, h = `<div class="kv" style="margin-top:6px">`;
+  q.forEach((e, i) => {
+    const has = e.at === "here" || e.at === "turn"; if (!has) n++;
+    h += `<span${i ? ' class="muted"' : ' title="One truck at a time stands at this place. Of those waiting at its waiting spots the one that has waited longest is next; then the nearest on its way."'}>${i ? "" : "Whose turn"}</span><span class="fx"><span class="pil ${has ? "go" : "wait"}"><a href="#" data-qm="${esc(e.m)}" title="Show this truck">${esc(nice(e.m))}</a></span> <span class="muted">${has ? where(e) : (n === 1 ? "next" : "then") + " · " + where(e) + (e.since != null && S.t - e.since > 5 ? ", waiting " + took(e.since) : "")}</span></span>`;
+  });
+  return h + `</div>`;
+}
 function waitPlaceHtml(p) {
   if (!waitOk(p)) return "";
   const ws = p.waits || [], can = iManage(), col = PLACE_COLOR[p.kind];
-  let h = `<div class="kv" style="margin-top:6px">`;
+  let h = turnHtml(p) + `<div class="kv" style="margin-top:6px">`;
   if (!ws.length) h += `<span title="Where trucks wait their turn for this place">Waiting spot</span><span class="fx"><span class="muted">on the road behind</span> ${can ? `<button class="btn sm" data-wset="-1" title="Say where trucks wait their turn for ${esc(p.name)}: press where the truck's front stops, drag the way it faces">Set</button>` : ""}</span>`;
   ws.forEach(([x, z, hd], i) => {
     const who = (p.waitWho || [])[i], bad = (p.waitBad || [])[i];
@@ -5356,12 +5369,13 @@ function waitPlaceHtml(p) {
   });
   if (ws.length && ws.length < WAIT_MAX && can) h += `<span></span><span class="fx"><button class="btn sm" data-wset="-1" title="A second truck waits there while the first spot is taken">Add another</button></span>`;
   h += `</div>`;
-  if (ws.length) h += `<div class="muted">A truck whose turn it is not yet waits ${ws.length > 1 ? "at the first free spot" : "there"} instead of on the road${ws.length > 1 ? "" : "; a second one waits on the road"}, and drives on to ${esc(p.name)} when it is free.</div>`;
+  if (ws.length) h += `<div class="muted">A truck whose turn it is not yet waits ${ws.length > 1 ? "at the first free spot" : "there"} instead of on the road${ws.length > 1 ? "" : "; a second one waits on the road"}, and drives on to ${esc(p.name)} when it is free${ws.length > 1 ? ": the one that has waited longest first" : ""}.</div>`;
   for (const t of p.waitWarn || []) h += `<div class="need" style="margin-top:4px">${esc(t)}</div>`;
   return h;
 }
 function bindWait(P) {
   const sel = () => ui.sel && ui.sel.type === "place" && placeById(ui.sel.id);
+  P.querySelectorAll("[data-qm]").forEach((el) => (el.onclick = (ev) => { ev.preventDefault(); select({ type: "machine", id: el.dataset.qm }); }));
   P.querySelectorAll("[data-wset]").forEach((el) => (el.onclick = () => { const p = sel(), i = +el.dataset.wset; if (p) waitStart(p, i < 0 ? null : i); }));
   P.querySelectorAll("[data-wrot]").forEach((el) => (el.onclick = () => { const p = sel(), [i, by] = el.dataset.wrot.split(":").map(Number); if (p) waitTurn(p, i, by); }));
   P.querySelectorAll("[data-wclr]").forEach((el) => (el.onclick = () => { const p = sel(); if (p) waitClear(p, +el.dataset.wclr); }));

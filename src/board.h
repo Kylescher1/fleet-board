@@ -228,6 +228,7 @@ struct Settings {
     double laneOffset = 2.2;         // m: keep right of the road's line on two-lane roads
     double lineSide = 0.2;           // m: a truck backed in to a feeder or crusher with its tail further than this off the mark's line pulls forward and backs in again (a dump spot: 2.5 times)
     double lineDeg = 3;              // deg: and so with its back half more crooked than this against the mark
+    double meetWeight = 1;           // how much a truck's way keeps off a one-lane road that another will be on the other way, when there is another road: 1 what it would wait for it, 0 never
     double wander = 0.6;             // m: each trip's line up to this much to the side of the last, where there is room, so wheels do not all run in the same ruts (0: off)
     bool driveWhileSeated = false;   // false: a machine you sit in is yours, the board leaves it alone
     bool honkSend = true;            // you sit in a machine that is not a hauler and honk (its horn, or the mod's "honk key"): the job truck waiting at the load place nearest you goes to tip
@@ -320,6 +321,15 @@ struct TruckRun {
     int queueSlot = -1; V2 queueP; double queueH = 0;   // >= 0: that stand is this waiting spot of the place, set by the user (board_wait.cpp), as it was when it set off for it
     double queueToGo = 0, waitAgainAt = -1e9;   // on its way to a waiting spot: how far from the place it was when it turned off for it; not to a spot again before then
     double spotNear = 1e18;          // the nearest it has been to a waiting spot of the place it goes to, on this leg
+    // how far it had to go to its place when that was last known (with a way to it), for which place, and when: while a new way is
+    // worked out it still counts as that far off. Without it one that asked for a new way counted as "nowhere near", and the next
+    // one took its turn from it, asked for a way of its own, and lost it to a third in the same way (live 22 Dec: three trucks left
+    // their waiting spots at once for one turn at Load 1)
+    double goalLeft = -1, goalLeftAt = -1e9; int goalLeftFor = 0;
+    // it could not make the last metres to its waiting spot or stand (a bank, a rut, a heap): it waits where it stands, which is as
+    // good; the length of the way it was on, so a new way ends it
+    double queueShortL = -1;
+    double spotAt = -1;              // since when it has stood at its waiting spot: the one that has stood longest is next at the place
     double turnWaitT = -1;           // since when it has been about to stop, or stood, for its turn at a place with waiting spots: the longest first to a free one
     int standFor = 0;                // it set off from its waiting spot for this place, its turn come: the turn stays its own till it is there (one nearer on its way took it each time, and it went back to the spot for ever)
     int leaving = 0;                 // the place it is leaving: its turn there is kept until it is clear of it
@@ -520,6 +530,10 @@ public:
     // for tests
     const std::map<std::string, TruckRun>& Runs() const { return runs; }
     const std::vector<Place>& Places() const { return places; }
+    static constexpr double TURN_AGE = 20;   // s standing before one that waits by the place, or at a spot, counts by how long it has stood
+    double TurnToGo(const TruckRun& t, const Place& gp) const;        // how far it counts as being from the place, for whose turn is next (board_wait.cpp)
+    void TurnState(const Place& p, Json& o) const;                    // whose turn at a load or dump place, and who is next (for the state)
+    bool StandsShort(const TruckRun& t) const;                        // it waits a little short of its waiting spot or stand, having tried (board_wait.cpp)
     bool AtWaitSpot(const TruckRun& t) const;                         // it stands at its waiting spot (board_wait.cpp)
     const Net* TheNet() const { return net.get(); } const CostGrid* Ground() const { return ground.get(); } double NavMs() const { return navMs; }
     double Now() const { return now; }

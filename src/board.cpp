@@ -1498,8 +1498,12 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             // by those in front of it. It can still change while the one that has it is a long way off
             // (one going to the stand by the place: its way ends there, the place is a further step on)
             // (one that stands at a waiting spot the user set is next, the first spot first, whoever else is on the way: board_wait.cpp)
-            static constexpr double AGE = 20;   // s standing before one that waits by the place, or at a spot, counts by how long it has stood
-            auto toGo = [&](const TruckRun& t) { if (t.turnStandT >= 0 && now - t.turnStandT > AGE) return -300.0 - (now - t.turnStandT); if (AtWaitSpot(t)) return -100.0 + 13 * t.queueSlot; if (t.queueSlot >= 0 && t.queueFor == t.goal) return t.queueToGo; if (t.standFor && t.standFor == t.goal && t.holdsGoal) return 0.0; return t.ask || t.planning || t.path.pts.empty() ? 1e9 : t.path.Length() - t.s + (t.queueFor && t.queueFor == t.goal ? Dist(t.path.pts.back().p, gp->p) : 0.0); }; double mineLeft = toGo(r);
+            // (of those at spots, the one that has stood there longest: by the spot's number, the first spot first, trucks that came to
+            // spot 1 one after another were loaded in turn while those at spots 2 and 3 stood for good: 13 minutes in the simulator)
+            // (and one that has stood and waited TURN_AGE s, at a spot or by the place, counts by how long it has stood: TurnToGo)
+            if (!(r.queueFor && r.queueFor == r.goal && r.queueSlot >= 0)) r.spotAt = -1; else if (r.spotAt < 0 && AtWaitSpot(r)) r.spotAt = now;
+            auto toGo = [&](const TruckRun& t) { return TurnToGo(t, *gp); }; double mineLeft = toGo(r);
+            if (!(r.ask || r.planning || r.path.pts.empty()) && mineLeft < 1e8) { r.goalLeft = std::max(0.0, mineLeft); r.goalLeftAt = now; r.goalLeftFor = r.goal; }
             if (!free) {
                 TruckRun& h = runs[it->second]; double his = toGo(h);
                 // (one that stands at a waiting spot counts as next, not as nearer than one that is nearer: it took the turn from a
@@ -1522,7 +1526,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             }
             if (free) for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.goal == r.goal && t.st == r.st && t.controlling && !t.holdsGoal && toGo(t) < mineLeft - 12 && t.blockedBy != r.name && !(t.heldBy == r.name && now - t.heldAt < 2)) free = false; }   // (not one that stands behind this one, held up by it)
             std::string fillBy; if (free && FillWait(r, &fillBy)) free = false;   // a fill site: another tips too close to its spot
-            const bool aged = r.turnStandT >= 0 && now - r.turnStandT > AGE;
+            const bool aged = r.turnStandT >= 0 && now - r.turnStandT > TURN_AGE;
             {
                 // At a place with waiting spots, one that stands and waits its turn on the way in (the spots were taken when it came) was
                 // never next: each truck that came later went to a spot and from there to the place, and it stood by the dump for 9
@@ -1535,7 +1539,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 else if (r.turnStandT < 0 && std::fabs(m.o.v) < 0.3) r.turnStandT = now;
             }
             if (free) { if (aged) r.standFor = r.goal; goalLock[r.goal] = r.name; r.holdsGoal = true; }   // (its turn for having waited: kept till it is there, as from a waiting spot, or the next one at a spot took it back at once)
-            else if (r.queueFor == r.goal) { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (r.queueSlot >= 0 ? ", at its waiting spot" : ", off the way by it") + (w == goalLock.end() ? std::string() : " (" + w->second + " is there)"); }   // on to its stand (QueueStand)
+            else if (r.queueFor == r.goal) { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (r.queueSlot >= 0 ? (StandsShort(r) ? ", just short of its waiting spot" : ", at its waiting spot") : ", off the way by it") + (w == goalLock.end() ? std::string() : " (" + w->second + " is there)"); }   // on to its stand (QueueStand)
             else {
                 double hold = GoalHold(r);
                 // and behind the others that wait for it, not up alongside them: on open ground each comes its own way
@@ -1789,15 +1793,25 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         double up = 0; if (ground && ground->In(m.o.p, 1)) { int gi = ground->At(m.o.p); V2 f = Dir(m.o.h); up = ground->gx[gi] * f.x + ground->gz[gi] * f.z; }
         const bool setOff = r.standT >= 0 && now - r.standT < 12, climbFull = r.st == Run::ToDump && up > 0.15;
         const double pushLim = 4 + (setOff ? 4 : 0) + (climbFull ? 3 : 0), tryLim = 10 + (setOff ? 4 : 0) + (climbFull ? 6 : 0);
+        // the last metres to where it only waits (a waiting spot, the stand by the place) and it does not get there: it waits where it
+        // stands. Live 22 Dec, 20 of 33 "stuck" were trucks a metre or two short of a waiting spot: each backed up its track, went
+        // another way and came back to the same spot
+        if (StandsShort(r)) { r.pushT = -1; r.tryT = 0; }
+        else if (trying && r.queueFor && r.queueFor == r.goal && L - r.s < 6 && ((r.pushT >= 0 && now - r.pushT > 2.5) || r.tryT > 6)) {
+            r.queueShortL = L; r.pushT = -1; r.tryT = 0; c.drive = 0; c.brake = 1; c.park = 1;
+            LearnBad(r, m.o.p + Dir(m.o.h) * 2, "short of where it waits");   // (and its way on from here keeps clear of what stopped it)
+            Log(0, "%s: cannot make the last %.1f m to where it waits for %s: waits where it stands", r.name.c_str(), L - r.s, gp->name.c_str()); return;
+        }
         if (trying && r.pushT >= 0 && now - r.pushT > pushLim) { Unstick(r, m, c, "pushes and does not move"); return; }
         if (trying && r.tryT > tryLim) { Unstick(r, m, c, "gets no headway"); return; }
         // (what it waits for, once it is near where it waits or stands: a turn at the place it will wait for hundreds of metres on is
         // not why it drives. The page said "waiting its turn" of a truck doing 4 m/s, 670 m from the place)
         const bool shows = !r.waitingFor.empty() && (std::fabs(m.o.v) < 0.5 || r.sPlan - r.s < 40);
         r.why = shows ? r.waitingFor : (r.st == Run::ToPark ? std::string("driving to") : std::string(RunName(r.st))) + " " + gp->name;
-        // (as good as there: within 2 m of it and not moving for 2 s, the creep up to it getting it no closer)
+        // (as good as there: within 2 m of it and not moving for 2 s, the creep up to it getting it no closer; or it has tried the
+        // last metres and waits where it stands)
         if (r.queueFor && r.queueFor == r.goal && sStop >= L - 0.5 && left < 2.0 && std::fabs(m.o.v) < 0.1) { if (r.nearT < 0) r.nearT = now; } else r.nearT = -1;
-        if (r.queueFor && r.queueFor == r.goal && ((r.s >= L - 0.8 && left < 0.8 && std::fabs(m.o.v) < 0.25) || (r.nearT >= 0 && now - r.nearT > 2))) {   // at the stand by the place
+        if (r.queueFor && r.queueFor == r.goal && ((((r.s >= L - 0.8 && left < 0.8) || StandsShort(r)) && std::fabs(m.o.v) < 0.25) || (r.nearT >= 0 && now - r.nearT > 2))) {   // at the stand by the place
             c.drive = 0; c.brake = 1;
             if (r.holdsGoal) { Log(0, "%s: its turn at %s: from the stand", r.name.c_str(), gp->name.c_str()); r.standFor = r.queueSlot >= 0 ? r.goal : 0; r.queueFor = 0; r.queueSlot = -1; r.ask = true; r.path = Path(); r.s = 0; r.legWhy = "its turn, from the stand to"; ReleaseLocks(r, true); }
             return;
@@ -2110,7 +2124,7 @@ Json Board::SettingsJ() const {
     Json o = Json::Obj();
     o.Set("maxSpeed", set.maxSpeed); o.Set("laneSpeed", set.laneSpeed); o.Set("keepDist", set.keepDist);
     o.Set("holdDist", set.holdDist); o.Set("waitDist", set.waitDist); o.Set("tipSeconds", set.tipSeconds);
-    o.Set("tipDeg", set.tipDeg); o.Set("tipLeftKg", set.tipLeftKg); o.Set("tipRoll", set.tipRoll); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("lineSide", set.lineSide); o.Set("lineDeg", set.lineDeg); o.Set("driveWhileSeated", set.driveWhileSeated); o.Set("oreFirst", set.oreFirst);
+    o.Set("tipDeg", set.tipDeg); o.Set("tipLeftKg", set.tipLeftKg); o.Set("tipRoll", set.tipRoll); o.Set("laneOffset", set.laneOffset); o.Set("wander", set.wander); o.Set("meetWeight", set.meetWeight); o.Set("lineSide", set.lineSide); o.Set("lineDeg", set.lineDeg); o.Set("driveWhileSeated", set.driveWhileSeated); o.Set("oreFirst", set.oreFirst);
     o.Set("honkSend", set.honkSend);
     o.Set("gradeSpeed", set.gradeSpeed); o.Set("bladeSeconds", set.bladeSeconds); o.Set("bladeWidth", set.bladeWidth); o.Set("gradeEveryTrips", set.gradeEveryTrips); o.Set("feedBelow", set.feedBelow);
     o.Set("vibInput", set.vibInput); o.Set("vibValue", set.vibValue); o.Set("rollYield", set.rollYield);
@@ -2122,7 +2136,7 @@ void Board::ReadSettings(const Json& j) {
     auto num = [&](const char* k, double& v, double lo, double hi) { if (j.Has(k) && j[k].t == Json::NUM) v = Cl(j[k].n, lo, hi); };
     num("maxSpeed", set.maxSpeed, 3, 50); num("laneSpeed", set.laneSpeed, 3, 50); num("keepDist", set.keepDist, 3, 40);
     num("holdDist", set.holdDist, 6, 60); num("waitDist", set.waitDist, 12, 120); num("tipSeconds", set.tipSeconds, 2, 60);
-    num("tipDeg", set.tipDeg, 10, 70); num("tipLeftKg", set.tipLeftKg, 10, 1000); num("tipRoll", set.tipRoll, 0.5, 6); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5); num("lineSide", set.lineSide, 0.05, 1.5); num("lineDeg", set.lineDeg, 0.5, 15);
+    num("tipDeg", set.tipDeg, 10, 70); num("tipLeftKg", set.tipLeftKg, 10, 1000); num("tipRoll", set.tipRoll, 0.5, 6); num("laneOffset", set.laneOffset, 0, 5); num("wander", set.wander, 0, 1.5); num("meetWeight", set.meetWeight, 0, 3); num("lineSide", set.lineSide, 0.05, 1.5); num("lineDeg", set.lineDeg, 0.5, 15);
     num("gradeSpeed", set.gradeSpeed, 1, 12); num("bladeSeconds", set.bladeSeconds, 0.5, 10); num("bladeWidth", set.bladeWidth, 1.5, 8); num("gradeEveryTrips", set.gradeEveryTrips, 5, 500); num("feedBelow", set.feedBelow, 0.3, 8);
     num("bladeRate", set.bladeRate, 0.05, 2); if (j.Has("bladeOk") && j["bladeOk"].t == Json::NUM) set.bladeOk = (int)Cl(j["bladeOk"].n, -1, 0xE0);
     if (j.Has("driveWhileSeated")) set.driveWhileSeated = j["driveWhileSeated"].Bool();
@@ -2288,7 +2302,7 @@ std::string Board::State(bool full) {
     if (full) {
         CheckPlaces();
         auto ver = [&](Json& x, const std::string& key) { if (const Ver* v = VerOf(key)) { x.Set("ver", v->v); if (!v->by.empty() && !v->by.back().second.name.empty()) x.Set("by", v->by.back().second.name); } };
-        Json a = Json::Arr(); for (auto& p : places) { Json x = PlaceJ(p); ver(x, "place:" + std::to_string(p.id)); auto it = checks.find(p.id); if (it != checks.end() && it->second.j.t == Json::OBJ) x.Set("ground", it->second.j); if (p.kind == PlaceKind::FillSite) x.Set("fill", FillState(p)); ManualPlaceState(p, x); WaitState(p, x); a.Push(std::move(x)); } o.Set("places", std::move(a));
+        Json a = Json::Arr(); for (auto& p : places) { Json x = PlaceJ(p); ver(x, "place:" + std::to_string(p.id)); auto it = checks.find(p.id); if (it != checks.end() && it->second.j.t == Json::OBJ) x.Set("ground", it->second.j); if (p.kind == PlaceKind::FillSite) x.Set("fill", FillState(p)); ManualPlaceState(p, x); WaitState(p, x); TurnState(p, x); a.Push(std::move(x)); } o.Set("places", std::move(a));
         // every road, however it was made: staked out in the game (ids below 0) or on the board; the net has them in this order
         Json b = Json::Arr(); size_t k = 0;
         auto add = [&](Json x) {
