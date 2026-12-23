@@ -136,7 +136,7 @@ void Board::TurnState(const Place& p, Json& o) const {
         Json q = Json::Obj(); q.Set("m", e.t->name); q.Set("at", e.at);
         if (e.t->queueSlot >= 0 && e.t->queueFor == e.t->goal) q.Set("slot", e.t->queueSlot);
         if (StandsShort(*e.t)) q.Set("short", true);
-        const double since = e.t->spotAt >= 0 ? e.t->spotAt : e.t->turnWaitT;   // (a time on the site's clock: it does not change while they wait, so the state stays the same)
+        const double since = e.t->spotAt >= 0 ? e.t->spotAt : e.t->turnStandT >= 0 ? e.t->turnStandT : e.t->turnWaitT;   // at a spot; standing by the place; in the queue for a spot   // (a time on the site's clock: it does not change while they wait, so the state stays the same)
         if (since >= 0 && e.at[0] != 'h' && e.at[0] != 't') q.Set("since", std::floor(since));
         a.Push(q);
     }

@@ -11,6 +11,11 @@
   - **After a stuck, no "the way changed" over and over.** A truck backing off where it stuck is left to it. A truck that cannot get onto a load place's drawn way in from where it stands comes its own way that time, and the log says so once.
   - **Take the other road keeps to roads.** With one road only it does nothing: it never comes onto a road further along, or leaves it sooner, to keep off a one-lane stretch.
   - **Whose turn:** a load or dump place's card lists who is at the place and who comes next, in the order the board gives the turn, where each one waits and for how long. Click a name to see that truck.
+- **Why a truck stands, and where:**
+  - A truck's card says its place in line: "3rd in line at Load 1, after Hauler 2 and Hauler 5". Each name is a link to that truck or place.
+  - A truck that can't get somewhere, or waits for something, has a **Show …** button for what its reason names: the keep-out zone, the place, the road, the machine in the way. It selects it and brings it into view.
+  - A stuck truck has **Show where it stuck** instead of coordinates in the text.
+  - **Whose turn** on a place's card is a numbered line: who has the turn, who is next, where each waits and for how long, also for trucks queued on the road.
 - **Lanes of a road, made plainer:** a road's card now shows its lanes as buttons that say what each does (**One lane**: trucks take turns; **Two lanes**: trucks pass), with a line on what the road is doing now. A road staked in the game also has **Auto** (by its ground), so it can go back to being left to the board. The drawing hint shows both choices with the one in use lit, always in the same place. O, the card and the right-click menu all give a message with **Undo**. Right-click a one-lane road for **Passing place here** (two lanes for 36 m); marked passing places are drawn on the map. An exact line shows as the one lane it is. Copying a staked road to the board says what became of its lanes. Roads are still driven both ways: there is no one-direction road.
 - **The side panel is easier to use:**
   - **Find** (/) in Fleet, in Places & Roads and in Settings. The find field and the filter stay at the top while the list scrolls, and so do the group names on a tall screen. Esc empties the field.
