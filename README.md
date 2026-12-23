@@ -332,6 +332,7 @@ text editor to look back at what happened.
 - Lines with no mark are what the board said (the same lines as in the page's Log tab and `mods\modloader.log`).
 - `>` is a command the board was given, and by whom.
 - `?` is a machine asking for a route: from where, facing which way, to where.
+- `=` is a truck being sent to another load point of its job, and how many trucks were there.
 - `!` is why a truck's route changed under it: the ground ahead (how far, and where), the roads, or a keep-out zone.
 - `.` is written every five seconds for each machine the board drives: where it is, its heading and speed, what it is doing
   and why, how far along its route it is, its waiting spot, and whether it has the turn.

@@ -126,6 +126,8 @@ struct Job {
     int id = 0; std::string name;
     std::string loader;              // the machine that digs and loads ("" = the trucks are loaded by hand: press Send)
     int dig = 0, load = 0, dump = 0; // place ids (0: not set)
+    int group = 0;                   // several load points for one dump: jobs with the same group (not 0) share their trucks. Each is a job of its own
+                                     // (its loader, dig and load place, waiting spots, way in), and an empty truck goes to the least busy one (Board::LoadPoint)
     int buckets = 2;                 // buckets per truck
     double truckKg = 0;              // or: send a truck on once its body holds this much (0: off; needs a known load)
     std::vector<std::string> trucks;
@@ -330,6 +332,7 @@ struct TruckRun {
     // good; the length of the way it was on, so a new way ends it
     double queueShortL = -1;
     double noSwapTill = -1e9;        // it gave its waiting spot up to a truck that gets there first: it takes none from another till then (board_wait.cpp)
+    int movesUpTries = 0; bool movesUp = false;            // from its waiting spot to the one ahead in its row that came free: it keeps its place in the line (spotAt)
     double spotAt = -1;              // since when it has stood at its waiting spot: the one that has stood longest is next at the place
     double turnWaitT = -1;           // since when it has been about to stop, or stood, for its turn at a place with waiting spots: the longest first to a free one
     int standFor = 0;                // it set off from its waiting spot for this place, its turn come: the turn stays its own till it is there (one nearer on its way took it each time, and it went back to the spot for ever)
@@ -533,7 +536,7 @@ public:
     const std::map<std::string, TruckRun>& Runs() const { return runs; }
     const std::vector<Place>& Places() const { return places; }
     static constexpr double TURN_AGE = 20;   // s standing before one that waits by the place, or at a spot, counts by how long it has stood
-    double TurnToGo(const TruckRun& t, const Place& gp) const;        // how far it counts as being from the place, for whose turn is next (board_wait.cpp)
+    double TurnToGo(const TruckRun& t, const Place& gp) const; double TurnToGo1(const TruckRun& t, const Place& gp) const;        // how far it counts as being from the place, for whose turn is next (board_wait.cpp)
     void TurnState(const Place& p, Json& o) const;                    // whose turn at a load or dump place, and who is next (for the state)
     bool StandsShort(const TruckRun& t) const;                        // it waits a little short of its waiting spot or stand, having tried (board_wait.cpp)
     bool AtWaitSpot(const TruckRun& t) const;                         // it stands at its waiting spot (board_wait.cpp)
@@ -693,7 +696,7 @@ private:
     std::string WaitRead(Place& pl, const Json& c, std::vector<std::string>& warn);   // place.set's waits ("": fine)
     static std::string WaitName(const Place& pl, size_t i);
     bool WaitSpotBad(const Place& pl, size_t i, std::string* why = nullptr) const;   // on another place's mark, in a keep-out zone, ...: never used
-    int WaitSlotFree(const TruckRun& r) const; int WaitSlots(int goal) const;
+    int WaitSlotFree(const TruckRun& r, int from = 0) const; bool WaitBehind(const Place& gp, int k, const std::string& but) const; int WaitSlots(int goal) const;
     bool WaitStep(TruckRun& r, const MachineView& m, double sStop);   // to a free spot when it is about to stop for its turn; off again when the spot goes
     void WaitFailed(TruckRun& r, const std::string& why);
     bool QueueFree(const TruckRun& r) const;                 // there is such a stand, and no other truck goes to it
@@ -704,6 +707,7 @@ private:
     bool PassingWaiters(const TruckRun& r, const MachineView& m, int sec) const;   // just off a one-lane road, and not yet past those who wait to go on
     void ReleaseGoal(TruckRun& r); void ReleaseLeaving(TruckRun& r);
     void StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const char* why);
+    Job* LoadPoint(TruckRun& r, Job* j, V2 from); void GroupsTidy();
     void StepTruck(TruckRun& r, const MachineView& m, Controls& c);
     double Follow(TruckRun& r, const MachineView& m, double sStop, Controls& c, double vmax);
     double ObstacleLimit(TruckRun& r, const MachineView& m, std::string& what);

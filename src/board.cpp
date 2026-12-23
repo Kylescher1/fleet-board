@@ -128,6 +128,31 @@ int Board::NearestPark(V2 p) const {
     return best;
 }
 Job* Board::FindJob(int id) { for (auto& j : jobs) if (j.id == id) return &j; return nullptr; }
+// Several load points for one dump (Job::group): where an empty truck goes to load. The one with the fewest trucks on their way to
+// it, waiting at it or being loaded (this truck not counted; those sent a moment ago are, so a row leaving the dump does not all
+// pick the same one); between equals the nearer. Only points that run: started, not paused, not finishing for the shift, with a
+// load place. The truck is moved onto that point's job, and keeps its figures. Asked only when a truck sets off empty: on its
+// way it keeps the point it was given.
+Job* Board::LoadPoint(TruckRun& r, Job* j, V2 from) {
+    if (!j || !j->group) return j;
+    Job* best = nullptr; double bs = 1e18; int bn = 0;
+    for (auto& x : jobs) {
+        const Place* lp = x.group == j->group ? FindPlace(x.load) : nullptr;
+        if (!lp || !x.active || x.paused || x.draining || (&x != j && x.trucks.size() >= FLEET_MAX_TRUCKS)) continue;
+        int n = 0;
+        for (auto& t : x.trucks) if (t != r.name) if (auto it = runs.find(t); it != runs.end() && it->second.job == x.id && !it->second.loaded) {
+            const TruckRun& o = it->second; if (o.st == Run::ToLoad || o.st == Run::Loading || (o.st == Run::Blocked && o.resume == Run::ToLoad)) n++; }
+        double sc = n * 10000.0 + Dist(from, lp->p);
+        if (sc < bs) { bs = sc; best = &x; bn = n; }
+    }
+    if (!best || best == j) return j;
+    Trace("  = t %.0f %s: to load at %s (%d truck%s there or on the way), not %s", now, r.name.c_str(), best->name.c_str(), bn, bn == 1 ? "" : "s", j->name.c_str());
+    j->trucks.erase(std::remove(j->trucks.begin(), j->trucks.end(), r.name), j->trucks.end()); best->trucks.push_back(r.name); r.job = best->id;
+    if (!j->loader.empty()) loaders[j->loader].orderVersion++; if (!best->loader.empty()) loaders[best->loader].orderVersion++;
+    dirty = true; planSeq++; return best;   // (the page reads the jobs again: its lists of trucks)
+}
+// a group of one is none
+void Board::GroupsTidy() { for (auto& x : jobs) if (x.group) { int n = 0; for (auto& y : jobs) n += y.group == x.group; if (n < 2) x.group = 0; } }
 Job* Board::JobOfTruck(const std::string& t) { for (auto& j : jobs) for (auto& n : j.trucks) if (n == t) return &j; return nullptr; }
 Job* Board::JobOfLoader(const std::string& l) { for (auto& j : jobs) if (!l.empty() && j.loader == l) return &j; return nullptr; }
 const MachineView* Board::Mach(const std::string& n) const { auto it = mach.find(n); return it == mach.end() ? nullptr : &it->second; }
@@ -994,11 +1019,12 @@ void Board::TipStep(TruckRun& r, const MachineView& m, const Job* j, Controls& c
     }
     if (down || T > set.tipSeconds * 2.5) {
         c.tip = 0; TipDone(r, m, j);
+        if (j && j->draining && j->group) j = LoadPoint(r, FindJob(j->id), m.o.p);   // (one load point finishes: its trucks go on at the others)
         if (j && j->draining) {
             int pk = NearestPark(m.o.p);
             if (pk) StartLeg(r, m, Run::ToPark, pk, "finished load, to park at");
             else StopRun(r, "finished for the shift");
-        } else if (j) StartLeg(r, m, Run::ToLoad, j->load, "empty, to");
+        } else if (j) { const Job* to = LoadPoint(r, FindJob(j->id), m.o.p); StartLeg(r, m, Run::ToLoad, to->load, "empty, to"); }
     }
 }
 // a tip is over: what it carried, what stayed in, how often it was raised, and whether it stood where it should have
@@ -1398,6 +1424,16 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
     // where the board looks, a loader that does not add to it) would have every truck taken for empty
     if (m.o.kgKnown && std::isfinite(m.o.kg) && !r.kgLive) { if (r.kgFirst < 0) r.kgFirst = m.o.kg; if (m.o.kg > 1000 || std::fabs(m.o.kg - r.kgFirst) > 400) r.kgLive = true; }
     bool sent = r.st == Run::ToPark || r.st == Run::Parked || (r.st == Run::Blocked && r.resume == Run::ToPark);   // sent somewhere, not on a job's round
+    // one of several load points, and this one stands still (stopped, or paused): an empty truck that has not got to it goes to one that runs
+    // (a loaded one goes on to the dump, which is the same, as that point's truck: paused, it stood on the road the others use)
+    if (j && j->group && !sent && (!j->active || j->paused)) {
+        const bool toLoad = r.st == Run::ToLoad || (r.st == Run::Blocked && r.resume == Run::ToLoad), full = r.loaded || r.st == Run::ToDump || r.st == Run::Tipping || r.st == Run::Lowering || (r.st == Run::Blocked && r.resume == Run::ToDump);
+        const bool inBay = r.st == Run::Loading || (toLoad && r.holdsGoal) || (!full && r.bucketsIn > 0);
+        if (!inBay) if (Job* n = LoadPoint(r, j, m.o.p); n != j) {
+            Log(1, "%s: %s stands still: it goes %s", r.name.c_str(), j->name.c_str(), full ? ("on as " + n->name + "'s").c_str() : ("to load at " + n->name).c_str()); j = n;
+            if (toLoad && !full) { ReleaseLocks(r, true); ReleaseGoal(r); StartLeg(r, m, Run::ToLoad, j->load, "empty, to"); }
+        }
+    }
     if ((!j || !j->active) && !sent) {
         if (r.st != Run::Idle) StopRun(r, j ? "job stopped" : "no job");
         r.controlling = false; return;
@@ -1418,12 +1454,13 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
     switch (r.st) {
     case Run::Idle:
         if (!j) { r.controlling = false; return; }
+        if (j->draining && !r.loaded && j->group) j = LoadPoint(r, j, m.o.p);
         if (j->draining && !r.loaded) { r.controlling = false; r.why = "finished for the shift"; return; }
         // trucks set off one at a time, a few seconds apart, so a row of them does not all pull out at once
         if (now - lastSetOff < 4) { c.brake = 1; r.why = "waiting to set off"; return; }
         lastSetOff = now;
         if (LoadedNow(r, m, j)) StartLeg(r, m, Run::ToDump, j->dump, "loaded, to");
-        else StartLeg(r, m, Run::ToLoad, j->load, "empty, to");
+        else { j = LoadPoint(r, j, m.o.p); StartLeg(r, m, Run::ToLoad, j->load, "empty, to"); }
         if (r.cycleStart < 0) r.cycleStart = now;
         c.brake = 1; return;
     case Run::ToLoad: case Run::ToDump: case Run::ToPark: {
@@ -1516,7 +1553,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             // (of those at spots, the one that has stood there longest: by the spot's number, the first spot first, trucks that came to
             // spot 1 one after another were loaded in turn while those at spots 2 and 3 stood for good: 13 minutes in the simulator)
             // (and one that has stood and waited TURN_AGE s, at a spot or by the place, counts by how long it has stood: TurnToGo)
-            if (!(r.queueFor && r.queueFor == r.goal && r.queueSlot >= 0)) r.spotAt = -1; else if (r.spotAt < 0 && AtWaitSpot(r)) r.spotAt = now;
+            if (!(r.queueFor && r.queueFor == r.goal && r.queueSlot >= 0)) { r.spotAt = -1; r.movesUp = false; } else if (r.spotAt < 0 && AtWaitSpot(r)) r.spotAt = now;
             auto toGo = [&](const TruckRun& t) { return TurnToGo(t, *gp); }; double mineLeft = toGo(r);
             if (!(r.ask || r.planning || r.path.pts.empty()) && mineLeft < 1e8) { r.goalLeft = std::max(0.0, mineLeft); r.goalLeftAt = now; r.goalLeftFor = r.goal; }
             if (!free) {
@@ -2132,6 +2169,7 @@ Json Board::JobJ(const Job& j) const {
     Json t = Json::Arr(); for (auto& n : j.trucks) t.Push(n); o.Set("trucks", t);
     o.Set("active", j.active); o.Set("paused", j.paused); o.Set("draining", j.draining);
     if (j.site) o.Set("site", j.site);
+    if (j.group) o.Set("group", j.group);
     ManualJobJ(j, o);
     return o;
 }
@@ -2829,12 +2867,28 @@ Json Board::CommandLocked(const Json& c) {
         if (!setPlace("dump", j->dump, PlaceKind::Dump, PlaceKind::FillSite)) return Err("dump must be a dump place or a fill site");
         if (c.Has("buckets")) j->buckets = (int)Cl(c["buckets"].Num(), 1, 20);
         if (c.Has("truckKg")) j->truckKg = Cl(c["truckKg"].Num(), 0, 200000);
+        // (several load points: a truck is on whichever it was last sent to. Taken off one it is taken off them all; put on one it
+        // is on already it stays where it is, and goes on hauling)
+        auto mates = [&](const std::string& t) -> Job* { if (j->group) for (auto& x : jobs) if (&x != j && x.group == j->group && std::find(x.trucks.begin(), x.trucks.end(), t) != x.trucks.end()) return &x; return nullptr; };
+        if (c.Has("addTruck") && mates(c["addTruck"].Str())) { Json o = Ok(); o.Set("id", j->id); return o; }
+        if (c.Has("removeTruck")) if (Job* o = mates(c["removeTruck"].Str())) { o->trucks.erase(std::remove(o->trucks.begin(), o->trucks.end(), c["removeTruck"].Str()), o->trucks.end()); JobChanged(*o); }
+        if (c.Has("trucks") && j->group) {   // a point's list: those that are on its mates now stay there
+            j->trucks.clear();
+            for (size_t i = 0; i < c["trucks"].Size() && j->trucks.size() < FLEET_MAX_TRUCKS; i++) { const std::string t = c["trucks"][i].Str(); if (!t.empty() && !mates(t) && std::find(j->trucks.begin(), j->trucks.end(), t) == j->trucks.end()) j->trucks.push_back(t); }
+        } else
         if (c.Has("trucks")) { j->trucks.clear(); for (size_t i = 0; i < c["trucks"].Size() && j->trucks.size() < FLEET_MAX_TRUCKS; i++) { std::string t = c["trucks"][i].Str(); if (!t.empty() && std::find(j->trucks.begin(), j->trucks.end(), t) == j->trucks.end()) j->trucks.push_back(t); } }
         if (c.Has("addTruck")) { std::string t = c["addTruck"].Str(); if (!t.empty() && std::find(j->trucks.begin(), j->trucks.end(), t) == j->trucks.end()) { if (j->trucks.size() >= FLEET_MAX_TRUCKS) return Err("8 trucks per job at most"); j->trucks.push_back(t); } }
         if (c.Has("site")) { std::string e = SetJobSite(*j, (int)c["site"].Num()); if (!e.empty()) return Err(e); }
         if (c.Has("removeTruck")) { std::string t = c["removeTruck"].Str(); j->trucks.erase(std::remove(j->trucks.begin(), j->trucks.end(), t), j->trucks.end()); }
         if (std::string e = ManualJobRead(*j, c); !e.empty()) return Err(e);
-        if (c.Has("dump") || c.Has("load")) FillForJob(*j);
+        if (c.Has("group")) {   // {group: another job's id}: one more load point for that job's dump, sharing its trucks; 0: on its own again
+            const int g = (int)c["group"].Num(); Job* o = g ? FindJob(g) : nullptr;
+            if (g && (!o || o == j)) return Err("no such job to share trucks with");
+            if (!o) j->group = 0; else { if (!o->group) o->group = o->id; j->group = o->group; if (o->dump && !c.Has("dump")) j->dump = o->dump; }
+            GroupsTidy();
+        }
+        if (j->group && (c.Has("dump") || c.Has("group"))) for (auto& x : jobs) if (x.group == j->group && &x != j && x.dump != j->dump && j->dump) { x.dump = j->dump; FillForJob(x); JobChanged(x); }   // one dump for all its load points
+        if (c.Has("dump") || c.Has("load") || c.Has("group")) FillForJob(*j);
         JobChanged(*j);
         Json o = Ok(); o.Set("id", j->id); return o;
     }
@@ -2842,8 +2896,12 @@ Json Board::CommandLocked(const Json& c) {
         int id = (int)c["id"].Num(); Job* j = FindJob(id); if (!j) return Err("no such job");
         DiggerWithdraw(*j, "its job was deleted");
         if (j->route.Any()) RoadsChanged();   // (its drawn route leaves the net)
+        if (j->group) {   // one of several load points: its trucks go on at another
+            Job* to = nullptr; for (auto& x : jobs) if (&x != j && x.group == j->group && (!to || (x.active && !to->active))) to = &x;
+            if (to) { for (auto& t : j->trucks) if (to->trucks.size() < FLEET_MAX_TRUCKS) { to->trucks.push_back(t); if (auto it = runs.find(t); it != runs.end()) { it->second.job = to->id; if (it->second.st == Run::ToLoad || it->second.st == Run::Loading) StopRun(it->second, ""); } } j->trucks.clear(); if (!to->loader.empty()) loaders[to->loader].orderVersion++; }
+        }
         j->trucks.clear(); j->active = false; JobChanged(*j);
-        jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [&](const Job& x) { return x.id == id; }), jobs.end());
+        jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [&](const Job& x) { return x.id == id; }), jobs.end()); GroupsTidy();
         return Ok();
     }
     if (op == "job.start" || op == "job.stop" || op == "job.pause" || op == "job.resume" || op == "job.drain") {
@@ -3082,13 +3140,13 @@ Json Board::CommandLocked(const Json& c) {
                     std::string t = q["trucks"][k].Str();
                     if (!t.empty() && std::find(x.trucks.begin(), x.trucks.end(), t) == x.trucks.end()) x.trucks.push_back(t);
                 }
-                x.site = (int)q["site"].Num(); ManualJobFrom(x, q);
+                x.site = (int)q["site"].Num(); x.group = std::max(0, (int)q["group"].Num()); ManualJobFrom(x, q);
                 nj.push_back(x); nid = std::max(nid, x.id + 1);
             }
             nid = std::max(nid, (int)p["nextId"].Num(1));
             ReadSettings(p["settings"]);
         }
-        places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear();
+        places = np; roads = nr; jobs = nj; nextId = nid; graphDirty = true; goalLock.clear(); GroupsTidy();
         SitesFromPlan(op == "plan.load" ? c["plan"] : Json()); for (auto& j : jobs) if (j.site && !FindSite(j.site)) j.site = 0;
         ManualFromPlan(op == "plan.load" ? c["plan"] : Json());
         DiggersFromPlan(op == "plan.load" ? c["plan"] : Json());
