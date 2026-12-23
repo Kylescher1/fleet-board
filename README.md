@@ -324,6 +324,19 @@ Dozers: select one, open **Controls lab**, and press **Blade down**. The blade s
 
 The page's own settings (speeds, gaps, tipping, keep-right) are in its **Settings** tab. Places, roads, jobs and those settings are saved in `mods\fleet_board\plan.json`. Use **Save a copy** / **Load a plan** there to keep one plan per site.
 
+## The log file
+
+`mods\fleet_board\fleet_board.log` is the mod's own log: one file, holding the last two hours and no more. Open it in any
+text editor to look back at what happened.
+
+- Lines with no mark are what the board said (the same lines as in the page's Log tab and `mods\modloader.log`).
+- `>` is a command the board was given, and by whom.
+- `?` is a machine asking for a route: from where, facing which way, to where.
+- `.` is written every five seconds for each machine the board drives: where it is, its heading and speed, what it is doing
+  and why, how far along its route it is, its waiting spot, and whether it has the turn.
+
+Each line starts with the time on your clock; `t` is the site's own clock, as in the page's state.
+
 ## How the trucks are driven
 
 - **Routes:** routes follow your roads, staked and drawn alike, shortest first, and cross the gaps between them. A truck that would arrive facing the wrong way makes a turn-round on the way in. Trucks keep right by 2.2 m on two-lane roads and on open ground.

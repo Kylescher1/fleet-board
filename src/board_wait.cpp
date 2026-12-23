@@ -188,7 +188,30 @@ bool Board::WaitStep(TruckRun& r, const MachineView& m, double sStop) {
     // came free went to a truck that had only just come
     for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.controlling && t.goal == r.goal && t.st == r.st && !t.holdsGoal && !t.queueFor && !t.ask && !t.planning && t.turnWaitT >= 0 && t.turnWaitT < r.turnWaitT - 0.5) return false; }
     if (now < r.waitAgainAt) return false;   // (it has only just left its way to a spot, the turn its own: not straight back if that is lost again)
-    const int k = WaitSlotFree(r); if (k < 0) return false;
+    int k = WaitSlotFree(r);
+    // A lower spot promised to a truck that is still much further from it than this one: this one takes it, and that one the spot
+    // this one would have had. Trucks fill the spots in the order they get there, not the order they were told. Live 23 Dec, Load
+    // 1: spot 2 was promised to a truck 573 m off; one that came by 112 s later, 136 m off, was sent to spot 3, on the way in to
+    // spot 2, and the first had to find a way round it
+    // (only one that is plainly further, as the crow flies and by its way; and one that has just given a spot up takes none back for
+    // a minute: two trucks about as near took the one spot from each other every tick)
+    if (now >= r.noSwapTill) for (int i = 0; i < (k < 0 ? (int)gp->waits.size() : k); i++) {
+        TruckRun* t = nullptr; for (auto& kv : runs) if (kv.first != r.name && kv.second.controlling && kv.second.queueFor == r.goal && kv.second.queueSlot == i) t = &kv.second;
+        if (!t || AtWaitSpot(*t) || t->holdsGoal || t->st != r.st || WaitSpotBad(*gp, i)) continue;
+        const MachineView* tm = Mach(t->name); if (!tm) continue;
+        const double hisAir = Dist(tm->o.p, gp->waits[i].p), mineAir = Dist(m.o.p, gp->waits[i].p);
+        const double his = t->ask || t->planning || t->path.pts.empty() ? hisAir * 1.3 : std::max(hisAir, t->path.Length() - t->s), mine = mineAir * 1.3;
+        if (his < 40 || his < mine + 30 || hisAir < mineAir + 25) continue;
+        t->noSwapTill = now + 60;
+        Log(0, "%s: gets to %s of %s before %s does (%.0f m against %.0f m): takes it, %s", r.name.c_str(), WaitName(*gp, i).c_str(), gp->name.c_str(), t->name.c_str(), mine, his, k >= 0 ? ("and that one goes on to " + WaitName(*gp, k)).c_str() : "and that one waits for the next spot");
+        if (k >= 0) { t->queueSlot = k; t->queueP = gp->waits[k].p; t->queueH = gp->waits[k].h; t->spotAt = -1; }
+        else { t->queueFor = 0; t->queueSlot = -1; t->spotAt = -1; }
+        // (its new way from a point ahead while it drives on, where that can be done: it does not stop for this)
+        t->legWhy = k >= 0 ? "to its waiting spot, for its turn at" : "its waiting spot went to a nearer truck, on to";
+        if (!WayAhead(*t, t->path.Length())) { t->ask = true; }
+        k = i; break;
+    }
+    if (k < 0) return false;
     const WaitSpot& w = gp->waits[k];
     if (SegDist(w.p, w.p - Dir(w.h) * 10.5, m.o.p) < 1.5 && std::fabs(Wrap(m.o.h - w.h)) < 0.5 && std::fabs(m.o.v) < 0.3) return false;   // (it stands on it as it is)
     r.queueToGo = L - r.s;   // (how far it still was from the place: what it counts as, for whose turn is next, till it stands at the spot)
