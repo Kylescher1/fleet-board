@@ -91,8 +91,15 @@ struct RouteAsk {
     bool hard = false;                                     // and never closer than 3.4 m
     double wander = 0, wanderMax = 0;                      // this trip's line: wander (-1..1) x wanderMax m right of the usual one (left when < 0), where there is room
     std::shared_ptr<const ManualAsk> manual;               // PlanManual (manual.cpp): what the user drew for this leg (null: nothing)
+    // The others' ways over one-lane roads, as they are when it asks: at p truck `who` will drive along d; it has `start` m to go
+    // until it is on that one-lane stretch (0: on it) and `clear` m until it is off it. A stretch that others will be on the other
+    // way when this one gets there costs what it would wait for them (x flowWeight), so that where there is another road it takes
+    // that: the full ones go one way round and the empty ones the other, without anyone saying so. Only between roads: never a
+    // reason to leave the roads for the open ground
+    struct Flow { V2 p, d; double start = 0, clear = 0; int who = 0; std::string name; };
+    std::vector<Flow> flow; double flowWeight = 1;
 };
-struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; std::string note; };   // note: worth a line in the log (manual.cpp)
+struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; std::string note; std::string traffic; };   // note: worth a line in the log (manual.cpp); traffic: it took another road than the cheapest for who comes the other way (for the log)
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& net, const CostGrid& g);   // drives in forward, or backs in when only that can be done
 double WanderOf(const std::string& truck, int trip);       // -1..1: spread evenly over the trips, and each truck from another start
 

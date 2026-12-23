@@ -1093,6 +1093,30 @@ static void TestLaneLayouts() {
         };
         RunScene(S);
     }
+    // 1b. two one-lane roads from the pit to the dump yard, the second a little longer (FLEET_LAYOUT=loop): a truck keeps off the one
+    // that another will be on the other way, so the full ones go one way round and the empty ones the other. Against the same
+    // with that switched off (meetWeight 0: everyone takes the shorter road and they take turns on it)
+    if (want("loop")) {
+        const double X0 = -445; int loads[2] = {0, 0}, other[2] = {0, 0}; const int NT = getenv("FLEET_LOOPN") ? atoi(getenv("FLEET_LOOPN")) : 4;
+        for (int on = 0; on < 2; on++) {
+            Scene S; S.name = on ? "loop: two one-lane roads, pit to dump, 4 trucks" : "loop, always the shorter road"; S.minutes = 30; S.report = !on;
+            S.open = {pitA, lay::Box({X0 - 100, -150}, {X0, 70}), Strip({{-40, 0}, {X0 - 5, 0}}, 4.2), Strip({{-40, -45}, {-90, -120}, {X0 + 5, -120}}, 4.2)};
+            S.roads = {{Line({-45, 0}, {X0, 0})}, {{{-42, -45}, {-66, -82}, {-90, -120}, {-150, -120}, {-210, -120}, {-270, -120}, {-330, -120}, {-390, -120}, {X0, -120}}}};
+            S.lanes = {Line({-60, 0}, {X0 + 15, 0}), Line({-100, -120}, {X0 + 15, -120})};
+            S.trucks = names(2, NT);
+            S.setup = [=](sim::World& w) {
+                Cmd(w.board, on ? R"({"op":"settings.set","settings":{"meetWeight":1}})" : R"({"op":"settings.set","settings":{"meetWeight":0}})");
+                trucksIn(w, 2, NT, {-30, -40}, -90, {14, 0}); w.Step(1.0 / 60);
+                StartJob(w, "large_loader_2", {0, 0}, 0, {X0 - 70, -60}, 0, names(2, NT));
+            };
+            static int* said; said = &other[on];
+            S.after = [&, on](sim::World& w) { for (auto& kv : w.board.Runs()) loads[on] += kv.second.loads; std::string lg = StateOf(w.board)["log"].Dump(); for (size_t i = lg.find("takes another road"); i != std::string::npos; i = lg.find("takes another road", i + 1)) other[on]++; };
+            RunScene(S);
+        }
+        printf("  two roads: %d loads taking the road nobody comes along (said %d times in the last of the log), %d always taking the shorter one\n", loads[1], other[1], loads[0]);
+        CHECK(other[1] > 0 && other[0] == 0, "with two roads a truck takes the one nobody comes the other way on, and says so: %d times (switched off: %d)", other[1], other[0]);
+        CHECK(loads[1] >= loads[0], "and they haul no less for it: %d loads, %d always by the shorter road", loads[1], loads[0]);
+    }
     // 2. two jobs on one one-lane road, loaded both ways: pit A east dumps west, pit B west dumps east
     if (want("opposite")) {
         const double X0 = -645; Scene S; S.name = "opposite: two jobs haul both ways along one 600 m one-lane road"; S.minutes = 30;
@@ -4400,10 +4424,10 @@ static void TestWaitSpots() {
     // a loader at 0,0 digging north, its load place beside it; the dump 110 m off. what: 0 spots at the load place, 1 one at the dump,
     // 2 at the load place with a drawn way in, 3 a spot that is no use (on the dump's mark), 4 none (as it always was), 5 one by the dump
     auto run = [](int what, int trucks, double minutes) {
-        static std::string log; log.clear(); static sim::World* W; sim::World w; W = &w; w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(400, Flat); w.board.SetNav(d);
-        w.board.SetLog([](const char* l) { log += l; log += "\n"; if (getenv("FLEET_LOG")) printf("      [%.0f] %s\n", W->t, l); });
+        static std::string wlog; wlog.clear(); static sim::World* W; sim::World w; W = &w; w.board.PlanOnOwnThread(false); NavData d; d.grid = Land(400, Flat); w.board.SetNav(d);
+        w.board.SetLog([](const char* l) { wlog += l; wlog += "\n"; if (getenv("FLEET_LOG")) printf("      [%.0f] %s\n", W->t, l); });
         w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"}); w.loaders[0].still = true; w.m[0].p = {0, -3.5};
-        w.bucketSeconds = what == 1 ? 1 : 9;   // (slow loading: they queue at the load place; quick: at the dump)
+        w.bucketSeconds = what == 1 ? 1 : what == 8 ? 3 : 9;   // (slow loading: they queue at the load place; quick: at the dump)
         std::vector<std::string> names; for (int i = 0; i < trucks; i++) { names.push_back("hauler_" + N(i + 2)); w.Add(names.back(), {60.0 + 16 * i, -90}, -90); }
         w.Step(1.0 / 60);
         Json dh = Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})"); const int job = (int)dh["job"].Num(), load = (int)dh["load"].Num();
@@ -4418,6 +4442,8 @@ static void TestWaitSpots() {
         if (what == 2) { spots = {{{70, -75}, -45 * DEG}}; Do(w, "{\"op\":\"place.set\",\"id\":" + N(load) + ",\"entry\":[[" + N(L0.x + 26) + "," + N(L0.z - 14) + "],[" + N(L0.x + 14) + "," + N(L0.z) + "],[" + N(L0.x) + "," + N(L0.z) + "]]}"); }
         if (getenv("FLEET_WAITFAR")) { if (what == 0) spots = {{{45, -48}, -90 * DEG}, {{45, -60}, -90 * DEG}}; if (what == 2) spots = {{{50, -50}, -90 * DEG}}; }   // (spots on the far side of the loader from the dump: trucks cross the loading ground to them)
         if (what == 3) spots = {{{-92, -70}, -90 * DEG}};
+        if (what == 6) { spots = {{{-35, -30}, 70 * DEG}, {{-35, -44}, 70 * DEG}}; w.rocks.push_back({{-35, -30}, 1.6}); }   // (a boulder the map does not show, right on the first spot: nobody gets its front there)
+        if (what == 7 || what == 8) spots = {{{-78, -44}, 70 * DEG}, {{-70, -32}, 70 * DEG}, {{-62, -20}, 70 * DEG}};   // (three spots by the dump, 90 m short of the load place: the turn comes to trucks still on their way to them)
         if (what == 5) spots = {{{-70, -40}, 70 * DEG}};   // (by the dump, 100 m short of the load place: they wait there from the start of the way)
         if (!spots.empty()) { std::string a; for (auto& sp : spots) a += (a.empty() ? "[" : ",[") + N(sp.p.x) + "," + N(sp.p.z) + "," + N(sp.h / DEG) + "]"; Json r = Do(w, "{\"op\":\"place.set\",\"id\":" + N(at) + ",\"waits\":[" + a + "]}"); CHECK((r["warnings"].Size() > 0) == (what == 3), "a spot on another place's mark is said at once, a good one is not: %s", r.Dump().c_str()); }
         Do(w, "{\"op\":\"job.start\",\"id\":" + N(job) + "}");
@@ -4444,7 +4470,7 @@ static void TestWaitSpots() {
             }
         }
         for (auto& kv : w.board.Runs()) { o.loads += kv.second.loads; o.least = std::min(o.least, kv.second.loads); }
-        o.log = log; return o;
+        o.log = wlog; return o;
     };
     const int only = getenv("FLEET_WAIT") ? atoi(getenv("FLEET_WAIT")) : 0;
     if (!only || only == 1) {   // 1. the load place: two spots, three trucks and slow loading. They wait at the spots, the first spot first, and go on from there
@@ -4457,6 +4483,29 @@ static void TestWaitSpots() {
         CHECK(o.two == 0, "one truck to a spot: %.0f s with two", o.two);
         CHECK(o.least >= 1 && o.loads >= n.loads - 4, "every truck gets its loads, about as many as without spots: %d (least %d), without %d", o.loads, o.least, n.loads);
         CHECK(n.atSpot == 0 && n.queued == 0, "a place without spots is as it was");
+    }
+    auto count = [](const std::string& l, const char* what) { int n = 0; for (size_t i = l.find(what); i != std::string::npos; i = l.find(what, i + 1)) n++; return n; };
+    if (!only || only == 6) {   // 6. a spot it cannot quite get to (live 22 Dec: 20 "stuck" a metre or two short of a waiting spot)
+        Out o = run(6, 3, 10);
+        const int stuck = count(o.log, "stuck at"), shortN = count(o.log, "waits where it stands");
+        printf("  a boulder on the first spot, 3 trucks: %d loads (least %d), %d times stuck, %d times it waited short of the spot, %.0f truck-s at a spot, %d went on from one, longest standstill %.0f s (%s)\n", o.loads, o.least, stuck, shortN, o.atSpot, o.went, o.worst, o.where.c_str());
+        CHECK(stuck == 0 && shortN >= 1, "a truck that cannot make the last metres to its waiting spot waits where it stands, not stuck: %d stuck, %d short", stuck, shortN);
+        CHECK(o.went >= 3 && o.least >= 1 && o.loads >= 7, "and goes on to the place from there when its turn comes: %d times, %d loads (least %d)", o.went, o.loads, o.least);
+        CHECK(o.worst < 150 && o.two == 0, "no jam, one truck to a spot: longest standstill %.0f s (%s)", o.worst, o.where.c_str());
+    }
+    if (!only || only == 7) {   // 7. one turn, one truck: a truck given the turn on its way to a spot keeps it while its new way is worked out
+        Out o = run(7, 5, 14);
+        const int early = count(o.log, "before it got to its waiting spot"), sent = count(o.log, "to wait its turn (");
+        printf("  load place, 3 spots 90 m off, 5 trucks: %d loads (least %d), %d times a turn came on the way to a spot, %d times sent to a spot, longest standstill %.0f s (%s)\n", o.loads, o.least, early, sent, o.worst, o.where.c_str());
+        CHECK(early <= o.loads + 5 && sent <= 2 * o.loads + 5, "a turn goes to one truck, which keeps it while its way is worked out: %d turns on the way and %d sendings to a spot for %d loads", early, sent, o.loads);
+        CHECK(o.least >= 1 && o.worst < 240, "and every truck gets its loads: least %d, longest standstill %.0f s (%s)", o.least, o.worst, o.where.c_str());
+    }
+    if (!only || only == 8) {   // 8. the same with quick loading: the turn comes while they are still on their way to the spots
+        Out o = run(8, 5, 12);
+        const int early = count(o.log, "before it got to its waiting spot"), sent = count(o.log, "to wait its turn (");
+        printf("  the same, quick loading: %d loads (least %d), %d times a turn came on the way to a spot, %d times sent to a spot, longest standstill %.0f s (%s)\n", o.loads, o.least, early, sent, o.worst, o.where.c_str());
+        CHECK(early <= o.loads + 5 && sent <= 2 * o.loads + 5, "a turn goes to one truck, which keeps it while its new way is worked out: %d turns on the way and %d sendings to a spot for %d loads", early, sent, o.loads);
+        CHECK(o.least >= 1 && o.worst < 240, "and every truck gets its loads: least %d, longest standstill %.0f s (%s)", o.least, o.worst, o.where.c_str());
     }
     if (!only || only == 2) {   // 2. the dump: one spot, four trucks, quick loading and a short haul: they wait for the dump at its spot, then back in
         Out o = run(1, 4, 10);

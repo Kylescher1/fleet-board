@@ -803,24 +803,57 @@ static RouteAnswer PlanForward(const RouteAsk& q, const Net& n, const CostGrid& 
         ec[x] = e.road < 0 ? c * 1.3 : c; int near = 0; for (auto& v : q.avoid) if (Dist(v.first, a + (b - a) * SegT(a, b, v.first)) < std::max(3.5, v.Hard())) near++;
         ec[x] += 150 * std::min(near, 3);   // (a body is many points: as dear as a few)
     }
-    for (int x = 0; x < E2; x++) {
-        V2 p = n.nodes[tail(x)].p; double c = S.d[S.I(p)]; if (c >= FLT_MAX) continue;
-        if (Dist(p, q.from) > 3 && std::fabs(Wrap(HeadingOf(p - q.from) - q.h)) > 100 * DEG) c += 30;
-        if (std::fabs(Wrap(way(x) - q.h)) > 100 * DEG && Dist(p, q.from) < 25) c += 25;
-        c += ec[x]; d[x] = c; pq.push({c, x});
-    }
-    while (!pq.empty()) {
-        double c = pq.top().first; int x = pq.top().second; pq.pop(); if (c > d[x]) continue;
-        int v = head(x);
-        for (int e : n.nodes[v].edges) {
-            int y = n.edges[e].a == v ? 2 * e : 2 * e + 1; double t = std::fabs(Wrap(way(y) - way(x))), nd = c + ec[y] + (e == x / 2 ? 60 : t > 100 * DEG ? 30 : 0);
-            if (nd < d[y]) { d[y] = nd; prev[y] = x; pq.push({nd, y}); }
+    // who comes the other way on a one-lane stretch (RouteAsk::flow): what it would wait for them there, spread over the stretch
+    std::vector<double> pen(E2, 0.0); std::vector<std::string> penWho(E2); bool anyPen = false;
+    if (!q.flow.empty() && q.flowWeight > 0) {
+        std::vector<double> secLen(std::max(0, n.nSec), 0.0); for (auto& e : n.edges) if (e.oneLane && e.sec >= 0 && e.sec < n.nSec) secLen[e.sec] += e.len;
+        for (int x = 0; x < E2; x++) {
+            const Net::Edge& e = n.edges[x / 2]; if (!e.oneLane || e.sec < 0 || e.sec >= n.nSec || e.len < 0.5) continue;
+            V2 a = n.nodes[tail(x)].p, b = n.nodes[head(x)].p, u = Unit(b - a), mid = (a + b) * 0.5; const double L = std::max(e.len, secLen[e.sec]);
+            const double mine = std::max(0.0, Dist(q.from, mid) - 0.5 * L);   // (about how far it is from the stretch's nearer end)
+            std::vector<std::pair<int, double>> w;   // per truck, the longest it would wait
+            for (auto& fl : q.flow) {
+                if (Dot(fl.d, u) > -0.5 || Dist(fl.p, a + (b - a) * SegT(a, b, fl.p)) > 5) continue;
+                if (mine < fl.start - 15) continue;   // this one is on it first: that one waits
+                const double wait = fl.clear - mine; if (wait <= 0) continue;
+                bool had = false; for (auto& k : w) if (k.first == fl.who) { k.second = std::max(k.second, wait); had = true; }
+                if (!had) { w.push_back({fl.who, wait}); if (penWho[x].empty()) penWho[x] = fl.name; }
+            }
+            std::sort(w.begin(), w.end(), [](auto& A, auto& B) { return A.second > B.second; });
+            double sum = 0; for (size_t k = 0; k < w.size() && k < 3; k++) sum += w[k].second * (k ? 0.5 : 1.0);   // (those behind the first come through with it)
+            pen[x] = q.flowWeight * std::min(sum, 600.0) * e.len / L; if (pen[x] > 0) anyPen = true;
         }
     }
     double via = DBL_MAX; int last = -1;
-    for (int x = 0; x < E2; x++) { double c = G.d[G.I(n.nodes[head(x)].p)]; if (d[x] == DBL_MAX || c >= FLT_MAX) continue; if (d[x] + c < via) { via = d[x] + c; last = x; } }
+    auto search = [&](bool traffic) {
+        std::fill(d.begin(), d.end(), DBL_MAX); std::fill(prev.begin(), prev.end(), -1);
+        auto cost = [&](int x) { return ec[x] + (traffic ? pen[x] : 0.0); };
+        for (int x = 0; x < E2; x++) {
+            V2 p = n.nodes[tail(x)].p; double c = S.d[S.I(p)]; if (c >= FLT_MAX) continue;
+            if (Dist(p, q.from) > 3 && std::fabs(Wrap(HeadingOf(p - q.from) - q.h)) > 100 * DEG) c += 30;
+            if (std::fabs(Wrap(way(x) - q.h)) > 100 * DEG && Dist(p, q.from) < 25) c += 25;
+            c += cost(x); d[x] = c; pq.push({c, x});
+        }
+        while (!pq.empty()) {
+            double c = pq.top().first; int x = pq.top().second; pq.pop(); if (c > d[x]) continue;
+            int v = head(x);
+            for (int e : n.nodes[v].edges) {
+                int y = n.edges[e].a == v ? 2 * e : 2 * e + 1; double t = std::fabs(Wrap(way(y) - way(x))), nd = c + cost(y) + (e == x / 2 ? 60 : t > 100 * DEG ? 30 : 0);
+                if (nd < d[y]) { d[y] = nd; prev[y] = x; pq.push({nd, y}); }
+            }
+        }
+        via = DBL_MAX; last = -1;
+        for (int x = 0; x < E2; x++) { double c = G.d[G.I(n.nodes[head(x)].p)]; if (d[x] == DBL_MAX || c >= FLT_MAX) continue; if (d[x] + c < via) { via = d[x] + c; last = x; } }
+    };
+    std::vector<int> plain;   // the cheapest way by road with nobody about: to say when it takes another
+    if (anyPen) { search(false); for (int x = last; x >= 0; x = prev[x]) plain.push_back(x); }
+    search(anyPen);
     std::vector<int> seq; for (int x = last; x >= 0; x = prev[x]) seq.push_back(x);
     std::reverse(seq.begin(), seq.end());
+    if (anyPen) {   // (what it would wait is no reason to leave the roads: against the way over the open ground the road counts as it is)
+        std::reverse(plain.begin(), plain.end()); for (int x : seq) via -= pen[x];
+        if (plain != seq && !plain.empty() && !seq.empty()) { std::string who; for (int x : plain) if (pen[x] > 0 && !penWho[x].empty()) { who = penWho[x]; break; } if (!who.empty()) A.traffic = "takes another road: " + who + " comes the other way on the one-lane road"; }
+    }
     Aim road; if (!seq.empty()) { std::vector<V2> p{n.nodes[tail(seq[0])].p}; for (int x : seq) p.push_back(n.nodes[head(x)].p); road.Set(p); }
     bool onNet = last >= 0 && via < direct + 20 && road.s1 > 12;
     // something stands on the road ahead, too close to drive by on it: back onto the road only past it, round it over the ground beside

@@ -100,7 +100,45 @@ int Board::WaitSlotFree(const TruckRun& r) const {
     return -1;
 }
 int Board::WaitSlots(int goal) const { const Place* gp = goal > 0 ? FindPlace(goal) : nullptr; return gp && (gp->kind == PlaceKind::Load || gp->kind == PlaceKind::Dump) ? (int)gp->waits.size() : 0; }
-bool Board::AtWaitSpot(const TruckRun& t) const { return t.queueSlot >= 0 && t.queueFor && t.queueFor == t.goal && !t.ask && !t.planning && !t.path.pts.empty() && t.path.Length() - t.s < 2; }
+// it stands a little short of where it waits, having tried: as good as there (until it has another way)
+bool Board::StandsShort(const TruckRun& t) const { return t.queueShortL >= 0 && t.queueFor && t.queueFor == t.goal && !t.ask && !t.planning && !t.path.pts.empty() && std::fabs(t.path.Length() - t.queueShortL) < 1e-6 && t.path.Length() - t.s < 8; }
+bool Board::AtWaitSpot(const TruckRun& t) const { return t.queueSlot >= 0 && t.queueFor && t.queueFor == t.goal && !t.ask && !t.planning && !t.path.pts.empty() && (t.path.Length() - t.s < 2 || StandsShort(t)); }
+
+// How far a truck going to gp counts as being from it, for whose turn is next there: the least first. One that stands at a waiting
+// spot is before all that are on their way, and of those at spots the one that has stood longest
+double Board::TurnToGo(const TruckRun& t, const Place& gp) const {
+    if (AtWaitSpot(t)) return t.spotAt >= 0 ? -100.0 - std::min(3000.0, now - t.spotAt) : -100.0 + 13 * t.queueSlot;
+    if (t.queueSlot >= 0 && t.queueFor == t.goal) return t.queueToGo;
+    if (t.standFor && t.standFor == t.goal && t.holdsGoal) return 0.0;
+    if (t.ask || t.planning || t.path.pts.empty()) return t.goalLeftFor == t.goal && t.goalLeft >= 0 && now - t.goalLeftAt < 30 ? t.goalLeft : 1e9;
+    return t.path.Length() - t.s + (t.queueFor && t.queueFor == t.goal ? Dist(t.path.pts.back().p, gp.p) : 0.0);
+}
+// for the state: whose turn it is at a load or dump place and who comes next, in the order the board gives the turn
+void Board::TurnState(const Place& p, Json& o) const {
+    if (p.kind != PlaceKind::Load && p.kind != PlaceKind::Dump) return;
+    struct E { double k; const TruckRun* t; const char* at; }; std::vector<E> l;
+    auto lk = goalLock.find(p.id);
+    for (auto& kv : runs) {
+        const TruckRun& t = kv.second; if (!t.controlling) continue;
+        const bool here = (t.st == Run::Loading || t.st == Run::Tipping || t.st == Run::Lowering) && (t.goal == p.id || t.leaving == p.id);
+        if (here) { l.push_back({-1e9, &t, "here"}); continue; }
+        if (t.goal != p.id || !(t.st == Run::ToLoad || t.st == Run::ToDump)) continue;
+        const bool turn = t.holdsGoal && lk != goalLock.end() && lk->second == kv.first;
+        l.push_back({turn ? -1e8 : TurnToGo(t, p), &t, turn ? "turn" : AtWaitSpot(t) ? "spot" : t.queueSlot >= 0 && t.queueFor == t.goal ? "tospot" : "way"});
+    }
+    if (l.empty()) return;
+    std::stable_sort(l.begin(), l.end(), [](const E& a, const E& b) { return a.k < b.k; });
+    Json a = Json::Arr();
+    for (auto& e : l) {
+        Json q = Json::Obj(); q.Set("m", e.t->name); q.Set("at", e.at);
+        if (e.t->queueSlot >= 0 && e.t->queueFor == e.t->goal) q.Set("slot", e.t->queueSlot);
+        if (StandsShort(*e.t)) q.Set("short", true);
+        const double since = e.t->spotAt >= 0 ? e.t->spotAt : e.t->turnWaitT;   // (a time on the site's clock: it does not change while they wait, so the state stays the same)
+        if (since >= 0 && e.at[0] != 'h' && e.at[0] != 't') q.Set("since", std::floor(since));
+        a.Push(q);
+    }
+    o.Set("queue", a);
+}
 
 // Each tick of a truck on its way to a load or dump place, where it would stop at sStop along its way. True: a new way is asked
 // for (it stands still for it).

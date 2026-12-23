@@ -100,6 +100,7 @@ void Board::PumpNav() {
         TruckRun& r = it->second; if (r.peeking && r.peekId == a.id) { r.peeking = false; if (r.planId == a.id) { if (r.peekWay) TakeWay(r, a); else TakePeek(r, a); } continue; }   // a way round something ahead
         if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
+        if (a.ok && !a.traffic.empty()) Log(0, "%s: %s", r.name.c_str(), a.traffic.c_str());
         if (!a.note.empty()) { if (!r.routeOff) Log(1, "%s: %s", r.name.c_str(), a.note.c_str()); r.routeOff = true; }   // (its job's drawn route could not be driven: not again this leg)
         if (!a.ok && r.queueFor && r.queueSlot >= 0) { WaitFailed(r, a.why); r.queueFor = 0; r.queueSlot = -1; r.ask = true; continue; }   // no way to its waiting spot (board_wait.cpp)
         if (!a.ok && r.queueFor) {   // no way to the stand: not again for a while, and on to the place as before
@@ -338,6 +339,16 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
     if (r.mustBack && !from) { q.mustBack = q.canBack; r.mustBack = false; }
     for (auto& b : r.stuckSpots) q.avoid.push_back({b.first, r.strict ? 7.5 : b.second, -1, true});   // ground it got stuck on this trip, that the map does not show (the careful way: a wider berth)
     if (r.strict) q.loaded = true;                              // stuck more than once on this leg: the careful way, as if loaded
+    // the others' ways over one-lane roads: where there is another road, not onto one that somebody will be on the other way (nav.cpp)
+    q.flowWeight = set.meetWeight;
+    if (set.meetWeight > 0) { int who = 0; for (auto& kv : runs) {
+        const TruckRun& t = kv.second; who++;
+        if (kv.first == r.name || !t.controlling || t.ask || t.planning || t.path.pts.size() < 2 || !(t.st == Run::ToLoad || t.st == Run::ToDump || t.st == Run::ToPark)) continue;
+        for (auto& sp : t.path.spans) {
+            if (sp.s1 <= t.s + 1 || sp.s0 > t.s + 400) continue;
+            for (double x = std::max(t.s, sp.s0); x <= sp.s1; x += 6) { const V2 a = t.path.At(std::max(0.0, x - 1)), b = t.path.At(x + 1); if (Dist(a, b) < 0.2) continue; q.flow.push_back({t.path.At(x), (b - a) * (1 / Dist(a, b)), std::max(0.0, sp.s0 - t.s), sp.s1 - t.s, who, kv.first}); }
+        }
+    } }
     if (from) { r.peeking = true; r.peekId = q.id; }
     else { r.ask = false; r.planning = true; r.peeking = false; r.peekWay = false; r.wayBadS = -1; }
     if (!worker) worker = std::make_unique<NavWorker>(ownThread);
