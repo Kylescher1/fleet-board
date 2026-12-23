@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.8.3 (23 December 2026)
+
 - **From the live run on 22 December (1.8.2):**
   - **A turn stays with one truck.** A truck given its turn at a load or dump place while on its way to a waiting spot asked for a new way there, and while that was worked out it counted as nowhere near: the next truck took the turn, asked for its own way, and lost it to a third. Three trucks left their waiting spots at once for one turn at Load 1. A truck now counts as far off as it last was while its way is worked out.
   - **Waiting spots: the one that has waited longest is next.** It was the first spot first, so with trucks coming to spot 1 one after another those at spots 2 and 3 were never loaded (13 minutes in the simulator with 5 trucks). Now the truck that has stood at a spot longest goes next; the first free spot is still the one filled first.
