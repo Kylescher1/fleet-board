@@ -291,6 +291,16 @@ select { max-width: 100%; cursor: pointer; padding-right: 2px; }
 .note { line-height: 16px; color: var(--ink); background: var(--warn-soft); border-left: 3px solid var(--warn); border-radius: 0 var(--r-m) var(--r-m) 0; padding: 6px 8px; margin: 6px 0; }
 .need { background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--warn); border-radius: 0 var(--r-m) var(--r-m) 0; padding: 7px 9px; margin: 6px 0; line-height: 16px; color: var(--ink2); }
 .need > b:first-child { display: block; color: var(--ink); font-weight: 600; } .need.bad { border-left-color: var(--bad); } .need .btns { margin-top: 6px; } .need.sel { box-shadow: inset 0 0 0 1px var(--accent-line); background: var(--accent-soft); }
+ol.turn { list-style: none; margin: 2px 0 6px; padding: 0; }
+ol.turn li { display: grid; grid-template-columns: 20px auto minmax(0, 1fr) auto; gap: 0 6px; align-items: baseline; padding: 3px 6px 3px 0; border-top: 1px solid var(--rule); line-height: 18px; }
+ol.turn li:first-child { border-top: 0; }
+ol.turn .n { justify-self: center; width: 16px; height: 16px; line-height: 16px; border-radius: 50%; text-align: center; font-size: var(--fs-xs); font-weight: 600; color: var(--ink2); background: var(--surface2, var(--rule)); align-self: center; font-variant-numeric: tabular-nums; }
+ol.turn li.has .n { background: var(--st-work); box-shadow: 0 0 0 3px color-mix(in srgb, var(--st-work) 22%, transparent); width: 8px; height: 8px; }
+ol.turn li.has a { font-weight: 600; }
+ol.turn .w { color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+ol.turn .t { color: var(--ink2); font-variant-numeric: tabular-nums; font-size: var(--fs-xs); }
+ol.turn li.sel { background: var(--accent-soft); }
+.small.inline { margin: 4px 0 2px; color: var(--ink2); } .small.inline b { color: var(--ink); font-weight: 600; }
 .need .for { font-weight: 400; color: var(--ink3); margin-left: 6px; font-size: var(--fs-xs); }
 .loaderline { color: var(--ink2); background: var(--surface2); border-radius: var(--r-m); padding: 6px 8px; margin-top: 6px; line-height: 16px; } .loaderline.light { background: var(--warn-soft); } .loaderline .fl-bar { max-width: 220px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 1px; margin: 8px 0; background: var(--rule); border: 1px solid var(--rule); border-radius: var(--r-m); overflow: hidden; }
@@ -3874,11 +3884,47 @@ function fleetSay(m) {
   if (to && /^(to load |to dump |to park |driving to |loaded, to|empty, to)/.test(w)) return say(`To ${to}`);
   return say(fleetCap(fleetNames(w || r.st)));
 }
+// What a reason names that can be shown on the map: the machine in the way, the place it cannot reach, the road, the keep-out zone.
+// The card says "its way crosses keep-out zone North bank" and the button under it takes you there.
+function namedIn(text, m) {
+  const t = String(text || "").toLowerCase(), out = [], has = (n) => { n = String(n || "").toLowerCase(); if (n.length < 3) return false; const i = t.indexOf(n); return i >= 0 && !/[a-z0-9]/.test(t[i - 1] || " ") && !/[a-z0-9]/.test(t[i + n.length] || " "); };
+  const add = (type, id, name) => { if (!out.some((o) => o.type === type && o.id === id)) out.push({ type, id, name }); };
+  const r = m && m.run;
+  for (const n of [r && r.waitFor, r && r.givesWay]) { const o = n && machine(n); if (o && o.name !== m.name) add("machine", o.name, nice(o.name)); }
+  for (const o of S.machines) if (!(m && o.name === m.name) && (has(o.name) || has(nice(o.name)))) add("machine", o.name, nice(o.name));
+  for (const k of keepOuts()) if (has(k.name)) add("keepout", k.id, k.name);
+  for (const p of S.places) if (has(p.name)) add("place", p.id, p.name);
+  for (const rd of allRoads()) if (rd.name && has(rd.name)) add("road", rd.id, rd.name);
+  return out;
+}
+function whereIs(o) {   // the middle of it, in the world
+  const mid = (pts) => (pts && pts.length ? [pts.reduce((a, q) => a + q[0], 0) / pts.length, pts.reduce((a, q) => a + q[1], 0) / pts.length] : null);
+  if (o.type === "machine") { const m = machine(o.id); return m ? [m.x, m.z] : null; }
+  if (o.type === "place") { const p = placeById(+o.id); return p ? [p.x, p.z] : null; }
+  if (o.type === "keepout") { const k = keepOuts().find((x) => x.id === +o.id); return k ? mid(k.pts) : null; }
+  if (o.type === "road") { const rd = roadById(+o.id) || roadById(o.id); return rd ? rd.pts[rd.pts.length >> 1] : null; }
+  return null;
+}
+function goTo(type, id) { const o = { type, id: type === "machine" ? id : isNaN(+id) ? id : +id }, w = whereIs(o); select(o); if (w) centerOn(w[0], w[1]); }
+const gotoBtn = (o, cls = "") => `<button class="btn sm ${cls}" data-goto="${esc(o.type)}:${esc(String(o.id))}" title="Select it and bring it into view">Show ${esc(o.name)}</button>`;
+// a truck's place in line at the load or dump place it is going to, from the board's own order (the place's `queue`)
+function lineOf(m) {
+  for (const p of S.places) { const q = p.queue; if (!q) continue; const i = q.findIndex((e) => e.m === m.name); if (i < 0) continue;
+    const ahead = q.slice(0, i), wait = ahead.filter((e) => e.at !== "here" && e.at !== "turn").length, e = q[i];
+    return { p, e, has: e.at === "here" || e.at === "turn", n: wait + 1, ahead: ahead.map((x) => x.m) }; }
+  return null;
+}
+const nth = (n) => (n === 1 ? "Next" : n === 2 ? "2nd" : n === 3 ? "3rd" : n + "th");
+function lineHtml(m) {
+  const l = lineOf(m); if (!l || l.has || !l.ahead.length) return "";
+  const names = l.ahead.map((n) => `<a href="#" data-goto="machine:${esc(n)}">${esc(nice(n))}</a>`), list = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : names[0];
+  return `<div class="small inline" data-k="line"><b>${nth(l.n)}${l.n === 1 ? "" : " in line"}</b> at <a href="#" data-goto="place:${l.p.id}">${esc(l.p.name)}</a>, after ${list}</div>`;
+}
 function fleetStuck(m) {   // a blocked machine: what is wrong, and what to do about it
   const w = fleetNames(m.run.why || ""), q = w.match(/^cannot get to (.+?): (.+)$/), dots = (t) => fleetCap(t).replace(/: (drive|turn|move) /, (_, v) => `. ${fleetCap(v)} `).replace(/\.?$/, ".");
   if (q) return { title: `${nice(m.name)} can't get to ${q[1]}`, why: dots(q[2]) };
   const st = w.match(/^stuck at (-?\d+), (-?\d+): .*\(tries again in (\d+) s\)/);
-  if (st) return { title: `${nice(m.name)} is stuck`, why: `It got stuck at x ${st[1]} · z ${st[2]} (the red mark on the map) and found no way on after three tries: backing up and going round did not help. Free it or move the job. The board tries again after ${st[3]} s.` };
+  if (st) return { title: `${nice(m.name)} is stuck`, at: m.run.stuckAt || [+st[1], +st[2]], why: `It got stuck at the red mark on the map and found no way on after three tries: backing up and going round did not help. Free it or move the job. The board tries again after ${st[3]} s.` };
   return { title: `${nice(m.name)} is stuck`, why: /^stuck: it does not move/.test(w) ? "It does not move. The board tries again after 30 s." : w === "could not back in" ? "It could not back in. The board tries again after 30 s." : w ? dots(w) : "" };
 }
 // an empty truck on its way to be loaded can be started afresh without harm: it only looks for the way again
@@ -4003,10 +4049,16 @@ function fleetNeed(m, n) {   // a machine that needs you: its row, and under it 
     if (n.send) b.push(`<button class="btn sm" data-quick="${a}" title="Pick another point on the map for it">Send elsewhere</button>`);
   }
   const p = n.place && placeById(n.place); if (p) b.push(`<button class="btn sm ${fleetMine() ? "pri" : ""}" data-p="${p.id}" title="Select it on the map: drag it to move it">Show ${esc(p.name)}</button>`);
+  if (n.at) b.push(`<button class="btn sm" data-spotat="${n.at[0]},${n.at[1]}" title="Bring the red mark into view">Show where it stuck</button>`);
+  for (const o of namedIn(n.title + " " + n.why, m).filter((o) => !(p && o.type === "place" && o.id === p.id)).slice(0, 2)) b.push(gotoBtn(o));   // what it names: the zone, the place, the machine in the way
   if (n.job) b.push(`<button class="btn sm" data-gojob="${n.job.id}">Open ${esc(n.job.name)}</button>`);
   if (!(ui.sel && ui.sel.id === m.name)) b.push(`<button class="btn sm" data-show="${a}">Show on map</button>`);
   const t = n.since != null ? S.t - n.since : 0;
   return `<div class="need ${n.bad ? "bad" : ""} ${ui.sel && ui.sel.type === "machine" && ui.sel.id === m.name ? "sel" : ""}" data-k="n:${a}"><b>${esc(n.title)}${t >= 30 ? `<span class="for">for ${fleetAgo(t)}</span>` : ""}</b>${esc(n.why)}<div class="btns">${b.join("")}</div></div>`;
+}
+function gotoBind(P) {
+  P.querySelectorAll("[data-goto]").forEach((el) => (el.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); const i = el.dataset.goto.indexOf(":"); goTo(el.dataset.goto.slice(0, i), el.dataset.goto.slice(i + 1)); }));
+  P.querySelectorAll("[data-spotat]").forEach((el) => (el.onclick = (ev) => { ev.stopPropagation(); const [x, z] = el.dataset.spotat.split(",").map(Number); centerOn(x, z); }));
 }
 function fleetBind(P) {
   const on = (q, fn) => P.querySelectorAll(q).forEach((el) => (el.onclick = (e) => { e.stopPropagation(); fn(el); }));
@@ -4056,7 +4108,10 @@ function machineCard(m) {
   if (!sell) h += `<h5 class="sec" data-k="s:now">Now</h5>`;
   if (sell) h += `<div class="say">Tip ore into its hopper</div>`;
   else if (q.need && !q.need.go) h += fleetNeed(m, q.need);   // what is wrong, and the buttons that fix it
-  else if (!q.cannot) h += `<div class="say"><span class="pil ${q.cls}">${esc(q.full || q.text)}</span></div>`;
+  else if (!q.cannot) {
+    h += `<div class="say"><span class="pil ${q.cls}">${esc(q.full || q.text)}</span></div>`;
+    if (m.run) { const l = lineHtml(m); h += l; if (!l && q.cls === "wait") { const o = namedIn(m.run.why, m).filter((x) => x.type === "machine" || x.type === "keepout").slice(0, 2); if (o.length) h += `<div class="btns" style="margin-top:4px">${o.map((x) => gotoBtn(x)).join("")}</div>`; } }
+  }
   { const st = q ? stoodFor(m, q) : 0; if (st >= 10 && !q.leg) h += `<div class="small fl-stood ${st >= 60 ? "long" : ""}"><b>${q.code === "loader" ? "Waiting" : "Stopped"} for ${fleetAgo(st)}</b></div>`; }
   if (q && q.leg) { const d = m.run.dest, w = !(m.run.path || trip) ? "" : q.code === "drive" ? wayText(m) : `${Math.round(wayLeft(m))} m to go · ${esc(q.short.toLowerCase())}`; h += `<div class="trip"><div class="grow"><b>&#x2691; ${d && d.name ? "To " + esc(d.name) : d ? `To x ${d.x.toFixed(0)} · z ${d.z.toFixed(0)}` : "On its way"}</b>${w}${fleetBar(m, q.cls)}</div>${trip && fleetMine() ? `<button class="btn danger" data-stop="1">&#x25A0; Stop</button>` : ""}</div>`; }
   if (m.kind === "person") {   // who waits for them, and whether they may be a figure left behind
@@ -4887,6 +4942,7 @@ function bindIn(P) {
   P.querySelectorAll("[data-quick]").forEach((el) => (el.onclick = (e) => { e.stopPropagation(); startSend(el.dataset.quick); }));
   P.querySelectorAll("[data-loaded]").forEach((el) => (el.onclick = () => api("truck.send", { name: el.dataset.loaded })));
   P.querySelectorAll("[data-show]").forEach((el) => (el.onclick = () => { const m = machine(el.dataset.show); if (m) { select({ type: "machine", id: m.name }); centerOn(m.x, m.z); } }));
+  gotoBind(P);
   P.querySelectorAll(".row").forEach((el) => (el.onkeydown = (e) => { if (e.target === el && e.key === "Enter") el.click(); }));
   P.querySelectorAll("[data-m]").forEach((el) => (el.onclick = () => { select({ type: "machine", id: el.dataset.m }); const m = machine(el.dataset.m); if (m) centerOn(m.x, m.z); }));
   P.querySelectorAll("[data-p]").forEach((el) => (el.onclick = () => { const p = placeById(+el.dataset.p); select({ type: "place", id: p.id }); centerOn(p.x, p.z); }));
@@ -5350,13 +5406,15 @@ function waitPlaceItems(p) {   // more lines for a place's right-click menu
 function turnHtml(p) {
   const q = p.queue || []; if (!q.length) return "";
   const many = (p.waits || []).length > 1, took = (t) => { const d = Math.max(0, S.t - t); return d < 60 ? Math.round(d) + " s" : Math.floor(d / 60) + " min " + String(Math.round(d % 60)).padStart(2, "0") + " s"; };
-  const where = (e) => e.at === "here" ? (p.kind === "dump" ? "tipping" : "being loaded") : e.at === "turn" ? "its turn: on its way in" : e.at === "spot" ? `${e.short ? "just short of" : "at"} waiting spot${many ? " " + (e.slot + 1) : ""}` : e.at === "tospot" ? `on its way to waiting spot${many ? " " + (e.slot + 1) : ""}` : "on its way";
-  let n = 0, h = `<div class="kv" style="margin-top:6px">`;
-  q.forEach((e, i) => {
-    const has = e.at === "here" || e.at === "turn"; if (!has) n++;
-    h += `<span${i ? ' class="muted"' : ' title="One truck at a time stands at this place. Of those waiting at its waiting spots the one that has waited longest is next; then the nearest on its way."'}>${i ? "" : "Whose turn"}</span><span class="fx"><span class="pil ${has ? "go" : "wait"}"><a href="#" data-qm="${esc(e.m)}" title="Show this truck">${esc(nice(e.m))}</a></span> <span class="muted">${has ? where(e) : (n === 1 ? "next" : "then") + " · " + where(e) + (e.since != null && S.t - e.since > 5 ? ", waiting " + took(e.since) : "")}</span></span>`;
-  });
-  return h + `</div>`;
+  const where = (e) => e.at === "here" ? (p.kind === "dump" ? "tipping" : "being loaded") : e.at === "turn" ? "its turn, on its way in" : e.at === "spot" ? `${e.short ? "just short of" : "at"} waiting spot${many ? " " + (e.slot + 1) : ""}` : e.at === "tospot" ? `on its way to waiting spot${many ? " " + (e.slot + 1) : ""}` : e.since != null ? "waiting by the place" : "on its way";
+  let n = 0, h = `<h5 class="sec" title="One truck at a time stands at this place. Of those that stand and wait the one that has waited longest is next; then the nearest on its way.">Whose turn</h5><ol class="turn" data-k="turn">`;
+  for (const e of q) {
+    const has = e.at === "here" || e.at === "turn", sel = ui.sel && ui.sel.type === "machine" && ui.sel.id === e.m; if (!has) n++;
+    const mm = machine(e.m), stood = mm && !has && e.since == null ? stoodFor(mm, stateOf(mm)) : 0;   // (in line on the road: the page's own count of how long it has stood)
+    const waited = has ? "" : e.since != null && S.t - e.since > 5 ? took(e.since) : stood >= 10 ? fleetAgo(stood) : "";
+    h += `<li class="${has ? "has" : ""} ${sel ? "sel" : ""}"><span class="n" aria-hidden="true">${has ? "" : n}</span><a href="#" data-qm="${esc(e.m)}" title="Show this truck">${esc(nice(e.m))}</a><span class="w">${has ? where(e) : (n === 1 ? "next, " : "") + (stood >= 10 && e.at === "way" ? "waiting in line" : where(e))}</span>${waited ? `<span class="t" title="How long it has stood and waited">${waited}</span>` : ""}</li>`;
+  }
+  return h + `</ol>`;
 }
 function waitPlaceHtml(p) {
   if (!waitOk(p)) return "";
