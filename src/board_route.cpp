@@ -202,7 +202,10 @@ void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostG
         // and joined on there (each "the way changed" used to stop it dead, a full one on a climb too, and set off again once the answer
         // came). Too close, or by a one-lane road it holds or comes to (its turn there goes by the route): it stops and asks, as before
         if (!good && tagged && !changed && badS > 0 && WayAhead(r, badS)) continue;
-        if (!good) { r.ask = true; r.path = Path(); r.s = 0; r.backing = r.backingIn = false; r.legWhy = "the way changed, again to"; ReleaseLocks(r, true); continue; }
+        if (!good) {
+            if (traceFn) { V2 bp = badS > 0 ? r.path.At(badS) : V2{0, 0}; Trace("  ! t %.0f %s: its way changed: %s", now, r.name.c_str(), !r.path.planned ? "it had none planned" : !tagged ? "the roads under it are not as they were" : badS > 0 ? ("the ground " + std::to_string((int)std::lround(badS - r.s)) + " m ahead, at " + std::to_string((int)std::lround(bp.x)) + ", " + std::to_string((int)std::lround(bp.z)) + ", cannot be driven now").c_str() : "it comes too close to a keep-out zone"); }
+            r.ask = true; r.path = Path(); r.s = 0; r.backing = r.backingIn = false; r.legWhy = "the way changed, again to"; ReleaseLocks(r, true); continue;
+        }
         if (changed) for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) JoinLock(r, sp);
     }
 }
@@ -296,7 +299,12 @@ std::vector<Board::Stand> Board::Standing(const TruckRun& r, bool ahead) const {
         auto it = runs.find(kv.first);
         const bool dwells = it != runs.end() && it->second.controlling && it->second.goal != r.goal && (it->second.st == Run::Loading || it->second.st == Run::Tipping || it->second.st == Run::Lowering
             || ((it->second.st == Run::ToLoad || it->second.st == Run::ToDump || it->second.st == Run::ToPark) && std::fabs(o.o.v) < 0.3 && o.stillSince >= 0 && now - o.stillSince >= 3 && !claims.count(kv.first)))
-            || (it != runs.end() && !ahead && m0 && std::fabs(o.o.v) < 0.3 && o.stillSince >= 0 && now - o.stillSince >= 3 && Dist(o.o.p, m0->o.p) < 40);   // (looking ahead, not one that has just been given a new leg: it sets off. But one that has stood a while right by where this one sets off, waiting with a plan of its own, is gone round all the same: backing out of a load place in a bend, a hauler swung its body past one waiting beside it, 2 cm off)
+            || (it != runs.end() && !ahead && m0 && std::fabs(o.o.v) < 0.3 && o.stillSince >= 0 && now - o.stillSince >= 3 && Dist(o.o.p, m0->o.p) < 40
+                // (not one that stands there to let this very truck by: it has stopped clear of this one's way, and goes when this one
+                // has passed. Live 23 Dec: a truck doing 18 km/h was stopped for a way that had changed, twice; each time one that
+                // was giving way to it stood within 20 m, was taken for something to steer round, and the way on began with a turn in
+                // 2 goes that left it facing as before. The second was stopped and worked out again four times in a minute)
+                && !(it->second.controlling && it->second.resvFor == r.name && it->second.resvHold < 1e17 && r.blockedBy != kv.first));   // (looking ahead, not one that has just been given a new leg: it sets off. But one that has stood a while right by where this one sets off, waiting with a plan of its own, is gone round all the same: backing out of a load place in a bend, a hauler swung its body past one waiting beside it, 2 cm off)
         if (it != runs.end() && it->second.controlling && !dwells && it->second.st != Run::Parked && it->second.st != Run::Blocked && r.blockedBy != kv.first
             && !(!ahead && IsSpot(r.goal) && SiteOf(it->second.goal) == SiteOf(r.goal) && (it->second.st == Run::Tipping || it->second.st == Run::Lowering))) continue;   // it moves off by itself (not one that tips at the same fill site: round it)
         // one at the place this one goes to, or held up on its way into it: its turn comes first, and this one's only when it has gone
@@ -344,7 +352,8 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
         else if (QueueStand(r, &qp, &qh)) { q.to = qp; q.toH = qh; } else r.queueFor = 0;
     }
     if (r.st == Run::ToDump && gp.kind == PlaceKind::Dump && !(r.queueFor && r.queueFor == r.goal)) { r.onEdge = TipEdge(m, gp, nullptr); q.to = gp.p; q.backFirst = true; }
-    for (const Stand& st : Standing(r, false)) for (V2 p : st.pts) q.avoid.push_back({p, st.soft, st.hard});
+    { std::string about; for (const Stand& st : Standing(r, false)) { for (V2 p : st.pts) q.avoid.push_back({p, st.soft, st.hard}); if (!st.pts.empty() && Dist(st.pts[0], q.from) < 60) { char b[80]; snprintf(b, sizeof b, "%s%s %.0f m off", about.empty() ? "" : ", ", st.name.c_str(), Dist(st.pts[0], q.from)); about += b; } }
+      if (!about.empty()) Trace("  ? t %.0f %s: to steer round, standing by: %s", now, r.name.c_str(), about.c_str()); }
     // the loaders' working ground, at every job that runs: not through it while there is any other way (a full truck turned round right
     // in front of the bucket, and loader and truck planned round each other until both stood)
     for (auto& x : jobs) if (const Place* dig = &x == j || (x.active && !x.loader.empty()) ? FindPlace(x.dig) : nullptr) { V2 c = dig->p - Dir(dig->h) * 5; double d = std::min(Dist(c, q.from), Dist(c, q.to)); q.avoid.push_back({c, 11, x.loader.empty() ? -1 : Cl(d - 4, 0, 8)}); }

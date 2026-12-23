@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.8.5 (23 December 2026)
+
+- **No turn in several goes because a truck stands by to let it pass.** A truck working its way out afresh from a standstill steers round whatever has stood within 40 m for three seconds. That took in a truck that had stopped only to give way to it. Live: a truck doing 18 km/h was stopped twice for a way that had changed; each time one giving way to it stood within 20 m, and its way on began with a turn in 2 goes that left it facing as before. The second turn was stopped and worked out again four times in a minute. A truck that waits for this very truck is no longer steered round: it has stopped clear, and goes when this one has passed.
+- **The log file says more:** why a truck's way changed (`!`: the ground how far ahead and where, the roads under it, or a keep-out zone), and what stood by to steer round each time a way was asked for.
+
 ## 1.8.4 (23 December 2026)
 
 From the live run on 23 December.
