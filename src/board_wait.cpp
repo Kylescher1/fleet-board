@@ -92,7 +92,9 @@ int Board::WaitSlotFree(const TruckRun& r) const {
         if (taken || WaitSpotBad(*gp, i)) continue;
         const V2 a = gp->waits[i].p, b = a - Dir(gp->waits[i].h) * 10.5;
         for (auto& kv : mach) {
-            const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1 || std::fabs(o.o.v) > 0.3) continue;
+            // (standing on it, or only just setting off from it: one called from the spot that rolled a metre and stopped again, for a
+            // one-lane road with no room yet, had the next truck sent to the spot it still stood on)
+            const MachineView& o = kv.second; if (kv.first == r.name || now - o.seen > 1 || std::fabs(o.o.v) > 2.0) continue;
             if (SegDist(a, b, o.o.p) < 5 || SegDist(a, b, o.o.p - Dir(o.o.h) * 5) < 5) { taken = true; break; }
         }
         if (!taken) return (int)i;
@@ -140,7 +142,9 @@ bool Board::WaitStep(TruckRun& r, const MachineView& m, double sStop) {
         }
     }
     if (!by && (sStop - r.s > 25 || (!turn && !room))) { r.turnWaitT = -1; return false; }
-    if (r.turnWaitT < 0) r.turnWaitT = now;
+    // (since when it first waited on this leg: for the tick or two between one truck's turn and the next the place is nobody's and
+    // it does not wait; counted afresh from there, one that stood in line by the spots lost its place to every truck that came later)
+    if (r.turnWaitT < 0) { if (r.turnFirstT < 0) r.turnFirstT = now; r.turnWaitT = r.turnFirstT; }
     // the one that has waited longest goes to a spot that comes free: one waited on the road for 12 minutes while each spot that
     // came free went to a truck that had only just come
     for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.controlling && t.goal == r.goal && t.st == r.st && !t.holdsGoal && !t.queueFor && !t.ask && !t.planning && t.turnWaitT >= 0 && t.turnWaitT < r.turnWaitT - 0.5) return false; }

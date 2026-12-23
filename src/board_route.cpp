@@ -101,7 +101,17 @@ void Board::PumpNav() {
         if (!r.planning || r.planId != a.id) continue;   // an answer to a question that has gone
         r.planning = false; Place gp; std::string to = GoalOf(r, gp) ? gp.name : "there";
         if (!a.note.empty()) { if (!r.routeOff) Log(1, "%s: %s", r.name.c_str(), a.note.c_str()); r.routeOff = true; }   // (its job's drawn route could not be driven: not again this leg)
-        if (!a.ok && r.queueFor && r.queueSlot >= 0) { WaitFailed(r, a.why); r.queueFor = 0; r.queueSlot = -1; r.ask = true; continue; }   // no way to its waiting spot (board_wait.cpp)
+        if (!a.entryNote.empty() && tightSaid.insert(r.name + "|" + a.entryNote).second) Log(1, "%s: %s", r.name.c_str(), a.entryNote.c_str());
+        // (a waiting spot is stood on nose first: a way that ends backing onto it was never backed, the truck stood at the end of the
+        // forward part, 19 m from its spot, and was counted as at it)
+        // (this truck, from where it is now: the spot is as good as ever for the others, and for it next time)
+        if (a.ok && r.queueFor && r.queueSlot >= 0 && !a.path.backIn.empty()) {
+            const Place* qp = FindPlace(r.queueFor); Log(0, "%s: could only back onto %s of %s from where it is: waits on the way in", r.name.c_str(), qp ? WaitName(*qp, r.queueSlot).c_str() : "the waiting spot", to.c_str());
+            r.waitAgainAt = now + 60; r.queueFor = 0; r.queueSlot = -1; r.ask = true; r.path = Path(); r.s = 0; r.legWhy = "no way onto its waiting spot nose first, on to"; ReleaseLocks(r, true); continue;
+        }
+        // (and the way it has is not kept for the way to the place: it may be the way to the spot, and a truck that came to its end
+        // with the turn its own took that for the place, and tipped 200 m from the dump. A way "round" another is kept when too long)
+        if (!a.ok && r.queueFor && r.queueSlot >= 0) { WaitFailed(r, a.why); r.queueFor = 0; r.queueSlot = -1; r.ask = true; r.path = Path(); r.s = 0; r.legWhy = "no way to its waiting spot, on to"; ReleaseLocks(r, true); continue; }   // no way to its waiting spot (board_wait.cpp)
         if (!a.ok && r.queueFor) {   // no way to the stand: not again for a while, and on to the place as before
             Log(1, "%s: cannot get to the stand by %s to wait its turn (%s): waits on the way in", r.name.c_str(), to.c_str(), a.why.c_str());
             QStand& Q = qStands[r.queueFor]; Q.ok = false; Q.at = now + 120; r.queueFor = 0; r.queueSlot = -1; r.ask = true; continue;
@@ -167,6 +177,10 @@ void Board::InstallNet(std::shared_ptr<const Net> n, std::shared_ptr<const CostG
     for (auto& kv : runs) {
         TruckRun& r = kv.second; if (r.planning) { if (changed) { r.planning = false; r.ask = true; } continue; }
         if (r.ask || !(r.st == Run::ToLoad || r.st == Run::ToDump || r.st == Run::ToPark)) continue;
+        // backing off where it stuck: it has no route to look at, and asks for one itself when it has backed (Freeing). Taken for
+        // "the way changed", it was stopped half way back and sent a new way, with the spot it stuck on still under its nose: live
+        // 22 Dec, nearly every "stuck" at Load 1 was followed within a second by one to three "the way changed, again to"
+        if (r.freeing) continue;
         if (const Regrade* rg = RegradeOf(r.name); rg && rg->ph == Regrade::Ph::Pass) {   // a pass keeps its lane, whatever its blade does to the ground
             if (changed) { MakeSpans(r.path, *net); for (auto& sp : r.path.spans) if (r.s > sp.s0 - 1 && r.s < sp.s1 + 11) JoinLock(r, sp); }
             continue;
@@ -738,7 +752,10 @@ int Board::RoomAfter(const TruckRun& r, size_t last) const {
                 // may itself be waiting for this one: the loaded truck waited its turn at the dump, the one at the dump stood in line behind
                 // this one, and this one waited for the loaded one)
                 const MachineView* tm = Mach(t.name);
-                if (first && tm && (std::fabs(tm->o.v) > 0.3 || t.yielding || t.noRoom || t.waitingFor.empty())) return 0;
+                // (nor one that has no room past this road for as long as this one has not left the place it goes to: it cannot go
+                // first. Each waited for the other, the one leaving the dump 11 m from its mark, the next before the road)
+                const bool waitsForMe = t.noRoom && r.leaving && r.leaving == t.goal;
+                if (first && !waitsForMe && tm && (std::fabs(tm->o.v) > 0.3 || t.yielding || t.noRoom || t.waitingFor.empty())) return 0;
             }
             if (t.goal == r.goal && !on && t.st != Run::Idle && t.st != Run::Parked) { room--; continue; }   // at the place
             if (t.leaving == r.goal) { room--; continue; }                                                    // just leaving it

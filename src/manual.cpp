@@ -287,6 +287,15 @@ static RouteAnswer PlanManualLeg(const RouteAsk& q0, const Net& n, const CostGri
 RouteAnswer PlanManual(const RouteAsk& q0, const Net& n, const CostGrid& g) {
     if (!q0.manual || !q0.manual->Any()) return PlanRoute(q0, n, g);
     RouteAnswer A = PlanManualLeg(q0, n, g);
+    // No way to the start of the drawn way in from where it stands (it would have to back onto it, or turn round half way): its own
+    // way in this time, and a line in the log. Live 22 Dec, Load 1: three trucks stood by the place at once, the one whose turn it
+    // was among them, each "cannot get to Load 1: on the way to the start of its entry path", tried again every 30 s
+    if (!A.ok && q0.manual->ownOk && q0.manual->entry.size() >= 2 && A.why.rfind("on the way to the start of its entry path", 0) == 0) {
+        auto M = std::make_shared<ManualAsk>(*q0.manual); M->entry.clear(); M->ownOk = false;
+        RouteAsk q = q0; q.manual = M; q.to = M->ownTo; q.toH = M->ownToH; q.hasH = M->ownHasH; q.backFirst = M->ownBackFirst;
+        RouteAnswer B = PlanManualLeg(q, n, g);
+        if (B.ok) { B.ms += A.ms; B.entryNote = "cannot get onto the drawn way in to " + q0.manual->place + " from where it stands (" + A.why.substr(43) + "): comes its own way this time"; return B; }
+    }
     if (!A.ok && !q0.manual->tight.empty()) A.why += " (and " + q0.manual->tight + ")";   // (after the planner's: its reason is read from the front)
     return A;
 }
@@ -567,6 +576,7 @@ std::shared_ptr<const ManualAsk> Board::ManualFor(const TruckRun& r, const Machi
         else if (cannot(*pl, true, pl->entry, pl->entryRev)) {}   // (and so with ground it cannot drive)
         else {
             M->entry = pl->entry; M->entryRev = pl->entryRev; M->place = pl->name;
+            M->ownOk = r.st == Run::ToLoad; M->ownTo = q.to; M->ownToH = q.toH; M->ownHasH = q.hasH; M->ownBackFirst = q.backFirst;
             q.to = pl->p; q.toH = pl->h; q.hasH = true; q.backFirst = false;   // (the drawn way in, not the planner's: no staging of its own)
         }
     }

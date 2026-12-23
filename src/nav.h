@@ -92,7 +92,7 @@ struct RouteAsk {
     double wander = 0, wanderMax = 0;                      // this trip's line: wander (-1..1) x wanderMax m right of the usual one (left when < 0), where there is room
     std::shared_ptr<const ManualAsk> manual;               // PlanManual (manual.cpp): what the user drew for this leg (null: nothing)
 };
-struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; std::string note; };   // note: worth a line in the log (manual.cpp)
+struct RouteAnswer { std::string name; int id = 0; bool ok = false; std::string why; Path path; double ms = 0; std::string note, entryNote; };   // note: worth a line in the log (manual.cpp)
 RouteAnswer PlanRoute(const RouteAsk& q, const Net& net, const CostGrid& g);   // drives in forward, or backs in when only that can be done
 double WanderOf(const std::string& truck, int trip);       // -1..1: spread evenly over the trips, and each truck from another start
 
