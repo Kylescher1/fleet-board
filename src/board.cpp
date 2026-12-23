@@ -102,6 +102,21 @@ void Board::Log(int level, const char* fmt, ...) {
     while (log.size() > 300) log.pop_front();
     if (logFn) { if (actor.name.empty() || !strncmp(b, actor.name.c_str(), actor.name.size())) logFn(b); else logFn((std::string(b) + " (" + actor.name + ")").c_str()); }
 }
+void Board::Trace(const char* fmt, ...) {
+    if (!traceFn) return; char b[700]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a); traceFn(b);
+}
+// every five seconds, for the log file: where each machine the board drives is and what it is doing
+void Board::TraceMachines() {
+    if (!traceFn || now - traceAt < 5) return; traceAt = now; int n = 0;
+    for (auto& kv : runs) {
+        const TruckRun& r = kv.second; if (!r.controlling || r.st == Run::Idle || r.st == Run::Parked) continue; const MachineView* m = Mach(kv.first); if (!m) continue;
+        char q[60] = ""; if (r.queueFor && r.queueSlot >= 0) snprintf(q, sizeof q, " | spot %d", r.queueSlot + 1);
+        Trace("  . t %.0f %s at %.1f, %.1f h %.0f v %.1f | %s | %s | s %.0f of %.0f%s%s%s%s", now, kv.first.c_str(), m->o.p.x, m->o.p.z, m->o.h / DEG, m->o.v, RunName(r.st), r.why.c_str(), r.s, r.path.Length(), q,
+            r.holdsGoal ? " | has the turn" : "", r.ask || r.planning ? " | way being worked out" : "", r.backing ? " | backing" : !r.path.turn.empty() ? " | turning round" : "");
+        n++;
+    }
+    if (n) for (auto& lk : goalLock) if (const Place* p = FindPlace(lk.first)) Trace("  . t %.0f turn at %s: %s", now, p->name.c_str(), lk.second.c_str());
+}
 void Board::Note(int level, const std::string& text, const std::string& who) {
     std::lock_guard<std::mutex> l(mu); Actor was = actor; actor.name = who; Log(level, "%s", text.c_str()); actor = was;
 }
@@ -144,7 +159,7 @@ std::vector<Controls> Board::Tick(const Snapshot& snap) {
         now = snap.t;
     }
     double dt = Cl(snap.t - now, 0, 0.5);
-    now = snap.t; seated = snap.seated;
+    now = snap.t; seated = snap.seated; TraceMachines();
     bladeParts.clear();   // a dozer's blade, where the game lists it as a part of its own: its height
     for (const Obs& o : snap.m) if (o.name.size() > 6 && o.name.compare(o.name.size() - 6, 6, "_blade") == 0) bladeParts[o.name.substr(0, o.name.size() - 6)] = o.y;
     if (host != snap.host) { host = snap.host; Log(1, host ? "this game drives the site again" : "a guest's game: the board watches, the host's game drives"); }
@@ -2401,6 +2416,7 @@ Json Board::Command(const Json& cmd, const Actor& who) {
     actor = who; Json st = Stale(cmd); if (st.t == Json::OBJ) { actor = Actor(); return st; }
     std::string op = cmd["op"].Str(), kind = op.substr(0, op.find('.')); const Ver* was = VerOf(kind + ":" + std::to_string((int)cmd["id"].Num())); std::string oldName = was ? was->name : "";
     int seq0 = logSeq; actor = who;
+    if (traceFn && op != "path.check") { std::string d = cmd.Dump(); if (d.size() > 400) d = d.substr(0, 400) + "..."; Trace("  > t %.0f command%s%s: %s", now, who.name.empty() ? "" : " by ", who.name.c_str(), d.c_str()); }
     Json r = CommandLocked(cmd);
     if (r["ok"].Bool() && cmd["op"].Str() != "lab.watch") dirty = true;
     Revise();

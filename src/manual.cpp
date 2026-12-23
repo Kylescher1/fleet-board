@@ -152,6 +152,7 @@ static RouteAnswer PlanManualOnce(const RouteAsk& q0, const Net& n, const CostGr
     };
     // the drawn way in, as it will be driven
     std::vector<V2> entry; const bool rev = M.entryRev;
+    double entryFrom = -1, entryH = 0; V2 entryAt{0, 0};   // it comes onto the drawn way in this far along it (-1: at its start)
     if (M.entry.size() >= 2) {
         LineCheck c = CheckLine(M.entry, Rmin * (rev ? 1.1 : 1.0), &g, rev, q.loaded);
         if (!c.ok) return fail("its entry path: " + c.why);
@@ -163,6 +164,21 @@ static RouteAnswer PlanManualOnce(const RouteAsk& q0, const Net& n, const CostGr
             addPts(From(entry, s, q.from)); out.manualS = 0; out.direct = false;
             for (auto& t : out.pts) t.v = 99;
             MakeSpans(out, n); A.ok = true; A.path = std::move(out); A.ms = Ms() - t0; return A;
+        }
+        // By it and facing along it, but not on it: beside it, or its first point beside or behind it (a truck called from a waiting
+        // spot that stands a little past where the line was started). Onto it further along, forwards. To its first point it would
+        // have to back up or turn round. Live 23 Dec, Load 1: the first point 1 m along and 2 m to the side of a truck at waiting
+        // spot 1: "cannot get onto the drawn way in", then its own way: 41 m and a turn in 5 goes to a mark 21 m ahead
+        if (!rev && M.via.empty() && M.route.size() < 2 && off < 8 && L - s > 6 && std::fabs(Wrap(HeadingOf(d) - q.h)) < 50 * DEG && (s > 0.01 || Dist(q.from, entry[0]) < 12)) {
+            bool onExit = false; if (M.exit.size() >= 2) { double eo = 9; Along(M.exit, q.from, &eo, nullptr); onExit = eo < 3; }   // (leaving a place by its drawn way out: that first)
+            if (!onExit) for (double lead : {5.0, 8.0, 12.0, 16.0, 22.0}) {
+                const double sj = s + lead; if (L - sj < 1.5) break;
+                V2 dj; const V2 pj = AtLine(entry, sj, &dj);
+                RouteAsk b = q; b.to = pj; b.toH = HeadingOf(dj); b.hasH = true; b.backFirst = false; b.mustBack = false;
+                RouteAnswer P = PlanRoute(b, n, g);
+                if (!P.ok || P.path.back > 0 || !P.path.backOut.empty() || !P.path.turn.empty() || !P.path.backIn.empty() || P.path.Length() > Dist(q.from, pj) * 1.4 + 3) continue;
+                entryFrom = sj; entryAt = pj; entryH = HeadingOf(dj); break;
+            }
         }
     }
     // the drawn way out, when it stands on it
@@ -189,7 +205,8 @@ static RouteAnswer PlanManualOnce(const RouteAsk& q0, const Net& n, const CostGr
     Target fin{q0.to, q0.toH, q0.hasH, false, ""};
     if (!entry.empty()) {
         V2 e0 = entry[0], e1 = entry[std::min<size_t>(2, entry.size() - 1)];
-        if (!rev) fin = {e0, HeadingOf(e1 - e0), true, false, "the start of its entry path"};
+        if (!rev && entryFrom >= 0) fin = {entryAt, entryH, true, false, "its entry path"};
+        else if (!rev) fin = {e0, HeadingOf(e1 - e0), true, false, "the start of its entry path"};
         else { double h = HeadingOf(e0 - e1); fin = {e0 + Dir(h) * (wb + 1), h, true, false, "the start of its entry path"}; }
     }
     std::string err;
@@ -255,7 +272,8 @@ static RouteAnswer PlanManualOnce(const RouteAsk& q0, const Net& n, const CostGr
     // the drawn way in
     if (!entry.empty()) {
         out.manualS = out.Length();
-        if (!rev) addPts(entry);
+        if (!rev && entryFrom >= 0) addPts(From(entry, entryFrom, entryAt));
+        else if (!rev) addPts(entry);
         else {   // backing: the back axle leads, from the stop on its first point to a wheelbase past the mark (the front then on it)
             auto& L = out.backIn; L.clear(); V2 d0 = Dir(curH);
             for (double s = wb + 1; s > 0.5; s -= 1) L.push_back(entry[0] + d0 * s);

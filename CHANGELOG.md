@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.8.4 (23 December 2026)
+
+From the live run on 23 December.
+
+- **Waiting spots fill in the order trucks get there.** Spot 2 at Load 1 was promised to a truck 573 m away; a truck that came by two minutes later was sent to spot 3, on the way in to spot 2, and the first one had to find a way round it. Now a truck that will plainly get there first takes the lower spot, and the one still on its way goes on to the next: its new way is joined on ahead of it, so it does not stop for this.
+- **Onto a drawn way in from beside it, forwards.** A truck that stands by a place's drawn way in, facing along it, but beside its first point or a little past it (called from a waiting spot set just past where the line starts), drives onto the line further along. Before, it had to reach the first point itself: it backed up or turned round in several goes, or gave the drawn way up ("41 m, turns round in 5 goes" for a mark 21 m ahead).
+- **The mod's own log: `fleet_board.log`,** beside the DLL in `mods\fleet_board`. One file, the last two hours and no more. In it: everything the board says, each command it is given and by whom, each route a machine asks for (from where, facing which way, to where), and every five seconds where each machine the board drives is, how fast, what it is doing, its waiting spot and whether it has the turn.
+
 ## 1.8.3 (23 December 2026)
 
 - **From the live run on 22 December (1.8.2):**

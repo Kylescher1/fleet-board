@@ -329,6 +329,7 @@ struct TruckRun {
     // it could not make the last metres to its waiting spot or stand (a bank, a rut, a heap): it waits where it stands, which is as
     // good; the length of the way it was on, so a new way ends it
     double queueShortL = -1;
+    double noSwapTill = -1e9;        // it gave its waiting spot up to a truck that gets there first: it takes none from another till then (board_wait.cpp)
     double spotAt = -1;              // since when it has stood at its waiting spot: the one that has stood longest is next at the place
     double turnWaitT = -1;           // since when it has been about to stop, or stood, for its turn at a place with waiting spots: the longest first to a free one
     int standFor = 0;                // it set off from its waiting spot for this place, its turn come: the turn stays its own till it is there (one nearer on its way took it each time, and it went back to the spot for ever)
@@ -526,6 +527,7 @@ public:
     void SetRoadFixHook(std::function<Json(const RoadFixAsk&)> fn) { std::lock_guard<std::mutex> l(mu); fixHook = std::move(fn); }
     // the controls lab: the machine whose raw inputs the browser watches
     void SetLog(void (*fn)(const char*)) { logFn = fn; }
+    void SetTrace(void (*fn)(const char*)) { traceFn = fn; }   // lines for the mod's own log file only (rolllog.h): not the page, not the game's log
 
     // for tests
     const std::map<std::string, TruckRun>& Runs() const { return runs; }
@@ -559,7 +561,7 @@ private:
     std::map<std::string, MachineView> mach;
     std::vector<Place> places; std::vector<Road> roads; std::vector<Job> jobs; Settings set; std::vector<RollJob> rolls;
     std::map<std::string, TruckRun> runs; std::map<std::string, LoaderRun> loaders;
-    std::deque<LogLine> log; int logSeq = 0; void (*logFn)(const char*) = nullptr;
+    std::deque<LogLine> log; int logSeq = 0; void (*logFn)(const char*) = nullptr; void (*traceFn)(const char*) = nullptr; double traceAt = -1e9; void Trace(const char* fmt, ...); void TraceMachines();
     int nextId = 1; bool dirty = false; std::string labWatch; double lastSetOff = -100;
     // a short hand test of one machine's controls (the controls lab): what it does, and what changed
     struct Test { std::string what; double t0 = 0, until = 0; Controls c; V2 p0; double h0 = 0, g0 = 0, bed0 = 0, blade0 = 0; bool bedKnown = false, hKnown = false, bladeKnown = false, done = false; int nctl0 = 0; float ctl0[57] = {}; };

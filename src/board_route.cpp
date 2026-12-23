@@ -372,6 +372,7 @@ void Board::AskRoute(TruckRun& r, const MachineView& m, const V2* from, double f
         r.routeOff = true; Log(1, "%s: leaves the drawn route of %s to the planner for the rest of this leg (%s)", r.name.c_str(), j->name.c_str(), r.legWhy.rfind("round ", 0) == 0 ? "held up on it" : "stuck on its way");
     }
     q.manual = ManualFor(r, m, q);   // what the user drew for this leg (manual.cpp): it goes that way
+    Trace("  ? t %.0f %s asks a way (%s): from %.1f, %.1f h %.0f v %.1f to %.1f, %.1f%s", now, r.name.c_str(), r.legWhy.c_str(), q.from.x, q.from.z, q.h / DEG, m.o.v, q.to.x, q.to.z, q.manual && q.manual->entry.size() >= 2 ? " (a drawn way in)" : "");
     worker->Post([=] { RouteAnswer a = PlanManual(q, *n, *g); std::lock_guard<std::mutex> l(out->mu); out->routes.push_back(std::move(a)); });
     if (!ownThread) { std::lock_guard<std::mutex> l(out->mu); if (!out->routes.empty()) planCpu += out->routes.back().ms; }
 }

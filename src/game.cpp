@@ -24,6 +24,7 @@
 #include "mod_load.h"
 #include "web.h"
 #include "modloader.h"
+#include "rolllog.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <cmath>
@@ -238,7 +239,9 @@ bool FigurePos(uintptr_t m, double c[3]) {
 
 // ---- the log: the board may log from the web thread too
 std::mutex logMu;
-void LogLine(const char* s) { std::lock_guard<std::mutex> l(logMu); if (ml) ml->Log(MOD, "%s", s); }
+static fb::RollLog rollLog;   // fleet_board.log beside the DLL: the last two hours, to look back at (rolllog.h)
+static void TraceLine(const char* s) { rollLog.Line(s); }   // (only into that file: where each machine is, each route asked for, each command)
+void LogLine(const char* s) { { std::lock_guard<std::mutex> l(logMu); if (ml) ml->Log(MOD, "%s", s); } rollLog.Line(s); }
 
 std::string Setting(const char* name, const char* def) {
     char buf[128] = {};
@@ -275,7 +278,8 @@ void Start() {
     started = true;
     ReadSettings();
     board = new Board();
-    board->SetLog(&LogLine);
+    rollLog.Open(dir + "fleet_board.log"); rollLog.Line("---- Fleet Board started ----");
+    board->SetLog(&LogLine); board->SetTrace(&TraceLine);
     WebConfig wc; wc.port = port; wc.lan = lan; wc.log = &LogLine;
     std::string page = dir + "web\\index.html";
     if (GetFileAttributesA(page.c_str()) != INVALID_FILE_ATTRIBUTES) wc.pageFile = page;
