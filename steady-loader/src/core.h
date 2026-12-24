@@ -906,7 +906,7 @@ private:
         KeepFor(in.keep, s, 35, 0.45, v);   // keep-out zones (one it stands by: smaller, so it gets no further in)
         return v;
     }
-    void NewDrive() { turnT = 0; lastFwd = false; leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; escN = 0; failedAt.clear(); }
+    void NewDrive() { turnT = 0; turned = false; lastFwd = false; leg = THINK; legs = 0; aligned = false; thinking = false; bad = 0; escN = 0; failedAt.clear(); }
     // the hinge angle that keeps it on the way for the next few metres: each angle is tried in the mind with the same
     // Move() the way was planned with, so the front half's swing while the hinge turns is expected, not "corrected"
     double Ahead(const Pose& s, const std::vector<Step>& p, double u, double v, const std::vector<Box>& obs) const {
@@ -1009,7 +1009,7 @@ private:
                     if (!boxed++) { Log("boxed in: waits for room, at %.1f %.1f facing %.0f, hinge %.0f", s.p.x, s.p.z, s.h / DEG, s.g / DEG); for (size_t i = 1; i < obs.size(); i++) Log("  in the way: %.1f %.1f facing %.0f, %.1f x %.1f m", obs[i].c.x, obs[i].c.z, obs[i].h / DEG, obs[i].hx * 2, obs[i].hz * 2); }
                     legs--; rest0 = t + 5; return 0; }
                 return -1; }
-            line = ls[pl.line]; at = 0; bad = 0; boxed = 0; leg = pl.path.size() > 1 ? WAY : FWD; aligned = leg == FWD; if (legs > 1) st.replans++;
+            line = ls[pl.line]; at = 0; bad = 0; turned = false; turnT = 0; boxed = 0; leg = pl.path.size() > 1 ? WAY : FWD; aligned = leg == FWD; if (legs > 1) st.replans++;
             int turns = 0; for (size_t i = 2; i < pl.path.size(); i++) turns += pl.path[i].dir != pl.path[i - 1].dir;
             Log("way %d: %.0f m with %d changes of direction, then the run-in: %.2f m and %.1f deg off at the end, straight for the last %.1f m (%d places looked at)", legs, (double)pl.path.size() - 1, turns, pl.end.side, pl.end.head / DEG, pl.end.straight, pl.looked);
             return 0;
@@ -1043,7 +1043,10 @@ private:
             double want = Ahead(s, p, u, fabs(in.v), obs);
             // (a mod's hinge turns at half the rate: standing, with two angles about as good, one far to either side, it was sent to and fro
             // between them and got to neither. Once it turns the hinge where it stands it finishes that first, 5 s at most)
-            if (M.mod) { if (turnT > 0 && fabs(in.v) < 0.25 && fabs(in.g - turnTo) > 3 * DEG) { turnT -= DT; want = turnTo; } else turnT = 0; }
+            if (M.mod) { if (turnT > 0 && fabs(in.v) < 0.25 && fabs(in.g - turnTo) > 3 * DEG) { turnT -= DT; want = turnTo; }
+                else { if (turnT > 0 && fabs(in.g - turnTo) < 5 * DEG) { turned = true; turnAt = s.p; } turnT = 0; }
+                // turned: it rolls half a metre with that before it looks again (else the other angle was the better one by then, and it stood turning to and fro for good)
+                if (turned && Dist2(s.p, turnAt) < 0.5 * 0.5) want = turnTo; else turned = false; }
             o.steer = Steer(want);
             double rest = (1 - u); for (size_t i = at + 1; i + 1 < p.size() && p[i + 1].dir == dir; i++) rest += 1; bool last = true; for (size_t i = at + 1; i + 1 < p.size(); i++) if (p[i + 1].dir != dir) last = false;
             double vmax = fabs(want) > 20 * DEG ? std::min(1.7, cfg.speed) : cfg.speed;
@@ -1102,6 +1105,6 @@ private:
         if (held) { o.drive = 0; o.brake = 1; iv = 0; o.lift = 0; o.tilt = 0; o.steer = Steer(in.g); t0 += DT; grow += DT; stuck = 0; return; }
         if (state != PUSH && state != FILL && fabs(o.drive) > 0.3 && fabs(in.v) < 0.08) { stuck += DT; if (stuck > 5 && state == CLEAR) { stuck = 0; Log("it does not move making way: waits where it is"); keeper.cool = t + 30; Go(WAIT, "stuck making way"); o.drive = 0; o.brake = 1; } else if (stuck > 5) { std::vector<Box> obs = Obstacles(in, s); stuck = 0; if ((state == TO_DIG || state == TO_TRUCK) && leg != THINK && freed < 4) { freed++; escDir = dir; Log("it does not move"); tried.clear(); if (leg == ESC) tried.push_back(escId); if (!Escape(s, obs)) Fail("stuck, it does not move"); } else Fail("stuck, it does not move"); } } else stuck = 0;
     }
-    double turnT = 0, turnTo = 0; int heldDir = 1; bool hinge = false; double hingeT = 0, hingeLo = 0, hingeHi = 0;   // it waits for the hinge to turn
+    double turnT = 0, turnTo = 0; bool turned = false; V2 turnAt; int heldDir = 1; bool hinge = false; double hingeT = 0, hingeLo = 0, hingeHi = 0;   // it waits for the hinge to turn
 };
 }  // namespace sl
