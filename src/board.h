@@ -336,7 +336,7 @@ struct TruckRun {
     double spotAt = -1;              // since when it has stood at its waiting spot: the one that has stood longest is next at the place
     double turnWaitT = -1;           // since when it has been about to stop, or stood, for its turn at a place with waiting spots: the longest first to a free one
     int standFor = 0;                // it set off from its waiting spot for this place, its turn come: the turn stays its own till it is there (one nearer on its way took it each time, and it went back to the spot for ever)
-    int leaving = 0;                 // the place it is leaving: its turn there is kept until it is clear of it
+    int leaving = 0; int clearing = 0; double clearT = -1; V2 clearP;                 // the place it is leaving: its turn there is kept until it is clear of it
     double iv = 0;                   // speed controller's integral
     bool controlling = false, releaseOnce = false, yielding = false, noRoom = false; std::string waitingFor, blockedBy; double blockedSince = 0; double ownLoaderSince = -1; bool ownLoaderSaid = false;
     std::string heldBy; double heldSince = -1, heldAt = -1;   // the machine it stands still for (ahead, or behind while it backs), since when; heldAt: last seen so
@@ -700,6 +700,7 @@ private:
     static std::string WaitName(const Place& pl, size_t i);
     bool WaitSpotBad(const Place& pl, size_t i, std::string* why = nullptr) const;   // on another place's mark, in a keep-out zone, ...: never used
     int WaitSlotFree(const TruckRun& r, int from = 0) const; bool WaitBehind(const Place& gp, int k, const std::string& but) const; int WaitSlots(int goal) const;
+    bool PlaceCleared(const TruckRun& r, const Place& gp, std::string* by);   // the truck that was at the place before (its "clearing") is well away: one at a waiting spot may set off
     bool WaitStep(TruckRun& r, const MachineView& m, double sStop);   // to a free spot when it is about to stop for its turn; off again when the spot goes
     void WaitFailed(TruckRun& r, const std::string& why);
     bool QueueFree(const TruckRun& r) const;                 // there is such a stand, and no other truck goes to it

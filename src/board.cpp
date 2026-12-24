@@ -432,7 +432,7 @@ void Board::StartLeg(TruckRun& r, const MachineView& m, Run st, int goal, const 
     if (goal != r.goal || st == Run::ToPark) {
         // leaving a load or dump place: its turn there is kept until it is clear of the place (it may have to turn
         // round there first), so the next truck does not drive into the space it turns in
-        if (r.holdsGoal && (r.st == Run::Loading || r.st == Run::Lowering || r.st == Run::Tipping)) { ReleaseLeaving(r); r.leaving = r.goal; r.holdsGoal = false; }
+        if (r.holdsGoal && (r.st == Run::Loading || r.st == Run::Lowering || r.st == Run::Tipping)) { ReleaseLeaving(r); r.leaving = r.clearing = r.goal; r.clearT = -1; r.holdsGoal = false; }
         else ReleaseGoal(r);
     }
     if (fullSite) {   // nowhere left to tip: it waits, and looks again now and then (a new area, a higher target, Start over)
@@ -1527,6 +1527,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         // its turn at the place it leaves is kept until it is clear of it; but not while it stands and waits for a one-lane road
         // a little way off: the next truck may be on that very road, and could not get off it for the place
         if (r.leaving) { Place lpt; const Place* lp = PlaceOrSpot(r.leaving, lpt); if (!lp || (Dist(m.o.p, lp->p) > 30 && r.s > 15) || r.s > 60 || ((wasYielding || wasWaiting) && std::fabs(m.o.v) < 0.3 && Dist(m.o.p, lp->p) > GeometryOf(m.o).len + 6)) ReleaseLeaving(r); }
+        if (r.clearing) { Place cpt; const Place* cp = PlaceOrSpot(r.clearing, cpt); if (!cp || Dist(m.o.p, cp->p) > 150) r.clearing = 0; }
         // It waits for a one-lane road that one coming to the place it leaves still holds, its tail just off the road's end: that one
         // waits for the place, this one for the road. The place goes to the one that waits for it, and the road comes free once it is in
         // (not while it still stands on the place or by it: the place is no use to the other till this one is off it, and that one,
@@ -1578,6 +1579,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             }
             if (free) for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.goal == r.goal && t.st == r.st && t.controlling && !t.holdsGoal && toGo(t) < mineLeft - 12 && t.blockedBy != r.name && !(t.heldBy == r.name && now - t.heldAt < 2)) free = false; }   // (not one that stands behind this one, held up by it)
             std::string fillBy; if (free && FillWait(r, &fillBy)) free = false;   // a fill site: another tips too close to its spot
+            std::string clearBy; if (free && !PlaceCleared(r, *gp, &clearBy)) free = false;   // it stays at its waiting spot till the one before it is out of the way (board_wait.cpp)
             const bool aged = r.turnStandT >= 0 && now - r.turnStandT > TURN_AGE;
             {
                 // At a place with waiting spots, one that stands and waits its turn on the way in (the spots were taken when it came) was
@@ -1591,7 +1593,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
                 else if (r.turnStandT < 0 && std::fabs(m.o.v) < 0.3) r.turnStandT = now;
             }
             if (free) { if (aged) r.standFor = r.goal; goalLock[r.goal] = r.name; r.holdsGoal = true; }   // (its turn for having waited: kept till it is there, as from a waiting spot, or the next one at a spot took it back at once)
-            else if (r.queueFor == r.goal) { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (r.queueSlot >= 0 ? (StandsShort(r) ? ", just short of its waiting spot" : ", at its waiting spot") : ", off the way by it") + (w == goalLock.end() ? std::string() : " (" + w->second + " is there)"); }   // on to its stand (QueueStand)
+            else if (r.queueFor == r.goal) { auto w = goalLock.find(r.goal); r.waitingFor = "waiting its turn at " + gp->name + (r.queueSlot >= 0 ? (StandsShort(r) ? ", just short of its waiting spot" : ", at its waiting spot") : ", off the way by it") + (w == goalLock.end() ? (clearBy.empty() ? std::string() : " (until " + clearBy + " is clear)") : " (" + w->second + " is there)"); }   // on to its stand (QueueStand)
             else {
                 double hold = GoalHold(r);
                 // and behind the others that wait for it, not up alongside them: on open ground each comes its own way
