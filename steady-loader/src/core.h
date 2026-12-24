@@ -687,7 +687,7 @@ public:
             if (LipWorld(in) - 1.5 * fabs(sin(in.roll)) < RailWorld(*k) + 0.12 && in.tilt < -25 * DEG && T() < 6) out = true;
             if (shakeT > 0) { shakeT -= DT; o.tilt = 1; } else o.tilt = out ? 0 : -0.8;
             if (!out && shakeT <= 0) grow = t;
-            // On a truck that has a bucket already the last of this one stays in: the lip has come down into the heap. A shake there digs
+            // On a heaped truck the last of this one stays in: the lip has come down into the heap. A shake there digs
             // into the heap and throws it over the far rail (live, 24 Dec: 35 kg lost of the first 4.4 t of a third bucket, 450 kg by its
             // three shakes, all of it on the far side; it piled up there under the wheels of the next trucks). So it lifts
             // and draws back over the near half, which is still low, and the rest runs out there; the lip stays well inside the near rail
@@ -696,7 +696,7 @@ public:
                 ArmHold(in, std::min(dumpLift + 5 * DEG, LIFT_MAX), o); o.tilt = out ? 0 : -0.8; drawn = back;
                 if (in.kg < 80 || back >= cfg.drawBack || in0 < 0.03 || t - drawT > 4 || !BackClear(in, s, dumpG)) { drawV = false; grow = t; } else Speed(in, -0.35, o);
                 break; }
-            if (bucketsIn > 0 && drawn == 0 && shake == 0 && out && in.kg >= 150 && t - grow > 0.5 && std::min(in0, cfg.drawBack) > 0.15 && BackClear(in, s, dumpG)) { Log("%.0f kg left in the bucket over the heap: draws back a little", in.kg); drawV = true; drawT = t; drawAt = here.p; break; }
+            if (Heaped(*k) && drawn == 0 && shake == 0 && out && in.kg >= 150 && t - grow > 0.5 && std::min(in0, cfg.drawBack) > 0.15 && BackClear(in, s, dumpG)) { Log("%.0f kg left in the bucket over the heap: draws back a little", in.kg); drawV = true; drawT = t; drawAt = here.p; break; }
             if (drawn > 0) ArmHold(in, std::min(dumpLift + 5 * DEG, LIFT_MAX), o);
             if (in.kg < 80 || (out && t - grow > 0.8)) {
                 if (in.kg >= (drawn > 0.1 ? 0.1 * cfg.bucketKg : 150) && shake < 3) { shake++; shakeT = 0.3; grow = t; }   // (drawn back, a little left goes back to the pile with it)
@@ -732,8 +732,8 @@ public:
         }
         Safety(in, s, o); return o;
     }
-    // where along the body bucket i of n goes, 1 its front, -1 its back. The last of three or more goes in the middle, on top of the others:
-    // it used to go to the back, and off a heaped truck it ran over the tailgate (live, 24 Dec: 150 to 200 litres behind the truck each time)
+    // where along the body bucket i of n goes, 1 its front, -1 its back. The last of three or more, the one on top of the heap, goes in the
+    // middle: at the back the bucket's edge is only 0.15 m from the body's end
     static double Place(int i, int n) { if (n < 2 || (n > 2 && i >= n - 1)) return 0; const int m = n > 2 ? n - 1 : n; return 1 - 2.0 * Cl(double(i) / (m - 1), 0, 1); }
     Line line; std::vector<Line> sides; double standoff = 3; int legs = 0; bool aligned = false;
     // the way it drives now, its front axle's points from here on (none while it digs, turns to the pile or stands): for the board
@@ -854,6 +854,8 @@ private:
     }
     double RailWorld(const Truck& k) const { return k.y + k.railUp; }   // (k.y: 1.10 m over the ground the truck stands on)
     int Wants(const Truck& k) const { return k.want > 0 ? k.want : cfg.buckets; }
+    // heaped: 9 t on it before this bucket (the game's own hauler); where that is not known, two buckets
+    bool Heaped(const Truck& k) const { return on0 >= 0 ? on0 > 9000 : bucketsIn >= 2; }
     static constexpr double DRAW_IN = 0.45;            // the lip stays this far inside the near rail
     // where the lip is across the truck, from its middle: + past it, - on the loader's side
     static double Across(const In& in, const Truck& k) { V2 l = Left(k.h), lip = in.org + Dir(in.h) * LipZ(in.lift, in.tilt); double from = Dot(in.org - k.p, l), at = Dot(lip - k.p, l); return from > 0 ? -at : at; }
