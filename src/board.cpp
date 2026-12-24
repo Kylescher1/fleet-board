@@ -1917,13 +1917,13 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
 // truck still got 3, live 18 Dec)
 int Board::BucketsFor(const Job& j, const std::string& truck) const { (void)truck; return std::max(1, j.buckets); }
 // A job says how many buckets fill a truck. A mod's loader can hold twice what the game's own does, and two of those would bury the truck:
-// when a job's loader is changed for one with another size of bucket, the number is made to give as much as before (it can be set by hand after)
+// when a job's loader is changed for one with another size of bucket, the number is made to give as much as before, never much more (3 of the game's own, 16 t, once became 2 of the Volvo's, 20 t: 0.6 t beside the truck, live 24 Dec); it can be set by hand after
 // (the Volvo L350H in the simulator: with the truck 15 to 17 m from the pile's foot 157 jobs of 160 done, 13 to 15 m 87 and trucks touched)
 double Board::LoadBack(const std::string& loader) const { const MachineView* m = Mach(loader); return m && m->o.kind == Kind::Loader && m->o.geomKnown && m->o.len > 10 ? 2 : 0; }
 void Board::FitBuckets(Job& j, const std::string& before) {
     auto size = [&](const std::string& n) { const MachineView* m = Mach(n); return m && m->o.kind == Kind::Loader && m->o.scoop > 0 ? m->o.scoop : 1.0; };
     const double a = size(before), b = size(j.loader); if (std::fabs(a - b) < 0.15 * a) return;
-    const int was = j.buckets, n = (int)Cl(std::round(was * a / b), 1, 20); if (n == was) return;
+    const int was = j.buckets, n = (int)Cl(std::floor(was * a / b + 0.25), 1, 20); if (n == was) return;
     j.buckets = n; Log(1, "%s: %s's bucket holds %.1f times as much as the game's own loader's: %d a truck now, not %d", j.name.c_str(), j.loader.c_str(), b, n, was);
 }
 // Steady Loader finds its way about a pile, not across a site: from hundreds of metres off it looks, gives up, shuffles 5 m

@@ -165,7 +165,7 @@ struct Unit {
     V2 leftAt; double leftH = 0; bool parked = false, holdRoll = false, lastMine = true; int still = 0;
     float wrote[5] = {}; bool writing = false;
     // a mod's loader (mod_loader.inl): its sizes with the bucket that is on it, where it was a step ago, its hinge now
-    Machine mach; bool mod = false, held = false, hingeOk = false; uintptr_t bucket = 0, spec = 0; std::string bucketWhy; Seat seat; ModBucket shape; double scoop = STOCK_SCOOP, hingeNow = 0, vNow = 0; V2 wasAt; unsigned wasTick = 0; uintptr_t row[5] = {}; int park = -1;
+    Machine mach; bool mod = false, held = false, hingeOk = false; uintptr_t bucket = 0, spec = 0; std::string bucketWhy; Seat seat; HingeLever hand; ModBucket shape; double scoop = STOCK_SCOOP, hingeNow = 0, hingeTurn = 0, vNow = 0; V2 wasAt; unsigned wasTick = 0; uintptr_t row[5] = {}; int park = -1;
     bool proven = false, waitsClear = false; int step = 0, stepT = 0, first = -1; double tiltWas = 0, was = 0, aim = 0; V2 from; int way = 0;   // its controls check (Prove)
     std::map<std::string, int> ids;
     std::string NameOfTruck(int id) const { for (auto& k : ids) if (k.second == id) return k.first; return ""; }
@@ -260,7 +260,7 @@ bool ReadModUnit(Unit& u, In& in, std::string& bad) {
     in.lift = atan2(y, z); double fw[3] = {c.R[2][0], c.R[2][1], c.R[2][2]}; in.tilt = atan2(Into(f, 1, fw), Into(f, 2, fw));
     float kg = 0; if (!Rd(u.m + ModLoaderKg(), kg) || !std::isfinite(kg) || kg < -1 || kg > 1e5) { bad = "its load cannot be read"; return false; }
     // its speed: from where it was a step ago
-    if (u.wasTick + 1 == siteTick) { const double v = Dot(in.org - u.wasAt, Dir(in.h)) / DT; if (fabs(v) < 40) u.vNow += (v - u.vNow) * 0.35; } else u.vNow = 0;
+    if (u.wasTick + 1 == siteTick) { const double v = Dot(in.org - u.wasAt, Dir(in.h)) / DT; if (fabs(v) < 40) u.vNow += (v - u.vNow) * 0.35; u.hingeTurn += (Cl(Wrap(in.g - u.hingeNow) / DT, -2, 2) - u.hingeTurn) * 0.5; } else u.vNow = u.hingeTurn = 0;
     u.wasAt = in.org; u.wasTick = siteTick; in.v = u.vNow; in.kg = kg; u.hingeNow = in.g; return true;
 }
 bool ReadLoader(Unit& u, In& in, std::string& bad) { M = u.mach; if (!u.mod) return ReadStockLoader(u.m, in, bad); return u.hingeOk = ReadModUnit(u, in, bad); }
@@ -326,6 +326,8 @@ bool SetDig(Unit& u, uintptr_t site) {
         if (u.hasGy) s.y = u.gy + Cl(u.gs, -0.12, 0.12) * Dot(s.p - p, Dir(u.oh));   // the grade is given at the ordered place: at the foot, along its slope
         s.slope = Cl(u.gs, -0.12, 0.12);
         ml->Log(MOD, "%s: digs on grade: %.2f m at the pile's foot, %+.1f%% along the dig line", u.name.c_str(), s.y, s.slope * 100);
+    } else if (u.hasGy && u.gy - s.y > 1.5) {   // (a "cut to" of 0 at a site 31 m below 0: the owner's loaders dug 0.6 m over the ground for days)
+        ml->Log(MOD, "%s: its dig's \"cut to\" height, %.1f m, is %.1f m over the ground there: left out, it digs at the ground", u.name.c_str(), u.gy, u.gy - s.y);
     } else if (u.hasGy) {
         double d = u.gy - s.y;
         if (d < -0.4 || d > 0.6) ml->Log(MOD, "%s: the grade is %+.1f m from the ground there: it keeps to %+.1f m", u.name.c_str(), d, Cl(d, -0.4, 0.6));
@@ -346,13 +348,13 @@ void Config(Unit& u) {
 
 void Levers(const Unit& u, uintptr_t at[5]) { const uintptr_t own[5] = {0, B->steer, B->lift, B->tilt, B->brake}; for (int i = 0; i < 5; i++) at[i] = u.mod ? u.row[i] : own[i]; }
 // left alone from here on: a lever that turns the hinge for as long as it is held over must not stay so
-void LetGo(Unit& u, uintptr_t row) { if (!u.mod || !u.row[1]) return; const float off = 0; WriteRaw(row + u.row[1], &off, 4); u.wrote[1] = 0; }
+void LetGo(Unit& u, uintptr_t row) { if (!u.mod || !u.row[1]) return; u.hand.push = 0; const float off = 0; WriteRaw(row + u.row[1], &off, 4); u.wrote[1] = 0; }
 void Write(Unit& u, uintptr_t row, const Out& o) {
     bool good = std::isfinite(o.drive) && std::isfinite(o.steer) && std::isfinite(o.lift) && std::isfinite(o.tilt) && std::isfinite(o.brake);
     float v[5] = {0, 0, 0, 0, 1};
     if (good) { v[0] = (float)Cl(o.drive, -1, 1); v[1] = (float)Cl(o.steer, -1, 1); v[2] = (float)Cl(o.lift, -1, 1); v[3] = (float)Cl(o.tilt, -1, 1); v[4] = (float)Cl(o.brake, 0, 1); }
     if (u.mod) {   // (its levers count to the left)
-        v[1] = !good || !u.hingeOk ? 0 : (float)(u.held ? SteerLever(v[1], u.hingeNow) : -v[1]);
+        v[1] = !good || !u.hingeOk ? 0 : (float)(u.held ? u.hand.At(v[1], u.hingeNow, u.hingeTurn) : -v[1]);
         const float off = 0; if (u.park >= 0) WriteRaw(row + MOD_INPUTS + 4 * (uintptr_t)u.park, &off, 4);
     }
     uintptr_t at[5]; Levers(u, at); for (int i = 0; i < 5; i++) WriteRaw(row + at[i], &v[i], 4);

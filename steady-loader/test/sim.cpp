@@ -26,6 +26,7 @@ static void Knobs(Cfg& c) { if (auto v = getenv("FAST")) c.fast = atof(v); if (a
     const char* e = getenv("OLD"); if (!e) return; const bool all = !strcmp(e, "1"); if (all || strchr(e, 'f')) c.fast = 1; if (all || strchr(e, 'b')) c.backFast = 1.8; if (all || strchr(e, 'r')) c.again = c.backOut; if (all || strchr(e, 'w')) c.fullWaiting = 1; if (all || strchr(e, 'a')) c.armEarly = 0; }
 static double PlanMs() { return getenv("PLANMS") ? atof(getenv("PLANMS")) : 0; }
 struct World {
+    HingeLever hand; double pushG = 0, tyre = 0, aimG = 0, turn = 0, turnSeen = 0, lever0 = 0, hingeQ = getenv("HINGEQ") ? atof(getenv("HINGEQ")) : 1, swMax = 0, swMin = 0; int swDir = 0, swings = 0;   // the Volvo's hinge
     Pose p; double v = 0, gcmd = 0, lift = -32 * DEG, tilt = 41 * DEG, kg = 0, nose = 0, slope = 0, kf, kr, lag, face[3], dv = 0; double hitT = 0, minGap = 99; Truck k; double dig_h; V2 dig_p; int removed = 0; bool person = false; V2 man; bool manHeld = false; double manMin = 99; char part[160] = "";
     // SETTLE=<sin of the truck's nose-up lean>: the truck is judged as game.cpp judges one (ready.h). Each lump of a tonne that
     // lands in its body sinks it a few centimetres (it has not "stood still" for a second after) and tips it 0.6 deg on its springs
@@ -46,7 +47,20 @@ struct World {
         i.g = p.g; i.v = v; i.lift = lift; i.tilt = tilt; i.kg = kg; i.trucks = {k}; if (person) i.people = {man}; return i;
     }
     void Step(const Out& o) {
-        double want = -o.steer * STEER_MAX; if (isVolvo) { want = Cl(p.g + SteerLever(o.steer, p.g) * STEER_RATE * 0.25, -STEER_MAX, STEER_MAX); gcmd = Cl(gcmd, p.g - 0.12, p.g + 0.12); } gcmd += Cl(want - gcmd, -STEER_RATE * DT, STEER_RATE * DT); double g0 = p.g; p.g += (gcmd - p.g) * DT / lag; double dg = p.g - g0;
+        double want = -o.steer * STEER_MAX; double g0 = p.g;
+        if (isVolvo) {
+            // its hinge, fitted to 35 s of it recorded in the game with its lever (24 Dec; to 3 deg over 2 s): the lever's push builds with a lag, and
+            // the tyres spring back against it and roll out of that slowly. OLDSTEER: the lever as it was, by the angle alone: 44 swings a minute there, 45 in the game
+            // HINGE=1: another that fits nearly as well: the lever moves the angle that a soft spring then draws the hinge to
+            static const bool old = getenv("OLDSTEER"), other = getenv("HINGE"); const double lever = lever0, e = -o.steer * STEER_MAX - p.g;
+            lever0 = old ? (fabs(e) < 0.4 * DEG ? 0 : Cl(e / (STEER_RATE * 0.3), -1, 1)) : hand.At(o.steer, p.g, turnSeen);
+            double a; if (other) { aimG = Cl(aimG + lever * 20 * DEG * DT, -STEER_MAX, STEER_MAX); a = Cl(17.6 * (aimG - p.g) - 1.4 * turn, -188 * DEG, 188 * DEG) - 28 * (p.g - tyre); tyre += (p.g - tyre) * DT / 0.33; }
+            else { pushG += (Cl(lever * 51.5 * DEG - turn, -557 * DEG, 557 * DEG) - pushG) * DT / 0.155; a = pushG * hingeQ - 3.8 * (p.g - tyre); tyre += (p.g - tyre) * DT / 2.0; }
+            turn += a * DT; p.g += turn * DT; if (fabs(p.g) > STEER_MAX) { p.g = Cl(p.g, -STEER_MAX, STEER_MAX); turn = 0; } turnSeen += ((p.g - g0) / DT - turnSeen) * 0.5;
+            if (p.g > swMax) swMax = p.g; if (p.g < swMin) swMin = p.g;   // swings: turned back by 4 deg or more
+            if (swDir >= 0 && p.g < swMax - 4 * DEG) { swings++; swDir = -1; swMin = p.g; } else if (swDir <= 0 && p.g > swMin + 4 * DEG) { swings++; swDir = 1; swMax = p.g; }
+        } else { gcmd += Cl(want - gcmd, -STEER_RATE * DT, STEER_RATE * DT); p.g += (gcmd - p.g) * DT / lag; }
+        double dg = p.g - g0;
         lift = Cl(lift + o.lift * LIFT_RATE * DT, LIFT_MIN, LIFT_MAX); tilt = Cl(tilt + o.tilt * TILT_RATE * DT, TILT_MIN, TILT_MAX);
         dv += (Cl(o.drive, -1, 1) - dv) * DT / 0.25; double a = 4.0 * dv - 0.6 * v; 
         // the pile
@@ -288,7 +302,7 @@ int main(int c, char** a) {
     int done = 0, fails = 0, touches = 0, dumps = 0, digs = 0, gate = 0, rep = 0, light = 0; double sm = 0, hm = 0, sp = 0, kmin = 1e9, kmax = 0, ksum = 0, tt = 0, man = 99, worst = 0; std::vector<double> cyc, sides;
     // TRUCKNEAR, TRUCKFAR=<m>: how far from the dig place the trucks stand (15 to 28)
     const double nearM = getenv("TRUCKNEAR") ? atof(getenv("TRUCKNEAR")) : 15, farM = getenv("TRUCKFAR") ? atof(getenv("TRUCKFAR")) : 28;
-    double inSt[12] = {0}, thinkT = 0; int noWays = 0, offWay = 0;
+    double inSt[12] = {0}, thinkT = 0, simT = 0; int swings = 0; int noWays = 0, offWay = 0;
     int from = getenv("SIMFROM") ? atoi(getenv("SIMFROM")) : 0; for (int r = from; r < from + runs; r++) {
         if (one >= 0 && r != one) continue; rng.seed(1000 + r); verbose = one >= 0;
         World w; w.dig_h = U(-PI, PI); w.dig_p = {U(-50, 50), U(-50, 50)}; w.slope = U(-0.05, 0.05); w.kf = U(0.72, 1.02); w.kr = U(0.85, 1.12); w.lag = U(0.05, 0.25); for (auto& f : w.face) f = U(-0.4, 0.8);
@@ -310,7 +324,7 @@ int main(int c, char** a) {
             if (k.st.dumps > (int)(last)) { last = k.st.dumps; cyc.push_back(t); }
         }
         bool ok = k.st.dumps >= 8; done += ok; fails += !ok; if (w.hitT > 0) touches++; if ((!ok || w.hitT > 0) && one < 0) printf("run %d: %s, %d dumps, %s, touch %.2f s (%s; first in %s, %.1f along, at %.1f %.1f), t %.0f, in %s\n", r, ok ? "ok" : "FAILED", k.st.dumps, k.why.c_str(), w.hitT, w.part, Name(firstHit), hitAt, hitS, hitZ, t, Name(k.state));
-        dumps += k.st.dumps; digs += k.st.digs; gate += k.st.gateBack; rep += k.st.replans; sm = std::max(sm, k.st.sideMax); hm = std::max(hm, k.st.headMax); sp += k.st.spill; kmin = std::min(kmin, k.st.kgMin); kmax = std::max(kmax, k.st.kgMax); ksum += k.st.kgSum; thinkT += k.st.thinkT; noWays += k.st.noWay; offWay += k.st.offWay; if (ok) tt += t; man = std::min(man, w.manMin); light += k.st.noseUp;
+        swings += w.swings; simT += t; dumps += k.st.dumps; digs += k.st.digs; gate += k.st.gateBack; rep += k.st.replans; sm = std::max(sm, k.st.sideMax); hm = std::max(hm, k.st.headMax); sp += k.st.spill; kmin = std::min(kmin, k.st.kgMin); kmax = std::max(kmax, k.st.kgMax); ksum += k.st.kgSum; thinkT += k.st.thinkT; noWays += k.st.noWay; offWay += k.st.offWay; if (ok) tt += t; man = std::min(man, w.manMin); light += k.st.noseUp;
     }
     printf("runs %d  finished 8 dumps %d  failed %d  touched the truck %d\n", one >= 0 ? 1 : runs, done, fails, touches);
     printf("digs %d  kg min %.0f mean %.0f max %.0f  nose>10deg %d\n", digs, kmin, digs ? ksum / digs : 0, kmax, light);
@@ -318,6 +332,7 @@ int main(int c, char** a) {
     if (from) printf("from run %d\n", from); if (done) printf("mean time per cycle %.0f s\n", tt / done / 8); if (crowd) printf("person nearest to the machine's outline while it rolls %.2f m\n", man);
     if (dumps) { printf("a bucket's time:"); for (int i = 1; i < 12; i++) if (inSt[i] > 0) printf(" %s %.1f s,", Name(St(i)), inSt[i] / dumps); printf("\n");
         printf("thinking about the way %.1f s a bucket, %d searches that found none, %d times off the way\n", thinkT / dumps, noWays, offWay); }
+    if (isVolvo) printf("the hinge swung to the other side by 4 deg or more %.1f times a minute\n", swings / simT * 60);
     if (settle > 0) printf("buckets given up (the truck moved while dumping) %d\n", movedWhileDumping);
     printf("longest tick %.2f ms, over 1 ms %lld of %lld\n", tickMax, tickOver, tickN); return fails || touches || (settle > 0 && movedWhileDumping > 0);
 }

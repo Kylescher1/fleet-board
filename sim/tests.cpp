@@ -4992,6 +4992,7 @@ static void TestScoop() {
     Do(w, "{\"op\":\"job.set\",\"id\":" + N(a) + ",\"buckets\":4}"); Do(w, "{\"op\":\"job.set\",\"id\":" + N(a) + ",\"loader\":\"big_loader\"}"); CHECK(n(a) == 2, "4 become 2: %d", n(a));
     Do(w, "{\"op\":\"job.set\",\"id\":" + N(a) + ",\"loader\":\"large_loader_2\"}"); CHECK(n(a) == 4, "and 4 again: %d", n(a));
     Do(w, "{\"op\":\"job.set\",\"id\":" + N(a) + ",\"loader\":\"big_loader\",\"buckets\":3}"); CHECK(n(a) == 3, "a number given with it is kept: %d", n(a));
+    Do(w, "{\"op\":\"job.set\",\"id\":" + N(a) + ",\"loader\":\"large_loader_2\",\"buckets\":3}"); Do(w, "{\"op\":\"job.set\",\"id\":" + N(a) + ",\"loader\":\"big_loader\"}"); CHECK(n(a) == 1, "3 become 1, not 2 (a third more than before, and it ran over the sides): %d", n(a));
 }
 static void TestLongRow() {
     using lay::N; using lay::Do; printf("a long row of waiting spots\n");

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.10.3 (24 December 2026), Steady Loader 1.7.3
+
+- **The Volvo L350H no longer swings to and fro as it drives.** Its hinge answers late and the tyres spring back against it; steered by the angle alone it swung 5 to 10 degrees about 45 times a minute, ran off its way and planned again and again. The lever now eases off by how fast the hinge turns.
+- **A "cut to" height far over the ground is left out.** A dig with *cut to* 0 at a site 31 m below 0 made loaders dig 0.6 m over the ground, with the bucket not down and not full. The log says when it is left out.
+- **Changing a job's loader never sets many more tonnes a truck than before.** 3 buckets of the game's own loader became 2 of the Volvo's (20 t, 0.6 t of it beside the truck); now 1.
+
+  The hinge was recorded with its lever in the running game, and the simulator now has it: the old steering swings 39 times a minute there too and touches trucks. **The new steering is not yet seen in the game.**
+
 ## 1.10.2 (24 December 2026), Steady Loader 1.7.2
 
 - **The Volvo L350H was refused with "its bucket does not reach the ground lying flat".** Steady Loader measured the bucket at the moment it was pinned on, before it sat on its pins, and kept that. It now waits until the bucket sits still for half a second, and measures again if it ever sits elsewhere.

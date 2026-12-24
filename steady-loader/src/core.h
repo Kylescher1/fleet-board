@@ -73,7 +73,7 @@ inline bool MakeMachine(const LoaderParts& p, Machine& m, std::string& why) {
     m = Machine(); m.mod = true; const double hf = p.axleF - p.hinge, hr = p.hinge - p.axleR;
     if (!(hf > 0.8 && hf < 4 && hr > 0.8 && hr < 4) || fabs(hf - hr) > 0.25 * hf) { why = "its hinge is not midway between its axles"; return false; }
     if (!(p.steer > 20 * DEG && p.steer < 60 * DEG)) { why = "its hinge does not turn as a loader's does"; return false; }
-    m.HALF = 0.5 * (hf + hr); m.AXLE_Z = p.axleF; m.REAR_O = 0; m.STEER_MAX = p.steer; m.STEER_RATE = 0.45; m.GROUND_Y = p.ground; m.THERE = -1.1013 - p.ground;
+    m.HALF = 0.5 * (hf + hr); m.AXLE_Z = p.axleF; m.REAR_O = 0; m.STEER_MAX = p.steer; m.STEER_RATE = 0.3; m.GROUND_Y = p.ground; m.THERE = -1.1013 - p.ground;
     const double dy = p.pinY - p.armY, dz = p.pinZ - p.armZ, a0 = atan2(dy, dz); m.ARM_Y = p.armY; m.ARM_Z = p.armZ; m.ARM_L = hypot(dy, dz); m.LIP_Y = p.lipY; m.LIP_Z = p.lipZ;
     m.LIFT_MIN = a0 + p.armMin; m.LIFT_MAX = a0 + p.armMax; m.LIFT_RATE = 0.28; m.TILT_MIN = std::max(p.curlMin, -60 * DEG); m.TILT_MAX = p.curlMax; m.TILT_RATE = 0.78;
     if (m.ARM_L < 1.5 || m.ARM_L > 6 || p.lipZ < 0.6 || p.lipZ > 4 || fabs(p.lipY) > 1.5 || p.half < 0.8 || p.half > 3.5) { why = "its arm or bucket is not of a size it can work with"; return false; }
@@ -90,8 +90,19 @@ inline bool MakeMachine(const LoaderParts& p, Machine& m, std::string& why) {
     m.AHEAD = m.REACH + 0.15; m.BEHIND = m.TAIL; return true;
 }
 // Some of them steer by rate: the lever says how fast the hinge turns (positive: to the left), and let go of it stays as it is. The
-// Core asks for a hinge angle (Out::steer, -1 to 1 of the full lock): the lever that brings the hinge there
-inline double SteerLever(double steer, double g) { const double e = Cl(-steer, -1, 1) * STEER_MAX - g; return fabs(e) < 0.4 * DEG ? 0 : Cl(e / (STEER_RATE * 0.3), -1, 1); }
+// Core asks for a hinge angle (Out::steer, -1 to 1 of the full lock): the lever that brings the hinge there.
+// The hinge answers late (its push builds over some 0.15 s, and the tyres spring back against it): by the angle alone it swung to and fro
+// by 5 to 10 deg, 45 times a minute (the Volvo, recorded 24 December 2026). So the lever eases off by how fast the hinge turns, and
+// what push it takes to hold against the tyres is found as it goes
+struct HingeLever {
+    double push = 0;
+    double At(double steer, double g, double turning) {   // turning: rad/s; once a step
+        constexpr double BAND = 8 * DEG, EASE = 0.45, FIND = 0.7;
+        const double e = Cl(-steer, -1, 1) * STEER_MAX - g, raw = (e - EASE * turning) / BAND + push;
+        if (fabs(raw) < 1 && fabs(e) < 8 * DEG) push = Cl(push + e / BAND / FIND * DT, -0.6, 0.6);
+        if (fabs(e) > 12 * DEG) push *= 0.97;
+        return fabs(raw) < 0.03 ? 0 : Cl(raw, -1, 1); }
+};
 // the dig place is where the front axle stands with the bucket in the pile's foot: a longer loader's is so much further back
 inline double DigBack() { return M.mod ? std::max(0.0, LipZ(M.EDGE_LIFT, -7 * DEG) - AXLE_Z - 2.9) : 0; }
 
