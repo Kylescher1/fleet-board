@@ -63,6 +63,10 @@ jobs:
           for seed in 5 137 150; do
             SETTLE=0.17 SIMFROM=$seed ./build/loader-sim 1
           done
+          # a mod's wheel loader (the Volvo L350H's own numbers): longer, twice the bucket, its hinge steered by rate
+          for seed in 0 13 41 60 137 150; do
+            VOLVO=1 SIMFROM=$seed ./build/loader-sim 1
+          done
           # full and waiting where the trucks come in (or a truck waits for it): it makes way, and still loads the truck
           MAKEWAY=1 ./build/loader-sim
           # the pile is gone at the dig place (or one lane bare): never a near-empty bucket for a truck; other lanes, then it asks for another place
@@ -78,7 +82,8 @@ jobs:
           ./build/loader-ready
           # the size of a mod truck's body, read from its file
           cmp src/mod_truck.inl steady-loader/src/mod_truck.inl
-          sed -n '/^struct ModBed/,/^ModBed FindModBed/p' src/mod_truck.inl | sed '$d' > build/modbed_part.inl
+          cmp src/mod_loader.inl steady-loader/src/mod_loader.inl
+          sed -n '/^struct ModBed/,/^\/\/ the file machine /p' src/mod_truck.inl | sed '$d' > build/modbed_part.inl
           g++ -std=c++17 -O2 -Ibuild steady-loader/test/modbed.cpp -o build/modbed
           ./build/modbed
           # backing never takes it up onto a heap of dirt (live 18 Dec)

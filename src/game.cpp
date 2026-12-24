@@ -160,6 +160,7 @@ bool IsStock(const std::string& s, const char* kind) {
 const Spec* SpecOf(const std::string& n) { for (const Spec& s : SPECS) if (IsStock(n, s.name)) return &s; return nullptr; }
 #include "mod_truck.inl"
 #include "mod_digger.inl"
+#include "mod_loader.inl"
 std::map<uintptr_t, ModTruck> modTrucks;   // by machine
 void ForgetModKg(uintptr_t m);
 uintptr_t exeBase = 0;
@@ -214,6 +215,17 @@ int HornInput(uintptr_t m, const std::string& nm) {
 bool hornWas = false;   // the seat's horn down at the last tick
 
 std::map<uintptr_t, ModDigger> modDiggers;   // mods' machines that are excavators (mod_digger.inl): Steady Loader works them for a job
+// mods' wheel loaders (mod_loader.inl): Steady Loader works them for a job, the board drives them to it as it drives a mod's truck
+std::map<uintptr_t, ModLoader> modLoaders; std::map<uintptr_t, ModTruck> loaderDrive; std::map<uintptr_t, std::pair<uintptr_t, double>> scoopOf;   // scoopOf: the bucket on it, and how much that holds against the game's own loader's
+ModLoader* ModLoaderAt(uintptr_t m, const std::string& nm) {
+    if (!exeBase) exeBase = (uintptr_t)GetModuleHandleA(nullptr);
+    if (!build->dataVtable()) return nullptr;
+    ModLoader* l = ModLoaderIn(modLoaders, m, nm, exeBase + build->dataVtable()); if (!l || (!l->ok && l->why.empty())) return nullptr;
+    ModTruck& t = loaderDrive[m]; if (l->ok && t.spec != l->spec) {
+        t = ModTruck(); t.spec = l->spec; t.ok = true; t.front = l->front; t.rear = l->rear; t.steer = MT_HINGE; t.lf = l->axleF - l->hinge; t.lr = l->hinge - l->axleR; t.maxSteer = l->steer; t.ahead = l->axleF; t.len = 2.6 * (t.lf + t.lr);
+        t.held = l->held; t.cDrive = l->cDrive; t.cSteer = l->cSteer; t.cBrake = l->cBrake; t.cPark = l->cPark; ml->Log(MOD, "%s: a mod's wheel loader, hinge %.1f and %.1f m from its axles", nm.c_str(), t.lf, t.lr); }
+    return l;
+}
 bool DiggerAt(uintptr_t m) {
     if (!exeBase) exeBase = (uintptr_t)GetModuleHandleA(nullptr);
     uintptr_t vt = 0, spec = 0; if (!build->dataVtable() || !Rd(m, vt) || vt != exeBase + build->dataVtable() || !Rd(m + MOD_SPEC, spec) || !spec) return false;
@@ -398,7 +410,7 @@ void OnTick(uintptr_t site) {
     snap.t = tick / 60.0;
     snap.reset = lastSite && (site != lastSite || snap.t < lastSiteTime - 0.5);
     if (site != lastSite || snap.reset) {
-        lastSite = site; figuresSeen.clear(); drives.clear(); modTrucks.clear(); modKgs.clear(); modDiggers.clear();
+        lastSite = site; figuresSeen.clear(); drives.clear(); modTrucks.clear(); modKgs.clear(); modDiggers.clear(); modLoaders.clear(); loaderDrive.clear(); scoopOf.clear();
         saidLost = saidOwners = false; navSeen = 0;
         if (survey) survey->SetSite(site);
     }
@@ -467,12 +479,18 @@ void OnTick(uintptr_t site) {
             }
             snap.m.push_back(o); continue;
         }
+        // a bucket on a mod loader's arm is a part of it, as the game's own loader's bucket is
+        const uintptr_t armOf = modLoaders.empty() || !build->dataVtable() ? 0 : PinnedTo(m, exeBase + build->dataVtable());
+        if (auto l = modLoaders.find(armOf); armOf && l != modLoaders.end() && l->second.ok) {
+            auto& s = scoopOf[armOf]; if (s.first != m) { s = {m, 1}; ModFiles(nm, [&](const std::string& t) { ModBucket k = ParseModBucket(t); if (k.ok) s.second = Cl(SCOOP_KG * k.volume / STOCK_SCOOP, 0.2, 5); return k.ok; }); }
+            continue;
+        }
         Obs o; o.name = nm; o.kind = KindFromName(nm);
         if ((int)i == seat) snap.seated = nm;
         bool posOk = false;
         alignas(32) double at[4] = {};
         bool atOk = CallPos(m, at) && std::isfinite(at[0]) && std::isfinite(at[2]);
-        const Spec* sp = SpecOf(nm); ModTruck* mt = sp ? nullptr : ModTruckAt(m, nm);
+        const Spec* sp = SpecOf(nm); ModTruck* mt = sp ? nullptr : ModTruckAt(m, nm); ModLoader* wl = sp || (mt && mt->ok) ? nullptr : ModLoaderAt(m, nm);
         if (mt && mt->ok) {
             Pose f, r, bd; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + MOD_BODY_EACH * (uintptr_t)k + 0x20; };
             if (Rd(m + MOD_BODIES, live) && live && ReadPose(m, at3(mt->front), f) && ReadPose(m, at3(mt->rear), r) && ReadPose(m, at3(mt->bed), bd)) {
@@ -484,6 +502,18 @@ void OnTick(uintptr_t site) {
                 else if (who != myPlayer) o.whyNot = who < 0 ? "in multiplayer, and it cannot be told whose game runs it" : snap.host ? "another player is using it" : "the host's game runs it";
                 else if (i >= nctl) o.whyNot = "its control inputs were not found"; else o.drivable = true;
             } else o.whyNot = "its place in the game could not be read";
+        } else if (wl) {   // a wheel loader
+            o.kind = Kind::Loader; o.whyNot = o.digWhyNot = wl->why; Pose f, r; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + MOD_BODY_EACH * (uintptr_t)k + 0x20; };
+            if (wl->ok && Rd(m + MOD_BODIES, live) && live && ReadPose(m, at3(wl->front), f) && ReadPose(m, at3(wl->rear), r)) {
+                mt = &loaderDrive[m]; o.p = {f.P[0] + f.R[2][0] * mt->ahead, f.P[2] + f.R[2][2] * mt->ahead}; o.y = f.P[1]; posOk = true; o.headingKnown = true; o.h = Yaw(f); o.g = Wrap(Yaw(f) - Yaw(r));
+                o.steer = Obs::Steer::Hinge; o.geomKnown = true; o.lf = mt->lf; o.lr = mt->lr; o.maxSteer = mt->maxSteer; o.len = mt->len;
+                if (auto s = scoopOf.find(m); s != scoopOf.end()) o.scoop = s->second.second;
+                float kg = 0; if (Rd(m + ModLoaderKg(), kg) && std::isfinite(kg) && kg >= 0 && kg < 1e5) { o.kgKnown = true; o.kg = kg; }
+                int who = session ? ownerOf(i, m) : myPlayer;
+                if (!driveMachines) o.whyNot = "\"drive machines\" is off in the mod's settings"; else if (!canStart) o.whyNot = "the board could not get at its engine in this game (see mods\\modloader.log)";
+                else if (who != myPlayer) o.whyNot = who < 0 ? "in multiplayer, and it cannot be told whose game runs it" : snap.host ? "another player is using it" : "the host's game runs it";
+                else if (i >= nctl) o.whyNot = "its control inputs were not found"; else o.drivable = true;
+            } else if (wl->ok) o.whyNot = "its place and heading could not be read";
         } else if (mt && DiggerAt(m)) {
             // its place and heading: the house's (the swing's centre, and the way the arm points), as Steady Loader reads it (digger_glue.inl ReadDigger)
             const ModDigger& dg = modDiggers[m]; Pose hs; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + MOD_BODY_EACH * (uintptr_t)k + 0x20; };
@@ -514,7 +544,7 @@ void OnTick(uintptr_t site) {
                 else if (i >= nctl) o.whyNot = "its control inputs were not found";
                 else o.drivable = true;
             } else { sp = nullptr; o.whyNot = "its place and heading could not be read"; }
-        } else if (o.kind != Kind::Excavator && (!mt || (!mt->ok && mt->bed < 0))) o.whyNot = WhyNot(nm);
+        } else if (!wl && o.kind != Kind::Excavator && (!mt || (!mt->ok && mt->bed < 0))) o.whyNot = WhyNot(nm);
         if (o.kind == Kind::Excavator && !(mt && DiggerAt(m))) {   // the board cannot read its arm, and Steady Loader reads it the same way (mod_digger.inl)
             if (IsStock(nm, "excavator")) o.digWhyNot = "it is the game's own excavator, and Steady Loader cannot read its arm. Use a mod excavator (such as the DRM EX-55 or the Long Reach Excavator)";
             else if (mt) { auto d = modDiggers.find(m); o.digWhyNot = "Steady Loader cannot read its arm: " + (d != modDiggers.end() && !d->second.why.empty() ? d->second.why : std::string("its parts are not an excavator's")); }
@@ -581,7 +611,11 @@ void OnTick(uintptr_t site) {
         double drive = Cl(c.drive, -1, 1), steer = Cl(c.steer, -1, 1), tip = 0;
         if (sn.mod) {   // a mod's truck: its own list of controls. Its steering counts to the left, the game's own machines' to the right
             ModTruck& t = *sn.mod; auto in = [&](int k, double v) { if (k >= 0 && k < 32) put(MOD_INPUTS + 4 * k, v); }; tip = Cl(c.tip, -1, 1);
-            in(t.cDrive, drive); in(t.cSteer, -steer * t.sign); in(t.cTip, tip); double br = Cl(c.brake, 0, 1), pk = Cl(c.park, 0, 1);
+            in(t.cDrive, drive); in(t.cTip, tip);
+            // a lever that turns the hinge for as long as it is held over: as far over as the hinge is from the angle asked for, and let go when it stands
+            if (t.held) { const double e = -steer * t.maxSteer - sn.g; in(t.cSteer, std::fabs(e) < 0.5 * DEG || (drive == 0 && c.brake >= 0.5) ? 0 : Cl(e / (8 * DEG), -1, 1)); }
+            else in(t.cSteer, -steer * t.sign);
+            double br = Cl(c.brake, 0, 1), pk = Cl(c.park, 0, 1);
             // (no service brake: the parking brake is its brake. Not at every touch of the brake the speed control gives as it creeps up a
             // queue (16 a minute in the game): held on from a firm brake at a crawl until it lets go of the brake or is asked to drive; any
             // other braking passes as it is)
@@ -590,7 +624,7 @@ void OnTick(uintptr_t site) {
             in(t.cPark, pk);
             // does it turn the way it was asked to? If it plainly goes the other way, its controls are the other way round
             Drive& d = drives[c.name]; double now = t.steer == MT_HINGE ? sn.g : sn.h, ask = t.steer == MT_WHEELS ? steer * (sn.v > 0 ? 1 : -1) : steer;
-            if (std::fabs(steer) < 0.35 || (t.steer == MT_WHEELS && std::fabs(sn.v) < 0.5) || (d.turnT >= 0 && ask * d.turnAsk < 0)) d.turnT = -1;
+            if (t.held || std::fabs(steer) < 0.35 || (t.steer == MT_WHEELS && std::fabs(sn.v) < 0.5) || (d.turnT >= 0 && ask * d.turnAsk < 0)) d.turnT = -1;
             else if (d.turnT < 0) { d.turnT = snap.t; d.turnAt = now; d.turnAsk = ask; }
             else if (!d.turnOk) { double went = Wrap(now - d.turnAt); if (went * ask < 0 && std::fabs(went) > 5 * DEG) d.turnOk = true; else if (went * ask > 0 && std::fabs(went) > 8 * DEG && snap.t - d.turnT > 1) { t.sign = -t.sign; d.turnT = -1; ml->Log(MOD, "%s: steers the other way round, turned about", c.name.c_str()); } }
         } else if (sn.spec->steer == Obs::Steer::Tracks) {   // both levers, eased together when a turn asks one for more than it has

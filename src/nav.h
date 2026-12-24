@@ -110,7 +110,7 @@ RouteLook LookAt(const Path& p, const CostGrid& g);
 // ---- is this a good place to dig, load, tip or park? (read from the ground; the machine's front stands at p, facing h)
 struct Spot { int level = 0; double score = 0; std::vector<std::string> notes; bool better = false; V2 p; double h = 0; };   // level 0 good, 1 poor, 2 bad; better: p, h is a better one close by
 Spot CheckSpot(const CostGrid& g, PlaceKind k, V2 p, double h);                 // the place as it is
-Spot PlanLoad(const CostGrid& g, const Net* n, V2 dig, double h);               // where a truck should stand for a loader digging at `dig`, facing h
+Spot PlanLoad(const CostGrid& g, const Net* n, V2 dig, double h, double more = 0);   // (more: metres further back, for a loader longer than the game's own) where a truck should stand for a loader digging at `dig`, facing h
 Spot FindSpot(const CostGrid& g, PlaceKind k, V2 p, double h, double reach);    // and a better one within `reach`, when it is not good
 
 // ---- the planning thread

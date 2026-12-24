@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.10.0 (24 December 2026), Steady Loader 1.7.0
+
+- **Modded wheel loaders.** A mod's loader can be a job's loader like the game's own: Fleet Board shows it as a loader and drives it to its dig, Steady Loader digs and loads with it. Made for and measured on the Volvo L350H (with its smooth, rock or screen bucket).
+  - Pin a bucket on first. Without one the job says so. Put another on and its controls are checked again.
+  - Its bucket holds about 10 t, twice the game's own loader's. When it becomes a job's loader the job's buckets per truck are set to give as much as before (2 become 1). Change the number as you like after.
+  - It is longer, so it needs more room: a new load place is put 2 m further back, and it does not load a truck that stands under 15 m from the pile's foot (the job says to move the load place).
+  - Another mod's loader works if it is built the same way: hinged midway between two axles, its bucket keeping its slant as the arm goes up. If not, it is refused with the reason, or the controls check stops it. Tracked loaders and skid steers (the Cat 285XE) are not worked yet.
+  - Only on the newest game build (8bc760ee0dcf).
+
+  Read from the Volvo in the running game: its joints, levers, bucket and load. Simulator, with its own sizes: 160 jobs of 8 buckets, 160 finished, no truck touched, 65 s a bucket. **Not yet seen digging in the game.**
+
 ## 1.9.3 (24 December 2026), Steady Loader 1.6.16
 
 - **Up to twelve waiting spots** on a load or dump place (three before). A row of any length is one line, also past 60 m and round a bend: trucks move up it in turn.

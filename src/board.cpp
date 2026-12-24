@@ -1916,6 +1916,16 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
 // the job's number, as the user set it, for every truck (it used to be scaled by the size of each truck's body: set to 2, a big mod
 // truck still got 3, live 18 Dec)
 int Board::BucketsFor(const Job& j, const std::string& truck) const { (void)truck; return std::max(1, j.buckets); }
+// A job says how many buckets fill a truck. A mod's loader can hold twice what the game's own does, and two of those would bury the truck:
+// when a job's loader is changed for one with another size of bucket, the number is made to give as much as before (it can be set by hand after)
+// (the Volvo L350H in the simulator: with the truck 15 to 17 m from the pile's foot 157 jobs of 160 done, 13 to 15 m 87 and trucks touched)
+double Board::LoadBack(const std::string& loader) const { const MachineView* m = Mach(loader); return m && m->o.kind == Kind::Loader && m->o.geomKnown && m->o.len > 10 ? 2 : 0; }
+void Board::FitBuckets(Job& j, const std::string& before) {
+    auto size = [&](const std::string& n) { const MachineView* m = Mach(n); return m && m->o.kind == Kind::Loader && m->o.scoop > 0 ? m->o.scoop : 1.0; };
+    const double a = size(before), b = size(j.loader); if (std::fabs(a - b) < 0.15 * a) return;
+    const int was = j.buckets, n = (int)Cl(std::round(was * a / b), 1, 20); if (n == was) return;
+    j.buckets = n; Log(1, "%s: %s's bucket holds %.1f times as much as the game's own loader's: %d a truck now, not %d", j.name.c_str(), j.loader.c_str(), b, n, was);
+}
 // Steady Loader finds its way about a pile, not across a site: from hundreds of metres off it looks, gives up, shuffles 5 m
 // and looks again. So a job's loader that is far from its dig is driven there by the board, over the roads, like any machine
 // sent to a point; once it is there (or near and held up) its orders go to Steady Loader.
@@ -2136,7 +2146,7 @@ bool Board::Better(const Place& p, V2& at, double& h) const {
     if (!ground || p.kind == PlaceKind::FillSite) return false;
     const Job* j = p.kind == PlaceKind::Load ? DigOfLoad(jobs, p.id) : nullptr; const Place* dig = j && !j->loader.empty() ? FindPlace(j->dig) : nullptr;
     if (dig) {   // it goes with its dig: anywhere else the loader could not serve it
-        Spot as = CheckSpot(*ground, p.kind, p.p, p.h), b = PlanLoad(*ground, net.get(), dig->p, dig->h); at = b.p; h = b.h;
+        Spot as = CheckSpot(*ground, p.kind, p.p, p.h), b = PlanLoad(*ground, net.get(), dig->p, dig->h, LoadBack(j->loader)); at = b.p; h = b.h;
         return as.level && b.level <= as.level && b.score < as.score - 1.5;
     }
     if (p.kind == PlaceKind::Dump) for (auto& kv : mach) {   // tipping into a feeder or a crusher: it belongs right there, facing as it does
@@ -2855,6 +2865,7 @@ Json Board::CommandLocked(const Json& c) {
     if (op == "job.set") {
         Job* j = c.Has("id") ? FindJob((int)c["id"].Num()) : nullptr;
         if (!j) { jobs.push_back(Job{nextId++}); j = &jobs.back(); j->name = "Job " + std::to_string(j->id); }
+        const std::string loaderWas = j->loader;
         if (c.Has("name") && !c["name"].Str().empty()) j->name = c["name"].Str().substr(0, 40);
         if (c.Has("loader")) {
             std::string prevLoader = j->loader;
@@ -2875,6 +2886,7 @@ Json Board::CommandLocked(const Json& c) {
         if (!setPlace("load", j->load, PlaceKind::Load, PlaceKind::Load)) return Err("load must be a load place");
         if (!setPlace("dump", j->dump, PlaceKind::Dump, PlaceKind::FillSite)) return Err("dump must be a dump place or a fill site");
         if (c.Has("buckets")) j->buckets = (int)Cl(c["buckets"].Num(), 1, 20);
+        else if (c.Has("loader") && !j->loader.empty() && j->loader != loaderWas) FitBuckets(*j, loaderWas);
         if (c.Has("truckKg")) j->truckKg = Cl(c["truckKg"].Num(), 0, 200000);
         // (several load points: a truck is on whichever it was last sent to. Taken off one it is taken off them all; put on one it
         // is on already it stays where it is, and goes on hauling)
@@ -2976,7 +2988,7 @@ Json Board::CommandLocked(const Json& c) {
         double h = c["h"].Num() * DEG;
         if (IsDigger(l)) DiggerSnapDig(l, p);   // an excavator digs only so far out from it (board_digger.cpp)
         Job* j = JobOfLoader(l);
-        if (!j) { jobs.push_back(Job{nextId++}); j = &jobs.back(); j->loader = l; j->name = "Job " + std::to_string(j->id); Log(0, "%s: new job %s", l.c_str(), j->name.c_str()); }
+        if (!j) { jobs.push_back(Job{nextId++}); j = &jobs.back(); j->loader = l; j->name = "Job " + std::to_string(j->id); Log(0, "%s: new job %s", l.c_str(), j->name.c_str()); FitBuckets(*j, ""); }
         if (j->site) { Log(1, "%s: digs at one place now, no longer through its ore site", j->name.c_str()); j->site = 0; }   // (board_site.cpp)
         Place* dig = FindPlace(j->dig);
         if (!dig) { places.push_back(Place{nextId++, PlaceKind::Dig, nameFree(PlaceKind::Dig), p, h}); dig = &places.back(); j->dig = dig->id; }
@@ -2985,9 +2997,9 @@ Json Board::CommandLocked(const Json& c) {
         int digId = dig->id;
         if (!FindPlace(j->load)) {
             // the truck stands across the dig line 15 m back, its body over the line: the loader backs out, turns, tips
-            Place lp{nextId++, PlaceKind::Load, nameFree(PlaceKind::Load), p - Dir(h) * 17 + Left(h) * 4.8, Wrap(h + PI / 2)};
+            Place lp{nextId++, PlaceKind::Load, nameFree(PlaceKind::Load), p - Dir(h) * (17 + LoadBack(l)) + Left(h) * 4.8, Wrap(h + PI / 2)};
             if (IsDigger(l)) { V2 o = lp.p; double oh = lp.h; DiggerLoadSpot(l, p, lp); PlacePathsMoved(lp, o, oh); }   // an excavator: beside it, within its reach
-            else if (ground) { Spot s = PlanLoad(*ground, net.get(), p, h); V2 o = lp.p; double oh = lp.h; lp.p = s.p; lp.h = s.h; PlacePathsMoved(lp, o, oh); if (s.level) Log(1, "%s: %s", lp.name.c_str(), s.notes[0].c_str()); }   // on the side with the better ground
+            else if (ground) { Spot s = PlanLoad(*ground, net.get(), p, h, LoadBack(l)); V2 o = lp.p; double oh = lp.h; lp.p = s.p; lp.h = s.h; PlacePathsMoved(lp, o, oh); if (s.level) Log(1, "%s: %s", lp.name.c_str(), s.notes[0].c_str()); }   // on the side with the better ground
             places.push_back(lp); j->load = lp.id;
         }
         JobChanged(*j);
