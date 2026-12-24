@@ -826,7 +826,7 @@ function allRoads() {
   if (roadsOf === S.roads && builtOf === ground.built) return mapHide ? hideRoads(roadList) : roadList;
   roadsOf = S.roads; builtOf = ground.built;
   const copied = new Set(S.roads.filter((r) => !isStaked(r) && r.from != null).map((r) => String(r.from)));   // a game road copied to the board: the copy stands for it
-  roadList = S.roads.filter((r) => !(isStaked(r) && r.key != null && copied.has(String(r.key))));
+  roadList = S.roads.filter((r) => !r.removed && !(isStaked(r) && r.key != null && copied.has(String(r.key))));   // (one deleted here is still listed by the mod, marked: it can be put back)
   if (!S.roads.some(isStaked)) for (const r of ground.built) r.runs.forEach((run, i) => { if (run.length > 1) roadList.push({ id: -(r.area * 100 + i + 1), src: "game", old: true, name: `Road ${r.area + 1}`, oneLane: true, pts: run.map((p) => [p[0], p[1]]) }); });
   // no two roads show the same name: a later one gets the next free number
   const used = new Set(); let n = 1;
@@ -3127,7 +3127,13 @@ function select(hit) {   // its card opens in the Inspector, under whichever lis
   if (row) row.scrollIntoView({ block: "nearest" });
 }
 function centerOn(x, z) { glideTo(x, z, view.s < 1.5 ? 2.5 : view.s); }
-const STAKED = "Staked in the game: move its grade sticks there";
+const STAKED = "Made by itself from grade sticks in the game: to reshape it, move the sticks there";
+// staked roads deleted here (their sticks still stand in the game), and putting one back
+const removedRoads = () => { const copied = new Set(S.roads.filter((r) => !isStaked(r) && r.from != null).map((r) => String(r.from))); return S.roads.filter((r) => r.removed && !copied.has(String(r.key))); };
+async function putBackRoad(id) {
+  if (!(await api("road.set", { id, removed: false })).ok) return;
+  if (await untilRoads(() => allRoads().some((x) => x.id === id))) { const r = roadById(id); select({ type: "road", id }); toast(`${r.label} is back`); }
+}
 // the grade stick groups, in the game's order (its colour key steps through them)
 const STICK_COLOURS = ["Red", "Blue", "Yellow", "Green", "Black", "Purple", "Pink", "Cyan"];
 // deleting asks nothing and offers Undo, except when a running job would stop for it
@@ -3149,9 +3155,16 @@ async function deleteItem(s) {
       select({ type: "place", id: r.id }); toast(`${p.name} is back${back ? ` on ${links.map((l) => l.name).join(", ")}` : ""}${ran.length && back ? ". Press Start when you are ready" : ""}`);
     });
   } else if (s.type === "road") {
-    const r = roadById(s.id); if (!r) return; if (isStaked(r)) { toast(STAKED); return; }
+    const r = roadById(s.id); if (!r) return;
+    if (isStaked(r)) {
+      if (r.old) { toast("The mod in the game is older than this page: restart the game to get the new one", true); return; }
+      const label = r.label; if (!(await api("road.del", { id: r.id })).ok) return;
+      gone(); offerUndo(`${label} deleted. Its grade sticks stay in the game`, () => putBackRoad(r.id)); return;
+    }
     const keep = { name: r.name, oneLane: r.oneLane, exact: !!r.exact, pts: r.pts.map((q) => [q[0], q[1]]), ...(r.from != null ? { from: r.from } : {}) }, label = r.label;
     if (!(await api("road.del", { id: r.id })).ok) return;
+    // the last copy of a staked road: the staked one goes too, or it would come up again in its place (Undo brings the copy back, which stands for it)
+    const own = r.from != null && !S.roads.some((x) => x.id !== r.id && !isStaked(x) && x.from === r.from) && S.roads.find((x) => isStaked(x) && x.key === r.from && !x.removed); if (own) await api("road.del", { id: own.id });
     gone(); offerUndo(`${label} deleted`, async () => { const q = await api("road.set", keep); if (q.ok) { select({ type: "road", id: q.id }); toast(`${label} is back`); } });
   }
 }
@@ -3446,7 +3459,7 @@ function openMapMenu(x, y, w) {
       const at = Math.round(roadAt(r, w)), rw = (mode, more) => () => { Object.assign(rwOf(r), { mode }, more || {}); select(hit); requestAnimationFrame(() => { const f = $("insp").querySelector(".rw"); if (f) f.scrollIntoView({ block: "nearest" }); }); };
       items.push("-", { head: "Road work" }, { text: "Grade it…", fn: rw("grade") }, { text: `Regrade from here (${at} m)…`, fn: rw("regrade", { s0: at }) }, { text: "Clear the trees along it…", fn: rw("clear") }, { text: "Roll it…", fn: rw("roll") });
     }
-    if (!isStaked(r)) items.push({ text: "Delete", fn: () => deleteItem(hit) });
+    if (!r.old) items.push({ text: "Delete", fn: () => deleteItem(hit) });
     openMenu(x, y, items); return;
   }
   if (hit && hit.type === "site") {
@@ -3639,6 +3652,8 @@ function treeHtml() {
   for (const r of roads.filter((q) => !isStaked(q))) if (hit(r.label)) b += rrow(r);
   const staked = roads.filter((q) => isStaked(q) && hit(q.label));
   if (staked.length) { const open = f || folds.tstaked !== false; b += `<div class="trow sub grp" role="treeitem" aria-expanded="${!!open}" tabindex="0" data-k="g:staked" data-fold="tstaked" data-foldon="1"><span class="tw" aria-hidden="true">${CHEV}</span><span class="nm">Staked in the game</span><span class="ct">${staked.length}</span><span class="eye"></span></div>`; if (open) b += staked.map(rrow).join("").replace(/class="trow sub /g, 'class="trow sub2 '); }
+  const del = removedRoads().filter((q) => hit(q.name));
+  if (del.length) { const open = f || folds.tremoved === true; b += `<div class="trow sub grp" role="treeitem" aria-expanded="${!!open}" tabindex="0" data-k="g:removed" data-fold="tremoved"><span class="tw" aria-hidden="true">${CHEV}</span><span class="nm">Deleted roads</span><span class="ct">${del.length}</span><span class="eye"></span></div>`; if (open) b += del.map((r) => row({ k: "x:" + r.id, attrs: `data-rback="${r.id}"`, mark: `<i class="mk line" style="--c:var(--ink3)"></i>`, name: esc(r.name), q: "put back", title: "Put this road back on the board" })).join("").replace(/class="trow sub /g, 'class="trow sub2 '); }
   if (!b && !f) b = `<div class="tnone" data-k="none:r">No roads yet. Draw one with Road (R) in Plan, or stake one in the game with grade sticks.</div>`;
   group("roads", "Roads", roads.length, "g:roads", b);
   // keep-out zones
@@ -3652,6 +3667,7 @@ function treeHtml() {
 function bindTree() {
   const P = $("pane");
   P.querySelectorAll("[data-tgrp]").forEach((el) => (el.onclick = () => { const g = el.dataset.tgrp; treeFolds[ui.ws + g] = !treeOpen(g); localStorage.fbTree = JSON.stringify(treeFolds); renderSide(true); const b = $("pane").querySelector(`[data-tgrp="${g}"]`); if (b) b.focus({ preventScroll: true }); }));
+  P.querySelectorAll("[data-rback]").forEach((el) => (el.onclick = () => putBackRoad(+el.dataset.rback)));
   P.querySelectorAll(".trow[data-fold]").forEach((el) => (el.onclick = () => { const k = el.dataset.fold; folds[k] = el.dataset.foldon ? folds[k] === false : !folds[k]; renderSide(true); }));
   P.querySelectorAll("[data-teye]").forEach((el) => (el.onclick = (e) => { e.stopPropagation(); toggleHidden(el.dataset.teye); }));
   P.querySelectorAll("[data-tjob]").forEach((el) => (el.onclick = () => select({ type: "job", id: +el.dataset.tjob })));
@@ -4783,7 +4799,7 @@ function roadCard(r) {
   if (r.bayHint) { const b = r.bayHint; h += `<div class="need"><b>${b.len} m of one lane with nowhere to pass</b>Only one truck at a time can be on it, so it sets how many loads an hour the haul can make. A passing place beside ${Math.round(b.roadX)}, ${Math.round(b.roadZ)} would cut it into ${b.a} m and ${b.b} m: 30 m of level ground 4.5 m to one side of the road (a grading job makes it). ${r.lanes !== "auto" ? "This road's lanes are set by hand, so mark the place when it is made, or now if two trucks can pass there as it is." : "The board finds it by itself once the ground is there; if two trucks can pass there as it is, mark it."}<div class="btns"><button class="btn sm" data-bayshow="1">Show</button> <button class="btn sm" data-baymark="1">Mark a passing place there</button></div></div>`; }
   h += roadEditHtml(r);
   h += `<div class="muted" style="margin-top:6px">${staked ? STAKED + (r.old ? "." : ", or copy it to the board to reshape, split and join it here.") : "Drag its points to reshape it. Right-click the road to add a point, delete one, or split it there. Drop a point on another road, anywhere along it, to make them meet."}</div>`;
-  h += `<div class="btns"><button class="btn sm" data-showr3="1">Show on the map</button>${staked ? "" : `<button class="btn danger sm" data-del="1">Delete</button>`}</div>`;
+  h += `<div class="btns"><button class="btn sm" data-showr3="1">Show on the map</button>${r.old ? "" : `<button class="btn danger sm" data-del="1" ${staked ? `title="Takes it off the board: no truck uses it. The grade sticks stay in the game, and the road can be put back from the list"` : ""}>Delete</button>`}</div>`;
   return h + roadWorkHtml(r) + `</div>`;
 }
 // the card's lanes: every choice shown with what it means for the trucks, the one in use lit, and what it is doing now

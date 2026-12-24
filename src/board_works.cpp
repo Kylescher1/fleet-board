@@ -67,6 +67,7 @@ bool Board::RoadLine(int id, std::vector<V2>& pts, std::string* name, bool* oneL
     if (id > 0) for (auto& r : roads) if (r.id == id) { pts = r.pts; if (name) *name = r.name; if (oneLane) *oneLane = r.oneLane; return pts.size() >= 2; }
     size_t k = 0;   // (net->info has the staked roads first, in this order)
     if (id < 0) for (auto& r : staked) if (k++, r.id == id) {
+        if (Removed(r.key)) return false;
         pts = r.pts;
         if (oneLane) {   // as set on the board, or else as the board's road graph took it
             auto p = prefs.find(r.key); int lanes = p == prefs.end() ? 0 : p->second.lanes;
@@ -193,7 +194,7 @@ void Board::WearTick() {
     struct L { int id; std::vector<V2> pts; double len; };
     std::vector<L> ls;
     for (auto& r : roads) if (r.pts.size() >= 2) ls.push_back({r.id, r.pts, LineLen(r.pts)});
-    for (auto& r : staked) if (r.pts.size() >= 2 && !Adopted(r.key)) ls.push_back({r.id, r.pts, LineLen(r.pts)});
+    for (auto& r : staked) if (r.pts.size() >= 2 && !LeftOut(r.key)) ls.push_back({r.id, r.pts, LineLen(r.pts)});
     for (auto& l : ls) {
         RoadWear& w = wear[l.id];
         double shape = l.pts.size(); for (size_t i = 0; i < l.pts.size(); i++) shape += (l.pts[i].x * 1.31 + l.pts[i].z * 2.17) * (i + 1);

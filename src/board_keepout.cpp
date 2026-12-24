@@ -153,7 +153,7 @@ Json Board::KeepOutsJ(bool state) const {
             }
             o.Set("places", pl);
             auto crosses = [&](const std::vector<V2>& line) { for (size_t i = 0; i < line.size(); i++) { V2 a = line[i], b = i + 1 < line.size() ? line[i + 1] : a; int n = std::max(1, (int)std::ceil(Dist(a, b))); for (int s = 0; s <= n; s++) if (PolyDist(k.pts, a + (b - a) * ((double)s / n)) <= KEEP_MARGIN) return true; } return false; };
-            Json rd = Json::Arr(); for (auto& r : staked) if (!Adopted(r.key) && crosses(r.pts)) rd.Push(r.id); for (auto& r : roads) if (crosses(r.pts)) rd.Push(r.id);
+            Json rd = Json::Arr(); for (auto& r : staked) if (!LeftOut(r.key) && crosses(r.pts)) rd.Push(r.id); for (auto& r : roads) if (crosses(r.pts)) rd.Push(r.id);
             o.Set("roads", rd);
         }
         a.Push(o);

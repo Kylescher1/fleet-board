@@ -323,7 +323,7 @@ void Board::PumpCond() {
     std::vector<RoadCondIn> in; size_t k = 0;   // in the net's order: staked, then drawn
     auto lanesOf = [&](int lanes) { if (!lanes && net && k < net->info.size()) lanes = net->info[k].oneLane ? 1 : 2; return lanes == 2 ? 8.0 : 4.0; };
     for (auto& r : staked) {
-        if (Adopted(r.key)) { k++; continue; }   // (its copy on the board is read instead)
+        if (LeftOut(r.key)) { k++; continue; }   // (its copy on the board is read instead, or it was deleted)
         auto p = prefs.find(r.key); RoadCondIn x; x.id = r.id; x.key = r.key; x.name = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name;
         x.pts = r.pts; x.grade = r.grade; x.width = lanesOf(p == prefs.end() ? 0 : p->second.lanes); in.push_back(std::move(x)); k++;
     }

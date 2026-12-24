@@ -577,7 +577,7 @@ private:
     std::shared_ptr<const Net> net; bool graphDirty = true;   // graphDirty: the roads changed, the net is out of date
     // the ground and the grade-stick roads (SetNav). With them, nets and routes are made on the worker's thread
     struct StakedRoad { std::string key, name; int id = 0; std::vector<V2> pts; std::vector<double> grade; };
-    struct RoadPref { int id = 0; std::string name; int lanes = 0; };   // what was set for a grade-stick road; lanes 0: from the ground
+    struct RoadPref { int id = 0; std::string name; int lanes = 0; bool removed = false; };   // what was set for a grade-stick road; lanes 0: from the ground
     std::vector<StakedRoad> staked; std::map<std::string, RoadPref> prefs; int lastStaked = 0;
     std::shared_ptr<const NavGrid> navGrid; bool gridDirty = false, netBusy = false; int netId = 0; double navMs = 0;
     std::shared_ptr<const CostGrid> ground; std::shared_ptr<NavOut> navOut; std::unique_ptr<NavWorker> worker; bool ownThread = true;
@@ -645,6 +645,9 @@ private:
     // a road built in the game that a board road was copied from ("from"): the copy stands for it. It is left out of the net (an empty
     // line in its place: net->info stays one per road, in order), the road condition, wear and the fill sites' roads
     bool Adopted(const std::string& key) const;
+    // taken off the board by hand (its sticks still stand in the game). It stays in "staked", as an adopted one does, so that ids and order hold
+    bool Removed(const std::string& key) const;
+    bool LeftOut(const std::string& key) const { return Adopted(key) || Removed(key); }
     void RoadWorksStop(int id, const char* why);   // a roll, a regrade or a grading job under way on the road: stopped (they hold its old line)
     void ForgetConds(int a, int b);                // the roads' condition as last read, without these two (read again soon)
     int condSkip = 0;                              // a reading of the roads' condition with ver up to this was begun before roads were cut or joined: not taken

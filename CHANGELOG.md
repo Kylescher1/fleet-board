@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.9.1 (24 December 2026)
+
+- **Roads made by themselves can be deleted.** The board makes a road of every row of grade sticks, also of sticks set only for levelling. Such a road now has **Delete** on its card and in its right-click menu, as a drawn one has. No truck uses it any more, road work on it stops, and the sticks stay in the game. It stays deleted after a restart.
+- **And put back:** with Undo, or later from **Deleted roads** at the end of the Roads list, with the name and lanes it had.
+- Deleting the board's copy of such a road (Make editable) deletes the road under it too. Before, that one came up again in its place.
+
 ## 1.9.0 (23 December 2026)
 
 - **Several load points for one dump.** A job can be given more load points: each is a job of its own, with its loader, dig place, load place, waiting spots and way in, and they share one dump and their trucks. Each time a truck sets off empty (after tipping, or at the start) it goes to the load point with the fewest trucks on the way to it, waiting at it or being loaded; between equals the nearer. A point that is paused or stopped gets no more trucks, and empty trucks on their way to it turn to one that runs. In a job's Setup: **Add a load point** (then give the new one a loader, a dig place and a load place, and Start it) and **Stop sharing trucks**. Simulator, 4 trucks, 30 minutes: 34 loads with two load points against 19 with one. A truck's card moves to the load point it goes to. A truck taken off one load point is off them all; a loaded truck of a point that is paused goes on and tips as another point's; **Finish & park** on one point sends its trucks on to the others. One loader per load point; a plan written by 1.9.0 opens in older builds as separate jobs.
