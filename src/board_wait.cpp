@@ -46,7 +46,7 @@ std::string Board::WaitRead(Place& pl, const Json& c, std::vector<std::string>& 
     const Json& a = c["waits"];
     if (a.t != Json::ARR || !a.Size()) { pl.waits.clear(); waitOff.erase(pl.id); return ""; }
     if (pl.kind != PlaceKind::Load && pl.kind != PlaceKind::Dump) return "waiting spots are for load and dump places";
-    if (a.Size() > MAX_WAITS) return "a place has three waiting spots at most";
+    if (a.Size() > MAX_WAITS) return "a place has " + std::to_string(MAX_WAITS) + " waiting spots at most";
     std::vector<WaitSpot> l; char b[200];
     for (size_t i = 0; i < a.Size(); i++) {
         const double px = a[i][(size_t)0].Num(), pz = a[i][(size_t)1].Num(), h = a[i][(size_t)2].Num();
@@ -88,11 +88,19 @@ static bool RowAhead(const WaitSpot& from, const WaitSpot& to) {
     const V2 d = to.p - from.p, u = Dir(from.h); const double f = d.x * u.x + d.z * u.z, lat = std::fabs(d.x * u.z - d.z * u.x);
     return f >= 5 && f <= 60 && lat < std::max(3.0, 0.5 * f) && std::fabs(Wrap(to.h - from.h)) < 50 * DEG;
 }
+// The same along a line of more than 60 m, or one that bends: from spot to spot. The user's first spot is the front one, so a spot further
+// on in the list never lies ahead of one before it
+static bool InRow(const Place& gp, int from, int to) {
+    if (from <= to || to < 0 || (size_t)from >= gp.waits.size()) return from != to && from >= 0 && to >= 0 && (size_t)std::max(from, to) < gp.waits.size() && RowAhead(gp.waits[from], gp.waits[to]);
+    if (RowAhead(gp.waits[from], gp.waits[to])) return true;
+    for (int i = from - 1; i > to; i--) if (RowAhead(gp.waits[from], gp.waits[i]) && InRow(gp, i, to)) return true;
+    return false;
+}
 // spot k has a truck (not `but`) waiting behind it in its row, at a spot or promised one: a truck that comes later does not go in before it
 bool Board::WaitBehind(const Place& gp, int k, const std::string& but) const {
     if (k < 0 || (size_t)k >= gp.waits.size()) return false;
     for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first == but || !t.controlling || t.queueFor != gp.id || t.goal != gp.id || t.holdsGoal || t.queueSlot <= k || (size_t)t.queueSlot >= gp.waits.size()) continue;
-        if (RowAhead(gp.waits[t.queueSlot], gp.waits[k])) return true; }
+        if (InRow(gp, t.queueSlot, k)) return true; }
     return false;
 }
 int Board::WaitSlotFree(const TruckRun& r, int from) const {
@@ -155,7 +163,7 @@ double Board::TurnToGo(const TruckRun& t, const Place& gp) const {
     double v = TurnToGo1(t, gp);
     if (t.queueSlot >= 0 && t.queueFor == t.goal && t.goal == gp.id && (size_t)t.queueSlot < gp.waits.size() && !t.holdsGoal)
         for (auto& kv : runs) { const TruckRun& u = kv.second; if (kv.first == t.name || !u.controlling || u.goal != t.goal || u.st != t.st || u.queueFor != t.goal || u.queueSlot < 0 || u.queueSlot >= t.queueSlot || u.holdsGoal || !(AtWaitSpot(u) || u.movesUp)) continue;
-            if (RowAhead(gp.waits[t.queueSlot], gp.waits[u.queueSlot])) v = std::max(v, TurnToGo1(u, gp) + 15.0 * (t.queueSlot - u.queueSlot)); }   // (15: the turn goes to one that is 12 nearer than the rest)
+            if (InRow(gp, t.queueSlot, u.queueSlot)) v = std::max(v, TurnToGo1(u, gp) + 15.0 * (t.queueSlot - u.queueSlot)); }   // (15: the turn goes to one that is 12 nearer than the rest)
     return v;
 }
 double Board::TurnToGo1(const TruckRun& t, const Place& gp) const {
@@ -218,7 +226,7 @@ bool Board::WaitStep(TruckRun& r, const MachineView& m, double sStop) {
         // "could only back onto waiting spot 1 from where it is" six times in ten minutes, each followed by a way on to the place
         if (!r.holdsGoal && AtWaitSpot(r) && r.spotAt >= 0 && now - r.spotAt > 2 && now >= r.noSwapTill && std::fabs(m.o.v) < 0.3) {
             const int k = WaitSlotFree(r);
-            if (k >= 0 && k < r.queueSlot && RowAhead(gp->waits[r.queueSlot], gp->waits[k])) {
+            if (k >= 0 && k < r.queueSlot && InRow(*gp, r.queueSlot, k)) {
                 bool between = false; for (auto& kv : runs) { const TruckRun& t = kv.second; if (kv.first != r.name && t.controlling && t.queueFor == r.goal && t.queueSlot > k && t.queueSlot < r.queueSlot) between = true; }
                 // (the one that stood there well gone: asked while it was still pulling off, the way on to it went round its tail and backed in)
                 // (not one that stands at a spot of its own: with spots 11 m apart the tail of the one ahead is that near, and nobody moved up behind it)

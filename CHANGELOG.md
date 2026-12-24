@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.9.3 (24 December 2026), Steady Loader 1.6.16
+
+- **Up to twelve waiting spots** on a load or dump place (three before). A row of any length is one line, also past 60 m and round a bend: trucks move up it in turn.
+- **More modded trucks are loaded.** The board drove these, but Steady Loader did not find how big their bodies are and left them empty:
+  - trucks whose file is not named after the machine (the Mudiron TCL 350 and 600: `loader.toml`), found through the mod's own list now;
+  - trucks whose body floor slopes all the way to the tail (the Haul R40);
+  - for trucks on tracks, the height of the body is counted from the ground under the tracks.
+
+  Read from the installed mods' files and checked against them; not yet seen in the game.
+
 ## 1.9.2 (24 December 2026)
 
 - **A truck stays at its waiting spot until the one before it is clear.** It sets off when the truck that was at the load or dump place is 40 m away and its way no longer goes near the waiting truck or its way in. Before, it was called up as soon as the turn was given up: at 30 m, or at once when the one leaving was held up.

@@ -76,21 +76,36 @@ ModTruck ReadModTruck(uintptr_t m, uintptr_t spec) {
 struct ModBed { bool ok = false; double railY = 0, railX = 0, front = 0, back = 0, volume = 0, nose = 0, tail = 0, half = 0, ground = 0; };
 double NumAfter(const std::string& s, const char* key) { size_t a = 0, n = strlen(key); while ((a = s.find(key, a)) != std::string::npos) { size_t q = a + n; if (a && (isalnum((unsigned char)s[a - 1]) || s[a - 1] == '_')) { a = q; continue; } while (q < s.size() && s[q] == ' ') q++; if (q < s.size() && s[q] == '=') return atof(s.c_str() + q + 1); a = q; } return NAN; }
 ModBed ParseModBed(const std::string& text) {
-    ModBed b; double rad = 0, axY = 0, axZ = -1e9, track = 0, nose = -1e9; std::string sec; size_t p = 0; double hy = 0, fy = 0, rw = 0, fw = 0, fz = 0, cz = 0, lz = 0; bool hop = false;
+    ModBed b; double rad = 0, axY = 0, axZ = -1e9, track = 0, nose = -1e9; std::string sec; size_t p = 0; double hy = 0, fy = 0, rw = 0, fw = 0, fz = 0, cz = 0, lz = 0; bool hop = false; double tRad = 0, tAxY = 0;
     while (p < text.size()) {
         size_t e = text.find('\n', p); if (e == std::string::npos) e = text.size(); std::string l = text.substr(p, e - p); p = e + 1; if (size_t c = l.find('#'); c != std::string::npos) l.resize(c);
         size_t s = l.find_first_not_of(" \t"); if (s == std::string::npos) continue; if (l[s] == '[' && l.find('=') == std::string::npos) { sec = l; continue; }
         if (size_t k = l.find("hopper"); k != std::string::npos && !hop) { std::string q = l.substr(k + 6); hy = NumAfter(q, "rail_y"); fy = NumAfter(q, "floor_y"); rw = NumAfter(q, "rail_half_width"); fw = NumAfter(q, "floor_half_width"); fz = NumAfter(q, "front_z"); cz = NumAfter(q, "chute_z"); lz = NumAfter(q, "lip_z"); hop = true; }
-        double v; if (!std::isnan(v = NumAfter(l, "radius")) && rad == 0 && l.find("radius") == s) rad = v;
+        double v; if (sec.find("track_pair") != std::string::npos) {   // on tracks: the ground is under its rollers
+            if (l.compare(s, 6, "axle_y") == 0) tAxY = atof(l.c_str() + l.find('=') + 1); if (l.compare(s, 6, "radius") == 0) tRad = atof(l.c_str() + l.find('=') + 1); continue; }
+        if (!std::isnan(v = NumAfter(l, "radius")) && rad == 0 && l.find("radius") == s) rad = v;
         if (!std::isnan(v = NumAfter(l, "track")) && v > 1 && v < 5) track = std::max(track, v);
         if (sec.find("axle") != std::string::npos && l.compare(s, 2, "y ") == 0) axY = atof(l.c_str() + l.find('=') + 1);
         if (l.compare(s, 4, "at =") == 0) { size_t c1 = l.find(','), c2 = c1 == std::string::npos ? c1 : l.find(',', c1 + 1); if (c2 != std::string::npos) nose = std::max(nose, atof(l.c_str() + c2 + 1)); }
     }
     (void)axZ; double all[] = {hy, fy, rw, fw, fz, cz, lz}; for (double v : all) if (!std::isfinite(v) || std::fabs(v) > 30) return b;
-    if (!hop || hy - fy < 0.3 || rw < 0.5 || rw > 4 || fz - cz < 1 || nose < fz || nose > 30) return b;
-    b.railY = hy; b.railX = rw; b.front = fz; b.back = cz; b.volume = (fw + rw) * (hy - fy) * (fz - 0.5 * (cz + lz)); b.nose = nose + 0.25; b.tail = lz - 0.1; b.half = std::max(rw, track / 2 + 0.35) + 0.05; b.ground = rad > 0 && axY != 0 ? axY - rad : 0; b.ok = true; return b;
+    // where its floor starts up to the lip is the back of what is loaded; one that slopes all the way (a rock body) is loaded to 1 m from the lip
+    const double back = fz - cz < 1 ? lz + 1 : cz;
+    if (!hop || hy - fy < 0.3 || rw < 0.5 || rw > 4 || fz - back < 1 || cz < lz - 0.1 || nose < fz || nose > 30) return b;
+    b.railY = hy; b.railX = rw; b.front = fz; b.back = back; b.volume = (fw + rw) * (hy - fy) * (fz - 0.5 * (cz + lz)); b.nose = nose + 0.25; b.tail = lz - 0.1; b.half = std::max(rw, track / 2 + 0.35) + 0.05; b.ground = tRad > 0 ? tAxY - tRad : rad > 0 && axY != 0 ? axY - rad : 0; b.ok = true; return b;
 }
 std::string ReadText(const std::string& path) { std::string s; FILE* f = fopen(path.c_str(), "rb"); if (!f) return s; char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0 && s.size() < 2000000) s.append(b, n); fclose(f); return s; }
+// a mod's list of what it brings (its mod.toml): the file of the machine with this id, "" for none. The file need not be named after it
+std::string ModItemFile(const std::string& list, const std::string& id) {
+    auto val = [](const std::string& l) { size_t a = l.find('"'), b = a == std::string::npos ? a : l.find('"', a + 1); return b == std::string::npos ? std::string() : l.substr(a + 1, b - a - 1); };
+    size_t p = 0; std::string sec, at, file; auto hit = [&] { return sec.compare(0, 8, "[[item]]") == 0 && at == id && !file.empty() && file.find_first_of("\\/:*?") == std::string::npos; };
+    while (p < list.size()) {
+        size_t e = list.find('\n', p); if (e == std::string::npos) e = list.size(); std::string l = list.substr(p, e - p); p = e + 1; size_t s = l.find_first_not_of(" \t"); if (s == std::string::npos) continue; l = l.substr(s);
+        if (l[0] == '[') { if (hit()) return file; sec = l; at.clear(); file.clear(); continue; }
+        if (l.compare(0, 2, "id") == 0 && l.find_first_of(" =") == 2) at = val(l); else if (l.compare(0, 4, "file") == 0 && l.find_first_of(" =") == 4) file = val(l);
+    }
+    return hit() ? file : "";
+}
 ModBed FindModBed(const std::string& machine) {   // machine "delivered_abc_2" comes from abc.toml in one of the mods' folders
     char exe[MAX_PATH] = {}; GetModuleFileNameA(nullptr, exe, sizeof exe); std::string dir = exe; dir.resize(dir.find_last_of("\\/") == std::string::npos ? 0 : dir.find_last_of("\\/"));
     std::string want = machine; if (want.compare(0, 10, "delivered_") == 0) want = want.substr(10); std::vector<std::string> names{want};
@@ -100,6 +115,7 @@ ModBed FindModBed(const std::string& machine) {   // machine "delivered_abc_2" c
         WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA((root + "\\*").c_str(), &fd); if (h == INVALID_HANDLE_VALUE) continue; ModBed got;
         do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
             for (auto& n : names) for (const char* sub : {"\\", "\\machines\\"}) if (!got.ok) { std::string t = ReadText(root + "\\" + fd.cFileName + sub + n + ".toml"); if (!t.empty()) got = ParseModBed(t); }
+            if (!got.ok) if (std::string list = ReadText(root + "\\" + fd.cFileName + "\\mod.toml"); !list.empty()) for (auto& n : names) if (!got.ok) if (std::string file = ModItemFile(list, n); !file.empty()) got = ParseModBed(ReadText(root + "\\" + fd.cFileName + "\\" + file));
         } while (!got.ok && FindNextFileA(h, &fd));
         FindClose(h); if (got.ok) return got;
     }
