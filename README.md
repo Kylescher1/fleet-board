@@ -65,6 +65,10 @@ Sending only drives the machine there: it doesn't load or tip.
 2. **Dump spot** (U): press where a hauler's front should stop to tip, and drag the way it drives in. The load goes out behind it.
 3. **Jobs** tab: add trucks (or right-click a hauler on the map), then press **Start**.
 
+### A modded wheel loader
+
+A mod's wheel loader can be a job's loader like the game's own (made for the Volvo L350H, on game build 8bc760ee0dcf). Pin a bucket on it first, then choose it as the job's loader and press **Start**. Stand clear: the first time it checks its arm, bucket, steering and drive. The job's buckets per truck are set to fit its bigger bucket (2 become 1 for the Volvo); change the number if you like. A loader it cannot work says why. Tracked loaders and skid steers are not worked yet. It has not been seen digging in the game yet.
+
 ### An excavator loads the trucks
 
 A mod excavator (built from parts, such as the DRM EX-55 or the Long Reach Excavator) can be a job's loader, as a wheel loader can. Steady Loader works it: it digs in front of where it stands (it never drives), lifts, swings to the truck at the load spot beside it and empties the bucket over the middle of the body.

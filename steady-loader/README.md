@@ -1,6 +1,6 @@
 # Steady Loader
 
-A Dirt Town code mod: the game's large loader digs a pile and loads haulers with nobody in it. Written from scratch; it uses
+A Dirt Town code mod: the game's large loader, or a mod's wheel loader (the Volvo L350H), digs a pile and loads haulers with nobody in it. Written from scratch; it uses
 nothing of AutoDump and does not change AutoDump's files or settings.
 
 **It works only on game build 5c25db8fe242.** The game has since been updated to 3c3449b46d64. On that build, and on any other

@@ -7,6 +7,7 @@ struct ModLoader {
     uintptr_t spec = 0; bool ok = false; std::string why;   // why: said only of one that has the parts of a loader
     int front = -1, rear = -1, arm = -1, carrier = -1, nBody = 0; double axleF = 0, axleR = 0, axleY = 0, hinge = 0, steer = 0, armAt[2] = {}, pinAt[2] = {}, armLim[2] = {}, curlLim[2] = {};   // places: height, forward
     int cDrive = -1, cSteer = -1, cBrake = -1, cPark = -1, cLift = -1, cTilt = -1;
+    double radius = 0; bool held = false;   // from its file: its wheels, and its steering lever turns the hinge for as long as it is held over (let go, the hinge stays)
 };
 uintptr_t ModLoaderKg() { return MOD_SPEC == 0x1D70 ? 0x11C8 : 0; }      // known on that one build only: on another its load cannot be read, and it is not worked
 uintptr_t ModPinnedTo() { return MOD_SPEC == 0x1D70 ? 0x1050 : 0; }
@@ -31,4 +32,16 @@ ModLoader ReadModLoader(uintptr_t spec, uintptr_t m) {
     if (t.cDrive < 0 || t.cSteer < 0 || t.cBrake < 0 || t.cLift < 0 || t.cTilt < 0) { t.why = "a mod's wheel loader, but its levers go by names that are not known"; return t; }
     if (!ModLoaderKg()) { t.why = "a mod's wheel loader: how much is in its bucket cannot be read in this version of the game"; return t; }
     t.ok = true; return t;
+}
+constexpr double SCOOP_KG = 915, STOCK_SCOOP = 5200;   // a full bucket, per m3 of width x depth x wall (the Volvo's: 10.2 t); the game's own loader's
+// the bucket (or whatever it is) on a loader's arm: machine b's loader, 0 when it is on none
+uintptr_t PinnedTo(uintptr_t b, uintptr_t dataVt) { uintptr_t vt = 0, on = 0; return ModPinnedTo() && Rd(b, vt) && vt == dataVt && Rd(b + ModPinnedTo(), on) ? on : 0; }
+// the loader at m, read once for each machine that stands there; its file gives what the machine itself does not tell
+ModLoader* ModLoaderIn(std::map<uintptr_t, ModLoader>& seen, uintptr_t m, const std::string& nm, uintptr_t dataVt) {
+    uintptr_t vt = 0, spec = 0; if (!Rd(m, vt) || vt != dataVt || !Rd(m + MOD_SPEC, spec) || !spec) return nullptr;
+    ModLoader& l = seen[m]; if (l.spec == spec) return &l;
+    l = ReadModLoader(spec, m); if (!l.ok) return &l;
+    ModFiles(nm, [&](const std::string& t) { l.radius = SecNum(t, "[wheels]", "radius"); l.held = SecNum(t, "[[steer]]", "held") == 1; return l.radius > 0.2 && l.radius < 3; });
+    if (!(l.radius > 0.2 && l.radius < 3)) { l.ok = false; l.why = "a mod's wheel loader, but its file was not found, or does not say how big its wheels are"; }
+    return &l;
 }

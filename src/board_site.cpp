@@ -600,7 +600,7 @@ Json Board::SiteCommand(const std::string& op, const Json& c) {
         } else if (j && c.Has("grade") && s->cur >= 0 && s->cur < (int)s->cells.size()) SiteGo(*j, *s, "to dig");
         if (!loader.empty()) {   // as dig.here: the loader's job, made when it has none
             Job* lj = JobOfLoader(loader);
-            if (!lj) { jobs.push_back(Job{nextId++}); lj = &jobs.back(); lj->loader = loader; lj->name = "Job " + std::to_string(lj->id); Log(0, "%s: new job %s", loader.c_str(), lj->name.c_str()); JobChanged(*lj); }
+            if (!lj) { jobs.push_back(Job{nextId++}); lj = &jobs.back(); lj->loader = loader; lj->name = "Job " + std::to_string(lj->id); Log(0, "%s: new job %s", loader.c_str(), lj->name.c_str()); FitBuckets(*lj, ""); JobChanged(*lj); }
             toJob = lj;
         }
         if (toJob) SetJobSite(*toJob, s->id);

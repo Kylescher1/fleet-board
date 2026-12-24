@@ -25,6 +25,7 @@ struct SimM {
     // another player's machine (multiplayer): the board hears where it is every newsEvery s, as long as news is on
     bool remote = false, news = true; double newsEvery = 0.1, newsT = -1, newsH = 0, newsG = 0; V2 newsP;
     double vmax = 9;                              // top speed, m/s (a roller: slow)
+    double scoop = 1;                             // a loader's bucket, against the game's own (a mod's loader)
     std::string digWhyNot;                        // an excavator Steady Loader cannot read (as the glue says of the game's own one)
     bool bladeCtl = true, bladeSeen = true;       // the glue has its blade input set; its blade's height is read (as the "_blade" part's)
     double carried = 0; bool earthBlade = false;  // what the blade carries (m3); its blade moves the earth (World::earth), which then also moves it

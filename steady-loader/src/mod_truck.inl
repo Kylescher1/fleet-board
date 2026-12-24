@@ -21,6 +21,7 @@ enum { MT_HINGE, MT_WHEELS, MT_TRACKS };
 struct ModTruck {
     uintptr_t spec = 0; bool ok = false; std::string why; int front = 0, rear = 0, bed = -1, nBody = 0; int steer = MT_HINGE;
     double lf = 0, lr = 0, maxSteer = 0, ahead = 0, axleBack = 0, len = 0, bedMax = 0; int cDrive = -1, cSteer = -1, cTip = -1, cBrake = -1, cPark = -1;
+    bool held = false;   // its steering lever turns the hinge for as long as it is held over (a mod's wheel loader, mod_loader.inl)
     double size = 1; double sign = 1;   // which way its steering goes: found out as it drives, should it not be the game's way
 };
 std::string TextAt(uintptr_t a) { uintptr_t p = 0; uint64_t n = 0; char b[64]; if (!Rd(a, p) || !Rd(a + 8, n) || !p || !n || n >= sizeof b || !ReadRaw(p, b, (size_t)n)) return ""; std::string s(b, (size_t)n); for (auto& c : s) c = (char)tolower((unsigned char)c); return s; }

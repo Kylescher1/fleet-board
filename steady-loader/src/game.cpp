@@ -76,6 +76,7 @@ bool ReadFrame(uintptr_t m, uintptr_t off, Frame& p) {
     return true;
 }
 #include "mod_truck.inl"
+#include "mod_loader.inl"
 double Yaw(const Frame& p) { return atan2((double)p.R[2][0], (double)p.R[2][2]); }
 V2 At(const Frame& p) { return {p.P[0], p.P[2]}; }
 double Into(const Frame& f, int row, const double d[3]) { return f.R[row][0] * d[0] + f.R[row][1] * d[1] + f.R[row][2] * d[2]; }
@@ -163,7 +164,9 @@ struct Unit {
     std::string taken; V2 takenAt;                 // the truck it has taken, and where that stood then (ready.h: how far it has moved since)
     V2 leftAt; double leftH = 0; bool parked = false, holdRoll = false, lastMine = true; int still = 0;
     float wrote[5] = {}; bool writing = false;
-    bool proven = false, waitsClear = false; int step = 0, stepT = 0, first = -1; double was = 0, aim = 0; V2 from; int way = 0;   // its controls check (Prove)
+    // a mod's loader (mod_loader.inl): its sizes with the bucket that is on it, where it was a step ago, its hinge now
+    Machine mach; bool mod = false, held = false, hingeOk = false; uintptr_t bucket = 0, spec = 0; std::string bucketWhy; double scoop = STOCK_SCOOP, hingeNow = 0, vNow = 0; V2 wasAt; unsigned wasTick = 0; uintptr_t row[5] = {}; int park = -1;
+    bool proven = false, waitsClear = false; int step = 0, stepT = 0, first = -1; double tiltWas = 0, was = 0, aim = 0; V2 from; int way = 0;   // its controls check (Prove)
     std::map<std::string, int> ids;
     std::string NameOfTruck(int id) const { for (auto& k : ids) if (k.second == id) return k.first; return ""; }
     int Id(const std::string& n) { return ids.emplace(n, (int)ids.size() + 1).first->second; }
@@ -188,11 +191,22 @@ void AfterReset(uintptr_t site) {                  // the game calls OnTick insi
 }
 
 // what is on the site this step
-struct Thing { std::string name; uintptr_t m; int idx; V2 p; };
+struct Thing { std::string name; uintptr_t m; int idx; V2 p; uintptr_t on = 0; };   // on: the loader it is pinned to (a mod's bucket)
 struct HaulerSeen { std::string name; Truck k; Stance st; };
 struct Scene { std::vector<Thing> loaders, others; std::vector<HaulerSeen> haulers; std::vector<V2> people; int seat = -1; bool onFoot = false, placed = false; V2 me; };
 
-bool ReadLoader(uintptr_t m, In& in, std::string& bad) {
+std::map<uintptr_t, ModLoader> modLoaders; std::map<uintptr_t, uintptr_t> pinned; unsigned siteTick = 0;   // pinned: a mod's loader, and what is on its arm
+void Halt(Unit& u, const char* why); void Config(Unit& u);
+ModLoader* ModLoaderAt(uintptr_t m, const std::string& nm) {
+    if (!B->dataVtable() || !exeBase) return nullptr;
+    const size_t n = modLoaders.size(); auto was = modLoaders.find(m); const uintptr_t spec = was == modLoaders.end() ? 0 : was->second.spec;
+    ModLoader* l = ModLoaderIn(modLoaders, m, nm, exeBase + B->dataVtable());
+    if (l && (modLoaders.size() != n || l->spec != spec) && (l->ok || !l->why.empty())) {
+        if (l->ok) ml->Log(MOD, "%s: a mod's wheel loader, axles %.1f m apart, wheels %.2f m, hinge %.0f deg; inputs drive %d steer %d%s brake %d park %d lift %d tilt %d", nm.c_str(), l->axleF - l->axleR, l->radius, l->steer / DEG, l->cDrive, l->cSteer, l->held ? " (held over)" : "", l->cBrake, l->cPark, l->cLift, l->cTilt);
+        else ml->Log(MOD, "%s: %s", nm.c_str(), l->why.c_str()); }
+    return l && l->ok ? l : nullptr;
+}
+bool ReadStockLoader(uintptr_t m, In& in, std::string& bad) {
     Frame f, r, b; alignas(32) double at[4] = {};
     auto isAt = [&](const Frame& q) { return hypot(q.P[0] - at[0], q.P[2] - at[2]) < 0.5; };   // the game's own answer for its place
     if (!CallPos(m, at) || !ReadFrame(m, B->loaderFront, f) || !ReadFrame(m, B->loaderRear, r) || (!isAt(f) && !isAt(r))) { bad = "its place cannot be read"; return false; }
@@ -206,6 +220,43 @@ bool ReadLoader(uintptr_t m, In& in, std::string& bad) {
     if (!Rd(m + B->loaderSpeed, v) || !Rd(m + B->loaderKg, kg) || !std::isfinite(v) || !std::isfinite(kg) || fabs(v) > 40 || kg < -1 || kg > 1e5) { bad = "its speed or load cannot be read"; return false; }
     in.v = v; in.kg = kg; return true;
 }
+// A mod's: the same, its place counted at the hinge (each body's frame is the machine's own origin, carried by that body). Its sizes are
+// worked out anew when another bucket is put on: then its controls are checked again too
+bool ReadModUnit(Unit& u, In& in, std::string& bad) {
+    auto at = modLoaders.find(u.m); if (at == modLoaders.end() || !at->second.ok) { bad = "its parts cannot be read"; return false; }
+    const ModLoader& l = at->second; uintptr_t live = 0, blive = 0; Frame f, r, c, b;
+    auto body = [&](uintptr_t m, uintptr_t list, int i, Frame& q) { return ReadFrame(m, list - m + MOD_BODY_EACH * (uintptr_t)i + 0x20, q); };
+    if (!Rd(u.m + MOD_BODIES, live) || !live || !body(u.m, live, l.front, f) || !body(u.m, live, l.rear, r) || !body(u.m, live, l.carrier, c)) { bad = "its place cannot be read"; return false; }
+    double pin[3], d[3]; for (int i = 0; i < 3; i++) { pin[i] = c.P[i] + c.R[1][i] * l.pinAt[0] + c.R[2][i] * l.pinAt[1]; f.P[i] += f.R[2][i] * l.hinge; r.P[i] += r.R[2][i] * l.hinge; }
+    auto on = pinned.find(u.m); if (on == pinned.end()) { bad = "it has no bucket on: drive it up to one and pin it on"; u.bucket = 0; return false; }
+    if (u.bucket != on->second || u.spec != l.spec) {
+        if (!Rd(on->second + MOD_BODIES, blive) || !blive || !body(on->second, blive, 0, b)) { bad = "its bucket cannot be read"; return false; }
+        const std::string bn = NameOf(on->second); ModBucket k; ModFiles(bn, [&](const std::string& t) { k = ParseModBucket(t); return k.ok; });
+        if (u.go) Halt(u, "another bucket");
+        u.bucket = on->second; u.spec = l.spec; u.held = l.held; u.park = l.cPark; u.proven = false; u.step = u.stepT = u.way = 0; u.bucketWhy.clear(); if (u.ordered) u.core.dig.set = false;
+        const int in5[5] = {l.cDrive, l.cSteer, l.cLift, l.cTilt, l.cBrake}; for (int i = 0; i < 5; i++) u.row[i] = MOD_INPUTS + 4 * (uintptr_t)in5[i];
+        if (!k.ok) u.bucketWhy = "what is on its arm (" + bn + ") is not a bucket it knows how to dig with";
+        else {
+            LoaderParts p; p.axleF = l.axleF - l.hinge; p.axleR = l.axleR - l.hinge; p.ground = l.axleY - l.radius; p.steer = l.steer; p.wheel = l.radius; p.armY = l.armAt[0]; p.armZ = l.armAt[1] - l.hinge; p.pinY = l.pinAt[0]; p.pinZ = l.pinAt[1] - l.hinge;
+            p.armMin = l.armLim[0]; p.armMax = l.armLim[1]; p.curlMin = l.curlLim[0]; p.curlMax = l.curlLim[1]; p.half = k.half;
+            for (int i = 0; i < 3; i++) d[i] = b.P[i] + b.R[1][i] * k.lipY + b.R[2][i] * k.lipZ - pin[i];   // where the lip is from the pin, as it hangs there now
+            p.lipY = Into(c, 1, d); p.lipZ = Into(c, 2, d); u.scoop = SCOOP_KG * k.volume; std::string why;
+            if (!MakeMachine(p, u.mach, why)) u.bucketWhy = "this mod's loader cannot be worked: " + why;
+            else { M = u.mach; Config(u); ml->Log(MOD, "%s: %s is on it: %.1f m wide, %.1f t full, its lip %.2f m before the pin and %.2f under it", u.name.c_str(), bn.c_str(), 2 * k.half, u.core.cfg.bucketKg / 1000, p.lipZ, -p.lipY); }
+        }
+        if (!u.bucketWhy.empty()) ml->Log(MOD, "%s: %s", u.name.c_str(), u.bucketWhy.c_str());
+    }
+    if (!u.bucketWhy.empty()) { bad = u.bucketWhy; return false; }
+    for (int i = 0; i < 3; i++) d[i] = pin[i] - f.P[i];
+    const double x = Into(f, 0, d), y = Into(f, 1, d) - ARM_Y, z = Into(f, 2, d) - ARM_Z; if (fabs(x) > 0.15 || fabs(hypot(y, z) - ARM_L) > 0.08) { bad = "its bucket is not where a bucket sits"; return false; }
+    in.org = At(f); in.y = f.P[1]; in.h = Yaw(f); in.pitch = asin(Cl(f.R[2][1], -1, 1)); in.roll = asin(Cl(f.R[0][1], -1, 1)); in.g = Wrap(Yaw(f) - Yaw(r)); in.rearP = At(r); in.rearY = r.P[1];
+    in.lift = atan2(y, z); double fw[3] = {c.R[2][0], c.R[2][1], c.R[2][2]}; in.tilt = atan2(Into(f, 1, fw), Into(f, 2, fw));
+    float kg = 0; if (!Rd(u.m + ModLoaderKg(), kg) || !std::isfinite(kg) || kg < -1 || kg > 1e5) { bad = "its load cannot be read"; return false; }
+    // its speed: from where it was a step ago
+    if (u.wasTick + 1 == siteTick) { const double v = Dot(in.org - u.wasAt, Dir(in.h)) / DT; if (fabs(v) < 40) u.vNow += (v - u.vNow) * 0.35; } else u.vNow = 0;
+    u.wasAt = in.org; u.wasTick = siteTick; in.v = u.vNow; in.kg = kg; u.hingeNow = in.g; return true;
+}
+bool ReadLoader(Unit& u, In& in, std::string& bad) { M = u.mach; if (!u.mod) return ReadStockLoader(u.m, in, bad); return u.hingeOk = ReadModUnit(u, in, bad); }
 // how long it has stood still, to 5 cm
 void Stood(uintptr_t m, V2 p, Stance& st) {
     Still& s = still[m];
@@ -254,13 +305,14 @@ bool ReadModHauler(uintptr_t m, const std::string& nm, Truck& k, Stance& st) {
     return true;
 }
 
-void Halt(Unit& u, const char* why) { speaking = u.name; u.core.Stop(why); u.go = false; u.waitOut = false; }
+void Halt(Unit& u, const char* why) { M = u.mach; speaking = u.name; u.core.Stop(why); u.go = false; u.waitOut = false; }
 
 // the dig place: at the pile's foot on the ordered line, on the ground's own level (or the ordered grade)
 bool SetDig(Unit& u, uintptr_t site) {
     Grid g; Site s; V2 p{u.ox, u.oz};
     if (!ReadGrid(site, g)) { u.problem = "the ground could not be read"; return false; }
     if (!FindFoot(g, p, u.oh, s)) { u.problem = "no pile with level ground before it there"; return false; }
+    if (const double back = DigBack(); back > 0) { s.p = s.p - Dir(u.oh) * back; s.y -= s.slope * back; }   // a longer loader stands further back with its bucket there
     u.core.onGrade = u.onGrade;
     if (u.onGrade) {   // the grade itself, however far from the ground there: it cuts down to it a slice at a time
         if (u.hasGy) s.y = u.gy + Cl(u.gs, -0.12, 0.12) * Dot(s.p - p, Dir(u.oh));   // the grade is given at the ordered place: at the foot, along its slope
@@ -279,15 +331,23 @@ bool SetDig(Unit& u, uintptr_t site) {
 
 void Config(Unit& u) {
     Cfg& c = u.core.cfg; c.bucketKg = Number("full bucket kg", 5200, 1500, 12000); c.speed = Number("travel speed", 2.2, 0.8, 4.0);
-    c.buckets = (int)Number("buckets per truck", 2, 1, 12); c.clearance = Number("height over the truck", 0.4, 0.2, 1.2);
+    c.buckets = (int)Number("buckets per truck", 2, 1, 12); if (u.mod) { const double set = c.bucketKg; c.bucketKg = set * u.scoop / STOCK_SCOOP; c.buckets = std::max(1, (int)lround(c.buckets * set / c.bucketKg)); }
+    c.clearance = Number("height over the truck", 0.4, 0.2, 1.2);
     u.core.log = &CoreLog; u.core.toast = &CoreToast;
 }
 
+void Levers(const Unit& u, uintptr_t at[5]) { const uintptr_t own[5] = {0, B->steer, B->lift, B->tilt, B->brake}; for (int i = 0; i < 5; i++) at[i] = u.mod ? u.row[i] : own[i]; }
+// left alone from here on: a lever that turns the hinge for as long as it is held over must not stay so
+void LetGo(Unit& u, uintptr_t row) { if (!u.mod || !u.row[1]) return; const float off = 0; WriteRaw(row + u.row[1], &off, 4); u.wrote[1] = 0; }
 void Write(Unit& u, uintptr_t row, const Out& o) {
     bool good = std::isfinite(o.drive) && std::isfinite(o.steer) && std::isfinite(o.lift) && std::isfinite(o.tilt) && std::isfinite(o.brake);
     float v[5] = {0, 0, 0, 0, 1};
     if (good) { v[0] = (float)Cl(o.drive, -1, 1); v[1] = (float)Cl(o.steer, -1, 1); v[2] = (float)Cl(o.lift, -1, 1); v[3] = (float)Cl(o.tilt, -1, 1); v[4] = (float)Cl(o.brake, 0, 1); }
-    const uintptr_t at[5] = {0, B->steer, B->lift, B->tilt, B->brake}; for (int i = 0; i < 5; i++) WriteRaw(row + at[i], &v[i], 4);
+    if (u.mod) {   // (its levers count to the left)
+        v[1] = !good || !u.hingeOk ? 0 : (float)(u.held ? SteerLever(v[1], u.hingeNow) : -v[1]);
+        const float off = 0; if (u.park >= 0) WriteRaw(row + MOD_INPUTS + 4 * (uintptr_t)u.park, &off, 4);
+    }
+    uintptr_t at[5]; Levers(u, at); for (int i = 0; i < 5; i++) WriteRaw(row + at[i], &v[i], 4);
     memcpy(u.wrote, v, sizeof v); u.writing = true;
 }
 
@@ -296,17 +356,19 @@ void Write(Unit& u, uintptr_t row, const Out& o) {
 int Prove(Unit& u, const In& in, Out& o) {
     static const char* what[] = {"boom", "bucket", "steering", "drive"};
     o = Out(); o.brake = 1;
-    for (auto& p : in.people) if (std::min(hypot(p.x - in.org.x, p.z - in.org.z), hypot(p.x - in.rearP.x, p.z - in.rearP.z)) < 8) { u.waitsClear = true; u.stepT = 0; return 0; }
+    for (auto& p : in.people) if (std::min(hypot(p.x - in.org.x, p.z - in.org.z), hypot(p.x - in.rearP.x, p.z - in.rearP.z)) < 8 + (u.mod ? M.ROUND - 5.7 : 0)) { u.waitsClear = true; u.stepT = 0; return 0; }
     u.waitsClear = false;
     double now = u.step == 0 ? in.lift : u.step == 1 ? in.tilt : u.step == 2 ? in.g : Dot(in.org - u.from, Dir(in.h));
-    if (u.stepT++ == 0) { u.from = in.org; now = u.step == 3 ? 0 : now; u.was = now; u.first = -1;
+    if (u.mod && !u.held && u.step == 2 && u.stepT == 0) ml->Log(MOD, "%s: its steering is not of the kind that was tried in the game: the check says whether it answers the right way", u.name.c_str());
+    if (u.stepT++ == 0) { u.tiltWas = in.tilt; u.from = in.org; now = u.step == 3 ? 0 : now; u.was = now; u.first = -1;
         u.way = u.step == 0 ? (in.lift < 25 * DEG ? 1 : -1) : u.step == 1 ? (in.tilt < 25 * DEG ? 1 : -1) : u.step == 2 ? (in.g > 0 ? -1 : 1) : u.way == 2 ? -1 : 1;
         u.aim = u.step == 2 ? Cl(in.g + u.way * 15 * DEG, -STEER_MAX, STEER_MAX) : 0; }
     if (u.stepT < 20) return 0;                        // a moment at rest between two
-    const double need[] = {2.5 * DEG, 3 * DEG, 4 * DEG, 0.25}; double did = (now - u.was) * u.way;
+    const double need[] = {(u.mod ? 8 : 2.5) * DEG, 3 * DEG, 4 * DEG, 0.25}; double did = (now - u.was) * u.way;
     if (u.step == 0) o.lift = 0.5 * u.way; else if (u.step == 1) o.tilt = 0.5 * u.way; else if (u.step == 2) o.steer = -u.aim / STEER_MAX; else { o.drive = 0.35 * u.way; o.brake = 0; }
     if (u.first < 0 && did > 0.2 * need[u.step]) u.first = u.stepT;
     bool wrong = did < -0.7 * need[u.step], answered = did >= need[u.step];
+    if (u.mod && u.step == 0 && fabs(in.tilt - u.tiltWas) > 4 * DEG) { u.problem = "its bucket turns along with its arm: it works only loaders that keep the bucket's slant as the arm goes up"; o = Out(); o.brake = 1; return -1; }
     if (u.step == 3 && answered && in.v * u.way < 0.03) wrong = true;       // it moves, and its speed says otherwise
     if (wrong) { u.problem = std::string("its ") + what[u.step] + " moves the wrong way on this version of the game"; o = Out(); o.brake = 1; return -1; }
     if (answered) {
@@ -328,7 +390,7 @@ Cost costTick, costCore; int costTicks = 0;
 double WallMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine, bool lost) {
     speaking = u.name;
-    In in; std::string bad; bool ok = ReadLoader(u.m, in, bad), seated = u.idx == sc.seat;
+    In in; std::string bad; bool ok = ReadLoader(u, in, bad), seated = u.idx == sc.seat;
     FleetLoaderOrder o{}; bool had = u.ordered; u.ordered = u.link.Order(u.name.c_str(), &o);
     double gs = 0; bool og = u.ordered && u.link.Grade(u.name.c_str(), &gs);
     if (!u.ordered && had) { Halt(u, "no job any more"); u.failed = false; u.problem.clear(); }
@@ -371,6 +433,7 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
                 if (st.drift > 0.3 && h.st.stillN > 60) { u.takenAt = k.p; st.drift = 0; } }   // it moved, and stands again: from where it stands now
             Readiness rd = Judge(st, begun); k.ready = rd.ready;
             if (u.ordered) { k.ready = k.ready && it; if (it) k.had = hadB; k.want = std::max(1, o.buckets_per_truck); }
+            else if (u.mod && k.want > 0) k.want = std::max(1, (int)lround(k.want * STOCK_SCOOP / u.scoop));
             double d = hypot(k.p.x - in.org.x, k.p.z - in.org.z);
             if (it && (!rd.ready || d > u.core.cfg.truckRange)) { vetoKey = h.name + (rd.ready ? "/far" : "/" + std::to_string((int)rd.why)); veto = WhyNotTaken(h.name, rd, true, d, u.core.cfg.truckRange); }
             if (d < 80) in.trucks.push_back(k);
@@ -383,9 +446,9 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         else if (++u.vetoN == 120) { u.veto = veto; ml->Log(MOD, "%s: waits: %s", u.name.c_str(), veto.c_str()); }
         in.people = sc.people;
         auto add = [&](const Thing& t, double half) {
-            if (t.m != u.m && !Begins(t.name, (u.name + "_").c_str()) && hypot(t.p.x - in.org.x, t.p.z - in.org.z) < 50) in.others.push_back({t.p, 0, half, half}); };
+            if (t.m != u.m && t.on != u.m && !Begins(t.name, (u.name + "_").c_str()) && hypot(t.p.x - in.org.x, t.p.z - in.org.z) < 50) in.others.push_back({t.p, 0, half, half}); };
         for (auto& t : sc.others) add(t, 2.2);
-        for (auto& t : sc.loaders) add(t, 3.0);
+        for (auto& t : sc.loaders) { auto w = units.find(t.name); add(t, w != units.end() && w->second->mod ? 4.0 : 3.0); }
     }
     // keep-out zones on the board's map, read again once a second: boxes along their outlines near it (core.h KeepBoxes), never driven over
     if (ok && ++u.keepT % 60 == 1) {   // (the boxes within 60 m: it drives a few metres in a second)
@@ -397,7 +460,7 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         if (u.keepSeq != seq0 && u.failed && u.coreFail && !u.stopped) { ml->Log(MOD, "%s: the keep-out zones changed: tries again", u.name.c_str()); u.failed = u.coreFail = false; u.problem.clear(); }
         // standing in one (drawn over it while it works, say), or its dig place in one: it stops where it is, and says so. Once
         // the zone is moved, switched off or deleted (or it was driven out), it goes on by itself
-        std::string why; const V2 body[3] = {in.org, in.rearP, (in.org + in.rearP) * 0.5};
+        std::string why; const V2 tail = u.mod ? in.rearP - Dir(in.h - in.g) * M.HALF : in.rearP, nose = u.mod ? in.org + Dir(in.h) * M.HALF : in.org, body[3] = {nose, tail, (nose + tail) * 0.5};
         for (size_t i = 0; i < u.keepPolys.size() && why.empty(); i++) for (const V2& q : body) if (InPoly(u.keepPolys[i], q)) { why = "it stands in keep-out zone " + u.keepNames[i] + " on the board's map: drive it out of the zone, or move or switch off the zone"; break; }
         if (why.empty() && u.ordered) for (size_t i = 0; i < u.keepPolys.size() && why.empty(); i++) if (InPoly(u.keepPolys[i], V2{o.dig_x, o.dig_z})) why = "its dig place is in keep-out zone " + u.keepNames[i] + " on the board's map: move the dig place or the zone";
         if (!why.empty() && !seated && (u.ordered || u.own) && !u.stopped && (!u.failed || u.keepFail) && why != u.problem) {
@@ -413,7 +476,7 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
     // ---- may it work now?
     bool want = (u.own && !u.waitOut) || active;
     if (u.stopped || u.failed || seated || lost || !mine || !ok || !canStart) want = false;
-    float at[5] = {}; { const uintptr_t k[5] = {0, B->steer, B->lift, B->tilt, B->brake}; for (int i = 0; i < 5; i++) ReadRaw(row + k[i], &at[i], 4); }                // somebody else's hand on it (the board testing or parking it)?
+    float at[5] = {}; if (!u.mod || u.row[1]) { uintptr_t k[5]; Levers(u, k); for (int i = 0; i < 5; i++) ReadRaw(row + k[i], &at[i], 4); }                // somebody else's hand on it (the board testing or parking it)?
     bool other = !seated && (fabs(at[0]) > 0.01 || fabs(at[2]) > 0.01 || fabs(at[3]) > 0.01) && !(u.writing && !memcmp(at, u.wrote, sizeof at));
     if (other) want = false;
     bool checking = want && !u.proven; if (checking) want = false; else if (!u.proven) { u.step = u.stepT = u.way = 0; u.waitsClear = false; }
@@ -462,10 +525,10 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         const bool rests = u.core.state == WAIT && fabs(in.v) < 0.05 && fabs(out.drive) < 1e-3 && fabs(out.lift) < 0.05 && fabs(out.tilt) < 0.05 && out.brake >= 0.5;
         u.restN = rests ? u.restN + 1 : 0;
         if (u.restN <= 240) { Write(u, row, out); wrote = engine = true; }
-        else { wrote = true; if (u.restN == 241) ml->Log(MOD, "%s: waits for a truck, standing still: let rest", u.name.c_str()); }
+        else { wrote = true; if (u.restN == 241) LetGo(u, row); if (u.restN == 241) ml->Log(MOD, "%s: waits for a truck, standing still: let rest", u.name.c_str()); }
         if (u.ordered && ++u.planTick % 10 == 0) {   // its way, for the board's trucks to keep out of (six times a second)
             std::vector<V2> way; u.core.Planned(way); std::vector<double> xz; for (V2 q : way) { xz.push_back(q.x); xz.push_back(q.z); }
-            u.link.PutPlan(u.name.c_str(), xz.data(), (int)way.size(), 2.0, u.ox, u.oz, 9);
+            u.link.PutPlan(u.name.c_str(), xz.data(), (int)way.size(), u.mod ? M.WIDE + 0.5 : 2.0, u.ox, u.oz, u.mod ? 9 + M.ROUND - 5.7 : 9);
         }
         if (out.honk) {                                           // loaded, and the bucket is clear of it
             std::string t = u.NameOfTruck(u.core.doneTruck); ml->Log(MOD, "%s: %s is full", u.name.c_str(), t.c_str());
@@ -476,13 +539,13 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
             if (u.ordered && u.core.why == "no material found along the dig line" && u.rescans++ < 3) u.core.dig.set = false;   // the pile's foot has moved: look for it again
             else { u.failed = u.coreFail = true; u.own = false; u.problem = u.core.why; }
         } else if (u.core.state == WAIT) u.rescans = 0;
-    } else if (!seated && !other && mine && !u.parked && (u.core.state != OFF || u.writing)) {
+    } else if (!seated && !other && mine && !u.parked && (!u.mod || u.row[1]) && (u.core.state != OFF || u.writing)) {
         // told to wait, stopped or lost: brake until it stands with the bucket carried
         Out out; if (ok) out = u.core.Stand(in); else out.brake = 1;
         if (lost || !canStart) out.lift = out.tilt = 0;
         u.still = ok && fabs(in.v) < 0.05 && fabs(out.lift) < 0.05 && fabs(out.tilt) < 0.05 ? u.still + 1 : 0;
         Write(u, row, out); wrote = true; engine = out.lift != 0 || out.tilt != 0;
-        if (u.still > 120 && !active) u.parked = true;            // no job runs it: let go
+        if (u.still > 120 && !active) { u.parked = true; LetGo(u, row); }            // no job runs it: let go
     }
     if (u.parked && ok && !seated && !other && mine && fabs(in.v) > 0.1) { u.parked = false; u.still = 0; u.writing = wrote = true; }   // it rolls: hold it again
     if (!wrote) u.writing = false;
@@ -518,12 +581,12 @@ void Keys(const Scene& sc, bool lost, bool kStop, bool kGo, bool kSet) {        
         double d = lost ? 99 : t.idx == sc.seat ? 0 : sc.onFoot ? hypot(t.p.x - sc.me.x, t.p.z - sc.me.z) : 99;
         if (d < best) { best = d; u = units[t.name].get(); }
     }
-    if (!u) { ml->Toast("Steady Loader: sit in a large loader, or stand within 20 m of one"); return; }
+    if (!u) { ml->Toast("Steady Loader: sit in a wheel loader, or stand within 20 m of one"); return; }
     FleetLoaderOrder o{}; bool ordered = u->link.Order(u->name.c_str(), &o);
     if (kSet) {
         In in; std::string bad;
         if (ordered) ml->Toast("Steady Loader: Fleet Board says where this one digs");
-        else if (!ReadLoader(u->m, in, bad)) ml->Toast(("Steady Loader: " + bad).c_str());
+        else if (!ReadLoader(*u, in, bad)) ml->Toast(("Steady Loader: " + bad).c_str());
         else {
             speaking = u->name; u->core.Stop("a new dig place"); u->core.dig = Core::Mark(in);
             ml->Log(MOD, "%s: dig place set at %.1f, %.1f", u->name.c_str(), u->core.dig.p.x, u->core.dig.p.z);
@@ -540,8 +603,8 @@ void Keys(const Scene& sc, bool lost, bool kStop, bool kGo, bool kSet) {        
 
 void TickSite(uintptr_t site) {
     if (!site || !B) return;
-    if (site != lastSite) { lastSite = site; units.clear(); figures.clear(); still.clear(); modTrucks.clear(); run.clear(); runSite = 0; saidLost = false; diggers.clear(); digSeen.clear(); }
-    digNow.clear();
+    if (site != lastSite) { lastSite = site; units.clear(); figures.clear(); still.clear(); modTrucks.clear(); modLoaders.clear(); run.clear(); runSite = 0; saidLost = false; diggers.clear(); digSeen.clear(); }
+    digNow.clear(); pinned.clear(); siteTick++; M = Machine();
     uintptr_t b = 0, e = 0, cb = 0, ce = 0;
     if (!ListAt2(site + B->machines, 8, b, e) || e < b || (e - b) / 8 > 5000) return;
     ListAt2(site + B->controls, B->row, cb, ce);
@@ -597,6 +660,7 @@ void TickSite(uintptr_t site) {
     auto scanNonLoader = [&](size_t i, uintptr_t m, const std::string& nm) {
         alignas(32) double at[4] = {}; if (!CallPos(m, at) || !std::isfinite(at[0]) || !std::isfinite(at[2])) return;
         Thing t{nm, m, (int)i, {at[0], at[2]}};
+        if (!modLoaders.empty() && B->dataVtable()) if (uintptr_t on = PinnedTo(m, exeBase + B->dataVtable())) if (auto l = modLoaders.find(on); l != modLoaders.end() && l->second.ok) { pinned[on] = m; t.on = on; sc.others.push_back(t); return; }
         HaulerSeen h; h.name = nm; if (IsStock(nm, "hauler") && ReadHauler(m, h.k, h.st)) { sc.haulers.push_back(h); return; }
         if (ReadModHauler(m, nm, h.k, h.st)) { sc.haulers.push_back(h); return; }
         sc.others.push_back(t);
@@ -622,11 +686,12 @@ void TickSite(uintptr_t site) {
             continue;
         }
         if (SeeDigger(i, m, nm, !session || ownerOf(i, m) == myPlayer)) continue;   // an excavator (digger_glue.inl)
-        if (IsStock(nm, "large_loader")) {
+        const bool stock = IsStock(nm, "large_loader");
+        if (stock || ModLoaderAt(m, nm)) {
             bool mine = !session || ownerOf(i, m) == myPlayer;
             auto& u = units[nm];
             bool isNew = !u;
-            if (isNew) { u = std::make_unique<Unit>(); u->name = nm; Config(*u); }
+            if (isNew) { u = std::make_unique<Unit>(); u->name = nm; u->mod = !stock; Config(*u); }
             bool gained = !isNew && !u->lastMine && mine;
             u->m = m; u->idx = (int)i; u->lastMine = mine;
             if (!needFull && mine && (isNew || gained)) {
@@ -644,7 +709,7 @@ void TickSite(uintptr_t site) {
                     sc.loaders.resize(kept);
                     for (size_t j = 0; j < i; j++) {
                         uintptr_t mj = 0; if (!Rd(b + 8 * j, mj) || !mj) continue;
-                        std::string nj = NameOf(mj); if (nj.empty() || Begins(nj, "walker") || IsStock(nj, "large_loader")) continue;
+                        std::string nj = NameOf(mj); if (nj.empty() || Begins(nj, "walker") || IsStock(nj, "large_loader") || ModLoaderAt(mj, nj)) continue;
                         scanNonLoader(j, mj, nj);
                     }
                 }
@@ -675,6 +740,7 @@ void TickSite(uintptr_t site) {
         bool mine = !session || ownerOf((size_t)t.idx, t.m) == myPlayer;
         TickUnit(*units[t.name], site, sc, cb + B->row * (size_t)t.idx, mine, lost);
     }
+    M = Machine();
     TickDiggers(site, sc, cb, nctl, lost);
 }
 void OnTick(uintptr_t site) {

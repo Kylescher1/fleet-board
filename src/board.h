@@ -40,6 +40,7 @@ struct Obs {
     // how it steers, from the glue: Hinge = articulated (hauler, large loader), Wheels = front wheels, Tracks = turns on the spot
     enum class Steer { Hinge, Wheels, Tracks } steer = Steer::Hinge;
     double bodySize = 1;             // how much its body holds, against the game's own hauler
+    double scoop = 1;                // a loader: how much its bucket holds, against the game's own large loader's
     double bedMax = 0;               // how far its body goes up, degrees (0: not known)
     double axleBack = 0;             // a truck that tips: its rearmost axle, metres behind its place when it stands straight (0: not known)
     bool geomKnown = false; double lf = 0, lr = 0, maxSteer = 0, len = 0;   // Wheels: lf = wheelbase, lr = 0, maxSteer rad. Else as Geometry
@@ -678,6 +679,7 @@ private:
     Place* FindPlace(int id); const Place* FindPlace(int id) const; int NearestPark(V2 p) const; Job* FindJob(int id); Job* JobOfTruck(const std::string& t); Job* JobOfLoader(const std::string& l);
     const MachineView* Mach(const std::string& n) const;
     int BucketsFor(const Job& j, const std::string& truck) const;
+    void FitBuckets(Job& j, const std::string& before);   // another loader was put on it: as much a truck as before, in that one's buckets
     void BuildGraph();
     Path Route(V2 from, double heading, const Place& goal);
     void LaneSpans(Path& p) const;                            // (without the ground) the one-lane sections on a route, from its points' tags and where it runs along one
