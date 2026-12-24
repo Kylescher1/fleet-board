@@ -29,6 +29,7 @@ struct Build {
     // the two calls in that step where a mod loader gives ML_TICK, and what they call; 0: every loader that runs this mod gives the tick there
     uint32_t tickCall[2], tickFn;
 
+    uintptr_t haulerKg() const { return !strcmp(id, "25c710534b58") ? 0x13AC : !strcmp(id, "6b14b4017d86") ? 0x13EC : !strcmp(id, "8bc760ee0dcf") ? 0x140C : 0; }   // a hauler's load, kg, as in Fleet Board's builds.h (0: not known in that build)
     bool Complete() const {
         for (uintptr_t v : {machines, controls, seat, player, figures, runFlags, grid, gridW, gridH, gridCell, gridOx, gridOz, gridSurface, row, steer, lift, tilt, brake,
                             (uintptr_t)posSlot, figurePos, loaderFront, loaderRear, loaderBucket, loaderKg, loaderSpeed, haulerFront, haulerRear, haulerBody, (uintptr_t)resetCall, (uintptr_t)resetFn})
