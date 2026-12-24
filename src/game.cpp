@@ -503,7 +503,7 @@ void OnTick(uintptr_t site) {
                 else if (i >= nctl) o.whyNot = "its control inputs were not found"; else o.drivable = true;
             } else o.whyNot = "its place in the game could not be read";
         } else if (wl) {   // a wheel loader
-            o.kind = Kind::Loader; o.whyNot = wl->why; Pose f, r; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + MOD_BODY_EACH * (uintptr_t)k + 0x20; };
+            o.kind = Kind::Loader; o.whyNot = o.digWhyNot = wl->why; Pose f, r; uintptr_t live = 0; auto at3 = [&](int k) { return live - m + MOD_BODY_EACH * (uintptr_t)k + 0x20; };
             if (wl->ok && Rd(m + MOD_BODIES, live) && live && ReadPose(m, at3(wl->front), f) && ReadPose(m, at3(wl->rear), r)) {
                 mt = &loaderDrive[m]; o.p = {f.P[0] + f.R[2][0] * mt->ahead, f.P[2] + f.R[2][2] * mt->ahead}; o.y = f.P[1]; posOk = true; o.headingKnown = true; o.h = Yaw(f); o.g = Wrap(Yaw(f) - Yaw(r));
                 o.steer = Obs::Steer::Hinge; o.geomKnown = true; o.lf = mt->lf; o.lr = mt->lr; o.maxSteer = mt->maxSteer; o.len = mt->len;

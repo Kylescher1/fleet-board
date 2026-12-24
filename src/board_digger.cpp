@@ -18,7 +18,8 @@ bool Board::IsDigger(const std::string& n) const {
     return diggerCals.count(n) > 0;
 }
 std::string Board::DiggerCannot(const std::string& n) const {
-    const MachineView* m = Mach(n); if (!m || !IsDigger(n)) return "";
+    const MachineView* m = Mach(n); if (m && m->o.kind == Kind::Loader) return m->o.digWhyNot;   // a mod's wheel loader that cannot be read
+    if (!m || !IsDigger(n)) return "";
     if (!m->o.digWhyNot.empty()) return m->o.digWhyNot;
     if (m->o.remote) return "another player's game runs it, and only that game could work it";
     return "";

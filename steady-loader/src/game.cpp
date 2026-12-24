@@ -436,6 +436,9 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
             else if (u.mod && k.want > 0) k.want = std::max(1, (int)lround(k.want * STOCK_SCOOP / u.scoop));
             double d = hypot(k.p.x - in.org.x, k.p.z - in.org.z);
             if (it && (!rd.ready || d > u.core.cfg.truckRange)) { vetoKey = h.name + (rd.ready ? "/far" : "/" + std::to_string((int)rd.why)); veto = WhyNotTaken(h.name, rd, true, d, u.core.cfg.truckRange); }
+            // a mod's loader is longer: with a truck nearer to the pile's foot than this it finds no way between them, or brushes the truck
+            if (u.mod && !begun && u.core.dig.set) if (const double off = hypot(k.p.x - u.core.dig.p.x, k.p.z - u.core.dig.p.z); off < 15) { k.ready = false;
+                if (it) { char b[200]; snprintf(b, sizeof b, "%s stands %.0f m from the pile, too close for a loader this long: move the load place to 17 m or more from the dig place", h.name.c_str(), off); vetoKey = h.name + "/close"; veto = b; } }
             if (d < 80) in.trucks.push_back(k);
         }
         if (!anyTaken) u.taken.clear();
@@ -543,9 +546,9 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         // told to wait, stopped or lost: brake until it stands with the bucket carried
         Out out; if (ok) out = u.core.Stand(in); else out.brake = 1;
         if (lost || !canStart) out.lift = out.tilt = 0;
-        u.still = ok && fabs(in.v) < 0.05 && fabs(out.lift) < 0.05 && fabs(out.tilt) < 0.05 ? u.still + 1 : 0;
+        u.still = (ok && fabs(in.v) < 0.05 && fabs(out.lift) < 0.05 && fabs(out.tilt) < 0.05) || (u.mod && !ok) ? u.still + 1 : 0;   // (a mod's loader with no bucket on: braked, and then let go)
         Write(u, row, out); wrote = true; engine = out.lift != 0 || out.tilt != 0;
-        if (u.still > 120 && !active) { u.parked = true; LetGo(u, row); }            // no job runs it: let go
+        if (u.still > 120 && (!active || (u.mod && !ok))) { u.parked = true; LetGo(u, row); }            // no job runs it: let go
     }
     if (u.parked && ok && !seated && !other && mine && fabs(in.v) > 0.1) { u.parked = false; u.still = 0; u.writing = wrote = true; }   // it rolls: hold it again
     if (!wrote) u.writing = false;

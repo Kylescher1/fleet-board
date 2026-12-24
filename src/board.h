@@ -679,6 +679,7 @@ private:
     Place* FindPlace(int id); const Place* FindPlace(int id) const; int NearestPark(V2 p) const; Job* FindJob(int id); Job* JobOfTruck(const std::string& t); Job* JobOfLoader(const std::string& l);
     const MachineView* Mach(const std::string& n) const;
     int BucketsFor(const Job& j, const std::string& truck) const;
+    double LoadBack(const std::string& loader) const;     // how much further from its dig a truck is put for it than for the game's own loader, m
     void FitBuckets(Job& j, const std::string& before);   // another loader was put on it: as much a truck as before, in that one's buckets
     void BuildGraph();
     Path Route(V2 from, double heading, const Place& goal);

@@ -1430,12 +1430,12 @@ Spot CheckSpot(const CostGrid& g, PlaceKind k, V2 p, double h) {
 }
 // the truck stands across the dig line, its body over it, so the loader backs out, turns and tips: on the side and at the
 // distance where the ground is best, the truck can get in and out, and the loader has firm ground between
-Spot PlanLoad(const CostGrid& g, const Net* n, V2 dig, double h) {
+Spot PlanLoad(const CostGrid& g, const Net* n, V2 dig, double h, double more) {
     auto at = [&](double back, int side) { return dig - Dir(h) * back + Left(h) * (4.8 * side); };
-    Spot best = CheckSpot(g, PlaceKind::Load, at(17, 1), Wrap(h + PI / 2)); double bs = 1e9;
-    for (double back : {17.0, 19.0, 15.0, 21.0}) for (int side : {1, -1}) for (double turn : {0.0, 15.0, -15.0}) {
+    Spot best = CheckSpot(g, PlaceKind::Load, at(17 + more, 1), Wrap(h + PI / 2)); double bs = 1e9;
+    for (double back : {17 + more, 19 + more, 15 + more, 21 + more}) for (int side : {1, -1}) for (double turn : {0.0, 15.0, -15.0}) {
         V2 p = at(back, side); double ph = Wrap(h + side * PI / 2 + turn * DEG); Spot c = CheckSpot(g, PlaceKind::Load, p, ph);
-        double v = c.score + 0.25 * std::fabs(back - 17) + 0.04 * std::fabs(turn) + (side > 0 ? 0 : 0.4);
+        double v = c.score + 0.25 * std::fabs(back - 17 - more) + 0.04 * std::fabs(turn) + (side > 0 ? 0 : 0.4);
         for (double s = 2; s < back - 3; s += 2) for (double w : {-3.0, 0.0, 3.0}) { V2 q = dig - Dir(h) * s + Left(h) * w; if (!g.In(q, 2)) { v += 10; continue; } int i = g.At(q); v += 0.15 * g.bog[i] + (g.water[i] > 0.5 ? 1 : 0) + (g.treeD[i] < 1.5 ? 1 : 0); }
         {   // a loaded truck drives out forwards: the side whose nose points at open ground (a pit's way out, not its wall) is
             // left at once, without backing out or a turn in several goes (as Load 1 on NE-ORE, 16 Dec: a minute and more a load)

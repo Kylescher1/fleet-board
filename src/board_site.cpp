@@ -118,8 +118,8 @@ void Board::SiteGo(Job& j, DigSite& s, const char* why) {
     // a good way, so the trucks are not sent somewhere new for every few metres
     Place* lp = FindPlace(j.load); if (lp && lp->kind != PlaceKind::Load) lp = nullptr;
     auto fresh = [&](Place& q) {   // as dig.here: across the dig line, 17 m back, its body over the line; on better ground when that is known
-        q.p = p - Dir(h) * 17 + Left(h) * 4.8; q.h = Wrap(h + PI / 2);
-        if (ground) { Spot sp = PlanLoad(*ground, net.get(), p, h); q.p = sp.p; q.h = sp.h; }
+        q.p = p - Dir(h) * (17 + LoadBack(j.loader)) + Left(h) * 4.8; q.h = Wrap(h + PI / 2);
+        if (ground) { Spot sp = PlanLoad(*ground, net.get(), p, h, LoadBack(j.loader)); q.p = sp.p; q.h = sp.h; }
     };
     if (!lp) { Place q{nextId++, PlaceKind::Load, freeName("Load"), {}, 0}; fresh(q); places.push_back(q); j.load = q.id; s.loadFor = p; s.loadForH = h; s.loadForSet = true; }
     else if (!s.loadForSet || Dist(p, s.loadFor) > 12 || std::fabs(Wrap(h - s.loadForH)) > 1 * DEG) {
