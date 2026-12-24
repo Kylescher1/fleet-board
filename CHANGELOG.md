@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.9.2 (24 December 2026)
+
+- **A truck stays at its waiting spot until the one before it is clear.** It sets off when the truck that was at the load or dump place is 40 m away and its way no longer goes near the waiting truck or its way in. Before, it was called up as soon as the turn was given up: at 30 m, or at once when the one leaving was held up.
+
+  Live 24 Dec, Load 1, spots 35 m off: called up with the one before 22, 30 and 35 m from the mark, and once 7 m off; those two and a third then blocked each other. Simulator, 4 trucks, 15 minutes: the one before at least 40 m off (30 m before); 9 loads both ways with spots at the load place, 18 against 19 with spots at the dump.
+
+  Not waited for: a truck the board no longer drives, one held up by the waiting truck itself, and one standing over 15 s more than 30 m off.
+
 ## 1.9.1 (24 December 2026)
 
 - **Roads made by themselves can be deleted.** The board makes a road of every row of grade sticks, also of sticks set only for levelling. Such a road now has **Delete** on its card and in its right-click menu, as a drawn one has. No truck uses it any more, road work on it stops, and the sticks stay in the game. It stays deleted after a restart.

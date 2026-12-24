@@ -114,6 +114,34 @@ int Board::WaitSlotFree(const TruckRun& r, int from) const {
     }
     return -1;
 }
+// One at a waiting spot, or on its way to one, does not set off for the place until the truck that was there before is out of the
+// way: CLEAR_M from the place, and its way on no longer near the line from the spot to the place, or the spot itself. The turn alone
+// did not say so: it is given up at 30 m, and at once when the one leaving is held up by another. Live 24 Dec, Load 1, spots 35 m
+// off: called up with the one before 22, 30 and 35 m from the mark, and once 7 m, that one held up by a third; the three then stood
+// nose to nose for over a minute.
+// Not waited for: one the board does not drive any more; one held up by this very truck; one that has stood over 15 s more than 30 m
+// off (it waits for a road); and not by a truck that has a one-lane road, which the one leaving may need.
+static const double CLEAR_M = 40;
+bool Board::PlaceCleared(const TruckRun& r, const Place& gp, std::string* by) {
+    if (!r.queueFor || r.queueFor != r.goal || r.queueSlot < 0 || !r.held.empty()) return true;
+    const MachineView* m = Mach(r.name); if (!m) return true;
+    for (auto& kv : runs) {
+        TruckRun& t = kv.second; if (kv.first == r.name || t.clearing != gp.id || t.goal == gp.id || !t.controlling) continue;
+        const MachineView* o = Mach(kv.first); if (!o) continue;
+        if (t.clearT < 0 || Dist(t.clearP, o->o.p) > 0.5) { t.clearT = now; t.clearP = o->o.p; }   // (where it last moved, and when)
+        const double still = now - t.clearT;
+        const bool forMe = t.blockedBy == r.name || t.heldBy == r.name || t.clearOf == r.name || (t.resvFor == r.name && t.yielding);
+        if (forMe && still > 5) continue;
+        const double d = Dist(o->o.p, gp.p); bool clear = d > CLEAR_M;
+        if (d > 30 && still > 15) continue;
+        const V2 a = m->o.p, tail = o->o.p - Dir(o->o.h) * 8;
+        auto near = [&](V2 p) { return SegDist(a, gp.p, p) < 8 || SegDist(a, a - Dir(m->o.h) * 10.5, p) < 6; };
+        if (clear && (near(o->o.p) || near(tail))) clear = false;
+        if (clear) for (double s = t.s; s < std::min(t.path.pts.empty() ? 0.0 : t.path.Length(), t.s + 60); s += 3) if (near(t.path.At(s))) { clear = false; break; }
+        if (!clear) { if (by) *by = kv.first; return false; }
+    }
+    return true;
+}
 int Board::WaitSlots(int goal) const { const Place* gp = goal > 0 ? FindPlace(goal) : nullptr; return gp && (gp->kind == PlaceKind::Load || gp->kind == PlaceKind::Dump) ? (int)gp->waits.size() : 0; }
 // it stands a little short of where it waits, having tried: as good as there (until it has another way)
 bool Board::StandsShort(const TruckRun& t) const { return t.queueShortL >= 0 && t.queueFor && t.queueFor == t.goal && !t.ask && !t.planning && !t.path.pts.empty() && std::fabs(t.path.Length() - t.queueShortL) < 1e-6 && t.path.Length() - t.s < 8; }
