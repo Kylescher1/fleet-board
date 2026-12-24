@@ -106,19 +106,35 @@ std::string ModItemFile(const std::string& list, const std::string& id) {
     }
     return hit() ? file : "";
 }
-ModBed FindModBed(const std::string& machine) {   // machine "delivered_abc_2" comes from abc.toml in one of the mods' folders
+// a number of a section of such a file, by its key; of a list the k'th
+double SecNum(const std::string& text, const char* section, const char* key, int k = 0) {
+    size_t p = 0; std::string sec; const size_t n = strlen(key);
+    while (p < text.size()) { size_t e = text.find('\n', p); if (e == std::string::npos) e = text.size(); std::string l = text.substr(p, e - p); p = e + 1; size_t s = l.find_first_not_of(" \t"); if (s == std::string::npos || l[s] == '#') continue; l = l.substr(s);
+        if (l[0] == '[' && l.find('=') == std::string::npos) { sec = l.substr(0, l.find_last_of(']') + 1); continue; }
+        if (sec != section || l.compare(0, n, key) || (n < l.size() && l[n] != ' ' && l[n] != '=')) continue; size_t q = l.find('='); if (q == std::string::npos) continue; q++; for (int i = 0; i < k; i++) { q = l.find(',', q); if (q == std::string::npos) return NAN; q++; }
+        while (q < l.size() && (l[q] == ' ' || l[q] == '[')) q++; if (l.compare(q, 4, "true") == 0) return 1; if (l.compare(q, 5, "false") == 0) return 0; char* end; double v = strtod(l.c_str() + q, &end); return end == l.c_str() + q ? NAN : v; }
+    return NAN;
+}
+struct ModBucket { bool ok = false; double half = 0, lipZ = 0, lipY = 0, volume = 0; };   // the lip in the bucket's own frame, forward and up; volume: width x depth x wall, m3
+ModBucket ParseModBucket(const std::string& t) {
+    ModBucket b; const char* s = "[bucket]"; b.half = SecNum(t, s, "half_width"); b.lipZ = SecNum(t, s, "strike_lip"); b.lipY = SecNum(t, s, "strike_lip", 1); if (std::isnan(b.lipZ)) { b.lipZ = SecNum(t, s, "lip_z"); b.lipY = 0.03; }
+    b.volume = 2 * b.half * SecNum(t, s, "depth") * SecNum(t, s, "wall_height"); b.ok = std::isfinite(b.lipZ) && std::isfinite(b.lipY) && std::isfinite(b.volume) && b.half > 0.5 && b.half < 4 && b.volume > 0.5 && b.volume < 80; return b;
+}
+// the file machine "delivered_abc_2" comes from: abc.toml in one of the mods' folders. take: is given each one found, true: that is it
+template <class F> bool ModFiles(const std::string& machine, F take) {
     char exe[MAX_PATH] = {}; GetModuleFileNameA(nullptr, exe, sizeof exe); std::string dir = exe; dir.resize(dir.find_last_of("\\/") == std::string::npos ? 0 : dir.find_last_of("\\/"));
     std::string want = machine; if (want.compare(0, 10, "delivered_") == 0) want = want.substr(10); std::vector<std::string> names{want};
     if (size_t u = want.find_last_of('_'); u != std::string::npos && want.find_first_not_of("0123456789", u + 1) == std::string::npos) names.push_back(want.substr(0, u));
-    for (auto& n : names) if (n.find_first_of("\\/:.*?") != std::string::npos) return {};
+    for (auto& n : names) if (n.find_first_of("\\/:.*?") != std::string::npos) return false;
     for (const std::string& root : {dir + "\\mods", dir + "\\..\\..\\workshop\\content\\5275590"}) {
-        WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA((root + "\\*").c_str(), &fd); if (h == INVALID_HANDLE_VALUE) continue; ModBed got;
+        WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA((root + "\\*").c_str(), &fd); if (h == INVALID_HANDLE_VALUE) continue; bool got = false;
         do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
-            for (auto& n : names) for (const char* sub : {"\\", "\\machines\\"}) if (!got.ok) { std::string t = ReadText(root + "\\" + fd.cFileName + sub + n + ".toml"); if (!t.empty()) got = ParseModBed(t); }
-            if (!got.ok) if (std::string list = ReadText(root + "\\" + fd.cFileName + "\\mod.toml"); !list.empty()) for (auto& n : names) if (!got.ok) if (std::string file = ModItemFile(list, n); !file.empty()) got = ParseModBed(ReadText(root + "\\" + fd.cFileName + "\\" + file));
-        } while (!got.ok && FindNextFileA(h, &fd));
-        FindClose(h); if (got.ok) return got;
+            for (auto& n : names) for (const char* sub : {"\\", "\\machines\\"}) if (!got) { std::string t = ReadText(root + "\\" + fd.cFileName + sub + n + ".toml"); if (!t.empty()) got = take(t); }
+            if (!got) if (std::string list = ReadText(root + "\\" + fd.cFileName + "\\mod.toml"); !list.empty()) for (auto& n : names) if (!got) if (std::string file = ModItemFile(list, n); !file.empty()) got = take(ReadText(root + "\\" + fd.cFileName + "\\" + file));
+        } while (!got && FindNextFileA(h, &fd));
+        FindClose(h); if (got) return true;
     }
-    return {};
+    return false;
 }
+ModBed FindModBed(const std::string& machine) { ModBed got; ModFiles(machine, [&](const std::string& t) { got = ParseModBed(t); return got.ok; }); return got; }
 constexpr double STOCK_BED = 9.0;   // m3, the game's own hauler: a mod's truck gets its buckets in the same measure
