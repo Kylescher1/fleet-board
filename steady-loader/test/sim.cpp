@@ -31,6 +31,10 @@ struct World {
     // lands in its body sinks it a few centimetres (it has not "stood still" for a second after) and tips it 0.6 deg on its springs
     double bed = 0, bedLen = 1e9, cutMax = 0, cutSum = 0, cutLen = 0;   // BED: kg a metre at a skim of the surface; the deepest cut, the mean one
     Stance st; double lump = 0; double rich[3] = {1, 1, 1};   // how much of what the bucket scoops is material, per lane (THIN)
+    // HEAP: on a truck that has two buckets already the last 900 kg stay in while the lip is over the heap (past 0.6 m short of the middle), and
+    // a shake there throws of it over the far rail (live, 24 Dec); lipMin: the nearest to its own side that dirt left the lip
+    bool heap = false; double stuck = 0, flung = 0, lipMin = 9, lastAlong = 0, had = 0;
+    double Past() const { V2 l = Left(k.h), o = Org(); double from = Dot(o - k.p, l), at = Dot(o + Dir(p.h) * LipZ(lift, tilt) - k.p, l); return from > 0 ? -at : at; }
     double Y(V2 q) const { return slope * Dot(q - dig_p, Dir(dig_h)); }
     V2 Org() const { return p.p - Dir(p.h) * AXLE_Z; }
     V2 RearO() const { V2 h = p.p - Dir(p.h) * HALF; return h - Dir(p.h - p.g) * M.REAR_O; }
@@ -72,7 +76,9 @@ struct World {
         double brk = o.brake * 3.5 * DT; v += a * DT; v = fabs(v) < brk ? 0 : v - (v > 0 ? brk : -brk);
         if (o.drive == 0 && o.brake == 0) v *= 0.995;
         double ds = v * DT, q = ds > 0 ? kf : kr, h0 = p.h; p.h += (q * ds * sin(p.g) + HALF * dg * 0.95) / (HALF * (1 + cos(p.g))); p.p = p.p + Dir(0.5 * (h0 + p.h)) * ds;
-        if (tilt < -10 * DEG && kg > 0) { double out = std::min(kg, 4500 * KG * DT * Cl((-10 * DEG - tilt) / (30 * DEG), 0, 1) + 1); if (lipY > 1.0) { double x = Dot(lip - k.p, Left(k.h)), z = Dot(lip - k.p, Dir(k.h)); double lo = BED_PIVOT_Z + BED_BACK, hi = BED_PIVOT_Z + BED_FRONT; double rx = 1.3; if (auto m = Mod()) lo = std::max(m[2] - 3.8, m[5] + 0.1), lo = std::min(lo, m[3]), hi = m[2], rx = m[1]; double cov = 0; for (int j = -10; j <= 10; j++) { double zz = z + j * 0.15; if (zz > lo && zz < hi && fabs(x) < rx) cov += 1 / 21.0; } k.kg += out * cov; if (getenv("SPILL") && cov < 0.9) printf("   spill x %.2f z %.2f cov %.2f tilt %.0f\n", x, z, cov, tilt / DEG); } else if (getenv("SPILL")) printf("   low %.2f tilt %.0f lift %.0f\n", lipY, tilt / DEG, lift / DEG); kg -= out; }
+        if (tilt > 0) had = k.kg;
+        if (heap && had > 8000 && kg > 0 && kg < 900 && tilt < -10 * DEG && Past() > -0.6) { stuck += DT; if (o.tilt > 0.5) { double f = std::min(kg, 500 * DT); kg -= f; flung += f; } }
+        else if (tilt < -10 * DEG && kg > 0) { if (heap) { lipMin = std::min(lipMin, Past()); V2 q = Org() + Dir(p.h) * LipZ(lift, tilt); if (kg > 2000) lastAlong = Dot(q - k.p, Dir(k.h)); } double out = std::min(kg, 4500 * KG * DT * Cl((-10 * DEG - tilt) / (30 * DEG), 0, 1) + 1); if (lipY > 1.0) { double x = Dot(lip - k.p, Left(k.h)), z = Dot(lip - k.p, Dir(k.h)); double lo = BED_PIVOT_Z + BED_BACK, hi = BED_PIVOT_Z + BED_FRONT; double rx = 1.3; if (auto m = Mod()) lo = std::max(m[2] - 3.8, m[5] + 0.1), lo = std::min(lo, m[3]), hi = m[2], rx = m[1]; double cov = 0; for (int j = -10; j <= 10; j++) { double zz = z + j * 0.15; if (zz > lo && zz < hi && fabs(x) < rx) cov += 1 / 21.0; } k.kg += out * cov; if (getenv("SPILL") && cov < 0.9) printf("   spill x %.2f z %.2f cov %.2f tilt %.0f\n", x, z, cov, tilt / DEG); } else if (getenv("SPILL")) printf("   low %.2f tilt %.0f lift %.0f\n", lipY, tilt / DEG, lift / DEG); kg -= out; }
         // touching the truck
         bool high = lipY > (Mod() ? Mod()[0] - 0.3 : 1.9); for (const Box* b : {&k.front, &k.rear}) { V2 f = Dir(p.h), l = Left(p.h), o2 = Org(); V2 r = RearO(); for (double x : {-M.WIDE, 0.0, M.WIDE}) { bool h = Inside(*b, o2 + f * M.FRONT + l * x, 0) || Inside(*b, r - Dir(p.h - p.g) * M.TAIL + Left(p.h - p.g) * x, 0) || (!high && Inside(*b, lip + l * x, 0)); if (h) { if (hitT == 0) { snprintf(part, sizeof part, "%s%s%s x%.1f lipY %.2f lift %.0f tilt %.0f kg %.0f g %.0f v %.1f", Inside(*b, o2 + f * M.FRONT + l * x, 0) ? "front" : "", Inside(*b, r - Dir(p.h - p.g) * M.TAIL + Left(p.h - p.g) * x, 0) ? "rear" : "", !high && Inside(*b, lip + l * x, 0) ? "lip" : "", x, lipY, lift / DEG, tilt / DEG, kg, p.g / DEG, v); } hitT += DT; } } }
         if (person) { V2 f = Dir(p.h), r = Dir(p.h - p.g); Box A{Org() + f * 1.3, p.h, 1.5, 2.8}, B{RearO() - r * 0.9, p.h - p.g, 1.4, 2.0}; double d = 0; while (d < 9 && !Inside(A, man, d) && !Inside(B, man, d)) d += 0.1; if (fabs(v) > 0.2) { if (d < 0.35 && manMin >= 0.35 && getenv("MAN")) printf("   *** PERSON %.1f m, v %.2f g %.0f, beside front %d, held %d\n", d, v, p.g / DEG, (int)Inside(A, man, d), (int)manHeld); manMin = std::min(manMin, d); } }
@@ -256,7 +262,23 @@ static int RecedeCase() {
     printf("recede (%s, the face %.1f m further on each dig): a dig %.0f s at first, %.0f s at the end (on the dig line %.0f s, then %.0f s); the pile's foot %+.1f m, then %+.1f m; %d moves; %d of 4 stopped\n", adv ? "the place follows the face" : "NOADV: as it was", per, early / std::max(1, n), late / std::max(1, n), pileE / std::max(1, n), pileL / std::max(1, n), footE / std::max(1, n), footL / std::max(1, n), moves, fails);
     printf("recede: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
 }
+// HEAP=1: three buckets a truck. The last goes in the middle of the body, and what stays in over the heap is drawn back and let out, not shaken off
+static int HeapCase() {
+    int bad = 0; verbose = getenv("VERBOSE") != nullptr;
+    if (Core::Place(0, 1) != 0 || Core::Place(0, 2) != 1 || Core::Place(1, 2) != -1 || Core::Place(0, 3) != 1 || Core::Place(1, 3) != -1 || Core::Place(2, 3) != 0 || Core::Place(1, 4) != 0 || Core::Place(3, 4) != 0 || Core::Place(5, 3) != 0) { printf("the buckets' places along the body: FAILED\n"); bad++; }
+    for (int r = 0; r < 12; r++) {
+        rng.seed(500 + r); World w; w.heap = true; w.dig_h = U(-PI, PI); w.dig_p = {0, 0}; w.slope = U(-0.03, 0.03); w.kf = U(0.72, 1.02); w.kr = U(0.85, 1.12); w.lag = U(0.05, 0.25); for (auto& f : w.face) f = 0.3;
+        w.p = {w.dig_p, w.dig_h, 0}; Core k; k.log = LogIt; k.planMs = PlanMs(); k.cfg.buckets = 3; if (auto v = getenv("DRAWBACK")) k.cfg.drawBack = atof(v); k.dig = Core::Mark(w.See()); w.p.p = w.p.p - Dir(w.dig_h) * 7;
+        w.k.id = 1; w.k.ready = true; w.k.p = w.dig_p + Dir(w.dig_h + PI * (r & 1 ? 0.72 : -0.72)) * 18; w.k.h = w.dig_h + PI * (r & 2 ? 0.5 : -0.5); w.k.y = w.Y(w.k.p) + 1.1; w.Boxes();
+        if (!k.Start(w.See())) { printf("heap %d: did not start\n", r); bad++; continue; }
+        double t = 0, dumpT = 0; int dn = 0; while (t < 700 && k.state != OFF && k.st.dumps < 3) { Out o = k.Tick(w.See()); if (k.state == DUMP) dumpT += DT; w.Step(o); t += DT; if (k.st.digs > dn) { dn = k.st.digs; w.face[k.lane] += 0.25; } }
+        const double off = w.lastAlong - w.k.mid; const bool ok = k.st.dumps == 3 && w.flung < 1 && fabs(off) < 0.25 && w.lipMin > -(w.k.railX - 0.3) && w.hitT == 0 && w.kg < 0.12 * k.cfg.bucketKg;
+        printf("heap %d: %d dumps, %.0f kg thrown over the far rail, the last bucket %+.2f m from the body's middle, dirt let out at %.2f m at the nearest, %.1f s over the truck a bucket, touched %.2f s%s\n", r, k.st.dumps, w.flung, off, w.lipMin, dumpT / 3, w.hitT, ok ? "" : "   FAILED"); bad += !ok;
+    }
+    printf("heap: %s\n", bad ? "FAILED" : "ok"); return bad ? 1 : 0;
+}
 int main(int c, char** a) {
+    if (getenv("HEAP")) return HeapCase();
     if (getenv("RECEDE")) return RecedeCase();
     if (getenv("BED")) return BedCase();
     if (getenv("MAKEWAY")) return MakeWayCase();

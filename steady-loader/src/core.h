@@ -384,9 +384,9 @@ public:
 };
 
 // ---- what the core sees and gives, once per tick
-struct Truck { int id = -1; V2 p; double h = 0, y = 0, kg = 0; bool ready = false; Box front, rear; int had = -1; double railUp = BED_PIVOT_Y + RAIL_Y, railX = RAIL_X, mid = BED_PIVOT_Z + 0.5 * (BED_BACK + BED_FRONT), shift = 0.35; int want = 0;
+struct Truck { int id = -1; V2 p; double h = 0, y = 0, kg = 0, onIt = -1; bool ready = false; Box front, rear; int had = -1; double railUp = BED_PIVOT_Y + RAIL_Y, railX = RAIL_X, mid = BED_PIVOT_Z + 0.5 * (BED_BACK + BED_FRONT), shift = 0.35; int want = 0;
     // where over the body the buckets go: in its middle, the first and the last a little apart when it is long enough (the bucket is 3.1 m wide)
-    void Body(double front, double back, double lip) { if (front - back < 3.6) back = std::max(front - 3.6, lip + 0.2); mid = 0.5 * (front + back); shift = Cl(0.5 * (front - back - 3.1), 0, 0.35); } };   // had: buckets it has had already, -1 not known
+    void Body(double front, double back, double lip) { if (front - back < 3.6) back = std::max(front - 3.6, lip + 0.2); mid = 0.5 * (front + back); shift = Cl(0.5 * (front - back - 3.1), 0, 0.35); } };   // had: buckets it has had already, -1 not known; onIt: the kg on it as the game has it, -1 not known (for the log)
 
 struct In {
     V2 org; double y = 0, h = 0, pitch = 0, roll = 0; // the front frame
@@ -404,7 +404,7 @@ struct In {
 };
 struct Out { double drive = 0, steer = 0, lift = 0, tilt = 0, brake = 0; bool honk = false; };
 struct Site { bool set = false; V2 p; double h = 0, y = 0, slope = 0; double slopeA() const { return atan(slope); } };
-struct Cfg { double bucketKg = 5200, truckKg = 0, backOut = 5.5, speed = 2.2, clearance = 0.4, side = 0.9, room = 14, truckRange = 45; int buckets = 2;
+struct Cfg { double bucketKg = 5200, truckKg = 0, backOut = 5.5, speed = 2.2, clearance = 0.4, drawBack = 0.5, side = 0.9, room = 14, truckRange = 45; int buckets = 2;
     // the cycle's time (live, 16 Dec: 100 s a bucket, five minutes a truck of three):
     // fast: on a straight, clear stretch of its way, well before the way's end, it drives this much faster than `speed` (1: never)
     // backFast: backing out of the pile along the lane it came in by, till a few metres before where it stops (m/s; the last metres at 1.8)
@@ -671,10 +671,13 @@ public:
             hold = leg == FWD && !up ? -3.2 - M.RUN : 0;          // not past here before the bucket is over the rail's height
             int r = Drive(in, s, sides, obs, 2.0, o, true);
             if (r == 1) { double e = Side(line, s.p), h = Wrap(s.h - line.h); st.sideMax = std::max(st.sideMax, fabs(e)); st.headMax = std::max(st.headMax, fabs(h));
-                Log("at the bed: %.2f m along it, %.1f deg off square, %d re-plans", e, h / DEG, legs); kg0 = in.kg; bed0 = k->kg; shake = 0; noWay = 0; Go(DUMP, "over the bed"); low = in.kg; grow = t; }
+                Log("at the bed: %.2f m along it, %.1f deg off square, %d re-plans", e, h / DEG, legs); kg0 = in.kg; bed0 = k->kg; on0 = k->onIt; shake = 0; drawn = 0; drawV = false; dumpG = in.g; noWay = 0; Go(DUMP, "over the bed"); low = in.kg; grow = t; }
             else if (r < 0) { if (++noWay > 3) Fail("no clear way to the truck: give it more room"); else { more = 3.0 * noWay; Go(BACK, "no way from here: backs off and looks again"); } } break; }
         case DUMP: {
             Brake(in, o); ArmHold(in, dumpLift, o); const Truck* k = Find(in, loadTruck);
+            // the hinge stays as it came: let go it straightens where it stands, and the front half with the bucket swings along the body
+            // (live, 24 Dec: 0.1 deg off square when it stopped, 5.8 while it tipped; the bucket 0.8 m behind the body's middle, not 0.45)
+            o.steer = Steer(dumpG);
             // not ready: hold the bucket back. Given up only when that lasts two seconds (a bucket landing settles the truck,
             // and it is "still" again a second later), not at the first such tick once three seconds have gone
             if (!k || !k->ready) { o.tilt = 1; if (!k || ++gone > 120) { gone = 0; Go(LEAVE, "the truck moved while dumping"); } break; } gone = 0;
@@ -684,10 +687,22 @@ public:
             if (LipWorld(in) - 1.5 * fabs(sin(in.roll)) < RailWorld(*k) + 0.12 && in.tilt < -25 * DEG && T() < 6) out = true;
             if (shakeT > 0) { shakeT -= DT; o.tilt = 1; } else o.tilt = out ? 0 : -0.8;
             if (!out && shakeT <= 0) grow = t;
+            // On a heaped truck the last of this one stays in: the lip has come down into the heap. A shake there digs
+            // into the heap and throws it over the far rail (live, 24 Dec: 35 kg lost of the first 4.4 t of a third bucket, 450 kg by its
+            // three shakes, all of it on the far side; it piled up there under the wheels of the next trucks). So it lifts
+            // and draws back over the near half, which is still low, and the rest runs out there; the lip stays well inside the near rail
+            const double in0 = k->railX - DRAW_IN + Across(in, *k), back = Dist(here.p, drawAt);   // how much nearer the lip may come
+            if (drawV) {
+                ArmHold(in, std::min(dumpLift + 5 * DEG, LIFT_MAX), o); o.tilt = out ? 0 : -0.8; drawn = back;
+                if (in.kg < 80 || back >= cfg.drawBack || in0 < 0.03 || t - drawT > 4 || !BackClear(in, s, dumpG)) { drawV = false; grow = t; } else Speed(in, -0.35, o);
+                break; }
+            if (Heaped(*k) && drawn == 0 && shake == 0 && out && in.kg >= 150 && t - grow > 0.5 && std::min(in0, cfg.drawBack) > 0.15 && BackClear(in, s, dumpG)) { Log("%.0f kg left in the bucket over the heap: draws back a little", in.kg); drawV = true; drawT = t; drawAt = here.p; break; }
+            if (drawn > 0) ArmHold(in, std::min(dumpLift + 5 * DEG, LIFT_MAX), o);
             if (in.kg < 80 || (out && t - grow > 0.8)) {
-                if (in.kg >= 150 && shake < 3) { shake++; shakeT = 0.3; grow = t; }
+                if (in.kg >= (drawn > 0.1 ? 0.1 * cfg.bucketKg : 150) && shake < 3) { shake++; shakeT = 0.3; grow = t; }   // (drawn back, a little left goes back to the pile with it)
                 else { double put = kg0 - in.kg, got = k->kg - bed0; st.dumps++; bucketsIn++; st.spill += std::max(0.0, put - got);
-                    Log("dump %d: %.0f kg out, %.0f kg on the bed, bucket %d of this truck", st.dumps, put, got, bucketsIn);
+                    if (on0 >= 0 && k->onIt >= 0) Log("dump %d: %.0f kg out, %.0f kg of it on the truck, %.0f kg beside it, bucket %d of this truck, %d shakes, drew back %.2f m", st.dumps, put, k->onIt - on0, put - (k->onIt - on0), bucketsIn, shake, drawn);
+                    else Log("dump %d: %.0f kg out, bucket %d of this truck, %d shakes, drew back %.2f m", st.dumps, put, bucketsIn, shake, drawn);
                     if (bucketsIn >= Wants(*k) || (cfg.truckKg > 0 && k->kg > cfg.truckKg)) { doneTruck = k->id; loadTruck = -1; honkT = 0.01; }
                     Go(LEAVE, "empty"); }
             }
@@ -717,6 +732,9 @@ public:
         }
         Safety(in, s, o); return o;
     }
+    // where along the body bucket i of n goes, 1 its front, -1 its back. The last of three or more, the one on top of the heap, goes in the
+    // middle: at the back the bucket's edge is only 0.15 m from the body's end
+    static double Place(int i, int n) { if (n < 2 || (n > 2 && i >= n - 1)) return 0; const int m = n > 2 ? n - 1 : n; return 1 - 2.0 * Cl(double(i) / (m - 1), 0, 1); }
     Line line; std::vector<Line> sides; double standoff = 3; int legs = 0; bool aligned = false;
     // the way it drives now, its front axle's points from here on (none while it digs, turns to the pile or stands): for the board
     void Planned(std::vector<V2>& out) const { out.clear(); if (leg != WAY) return; for (size_t i = at; i < pl.path.size() && out.size() < 48; i++) out.push_back(pl.path[i].s.p); }
@@ -731,7 +749,7 @@ private:
     // it. One that went far (over 4 m) and still left the bucket short: the next bite there cuts DEEP_STEP deeper, to DEEP_MAX under the
     // ground (with a load in, the bucket tipped no further than -8 deg, it reaches some 4 cm under it whatever is asked)
     static constexpr double PUSH_MAX = 9.0, BED_FILL = 0.92, DEEP_STEP = 0.05, DEEP_MAX = 0.10;
-    double pushA = 0, pushKg = 0, pushGain = 1e9, pushFar = 0, pushKgEnd = 0; bool pushStall = false; double edgeTilt = 0, edgeLift = 0, rise = 0, best = 0, grow = 0, noseMax = 0, touch = 0, contact = 0, stall = 0, kg0 = 0, bed0 = 0, shakeT = 0, honkT = 0; bool touched = false, contactKnown = false, holdHinge = false;
+    double pushA = 0, pushKg = 0, pushGain = 1e9, pushFar = 0, pushKgEnd = 0; bool pushStall = false; double edgeTilt = 0, edgeLift = 0, rise = 0, best = 0, grow = 0, noseMax = 0, touch = 0, contact = 0, stall = 0, kg0 = 0, bed0 = 0, on0 = -1, dumpG = 0, drawn = 0, drawT = 0, shakeT = 0, honkT = 0; bool touched = false, contactKnown = false, holdHinge = false, drawV = false; V2 drawAt;
     double more = 0, kgIn = 0, vTop = 0; int noWay = 0;   // kgIn: in the bucket already as this bite went in
     // a lane that gave (next to) nothing: not that one again soon, and the next one pushed further in. So many in a row whatever the
     // lane: there is nothing to dig here, it stops and says so (on the board). True: it has stopped
@@ -836,6 +854,11 @@ private:
     }
     double RailWorld(const Truck& k) const { return k.y + k.railUp; }   // (k.y: 1.10 m over the ground the truck stands on)
     int Wants(const Truck& k) const { return k.want > 0 ? k.want : cfg.buckets; }
+    // heaped: 9 t on it before this bucket (the game's own hauler); where that is not known, two buckets
+    bool Heaped(const Truck& k) const { return on0 >= 0 ? on0 > 9000 : bucketsIn >= 2; }
+    static constexpr double DRAW_IN = 0.45;            // the lip stays this far inside the near rail
+    // where the lip is across the truck, from its middle: + past it, - on the loader's side
+    static double Across(const In& in, const Truck& k) { V2 l = Left(k.h), lip = in.org + Dir(in.h) * LipZ(in.lift, in.tilt); double from = Dot(in.org - k.p, l), at = Dot(lip - k.p, l); return from > 0 ? -at : at; }
     static double ThereY(const Truck& k) { return k.y + M.THERE; }   // how high this loader's frame will stand beside that truck: tyre 0.9229 + 0.2981 against 0.84 + 0.2613
     void Pose3(double y, const Truck& k) {            // how high: the tipped edge clears the rail, measured on this ground
         // a high body: the arm all the way up, and the bucket tipped only as far as its lip still clears the rail
@@ -845,7 +868,7 @@ private:
     }
     bool Aim(const Truck& k, const Pose& s, const In& in) {
         Pose3(ThereY(k), k); double lipTop = ThereY(k) + LipY(LIFT_MAX, dumpTilt); if (lipTop < RailWorld(k) + 0.05 || dumpTilt > -35 * DEG) { if (T() < 0.5) Say("The truck stands too high to load from here"); return false; }
-        int n = Wants(k); double mid = k.mid, spot = n > 1 ? mid + std::max(0.0, k.shift - std::max(0.0, M.WIDE * M.BUCKET - 1.55)) * (1 - 2.0 * Cl(double(bucketsIn) / (n - 1), 0, 1)) : mid;
+        int n = Wants(k); double mid = k.mid, spot = mid + std::max(0.0, k.shift - std::max(0.0, M.WIDE * M.BUCKET - 1.55)) * Place(bucketsIn, n);
         V2 c = k.p + Dir(k.h) * spot; double side = Dot(s.p - c, Left(k.h)) > 0 ? 1 : -1; sides.clear();
         standoff = std::max(LipZ(dumpLift, dumpTilt) + 0.30, M.FRONT + std::max(k.railX + 0.45, k.rear.hx + 0.30));
         for (double sd : {side, -side}) { Line l; l.h = Wrap(k.h + (sd > 0 ? -PI / 2 : PI / 2)); l.p = c - Dir(l.h) * (standoff - AXLE_Z); sides.push_back(l); }

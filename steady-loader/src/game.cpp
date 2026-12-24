@@ -265,7 +265,8 @@ void Stood(uintptr_t m, V2 p, Stance& st) {
 }
 bool ReadHauler(uintptr_t m, Truck& k, Stance& st) {
     Frame f, r, b; if (!ReadFrame(m, B->haulerFront, f) || !ReadFrame(m, B->haulerRear, r)) return false;
-    k.p = At(r); k.h = Yaw(r); k.y = r.P[1]; k.kg = 0;       // (where a hauler keeps its load is not known: buckets are counted)
+    k.p = At(r); k.h = Yaw(r); k.y = r.P[1]; k.kg = 0;       // (buckets are counted; what is on it is only for the log)
+    if (float kg = 0; B->haulerKg() && Rd(m + B->haulerKg(), kg) && std::isfinite(kg) && kg > -1 && kg < 1e5) k.onIt = kg;
     k.front = {At(f), Yaw(f), 1.45, 1.75}; k.rear = {k.p - Dir(k.h) * 0.45, k.h, 1.45, 2.85};
     Stood(m, k.p, st); st.bodyKnown = false; st.roll = r.R[0][1]; st.pitch = r.R[2][1];
     if (ReadFrame(m, B->haulerBody, b)) {   // that frame is the tailgate, which hangs straight whatever the bed does; its hinge, round the bed's pivot, tells the angle (hauler.toml)
@@ -332,7 +333,7 @@ bool SetDig(Unit& u, uintptr_t site) {
 void Config(Unit& u) {
     Cfg& c = u.core.cfg; c.bucketKg = Number("full bucket kg", 5200, 1500, 12000); c.speed = Number("travel speed", 2.2, 0.8, 4.0);
     c.buckets = (int)Number("buckets per truck", 2, 1, 12); if (u.mod) { const double set = c.bucketKg; c.bucketKg = set * u.scoop / STOCK_SCOOP; c.buckets = std::max(1, (int)lround(c.buckets * set / c.bucketKg)); }
-    c.clearance = Number("height over the truck", 0.4, 0.2, 1.2);
+    c.clearance = Number("height over the truck", 0.4, 0.2, 1.2); c.drawBack = Number("draw back over a heap", 0.5, 0, 0.8);
     u.core.log = &CoreLog; u.core.toast = &CoreToast;
 }
 

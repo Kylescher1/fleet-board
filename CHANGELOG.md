@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.10.1 (24 December 2026), Steady Loader 1.7.1
+
+- **No more shaking dirt over the far side.** On a heaped truck the last of a bucket stays in, held by the heap, and shaking it threw dirt over the truck's far side, where it piled up under the next trucks' wheels. On a truck with 9 t or more on it, the loader now lifts and draws back up to half a metre instead, so the rest runs out over the near half. New Steady Loader setting: *draw back over a heap* (0 turns it off).
+- **The loader stays lined up with the truck while it empties its bucket.** It lined up well, then its hinge straightened as it stood there and swung the bucket up to half a metre along the body. The hinge now stays as it was.
+- **The last of three or more buckets goes in the middle of the body**, on top of the others. It used to go to the back.
+- Steady Loader's log says how much of each bucket ended up on the truck and how much beside it (the game's own haulers).
+
+  Measured in the running game on 1.9.0: third buckets lost about 450 and 500 kg, on the one recorded closely nearly all of it once the shaking began; one loader stopped 0.1 degrees off square and stood 5.8 degrees off while it tipped. Simulator: the last bucket within 0.2 m of the middle, 900 of 900 jobs finished, no truck touched. **Not yet seen in the game.**
+
 ## 1.10.0 (24 December 2026), Steady Loader 1.7.0
 
 - **Modded wheel loaders.** A mod's loader can be a job's loader like the game's own: Fleet Board shows it as a loader and drives it to its dig, Steady Loader digs and loads with it. Made for and measured on the Volvo L350H (with its smooth, rock or screen bucket).
