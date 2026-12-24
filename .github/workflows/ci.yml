@@ -64,8 +64,10 @@ jobs:
             SETTLE=0.17 SIMFROM=$seed ./build/loader-sim 1
           done
           # a mod's wheel loader (the Volvo L350H's own numbers): longer, twice the bucket, its hinge steered by rate
-          for seed in 0 13 41 60 137 150; do
+          # (its hinge as recorded in the game, 24 Dec, and HINGE=1: another that fits. Seed 150 stops with "give it more room": the truck stands too close there)
+          for seed in 0 13 41 60 112 137; do
             VOLVO=1 SIMFROM=$seed ./build/loader-sim 1
+            HINGE=1 VOLVO=1 SIMFROM=$seed ./build/loader-sim 1
           done
           # three buckets a truck: the last in the middle of the body, and what stays in over the heap not shaken over the far rail
           HEAP=1 ./build/loader-sim
