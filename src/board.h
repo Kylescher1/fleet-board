@@ -693,7 +693,7 @@ private:
     mutable std::map<int, QStand> qStands;
     bool QueueStand(const TruckRun& r, V2* p = nullptr, double* h = nullptr) const;
     // waiting spots the user set on a load or dump place (board_wait.cpp)
-    static constexpr size_t MAX_WAITS = 3;
+    static constexpr size_t MAX_WAITS = 12;
     std::map<int, std::pair<double, std::string>> waitOff;           // place -> its spots are not tried until then (no way to one), and why
     static void WaitFromJ(Place& x, const Json& q); void WaitJ(const Place& p, Json& o) const; void WaitState(const Place& p, Json& o) const;
     std::string WaitRead(Place& pl, const Json& c, std::vector<std::string>& warn);   // place.set's waits ("": fine)

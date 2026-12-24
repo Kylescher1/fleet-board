@@ -5386,16 +5386,16 @@ async function deleteSite(id) {
 }
 
 // ======================================================================================================== waiting spots (board_wait.cpp)
-// Where trucks wait their turn for a load or dump place: up to three spots on the place, the first one used first. Set from the
+// Where trucks wait their turn for a load or dump place: up to WAIT_MAX spots on the place, the first one used first. Set from the
 // place's card or its right-click menu, placed like a dump spot (press where the truck's front stops, drag the way it faces).
 // Self-contained: the rest of the page calls in through waitDraw, waitPlaceHtml, bindWait, waitPlaceItems and waitDrop.
-const WAIT_MAX = 3, waitOk = (p) => p && (p.kind === "load" || p.kind === "dump");
+const WAIT_MAX = 12, waitOk = (p) => p && (p.kind === "load" || p.kind === "dump");
 STEPS3.wait = ["Press where the truck's front stops to wait", "drag the way it faces, let go"]; KIND3.wait = "Waiting spot"; PLACE_COLOR.wait = PLACE_COLOR.load; ui.wait = null;
 function waitStart(p, slot) {   // slot: the one to move; none: a new one
   if (!waitOk(p)) { toast("Waiting spots are for load and dump places: select one first", true); return; }
   if (!iManage()) return;
   const n = (p.waits || []).length; if (slot == null) slot = n;
-  if (slot >= WAIT_MAX) { toast("A place has three waiting spots at most", true); return; }
+  if (slot >= WAIT_MAX) { toast(`A place has ${WAIT_MAX} waiting spots at most`, true); return; }
   select({ type: "place", id: p.id }); setTool("wait");
   ui.wait = { place: p.id, slot }; PLACE_COLOR.wait = PLACE_COLOR[p.kind]; KIND3.wait = `Waiting spot${slot ? " " + (slot + 1) : ""} for ${esc(p.name)}`;
   setHint(); markDirty();
@@ -5494,7 +5494,7 @@ function waitPlaceHtml(p) {
     const who = (p.waitWho || [])[i], bad = (p.waitBad || [])[i];
     h += `<span${i ? ' class="muted"' : ' title="Where trucks wait their turn for this place"'}>${i ? "then spot " + (i + 1) : "Waiting spot"}</span><span class="fx"><span style="color:${bad ? "#c0392b" : col}">&#x25A2;</span> x ${x.toFixed(0)} · z ${z.toFixed(0)}, faces ${facing(hd)}${who ? ` <span class="pil wait">${esc(nice(who))}</span>` : ""}${bad ? ` <span class="pil bad">not used</span>` : ""} <button class="btn sm" data-wshow="${i}" title="Show it on the map">Show</button>${can ? `<button class="btn sm" data-wrot="${i}:-15" title="Turn it 15° to the left (or drag the round handle in front of it on the map)" aria-label="Turn left 15 degrees">&#x27F2;</button><button class="btn sm" data-wrot="${i}:15" title="Turn it 15° to the right" aria-label="Turn right 15 degrees">&#x27F3;</button><button class="btn sm" data-wrot="${i}:180" title="Turn it around">Turn around</button><button class="btn sm" data-wset="${i}" title="Put it somewhere else (or drag it on the map)">Move</button><button class="btn sm" data-wclr="${i}">Clear</button>` : ""}</span>`;
   });
-  if (ws.length && ws.length < WAIT_MAX && can) h += `<span></span><span class="fx"><button class="btn sm" data-wset="-1" title="A second truck waits there while the first spot is taken">Add another</button></span>`;
+  if (ws.length && ws.length < WAIT_MAX && can) h += `<span></span><span class="fx"><button class="btn sm" data-wset="-1" title="The next truck waits there while the spots before it are taken">Add another</button></span>`;
   h += `</div>`;
   if (ws.length) h += `<div class="muted">A truck whose turn it is not yet waits ${ws.length > 1 ? "at the first free spot" : "there"} instead of on the road${ws.length > 1 ? "" : "; a second one waits on the road"}, and drives on to ${esc(p.name)} when it is free${ws.length > 1 ? ": the one that has waited longest first" : ""}.</div>`;
   for (const t of p.waitWarn || []) h += `<div class="need" style="margin-top:4px">${esc(t)}</div>`;
@@ -5520,8 +5520,8 @@ const mpWays = () => S.waypoints || [];
 const mpWay = (id) => mpWays().find((w) => w.id === id);
 const mpPlaceOk = (p) => p && p.kind !== "fill" && p.kind !== "dig";
 async function mpCheck(pts, rev) {   // can it be driven? (the board's own check: turns a hauler makes, ground)
-  try { const r = await fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json", "X-Fleet-Board)FBPAGE",
-    R"FBPAGE(": "1" }, body: JSON.stringify({ op: "path.check", pts, rev }) }); return await r.json(); } catch (e) { return null; }
+  try { const r = await fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json")FBPAGE",
+    R"FBPAGE(, "X-Fleet-Board": "1" }, body: JSON.stringify({ op: "path.check", pts, rev }) }); return await r.json(); } catch (e) { return null; }
 }
 function mpFull(mp) {   // the line as it will be saved: an entry ends on the mark, an exit starts on it
   const p = placeById(mp.place); if (!p) return mp.pts;
@@ -5687,8 +5687,8 @@ function manualPlaceHtml(p) {
 }
 function manualRoadHtml(r) {
   if (r.old || isStaked(r)) return "";
-  return `<div class="field" style="margin-top:6px"><label title="Trucks drive its line as drawn: no keeping right, no wandering. It is then one lane: trucks take turns on it."><input type="checkbox" data-mpexact="${r.id}" ${r.exact ? "c)FBPAGE",
-    R"FBPAGE(hecked" : ""}> exact line: drive it as drawn</label></div>`;
+  return `<div class="field" style="margin-top:6px"><label title="Trucks drive its line as drawn: no keeping right, no wandering. It is then one lane: trucks take turns on it."><input type="checkbox" data-mpexact="${r.id})FBPAGE",
+    R"FBPAGE(" ${r.exact ? "checked" : ""}> exact line: drive it as drawn</label></div>`;
 }
 function manualWaysHtml() {
   const ws = mpWays(); if (!ws.length) return `<div class="muted" style="padding:8px 4px 0">Waypoints (W): points a job's trucks must pass on their way, set in the job.</div>`;
@@ -5849,8 +5849,8 @@ function bindJobRoute(card, id) {
   card.querySelectorAll("[data-jrclr]").forEach((el) => (el.onclick = () => jrSet(id, el.dataset.jrclr, null)));
   card.querySelectorAll("[data-jrboth]").forEach((el) => (el.onchange = () => api("job.set", { id, route: { both: el.checked } })));
   card.querySelectorAll("[data-jrtwo]").forEach((el) => (el.onchange = () => api("job.set", { id, route: { twoLane: el.checked } })));
-  card.querySelectorAll("[data-jrshow]").forEach((el) => (el.onclick = () => { const x = j(); ui.jrSel = id; const l = x && jrLines(x)[0]; if (l) { const p = l[1][Math.floor(l[1].length / 2)]; centerOn(p[0], p[1]); } markDirty();)FBPAGE",
-    R"FBPAGE( }));
+  card.querySelectorAll("[data-jrshow]").forEach((el) => (el.onclick = () => { const x = j(); ui.jrSel = id; const l = x && jrLines(x)[0]; if (l) { const p = l[1][Math.floor(l[1].length / 2)]; centerOn(p[0], p[1]))FBPAGE",
+    R"FBPAGE(; } markDirty(); }));
   card.querySelectorAll("[data-jrpath]").forEach((el) => (el.onclick = () => { const [pid, k] = el.dataset.jrpath.split(":"), p = placeById(+pid); ui.jrSel = id; mpStart(k, p); }));
 }
 
