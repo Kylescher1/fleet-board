@@ -142,7 +142,7 @@ void Board::PumpNav() {
     }
     if (!graphDirty && !gridDirty) return;
     std::vector<RoadIn> in;
-    for (auto& r : staked) { auto p = prefs.find(r.key); in.push_back(RoadIn{Adopted(r.key) ? std::vector<V2>() : r.pts, p == prefs.end() ? 0 : p->second.lanes}); }
+    for (auto& r : staked) { auto p = prefs.find(r.key); in.push_back(RoadIn{LeftOut(r.key) ? std::vector<V2>() : r.pts, p == prefs.end() ? 0 : p->second.lanes}); }
     for (auto& r : roads) in.push_back(RoadIn{r.pts, r.oneLane || r.exact ? 1 : 2, r.exact});
     ManualRoads(in);   // the jobs' drawn routes (manual.cpp), after the roads: net->info stays one per road, in order
     std::vector<V2> marks; for (auto& w : ways) if (w.bay) marks.push_back(w.p);

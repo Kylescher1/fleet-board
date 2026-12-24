@@ -2206,7 +2206,7 @@ std::string Board::PlanJson() {
     Json b = Json::Arr(); for (auto& r : roads) b.Push(RoadJ(r)); o.Set("roads", b);
     Json c = Json::Arr(); for (auto& jb : jobs) { Json x = JobJ(jb); x.Set("active", false); x.Set("paused", false); x.Set("draining", false); c.Push(x); } o.Set("jobs", c);
     Json g = Json::Arr();   // what was set for roads staked out in the game
-    for (auto& kv : prefs) if (kv.second.lanes || !kv.second.name.empty()) { Json x = Json::Obj(); x.Set("key", kv.first); x.Set("id", kv.second.id); x.Set("name", kv.second.name); x.Set("lanes", kv.second.lanes); g.Push(x); }
+    for (auto& kv : prefs) if (kv.second.lanes || !kv.second.name.empty() || kv.second.removed) { Json x = Json::Obj(); x.Set("key", kv.first); x.Set("id", kv.second.id); x.Set("name", kv.second.name); x.Set("lanes", kv.second.lanes); if (kv.second.removed) x.Set("removed", true); g.Push(x); }
     o.Set("stakedRoads", g);
     o.Set("gradeJobs", GradeJobsJ());
     Json rj = Json::Arr(); for (auto& r : rolls) rj.Push(RollJ(r, false)); o.Set("rolls", rj);
@@ -2371,7 +2371,7 @@ std::string Board::State(bool full) {
         };
         for (auto& r : staked) {
             auto p = prefs.find(r.key); Road q; q.id = r.id; q.name = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; q.pts = r.pts; int lanes = p == prefs.end() ? 0 : p->second.lanes; q.oneLane = lanes != 2;
-            Json x = RoadJ(q); x.Set("src", "game"); x.Set("key", r.key); x.Set("lanes", lanes == 0 ? "auto" : lanes == 1 ? "one" : "two"); add(x);
+            Json x = RoadJ(q); x.Set("src", "game"); x.Set("key", r.key); x.Set("lanes", lanes == 0 ? "auto" : lanes == 1 ? "one" : "two"); if (Removed(r.key)) x.Set("removed", true); add(x);
         }
         for (auto& r : roads) { Json x = RoadJ(r); x.Set("src", "board"); x.Set("lanes", r.oneLane ? "one" : "two"); add(x); }
         linksOf = net; o.Set("links", Json()); o.Set("groundKnown", ground != nullptr);   // (links, roadCond: filled in below)
@@ -2478,7 +2478,7 @@ void Board::Revise() {
     };
     for (auto& p : places) see("place:" + std::to_string(p.id), PlaceJ(p).Dump(), p.name);
     for (auto& r : roads) see("road:" + std::to_string(r.id), RoadJ(r).Dump(), r.name);
-    for (auto& r : staked) { auto p = prefs.find(r.key); std::string n = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; see("road:" + std::to_string(r.id), n + "|" + std::to_string(p == prefs.end() ? 0 : p->second.lanes), n); }
+    for (auto& r : staked) { auto p = prefs.find(r.key); std::string n = p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name; see("road:" + std::to_string(r.id), n + "|" + std::to_string(p == prefs.end() ? 0 : p->second.lanes) + (Removed(r.key) ? "|removed" : ""), n); }
     for (auto& j : jobs) { Json x = JobJ(j); x.Set("active", false); x.Set("paused", false); see("job:" + std::to_string(j.id), x.Dump(), j.name); }
     for (auto& k : keepOuts) { std::string sig = k.name + (k.on ? "|on" : "|off"); char b[48]; for (V2 q : k.pts) { snprintf(b, sizeof b, "|%.2f,%.2f", q.x, q.z); sig += b; } see("keepout:" + std::to_string(k.id), sig, k.name); }
     for (auto& kv : vers) if (!kv.second.gone && !seen.count(kv.first)) { Ver& v = kv.second; v.gone = true; v.v++; v.by.push_back({v.v, actor}); if (v.by.size() > 16) v.by.pop_front(); changed = true; }
@@ -2511,6 +2511,7 @@ void Board::Tell(const Json& c, const Json& r, const std::string& oldName) {
         else if (c.Has("x")) say("moved " + name);
         else if (c.Has("h")) say("turned " + name);
         else if (c.Has("name")) say("renamed " + (oldName.empty() ? std::string("it") : oldName) + " to " + name);
+        else if (c.Has("removed")) say((c["removed"].Bool() ? "deleted " : "put back ") + name);
         else if (c.Has("oneLane")) say("made " + name + (c["oneLane"].t == Json::NUL ? " one or two lanes by its ground" : c["oneLane"].Bool() ? " one lane" : " two lanes"));
         else if (c.Has("addTruck")) say("put " + c["addTruck"].Str() + " on " + name);
         else if (c.Has("removeTruck")) say("took " + c["removeTruck"].Str() + " off " + name);
@@ -2584,13 +2585,14 @@ static std::string CapUtf8(std::string t, size_t n) {   // at most n bytes, not 
     t.resize(k); while (!t.empty() && t.back() == ' ') t.pop_back(); return t;
 }
 bool Board::Adopted(const std::string& key) const { if (key.empty()) return false; for (auto& r : roads) if (r.from == key) return true; return false; }
+bool Board::Removed(const std::string& key) const { auto p = prefs.find(key); return p != prefs.end() && p->second.removed; }
 bool Board::RoadName(const std::string& want, int self, std::string& out, std::string& err, const std::string& adopting) const {
     const char* ws = " \t\r\n"; size_t a = want.find_first_not_of(ws), b = want.find_last_not_of(ws);
     if (a == std::string::npos) { err = "a road needs a name"; return false; }
     std::string s = CapUtf8(want.substr(a, b - a + 1), 40);
     auto taken = [&](const std::string& n) {
         for (auto& r : roads) if (r.id != self && r.name == n) return true;
-        for (auto& r : staked) { if (r.id == self || (!adopting.empty() && r.key == adopting) || Adopted(r.key)) continue; auto p = prefs.find(r.key); if ((p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name) == n) return true; }
+        for (auto& r : staked) { if (r.id == self || (!adopting.empty() && r.key == adopting) || LeftOut(r.key)) continue; auto p = prefs.find(r.key); if ((p != prefs.end() && !p->second.name.empty() ? p->second.name : r.name) == n) return true; }
         return false;
     };
     out = s;
@@ -2811,6 +2813,11 @@ Json Board::CommandLocked(const Json& c) {
         if (!g) return Err("no such road");
         if (c.Has("pts")) return Err("this road is staked out in the game: move its grade sticks there");
         RoadPref& p = prefs[g->key];
+        if (c.Has("removed") && c["removed"].Bool() != p.removed) {   // off the board, or back on it: its sticks stay as they are
+            p.removed = c["removed"].Bool();
+            if (p.removed) { RoadWorksStop(g->id, "its road was deleted"); ForgetConds(g->id, g->id); }
+            RoadsChanged();
+        }
         if (c.Has("name")) { std::string nm, e; if (!RoadName(c["name"].Str(), g->id, nm, e)) return Err(e); p.name = nm; }
         if (c.Has("oneLane")) { int was = p.lanes; p.lanes = c["oneLane"].t == Json::NUL ? 0 : c["oneLane"].Bool() ? 1 : 2; if (p.lanes != was) RoadsChanged(); }
         Json o = Ok(); o.Set("id", g->id); return o;
@@ -2830,14 +2837,14 @@ Json Board::CommandLocked(const Json& c) {
         if (!pts.empty()) rd->pts = pts;
         if (c.Has("oneLane")) rd->oneLane = c["oneLane"].Bool();
         if (c.Has("exact")) rd->exact = c["exact"].Bool();
-        if (c.Has("from")) rd->from = c["from"].Str().substr(0, 200);
+        if (c.Has("from")) { rd->from = c["from"].Str().substr(0, 200); if (auto p = prefs.find(rd->from); p != prefs.end()) p->second.removed = false; }   // (a copy stands for it again)
         if (!nm.empty()) rd->name = nm;
         RoadsChanged();
         Json o = Ok(); o.Set("id", rd->id); return o;
     }
     if (op == "road.del") {
         int id = (int)c["id"].Num(); size_t n = roads.size();
-        for (auto& r : staked) if (r.id == id) return Err("this road is staked out in the game: pull up its grade sticks there");
+        if (id < 0) { Json q = Json::Obj(); q.Set("op", "road.set"); q.Set("id", id); q.Set("removed", true); return CommandLocked(q); }   // one the board made from grade sticks: taken off the board, the sticks stay
         roads.erase(std::remove_if(roads.begin(), roads.end(), [&](const Road& r) { return r.id == id; }), roads.end());
         if (n == roads.size()) return Err("no such road");
         RoadsChanged();
@@ -3155,10 +3162,10 @@ Json Board::CommandLocked(const Json& c) {
         for (auto it = runs.begin(); it != runs.end();) if (!it->second.releaseOnce) it = runs.erase(it); else ++it;
         regrades.clear();
         if (op == "plan.load") for (size_t i = 0; i < c["plan"]["regrades"].Size(); i++) { Regrade g; ReadRegrade(g, c["plan"]["regrades"][i]); g.id = (int)c["plan"]["regrades"][i]["id"].Num(); if (g.id > 0) { regrades.push_back(g); nextId = std::max(nextId, g.id + 1); } }
-        for (auto& kv : prefs) { kv.second.name.clear(); kv.second.lanes = 0; }
+        for (auto& kv : prefs) { kv.second.name.clear(); kv.second.lanes = 0; kv.second.removed = false; }
         if (op == "plan.load") for (size_t i = 0; i < c["plan"]["stakedRoads"].Size(); i++) {
             const Json& q = c["plan"]["stakedRoads"][i]; std::string key = q["key"].Str(); if (key.empty()) continue;
-            RoadPref& p = prefs[key]; p.name = q["name"].Str().substr(0, 40); p.lanes = (int)Cl(q["lanes"].Num(), 0, 2); if (p.id) continue;
+            RoadPref& p = prefs[key]; p.name = q["name"].Str().substr(0, 40); p.lanes = (int)Cl(q["lanes"].Num(), 0, 2); p.removed = q["removed"].Bool(); if (p.id) continue;
             int id = (int)q["id"].Num(); for (auto& kv : prefs) if (kv.second.id == id) id = 0;   // its old number, if that is free
             p.id = id < 0 && id > -100000 ? id : -(lastStaked + 1); lastStaked = std::max(lastStaked, -p.id);
         }
