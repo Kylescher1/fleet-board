@@ -165,7 +165,7 @@ struct Unit {
     V2 leftAt; double leftH = 0; bool parked = false, holdRoll = false, lastMine = true; int still = 0;
     float wrote[5] = {}; bool writing = false;
     // a mod's loader (mod_loader.inl): its sizes with the bucket that is on it, where it was a step ago, its hinge now
-    Machine mach; bool mod = false, held = false, hingeOk = false; uintptr_t bucket = 0, spec = 0; std::string bucketWhy; double scoop = STOCK_SCOOP, hingeNow = 0, vNow = 0; V2 wasAt; unsigned wasTick = 0; uintptr_t row[5] = {}; int park = -1;
+    Machine mach; bool mod = false, held = false, hingeOk = false; uintptr_t bucket = 0, spec = 0; std::string bucketWhy; Seat seat; ModBucket shape; double scoop = STOCK_SCOOP, hingeNow = 0, vNow = 0; V2 wasAt; unsigned wasTick = 0; uintptr_t row[5] = {}; int park = -1;
     bool proven = false, waitsClear = false; int step = 0, stepT = 0, first = -1; double tiltWas = 0, was = 0, aim = 0; V2 from; int way = 0;   // its controls check (Prove)
     std::map<std::string, int> ids;
     std::string NameOfTruck(int id) const { for (auto& k : ids) if (k.second == id) return k.first; return ""; }
@@ -229,22 +229,29 @@ bool ReadModUnit(Unit& u, In& in, std::string& bad) {
     if (!Rd(u.m + MOD_BODIES, live) || !live || !body(u.m, live, l.front, f) || !body(u.m, live, l.rear, r) || !body(u.m, live, l.carrier, c)) { bad = "its place cannot be read"; return false; }
     double pin[3], d[3]; for (int i = 0; i < 3; i++) { pin[i] = c.P[i] + c.R[1][i] * l.pinAt[0] + c.R[2][i] * l.pinAt[1]; f.P[i] += f.R[2][i] * l.hinge; r.P[i] += r.R[2][i] * l.hinge; }
     auto on = pinned.find(u.m); if (on == pinned.end()) { bad = "it has no bucket on: drive it up to one and pin it on"; u.bucket = 0; return false; }
-    if (u.bucket != on->second || u.spec != l.spec) {
-        if (!Rd(on->second + MOD_BODIES, blive) || !blive || !body(on->second, blive, 0, b)) { bad = "its bucket cannot be read"; return false; }
-        const std::string bn = NameOf(on->second); ModBucket k; ModFiles(bn, [&](const std::string& t) { k = ParseModBucket(t); return k.ok; });
-        if (u.go) Halt(u, "another bucket");
-        u.bucket = on->second; u.spec = l.spec; u.held = l.held; u.park = l.cPark; u.proven = false; u.step = u.stepT = u.way = 0; u.bucketWhy.clear(); if (u.ordered) u.core.dig.set = false;
-        const int in5[5] = {l.cDrive, l.cSteer, l.cLift, l.cTilt, l.cBrake}; for (int i = 0; i < 5; i++) u.row[i] = MOD_INPUTS + 4 * (uintptr_t)in5[i];
-        if (!k.ok) u.bucketWhy = "what is on its arm (" + bn + ") is not a bucket it knows how to dig with";
-        else {
-            LoaderParts p; p.axleF = l.axleF - l.hinge; p.axleR = l.axleR - l.hinge; p.ground = l.axleY - l.radius; p.steer = l.steer; p.wheel = l.radius; p.armY = l.armAt[0]; p.armZ = l.armAt[1] - l.hinge; p.pinY = l.pinAt[0]; p.pinZ = l.pinAt[1] - l.hinge;
-            p.armMin = l.armLim[0]; p.armMax = l.armLim[1]; p.curlMin = l.curlLim[0]; p.curlMax = l.curlLim[1]; p.half = k.half;
-            for (int i = 0; i < 3; i++) d[i] = b.P[i] + b.R[1][i] * k.lipY + b.R[2][i] * k.lipZ - pin[i];   // where the lip is from the pin, as it hangs there now
-            p.lipY = Into(c, 1, d); p.lipZ = Into(c, 2, d); u.scoop = SCOOP_KG * k.volume; std::string why;
-            if (!MakeMachine(p, u.mach, why)) u.bucketWhy = "this mod's loader cannot be worked: " + why;
-            else { M = u.mach; Config(u); ml->Log(MOD, "%s: %s is on it: %.1f m wide, %.1f t full, its lip %.2f m before the pin and %.2f under it", u.name.c_str(), bn.c_str(), 2 * k.half, u.core.cfg.bucketKg / 1000, p.lipZ, -p.lipY); }
+    const bool other = u.bucket != on->second || u.spec != l.spec;
+    if (other) { if (u.go) Halt(u, "another bucket"); u.bucket = on->second; u.spec = l.spec; u.seat = Seat(); u.bucketWhy.clear(); u.proven = false; }
+    if (!u.go) {   // (at work it is not looked at: a hard dig may give a little in the pins)
+        const std::string bn = NameOf(u.bucket);
+        if (!Rd(u.bucket + MOD_BODIES, blive) || !blive || !body(u.bucket, blive, 0, b)) { bad = "its bucket cannot be read"; return false; }
+        if (other) { u.shape = ModBucket(); ModFiles(bn, [&](const std::string& t) { u.shape = ParseModBucket(t); return u.shape.ok; }); }
+        const ModBucket& k = u.shape;
+        for (int i = 0; i < 3; i++) d[i] = b.P[i] + b.R[1][i] * (k.ok ? k.lipY : 0) + b.R[2][i] * (k.ok ? k.lipZ : 0) - pin[i];   // where the lip is from the pin, as it hangs there now
+        const bool sits = u.seat.Still(Into(c, 1, d), Into(c, 2, d));
+        if (!u.seat.got && !sits) { bad = "its bucket is still being pinned on"; return false; }
+        if (!u.seat.got || u.seat.Moved()) {
+            u.seat.Take(); u.held = l.held; u.park = l.cPark; u.proven = false; u.step = u.stepT = u.way = 0; u.bucketWhy.clear(); if (u.ordered) u.core.dig.set = false;
+            const int in5[5] = {l.cDrive, l.cSteer, l.cLift, l.cTilt, l.cBrake}; for (int i = 0; i < 5; i++) u.row[i] = MOD_INPUTS + 4 * (uintptr_t)in5[i];
+            if (!k.ok) u.bucketWhy = "what is on its arm (" + bn + ") is not a bucket it knows how to dig with";
+            else {
+                LoaderParts p; p.axleF = l.axleF - l.hinge; p.axleR = l.axleR - l.hinge; p.ground = l.axleY - l.radius; p.steer = l.steer; p.wheel = l.radius; p.armY = l.armAt[0]; p.armZ = l.armAt[1] - l.hinge; p.pinY = l.pinAt[0]; p.pinZ = l.pinAt[1] - l.hinge;
+                p.armMin = l.armLim[0]; p.armMax = l.armLim[1]; p.curlMin = l.curlLim[0]; p.curlMax = l.curlLim[1]; p.half = k.half; p.lipY = u.seat.gotY; p.lipZ = u.seat.gotZ; u.scoop = SCOOP_KG * k.volume; std::string why;
+                if (!MakeMachine(p, u.mach, why)) u.bucketWhy = "this mod's loader cannot be worked: " + why;
+                else { M = u.mach; Config(u); }
+                ml->Log(MOD, "%s: %s is on it: %.1f m wide, %.1f t full, its lip %.2f m before the pin and %.2f under it", u.name.c_str(), bn.c_str(), 2 * k.half, u.scoop / 1000, p.lipZ, -p.lipY);
+            }
+            if (!u.bucketWhy.empty()) ml->Log(MOD, "%s: %s", u.name.c_str(), u.bucketWhy.c_str());
         }
-        if (!u.bucketWhy.empty()) ml->Log(MOD, "%s: %s", u.name.c_str(), u.bucketWhy.c_str());
     }
     if (!u.bucketWhy.empty()) { bad = u.bucketWhy; return false; }
     for (int i = 0; i < 3; i++) d[i] = pin[i] - f.P[i];

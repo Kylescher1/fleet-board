@@ -55,6 +55,16 @@ constexpr double BED_BACK = -0.45, BED_FRONT = 3.58, BED_PIVOT_Z = -2.075, BED_P
 inline double LipY(double l, double t) { return ARM_Y + ARM_L * sin(l) + LIP_Z * sin(t) + LIP_Y * cos(t); }
 inline double LipZ(double l, double t) { return ARM_Z + ARM_L * cos(l) + LIP_Z * cos(t) - LIP_Y * sin(t); }
 
+// Where a mod's bucket sits on the arm (its lip from the pin). The game says "pinned" at once, while the bucket is still being drawn onto
+// the pins: measured then it was refused for good (the Volvo in the owner's game, 24 December 2026). So it is measured once it sits still
+// there for half a second, and again should it sit elsewhere later
+struct Seat {
+    double y = 0, z = 0; int n = 0; bool got = false; double gotY = 0, gotZ = 0;
+    bool Still(double ny, double nz) { if (!(hypot(ny - y, nz - z) < 0.01)) { y = ny; z = nz; n = 0; } else if (n < 1000) n++; return n >= 30; }
+    bool Moved() const { return got && n >= 30 && hypot(y - gotY, z - gotZ) > 0.03; }
+    void Take() { got = true; gotY = y; gotZ = z; }
+};
+
 // A mod's wheel loader, hinged in the middle, whose bucket keeps its slant while the arm goes up (a parallel linkage: the game's own
 // loader is driven so too). All in the front frame, metres and radians, from the machine as it is in the game: the axles, the hinge and
 // the ground; where the arm turns and where the bucket's pin is with the arm at 0; how far both turn; the bucket's lip from its pin.
