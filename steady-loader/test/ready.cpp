@@ -1,6 +1,7 @@
 // Tests ready.h: when a truck is taken for loading, and the words the board shows when it is not.
 //   g++ -std=c++17 -Isteady-loader/src steady-loader/test/ready.cpp -o build/loader-ready && ./build/loader-ready
 #include "ready.h"
+#include "core.h"
 #include <cstdio>
 #include <cstring>
 using namespace sl;
@@ -41,6 +42,13 @@ int main() {
     for (auto& x : all) { printf("%s\n", x.c_str()); CHECK(!x.empty() && x.size() < 96); for (char c : x) CHECK((unsigned char)c < 128); }
     CHECK(all[5].find("52 m") != std::string::npos && all[1].find("moved 0.5 m") != std::string::npos);
     CHECK(WhyNotTaken(name, Judge(s, false), true, 12, 45).empty());   // ready and near: nothing to say
+
+    // the owner's Volvo with its smooth bucket: measured while the bucket was still being drawn onto the pins it was refused; where it sits it is not
+    LoaderParts q; q.axleF = 2.15; q.axleR = -2.15; q.steer = 41 * DEG; q.wheel = 1.045; q.armY = 2.73; q.armZ = 0.91; q.pinY = 0.62; q.pinZ = 4.04; q.armMin = -4 * DEG; q.armMax = 78 * DEG; q.curlMin = -52 * DEG; q.curlMax = 41.5 * DEG; q.half = 1.945;
+    Seat seat; Machine mach; std::string why; bool still = false; int t = 0;
+    for (; t < 300 && !still; t++) { const double off = t < 90 ? 0.4 * (1 - t / 90.0) : 0; still = seat.Still(0.025 - 0.62 + off, 2.34); if (t == 0) { q.lipY = seat.y; q.lipZ = seat.z; CHECK(!MakeMachine(q, mach, why)); CHECK(why.find("does not reach the ground") != std::string::npos); } }
+    CHECK(still && t > 100 && t < 130); seat.Take(); q.lipY = seat.gotY; q.lipZ = seat.gotZ; CHECK(MakeMachine(q, mach, why)); CHECK(!seat.Moved());
+    seat.Still(-0.50, 2.34); CHECK(!seat.Moved()); for (int i = 0; i < 40; i++) seat.Still(-0.50, 2.34); CHECK(seat.Moved());   // it sits elsewhere now: measured again
     printf(fails ? "%d FAILED\n" : "ready: all passed\n", fails);
     return fails != 0;
 }

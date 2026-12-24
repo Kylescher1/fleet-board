@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.10.2 (24 December 2026), Steady Loader 1.7.2
+
+- **The Volvo L350H was refused with "its bucket does not reach the ground lying flat".** Steady Loader measured the bucket at the moment it was pinned on, before it sat on its pins, and kept that. It now waits until the bucket sits still for half a second, and measures again if it ever sits elsewhere.
+
+  In the running game the bucket, once settled, sits exactly on its pins, and with those numbers the loader is accepted. **Not yet seen digging in the game.**
+
 ## 1.10.1 (24 December 2026), Steady Loader 1.7.1
 
 - **No more shaking dirt over the far side.** On a heaped truck the last of a bucket stays in, held by the heap, and shaking it threw dirt over the truck's far side, where it piled up under the next trucks' wheels. On a truck with 9 t or more on it, the loader now lifts and draws back up to half a metre instead, so the rest runs out over the near half. New Steady Loader setting: *draw back over a heap* (0 turns it off).
