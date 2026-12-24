@@ -342,7 +342,7 @@ bool SetDig(Unit& u, uintptr_t site) {
 void Config(Unit& u) {
     Cfg& c = u.core.cfg; c.bucketKg = Number("full bucket kg", 5200, 1500, 12000); c.speed = Number("travel speed", 2.2, 0.8, 4.0);
     c.buckets = (int)Number("buckets per truck", 2, 1, 12); if (u.mod) { const double set = c.bucketKg; c.bucketKg = set * u.scoop / STOCK_SCOOP; c.buckets = std::max(1, (int)lround(c.buckets * set / c.bucketKg)); }
-    c.clearance = Number("height over the truck", 0.4, 0.2, 1.2); c.drawBack = Number("draw back over a heap", 0.5, 0, 0.8);
+    c.clearance = Number("height over the truck", 0.4, 0.2, 1.2); c.drawBack = Number("draw back over a heap", 0.5, 0, 0.8); c.nearer = Number("dump nearer", 0, -0.6, 0.6);
     u.core.log = &CoreLog; u.core.toast = &CoreToast;
 }
 
@@ -485,6 +485,8 @@ void TickUnit(Unit& u, uintptr_t site, const Scene& sc, uintptr_t row, bool mine
         }
     }
     if (ok) in.keep = u.keepBoxes;
+
+    if (siteTick % 60 == 0) u.core.cfg.nearer = Number("dump nearer", 0, -0.6, 0.6);   // (while it works: to be set by eye, for the next truck)
 
     // ---- may it work now?
     bool want = (u.own && !u.waitOut) || active;

@@ -425,7 +425,7 @@ struct In {
 };
 struct Out { double drive = 0, steer = 0, lift = 0, tilt = 0, brake = 0; bool honk = false; };
 struct Site { bool set = false; V2 p; double h = 0, y = 0, slope = 0; double slopeA() const { return atan(slope); } };
-struct Cfg { double bucketKg = 5200, truckKg = 0, backOut = 5.5, speed = 2.2, clearance = 0.4, drawBack = 0.5, side = 0.9, room = 14, truckRange = 45; int buckets = 2;
+struct Cfg { double bucketKg = 5200, truckKg = 0, backOut = 5.5, speed = 2.2, clearance = 0.4, drawBack = 0.5, nearer = 0, side = 0.9, room = 14, truckRange = 45; int buckets = 2;
     // the cycle's time (live, 16 Dec: 100 s a bucket, five minutes a truck of three):
     // fast: on a straight, clear stretch of its way, well before the way's end, it drives this much faster than `speed` (1: never)
     // backFast: backing out of the pile along the lane it came in by, till a few metres before where it stops (m/s; the last metres at 1.8)
@@ -720,7 +720,7 @@ public:
             if (Heaped(*k) && drawn == 0 && shake == 0 && out && in.kg >= 150 && t - grow > 0.5 && std::min(in0, cfg.drawBack) > 0.15 && BackClear(in, s, dumpG)) { Log("%.0f kg left in the bucket over the heap: draws back a little", in.kg); drawV = true; drawT = t; drawAt = here.p; break; }
             if (drawn > 0) ArmHold(in, std::min(dumpLift + 5 * DEG, LIFT_MAX), o);
             if (in.kg < 80 || (out && t - grow > 0.8)) {
-                if (in.kg >= (drawn > 0.1 ? 0.1 * cfg.bucketKg : 150) && shake < 3) { shake++; shakeT = 0.3; grow = t; }   // (drawn back, a little left goes back to the pile with it)
+                if (in.kg >= (drawn > 0.1 ? 0.1 * cfg.bucketKg : 150) && shake < (M.mod && Heaped(*k) ? 0 : 3)) { shake++; shakeT = 0.3; grow = t; }   // (drawn back, a little left goes back to the pile with it)
                 else { double put = kg0 - in.kg, got = k->kg - bed0; st.dumps++; bucketsIn++; st.spill += std::max(0.0, put - got);
                     if (on0 >= 0 && k->onIt >= 0) Log("dump %d: %.0f kg out, %.0f kg of it on the truck, %.0f kg beside it, bucket %d of this truck, %d shakes, drew back %.2f m", st.dumps, put, k->onIt - on0, put - (k->onIt - on0), bucketsIn, shake, drawn);
                     else Log("dump %d: %.0f kg out, bucket %d of this truck, %d shakes, drew back %.2f m", st.dumps, put, bucketsIn, shake, drawn);
@@ -891,7 +891,12 @@ private:
         Pose3(ThereY(k), k); double lipTop = ThereY(k) + LipY(LIFT_MAX, dumpTilt); if (lipTop < RailWorld(k) + 0.05 || dumpTilt > -35 * DEG) { if (T() < 0.5) Say("The truck stands too high to load from here"); return false; }
         int n = Wants(k); double mid = k.mid, spot = mid + std::max(0.0, k.shift - std::max(0.0, M.WIDE * M.BUCKET - 1.55)) * Place(bucketsIn, n);
         V2 c = k.p + Dir(k.h) * spot; double side = Dot(s.p - c, Left(k.h)) > 0 ? 1 : -1; sides.clear();
-        standoff = std::max(LipZ(dumpLift, dumpTilt) + 0.30, M.FRONT + std::max(k.railX + 0.45, k.rear.hx + 0.30));
+        const double end = LipZ(dumpLift, dumpTilt); double reach = end + 0.30;
+        // A long bucket's lip comes back a long way as it tips: the Volvo's is 1.1 m past the body's middle when it begins and 0.3 m short of it at
+        // the end, and its owner saw it throw over the far side (24 Dec). A mod's is over the middle while it runs out (30 deg down), so ends nearer
+        if (M.mod) reach = std::max(reach, LipZ(dumpLift, std::max(dumpTilt, -30 * DEG)));
+        reach = Cl(reach + cfg.nearer, end - 0.3, end + std::max(0.3, k.railX - 0.35));   // (it ends inside the near rail)
+        standoff = std::max(reach, M.FRONT + std::max(k.railX + 0.45, k.rear.hx + 0.30));
         for (double sd : {side, -side}) { Line l; l.h = Wrap(k.h + (sd > 0 ? -PI / 2 : PI / 2)); l.p = c - Dir(l.h) * (standoff - AXLE_Z); sides.push_back(l); }
         line = sides[0]; return true;
     }

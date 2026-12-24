@@ -2,7 +2,7 @@
 # Fleet Board when that is installed, or from the keys below. Installed as mods\steady_loader\ with steady_loader.dll next
 # to this file.
 name = "Steady Loader"
-version = "1.7.3"
+version = "1.7.4"
 author = "Kyle"
 description = "A large loader that digs a pile and loads your haulers by itself."
 loader = "2.0"
@@ -50,3 +50,8 @@ help = "How far over the truck's side the bucket's edge passes, in metres (0.2 t
 name = "draw back over a heap"
 default = "0.5"
 help = "When the last of a bucket stays in because the truck is heaped already, it draws back this far (m) and lets it out there, not shaking it over the far side. 0: shakes it out as before."
+
+[[setting]]
+name = "dump nearer"
+default = "0"
+help = "Where the bucket is emptied across the truck, in metres (-0.6 to 0.6). Dirt over the far side: more, 0.2 say. Dirt over the loader's side: less. Counts from the next bucket on, no restart needed."

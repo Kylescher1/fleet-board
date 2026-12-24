@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.10.4 (24 December 2026), Steady Loader 1.7.4
+
+- **The Volvo empties its bucket nearer.** It was placed by where its bucket's edge ends up. That edge is long and comes back 1.4 m as it tips, so it began 1.1 m past the truck's middle, 0.2 m from the far side. It now stands about half a metre further back.
+- **New Steady Loader setting: *dump nearer*.** Moves where every loader empties its bucket across the truck, by eye and while the game runs.
+- A mod's loader no longer shakes its bucket over a heaped truck; what stays in goes back to the pile with it.
+
+  Worked out from the Volvo's measured sizes; the dirt itself was not recorded landing. **Not yet seen in the game.**
+
 ## 1.10.3 (24 December 2026), Steady Loader 1.7.3
 
 - **The Volvo L350H no longer swings to and fro as it drives.** Its hinge answers late and the tyres spring back against it; steered by the angle alone it swung 5 to 10 degrees about 45 times a minute, ran off its way and planned again and again. The lever now eases off by how fast the hinge turns.
