@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.10.5 (25 December 2026)
+
+- **A truck parked at a waiting spot no longer shuts in the one behind it.** With the free spot past the one that was taken, in a cut with no room to pass, the second truck stood behind the first, still holding the one-lane road, and the loaded truck gave way to it: three trucks, each waiting for the next, for good. The two now change spots: the first drives on to the free one.
+- **A truck standing at its waiting spot keeps no claim on a one-lane road.** With the spot at or just past the road's end, the truck loaded at the place could wait for ever for one that was itself waiting for that place.
+- **For testing: a real site can be played without the game.** `tools/snapshot.py` copies the running game's site (it only reads), `build/scenario` plays it and reports loads, how long trucks stood, and trucks that wait for each other in a ring.
+
+  A jam recorded in the running game, played again from the same positions: the old version never got out of it, this one does. **Not yet seen in the game.** Still open: two trucks that meet nose to nose on the way to the dump can stand for good, in this version as in the last.
+
 ## 1.10.4 (24 December 2026), Steady Loader 1.7.4
 
 - **The Volvo empties its bucket nearer.** It was placed by where its bucket's edge ends up. That edge is long and comes back 1.4 m as it tips, so it began 1.1 m past the truck's middle, 0.2 m from the far side. It now stands about half a metre further back.

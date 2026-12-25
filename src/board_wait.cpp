@@ -233,7 +233,7 @@ bool Board::WaitStep(TruckRun& r, const MachineView& m, double sStop) {
             const WaitSpot& his = gp->waits[t.queueSlot]; const V2 u = Dir(his.h), tail = his.p - u * 10.5; bool change = false;
             if (r.blockedBy == t.name && now - r.blockedSince > 3 && std::fabs(m.o.v) < 0.3) {
                 const V2 d = his.p - m.o.p; const double f = Dot(d, u);
-                change = f > 6 && std::fabs(d.x * u.z - d.z * u.x) < 0.5 * f && std::fabs(Wrap(m.o.h - his.h)) < 40 * DEG;
+                change = f > 6 && std::fabs(d.x * u.z - d.z * u.x) < 0.75 * f && std::fabs(Wrap(m.o.h - his.h)) < 50 * DEG;
             } else if (L - r.s > 30 && Dist(m.o.p, his.p) > 40 && SegDist(his.p, tail, gp->waits[r.queueSlot].p) > 5)
                 for (double x = r.s + 25; x < L - 3 && !change; x += 2) change = SegDist(his.p, tail, r.path.At(x)) < 3.6;   // (two half widths and some)
             if (!change) continue;

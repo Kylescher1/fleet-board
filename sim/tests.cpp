@@ -4914,6 +4914,24 @@ static void TestSpotOrder() {
         CHECK(both >= 0, "the one at the spot in the way goes on to the free one, and the one behind takes its spot");
         CHECK(n == 1, "they change spots once (%d)", n);
     }
+    for (V2 spot : {V2{40, -37}, V2{36, -22}}) {   // 1d. a waiting spot just past the end of the one-lane road in: the truck that stands there keeps no claim on that road, so the loaded one goes out by it
+        static std::string log; log.clear(); static sim::World* W; sim::World w; W = &w; w.board.PlanOnOwnThread(false); NavData d;
+        d.grid = Land(500, [](double x, double z) { return x > 56 && std::fabs(z + 30) > 5 ? 12.0 : 0.0; }); w.board.SetNav(d);
+        w.board.SetLog([](const char* l) { log += l; log += "\n"; if (getenv("FLEET_LOG")) printf("      [%.0f] %s\n", W->t, l); });
+        w.Add("large_loader_2", {0, -8}, 0); w.loaders.push_back(sim::FakeLoader{"large_loader_2"}); w.loaders[0].still = true; w.m[0].p = {0, -3.5}; w.bucketSeconds = 25;
+        w.Add("hauler_3", {110, -30}, -90); w.Add("hauler_4", {24, -24}, -90); w.Step(1.0 / 60);
+        Do(w, R"({"op":"road.set","name":"Way in","lanes":"one","pts":[[190,-30],[120,-30],[44,-30]]})");
+        Json dh = Cmd(w.board, R"({"op":"dig.here","loader":"large_loader_2","x":0,"z":0,"h":0})"); const int job = (int)dh["job"].Num(), load = (int)dh["load"].Num();
+        const int dump = (int)Do(w, R"({"op":"place.set","kind":"dump","x":205,"z":-30,"h":90})")["id"].Num();
+        Do(w, "{\"op\":\"job.set\",\"id\":" + N(job) + ",\"dump\":" + N(dump) + ",\"buckets\":3,\"trucks\":[\"hauler_4\"]}");
+        Do(w, "{\"op\":\"place.set\",\"id\":" + N(load) + ",\"waits\":[[" + N((int)spot.x) + "," + N((int)spot.z) + ",-90]]}");
+        Do(w, "{\"op\":\"job.start\",\"id\":" + N(job) + "}"); for (int i = 0; i < 60 * 4; i++) w.Step(1.0 / 60);
+        Do(w, "{\"op\":\"job.set\",\"id\":" + N(job) + ",\"trucks\":[\"hauler_4\",\"hauler_3\"]}");
+        double at = 1e9, out = -1, full = -1; for (int i = 0; i < 60 * 300 && out < 0; i++) { w.Step(1.0 / 60); auto* h4 = w.Find("hauler_4"); if (full < 0) at = std::min(at, Dist(w.Find("hauler_3")->p, spot)); if (full < 0 && w.board.Runs().at("hauler_4").st == Run::ToDump) full = w.t; if (h4->p.x > 100) out = w.t; }
+        printf("  a truck at a spot just past the one-lane road's end (%.1f m from it): the loaded one %s\n", at, out < 0 ? "never got out" : ("is through " + std::to_string((int)(out - full)) + " s after it was full").c_str());
+        CHECK(at < 4.5 && full > 0, "one waits at the spot, the other is loaded (the test's own setting up): %.1f m off", at);
+        CHECK(out > 0 && out - full < 90, "the loaded truck goes out past the one at the spot: %.0f s", out < 0 ? -1.0 : out - full);
+    }
     {   // 2. a drawn way in, and a truck that stands beside its first point, or a little past it, facing along it: on, forwards
         auto grid = MakeCostGrid(*Land(300, Flat)); auto net = BuildNet({}, grid.get());
         struct C { V2 from; double off; const char* what; } cs[] = {{{39, 2}, 10, "1 m along it, 2 m to the side, 10 deg off"}, {{43, -1.5}, -8, "3 m short of its first point, 1.5 m to the side"}, {{30, 3}, 0, "10 m along it, 3 m to the side"}, {{36, 0.4}, 12, "4 m along it and nearly on it"}};

@@ -1,9 +1,12 @@
 // scenario: plays a real site, as tools/snapshot.py copied it out of the running game, without the game: its ground, trees, roads, plan
 // and machines, the board as it is built here, and stand-ins for the loader and the trucks' physics (sim.h). No screen, no web page.
-//   ./build/scenario DIR [--minutes 60] [--job ID] [--trucks a,b,c] [--waits ID:JSON] [--bucket 25] [--seed 1] [--log]
+//   ./build/scenario DIR [--minutes 60] [--job ID] [--trucks a,b,c] [--waits ID:JSON] [--bucket 25] [--seed 1] [--place "x,z,h;x,z,h"] [--machines FILE] [--net FILE] [--log]
+// --machines: the machines stand as in this other state file (an earlier moment of the same site). --net: writes the board's own roads there, to compare
+// --place: the job's trucks start there instead, empty (caught on the road, two that met have forgotten who goes first: they start nose to nose)
 // It says how many loads were dumped, how long each truck stood, and every ring: trucks that each wait for the next, round to the
 // first, for RING_S or more. Exit 1 when there was a ring. (--seed moves the trucks' starts a little: another run of the same site)
 #include "sim.h"
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -37,24 +40,28 @@ static std::vector<std::string> WaitsFor(const TruckRun& r) {
 }
 int main(int c, char** a) {
     if (c < 2) { printf("scenario DIR [--minutes 60] [--job ID] [--trucks a,b,c] [--waits ID:JSON] [--bucket 25] [--seed 1] [--log]\n"); return 2; }
-    const std::string dir = a[1]; double minutes = 60, bucket = 25; int job = 0, seed = 1; std::string trucks, waits;
+    const std::string dir = a[1]; double minutes = 60, bucket = 25; int job = 0, seed = 1; std::string trucks, waits, place, from, net;
     for (int i = 2; i < c; i++) { auto is = [&](const char* n) { return !strcmp(a[i], n) && i + 1 < c; };
-        if (is("--minutes")) minutes = atof(a[++i]); else if (is("--job")) job = atoi(a[++i]); else if (is("--trucks")) trucks = a[++i]; else if (is("--waits")) waits = a[++i]; else if (is("--bucket")) bucket = atof(a[++i]); else if (is("--seed")) seed = atoi(a[++i]); else if (!strcmp(a[i], "--log")) g_log = true; else { printf("what is %s?\n", a[i]); return 2; } }
+        if (is("--minutes")) minutes = atof(a[++i]); else if (is("--job")) job = atoi(a[++i]); else if (is("--trucks")) trucks = a[++i]; else if (is("--waits")) waits = a[++i]; else if (is("--bucket")) bucket = atof(a[++i]); else if (is("--machines")) from = a[++i]; else if (is("--net")) net = a[++i]; else if (is("--place")) place = a[++i]; else if (is("--seed")) seed = atoi(a[++i]); else if (!strcmp(a[i], "--log")) g_log = true; else { printf("what is %s?\n", a[i]); return 2; } }
     Json s; if (!Json::Parse(Text(dir + "/state.json"), s)) { printf("%s/state.json cannot be read\n", dir.c_str()); return 2; }
     NavData d; if (!Ground(dir + "/real.bin", s, d)) { printf("%s/real.bin cannot be read\n", dir.c_str()); return 2; }
+    if (!from.empty()) { Json q; if (!Json::Parse(Text(from), q)) { printf("%s cannot be read\n", from.c_str()); return 2; } s.Set("machines", q["machines"]); }
     sim::World w; W = &w; w.board.PlanOnOwnThread(false); w.bucketSeconds = bucket; w.rng.seed(seed); std::mt19937 rng(seed); auto U = [&](double q) { return seed == 1 ? 0.0 : std::uniform_real_distribution<double>(-q, q)(rng); };
     w.board.SetLog([](const char* l) { if (g_log && strncmp(l, "cost:", 5)) printf("  [%6.0f] %s\n", W->t, l); });
     w.hills = MakeCostGrid(*d.grid);
     const Json* J = nullptr; for (size_t i = 0; i < s["jobs"].Size(); i++) if (job ? (int)s["jobs"][i]["id"].Num() == job : s["jobs"][i]["active"].Bool()) { J = &s["jobs"][i]; break; }
     if (!J) { printf("no such job, or none was running\n"); return 2; } job = (int)(*J)["id"].Num(); const std::string loader = (*J)["loader"].Str(); std::set<std::string> on;
     if (trucks.empty()) for (size_t i = 0; i < (*J)["trucks"].Size(); i++) on.insert((*J)["trucks"][i].Str()); else for (size_t p = 0; p < trucks.size();) { size_t q = trucks.find(',', p); if (q == std::string::npos) q = trucks.size(); on.insert(trucks.substr(p, q - p)); p = q + 1; }
-    for (size_t i = 0; i < s["machines"].Size(); i++) { const Json& m = s["machines"][i]; const std::string n = m["name"].Str(), k = m["kind"].Str(); if (k == "person") continue;   // (people walk about at random in the simulator: left out)
+    std::vector<std::array<double, 3>> put; for (size_t p = 0; p < place.size();) { size_t q = place.find(';', p); if (q == std::string::npos) q = place.size(); std::array<double, 3> v{}; if (sscanf(place.substr(p, q - p).c_str(), "%lf,%lf,%lf", &v[0], &v[1], &v[2]) != 3) { printf("--place: x,z,h;x,z,h...\n"); return 2; } put.push_back(v); p = q + 1; }
+    if (!put.empty() && put.size() < on.size()) { printf("--place: %d trucks, %d places\n", (int)on.size(), (int)put.size()); return 2; }
+    size_t nput = 0; for (size_t i = 0; i < s["machines"].Size(); i++) { const Json& m = s["machines"][i]; const std::string n = m["name"].Str(), k = m["kind"].Str(); if (k == "person") continue;   // (people walk about at random in the simulator: left out)
         const bool t = on.count(n) > 0; auto& x = w.Add(n, {m["x"].Num() + (t ? U(3) : 0), m["z"].Num() + (t ? U(3) : 0)}, m["h"].Num());
         for (int q = 0; q < 32; q++) if (k == KindName((Kind)q)) { x.kind = (Kind)q; break; }
-        if (x.kind == Kind::Hauler && m["kg"].Num() > 1000) x.kg = m["kg"].Num();
+        if (t && !put.empty()) { const auto& v = put[nput++]; x.p = {v[0] + U(2), v[1] + U(2)}; x.hf = v[2] * DEG; } else if (x.kind == Kind::Hauler && m["kg"].Num() > 1000) x.kg = m["kg"].Num();
         if (n == loader) { sim::FakeLoader L; L.name = n; L.waits = true; w.loaders.push_back(L); } }
     std::string err; if (!w.board.LoadPlan(Text(dir + "/plan.json"), &err)) { printf("the plan: %s\n", err.c_str()); return 2; }
     w.board.SetNav(d); for (int i = 0; i < 120; i++) w.Step(1.0 / 60);
+    if (!net.empty()) { if (FILE* f = fopen(net.c_str(), "wb")) { const std::string t = w.board.State(true); fwrite(t.data(), 1, t.size(), f); fclose(f); } return 0; }
     auto cmd = [&](const std::string& q) { Json j; Json::Parse(q, j); Json r = w.board.Command(j); if (!r["ok"].Bool()) printf("%s -> %s\n", q.substr(0, 160).c_str(), r.Dump().c_str()); return r["ok"].Bool(); };
     if (!waits.empty()) { const size_t p = waits.find(':'); if (p == std::string::npos || !cmd("{\"op\":\"place.set\",\"id\":" + waits.substr(0, p) + ",\"waits\":" + waits.substr(p + 1) + "}")) return 2; }
     std::string l; for (auto& n : on) l += (l.empty() ? "\"" : ",\"") + n + "\""; const std::string id = std::to_string(job);
