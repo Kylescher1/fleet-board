@@ -21,6 +21,9 @@ build/congest: $(call o,$(CORE) sim/sim.cpp sim/congest.cpp)
 # what the board costs the game's thread over a long session (sim/perf.cpp)
 build/perf: $(call o,$(CORE) sim/sim.cpp sim/perf.cpp)
 	@mkdir -p build && $(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
+# a real site copied out of the running game (tools/snapshot.py), played without it (sim/scenario.cpp)
+build/scenario: $(call o,$(CORE) sim/sim.cpp sim/scenario.cpp)
+	@mkdir -p build && $(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
 congest: build/congest
 	./build/congest
 test: build/tests
