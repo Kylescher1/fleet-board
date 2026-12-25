@@ -1634,6 +1634,11 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
         }
         // one-lane sections ahead
         ReleaseLocks(r, false);
+        // One that stands at its waiting spot is not coming along any road: it keeps none, also when the spot lies on one or just past its end.
+        // It asks again when it goes on. (Kept, the truck loaded at the place gave way on the way out to one parked there waiting for that very
+        // place: both stood for good. Seen in the simulator on a copy of a real site, not yet in the game)
+        const bool atSpot = AtWaitSpot(r) && !r.holdsGoal && std::fabs(m.o.v) < 0.3;
+        if (atSpot) { for (int sec : r.held) { SecLock& k = locks[sec]; k.users.erase(r.name); if (k.users.empty()) k.entry = -1; } r.held.clear(); for (auto& kv : locks) kv.second.waiting.erase(r.name); }
         if (j && j->draining && !r.loaded && r.st == Run::ToLoad && !NearestPark(m.o.p)) {
             bool inOneLane = false;
             for (auto& sp : r.path.spans) if (r.s > sp.s0 - 2 && r.s < sp.s1 + 11) inOneLane = true;
@@ -1647,7 +1652,7 @@ void Board::StepTruck(TruckRun& r, const MachineView& m, Controls& c) {
             bool inside = false; for (auto& sp : r.path.spans) if (r.held.count(sp.sec) && r.s > sp.s0 - 2 && r.s < sp.s1 + 11) inside = true;
             if (!inside) for (auto& sp : r.path.spans) if (sp.s0 > r.s + 2 && sStop < sp.s0 && r.held.count(sp.sec) && !PassingWaiters(r, m, sp.sec)) { SecLock& k = locks[sp.sec]; k.users.erase(r.name); if (k.users.empty()) k.entry = -1; r.held.erase(sp.sec); }
         }
-        for (size_t i = 0; i < r.path.spans.size(); i++) {
+        for (size_t i = 0; i < r.path.spans.size() && !atSpot; i++) {
             const Span& sp = r.path.spans[i];
             if (sp.s1 < r.s || r.held.count(sp.sec)) continue;
             if (sp.s0 - r.s > set.holdDist + 60 || sStop < sp.s0) break;

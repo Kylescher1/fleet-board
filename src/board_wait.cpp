@@ -220,6 +220,30 @@ bool Board::WaitStep(TruckRun& r, const MachineView& m, double sStop) {
             Log(0, "%s: its turn at %s before it got to its waiting spot: straight there", r.name.c_str(), gp->name.c_str());
             r.queueFor = 0; r.queueSlot = -1; r.waitAgainAt = now + 10; r.ask = true; r.legWhy = "its turn now, straight to"; return true;
         }
+        // Another truck stands at its own spot of this place, in the way to this one's: they change spots. That one goes on to the free one
+        // and keeps its place in the line, this one takes the spot it stands before. Live 25 Dec, Load 1: spot 2 lay past spot 3, but not in
+        // a row with it (0.1 m too far to the side), so the one at spot 3 was not moved up and the next to come was sent to spot 2. It stood
+        // behind spot 3 with its tail in the way out, the loaded one gave way to it, and the one at spot 3 waited for that one: a ring
+        // Looked for while it is still a good way off (its way goes through where that one stands), so it comes on to its new spot as to any;
+        // and once it stands behind that one, if it can drive on to the spot nose first from there
+        if (!r.holdsGoal && !AtWaitSpot(r) && !r.movesUp && now >= r.noSwapTill) for (auto& kv : runs) {
+            TruckRun& t = kv.second; const MachineView* tm = kv.first == r.name ? nullptr : Mach(kv.first);
+            if (!tm || !t.controlling || t.goal != r.goal || t.st != r.st || t.queueFor != r.goal || t.queueSlot < 0 || (size_t)t.queueSlot >= gp->waits.size() || t.queueSlot == r.queueSlot || t.holdsGoal || t.ask || t.planning
+                || !AtWaitSpot(t) || now < t.noSwapTill || std::fabs(tm->o.v) > 0.3 || InRow(*gp, r.queueSlot, t.queueSlot)) continue;   // (never the one in front in a row to a spot behind)
+            const WaitSpot& his = gp->waits[t.queueSlot]; const V2 u = Dir(his.h), tail = his.p - u * 10.5; bool change = false;
+            if (r.blockedBy == t.name && now - r.blockedSince > 3 && std::fabs(m.o.v) < 0.3) {
+                const V2 d = his.p - m.o.p; const double f = Dot(d, u);
+                change = f > 6 && std::fabs(d.x * u.z - d.z * u.x) < 0.75 * f && std::fabs(Wrap(m.o.h - his.h)) < 50 * DEG;
+            } else if (L - r.s > 30 && Dist(m.o.p, his.p) > 40 && SegDist(his.p, tail, gp->waits[r.queueSlot].p) > 5)
+                for (double x = r.s + 25; x < L - 3 && !change; x += 2) change = SegDist(his.p, tail, r.path.At(x)) < 3.6;   // (two half widths and some)
+            if (!change) continue;
+            const int a = r.queueSlot, b = t.queueSlot;
+            Log(0, "%s stands at %s of %s, in %s's way to %s: they change waiting spots", t.name.c_str(), WaitName(*gp, b).c_str(), gp->name.c_str(), r.name.c_str(), WaitName(*gp, a).c_str());
+            t.queueSlot = a; t.queueP = gp->waits[a].p; t.queueH = gp->waits[a].h; t.movesUp = true; t.movesUpTries = 0; t.noSwapTill = now + 60; t.ask = true; t.legWhy = "makes way, on to its other waiting spot for its turn at";
+            r.queueSlot = b; r.queueP = his.p; r.queueH = his.h; r.spotAt = -1; r.noSwapTill = now + 60; r.legWhy = "to its waiting spot, for its turn at";
+            if (WayAhead(r, L)) return false;   // (its new way from a point ahead, while it drives on)
+            r.ask = true; return true;
+        }
         // The line moves up: the spot ahead in its row has come free (the one on it went to the place), and this one stands at its
         // own. It drives on to it and keeps its place in the line; the one behind it follows. Live 23 Dec, Load 1, three spots in a
         // row: those at spots 2 and 3 stayed where they were and the next truck to come was sent to spot 1, past both of them:
